@@ -8,6 +8,7 @@ mod hub;
 mod integrations;
 mod media;
 mod plugins;
+mod radio;
 mod security;
 mod session;
 mod tray;
@@ -109,6 +110,15 @@ async fn main() -> anyhow::Result<()> {
     hub.ai.clone().spawn();
     hub.obs.clone().spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
+    {
+        let radio = hub.radio.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                radio.reap();
+            }
+        });
+    }
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,

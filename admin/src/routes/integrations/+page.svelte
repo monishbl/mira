@@ -85,6 +85,36 @@
 		loadInt();
 	}
 
+	// Radio
+	type Station = { name: string; url: string };
+	let stations = $state<Station[]>([]);
+	let playing = $state<string | null>(null);
+	let rq = $state('');
+	let results = $state<(Station & { country: string; bitrate: number })[]>([]);
+	async function loadRadio() {
+		const r = await fetch('/api/radio').then((r) => r.json()).catch(() => null);
+		if (r) {
+			stations = r.stations;
+			playing = r.playing;
+		}
+	}
+	onMount(() => {
+		loadRadio();
+		const t = setInterval(loadRadio, 3000);
+		return () => clearInterval(t);
+	});
+	async function searchRadio() {
+		const r = await fetch(`/api/radio/search?q=${encodeURIComponent(rq)}`).then((r) => r.json());
+		results = Array.isArray(r) ? r : [];
+		if (!Array.isArray(r)) msg = r.error ?? 'Search failed';
+	}
+	async function saveStations(next: Station[]) {
+		await fetch('/api/radio', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) });
+		loadRadio();
+	}
+	const playStation = (name: string | null) =>
+		api.run({ type: 'radio', station: name } as never).then(loadRadio).catch((e) => (msg = e.message));
+
 	let notifyOn = $state(true);
 	onMount(async () => {
 		const c = (await api.config().catch(() => null)) as unknown as { integrations?: { notifications?: boolean } } | null;
@@ -112,7 +142,6 @@
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);
 	const planned = [
-		['Discord', 'mute / deafen', 'M7'],
 		['Spotify', 'playlists, queue (works on free)', 'later'],
 		['Cider', 'Apple Music queue via local RPC', 'later'],
 		['YouTube Music', 'th-ch desktop app API', 'later'],
@@ -120,6 +149,30 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
+		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
+	</div>
+	<p class="muted">Plays on this PC with mpv. Stations appear in the control gallery (Radio). Search by radio-browser.info.</p>
+	{#each stations as s, i (s.name)}
+		<div class="row st">
+			<b class="grow">{s.name}</b>
+			<button onclick={() => playStation(s.name)}>{playing === s.name ? 'Stop' : 'Play'}</button>
+			<button onclick={() => saveStations(stations.filter((_, j) => j !== i))}>Remove</button>
+		</div>
+	{/each}
+	<div class="row">
+		<input class="txt" bind:value={rq} placeholder="Search stations, e.g. lofi, BBC, jazz" onkeydown={(e) => e.key === 'Enter' && searchRadio()} />
+		<button onclick={searchRadio} disabled={!rq.trim()}>Search</button>
+	</div>
+	{#each results as r (r.url)}
+		<div class="row st">
+			<span class="grow">{r.name} <span class="muted small">{r.country} · {r.bitrate || '?'} kbps</span></span>
+			<button disabled={stations.some((s) => s.url === r.url)} onclick={() => saveStations([...stations, { name: r.name, url: r.url }])}>Add</button>
+		</div>
+	{/each}
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>OBS Studio</h2><span class="grow"></span>
 		<span class="badge" class:off={!obs?.connected}>{obs?.connected ? 'connected' : obs?.configured ? 'not reachable' : 'off'}</span>
@@ -244,6 +297,7 @@
 	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
 	.inline { flex-direction: row; align-items: center; gap: 4px; }
 	.sm { min-width: 160px; }
+	.st { padding: 4px 0; border-bottom: 1px solid var(--line); }
 	.xs { min-width: 80px; width: 90px; }
 	.row { display: flex; align-items: center; gap: 8px; }
 	.grow { flex: 1; }

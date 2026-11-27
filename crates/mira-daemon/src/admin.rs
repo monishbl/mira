@@ -47,6 +47,8 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             "/api/integrations/obs",
             get(obs_status).post(set_obs).delete(clear_obs),
         )
+        .route("/api/radio", get(radio_stations).put(put_radio))
+        .route("/api/radio/search", get(radio_search))
         .route(
             "/api/integrations/home-assistant",
             get(ha_status).post(set_ha).delete(clear_ha),
@@ -586,4 +588,25 @@ async fn set_ha(State(st): St, Json(c): Json<crate::config::HaCfg>) -> Response 
 
 async fn clear_ha(State(st): St) -> Response {
     save_integration(&st, |i| i.home_assistant = None).await
+}
+
+#[derive(serde::Deserialize)]
+struct Q {
+    q: String,
+}
+
+async fn radio_search(State(st): St, axum::extract::Query(q): axum::extract::Query<Q>) -> Response {
+    match crate::radio::search(&st.hub.http, q.q.trim()).await {
+        Ok(v) => Json(json!(v)).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+async fn radio_stations(State(st): St) -> Json<serde_json::Value> {
+    let playing = st.hub.radio.playing.borrow().clone();
+    Json(json!({ "stations": st.hub.config.borrow().integrations.radio, "playing": playing }))
+}
+
+async fn put_radio(State(st): St, Json(stations): Json<Vec<crate::config::Station>>) -> Response {
+    save_integration(&st, |i| i.radio = stations).await
 }

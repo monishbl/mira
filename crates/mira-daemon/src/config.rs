@@ -55,9 +55,18 @@ pub struct Integrations {
     pub obs: Option<ObsCfg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_assistant: Option<HaCfg>,
+    /// Internet radio stations (played on the PC with mpv).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub radio: Vec<Station>,
     /// Mirror PC notifications to phones (on unless set to false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Station {
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -192,6 +201,12 @@ pub enum Action {
         entity: Option<String>,
         #[serde(default)]
         data: serde_json::Value,
+    },
+    /// Play a radio station on the PC (by name); toggles if already playing.
+    /// No station = stop.
+    Radio {
+        #[serde(default)]
+        station: Option<String>,
     },
     /// HTTP request (webhooks out, local APIs). Body is sent as-is.
     Http {

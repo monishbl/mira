@@ -35,6 +35,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
     let mut ha_rx = hub.ha.entities.subscribe();
+    let mut radio_rx = hub.radio.playing.subscribe();
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -130,6 +131,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 push_states(&hub, &send, &mut sent_states).await;
                 let catalog = catalog_for(&hub);
                 send(ServerMsg::Catalog(catalog)).await; // scenes may have changed
+            }
+            Ok(()) = radio_rx.changed() => {
+                radio_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = ha_rx.changed() => {
                 ha_rx.borrow_and_update();

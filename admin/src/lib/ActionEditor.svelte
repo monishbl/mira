@@ -26,6 +26,7 @@
 		delay: 'Wait',
 		http: 'HTTP request',
 		obs: 'OBS',
+		radio: 'Radio station',
 		home_assistant: 'Home Assistant',
 		plugin: 'Plugin action'
 	};
@@ -40,6 +41,7 @@
 		delay: { type: 'delay', ms: 100 },
 		http: { type: 'http', method: 'POST', url: '', headers: {}, body: '' },
 		obs: { type: 'obs', request: 'ToggleRecord', data: null },
+		radio: { type: 'radio', station: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
@@ -178,6 +180,8 @@
 				))}
 		/>
 		<textarea rows="3" placeholder="body (optional)" bind:value={action.body}></textarea>
+	{:else if action.type === 'radio'}
+		<input type="text" placeholder="station name (empty = stop)" bind:value={action.station} />
 	{:else if action.type === 'obs'}
 		<select bind:value={action.request}>
 			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'SaveReplayBuffer', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}

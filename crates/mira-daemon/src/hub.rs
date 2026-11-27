@@ -47,6 +47,7 @@ pub struct Hub {
     pub ai: Arc<crate::ai::Ai>,
     pub obs: Arc<crate::integrations::Obs>,
     pub ha: Arc<crate::integrations::HomeAssistant>,
+    pub radio: Arc<crate::radio::Radio>,
 }
 
 impl Hub {
@@ -116,6 +117,7 @@ impl Hub {
             ai: Arc::new(crate::ai::Ai::new()),
             obs: Arc::new(crate::integrations::Obs::new()),
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
+            radio: Arc::new(crate::radio::Radio::new()),
         }))
     }
 
@@ -472,6 +474,22 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
+                Action::Radio { station } => {
+                    let st = match station.filter(|s| !s.trim().is_empty()) {
+                        Some(n) => Some(
+                            hub.config
+                                .borrow()
+                                .integrations
+                                .radio
+                                .iter()
+                                .find(|s| s.name == n)
+                                .cloned()
+                                .ok_or_else(|| anyhow!("no station named {n}"))?,
+                        ),
+                        None => None,
+                    };
+                    hub.radio.toggle(st.as_ref())?;
+                }
                 Action::Obs { request, data } => {
                     hub.obs.request(&request, data).await?;
                 }
@@ -625,6 +643,9 @@ impl Hub {
                 (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
                 (_, Some(b)) if b.starts_with("hook:") => self.hooks.borrow().get(&b[5..]).cloned(),
                 (_, Some(b)) if b.starts_with("obs:") => self.obs.bound(&b[4..]).map(TileState::On),
+                (_, Some(b)) if b.starts_with("radio:") => Some(TileState::On(
+                    self.radio.playing.borrow().as_deref() == Some(&b[6..]),
+                )),
                 (_, Some(b)) if b.starts_with("ha:") => self
                     .ha
                     .entities

@@ -302,6 +302,24 @@ pub fn items() -> Vec<Item> {
             1,
             button("Copy", "copy", hotkey("ctrl+c")),
         ),
+        // Discord's own default keybinds (change them in the action builder
+        // if you set global keybinds in Discord).
+        item(
+            "discord_mute",
+            "Discord mute",
+            "Discord",
+            1,
+            1,
+            button("Discord mute", "mic_off", hotkey("ctrl+shift+m")),
+        ),
+        item(
+            "discord_deafen",
+            "Discord deafen",
+            "Discord",
+            1,
+            1,
+            button("Discord deafen", "headphones", hotkey("ctrl+shift+d")),
+        ),
         item(
             "paste",
             "Paste",
@@ -470,6 +488,22 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
                 format!("obs:mute:{i}"),
             ));
         }
+    }
+    for st in &hub.config.borrow().integrations.radio {
+        v.push(Item {
+            id: format!("radio:{}", st.name),
+            name: st.name.clone(),
+            category: "Radio".into(),
+            w: 2,
+            h: 1,
+            tile: TileCfg {
+                bind: Some(format!("radio:{}", st.name)),
+                on_press: Some(Action::Radio {
+                    station: Some(st.name.clone()),
+                }),
+                ..tile(&st.name, Some("music"), TileKind::Toggle)
+            },
+        });
     }
     for (id, e) in hub.ha.entities.borrow().iter() {
         let domain = id.split('.').next().unwrap_or_default();
