@@ -9,9 +9,27 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `dial_lan`, `dial`, `rt`, `run`, `running`, `send`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Running`, `SessionGuard`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
+// These functions are ignored because they are not marked as `pub`: `identity_of`, `lan`, `rt`, `run`, `running`, `send`, `usb`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Running`, `SessionGuard`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
+
+/// A new device key pair: (private, public). The app stores both.
+(Uint8List, Uint8List) generateIdentity() =>
+    RustLib.instance.api.crateApiClientGenerateIdentity();
+
+/// Pairs over Wi-Fi with the code shown in the PC's admin panel. Returns
+/// the PC's public key to store.
+Future<Uint8List> pair({
+  required String url,
+  required String code,
+  required List<int> devicePrivate,
+  required List<int> devicePublic,
+}) => RustLib.instance.api.crateApiClientPair(
+  url: url,
+  code: code,
+  devicePrivate: devicePrivate,
+  devicePublic: devicePublic,
+);
 
 /// Starts (or restarts) the link. Events arrive on the returned stream.
 Stream<LinkEvent> start({required ClientConfig cfg}) =>
@@ -93,6 +111,13 @@ class ClientConfig {
   /// "phone" or "tablet".
   final String form;
 
+  /// This device's key pair (from [`generate_identity`], stored by the app).
+  final Uint8List devicePrivate;
+  final Uint8List devicePublic;
+
+  /// The PC's public key, once known (learned over USB or by pairing).
+  final Uint8List? pcKey;
+
   const ClientConfig({
     required this.usbUrl,
     required this.lanUrls,
@@ -102,6 +127,9 @@ class ClientConfig {
     required this.screenW,
     required this.screenH,
     required this.form,
+    required this.devicePrivate,
+    required this.devicePublic,
+    this.pcKey,
   });
 
   @override
@@ -113,7 +141,10 @@ class ClientConfig {
       appVersion.hashCode ^
       screenW.hashCode ^
       screenH.hashCode ^
-      form.hashCode;
+      form.hashCode ^
+      devicePrivate.hashCode ^
+      devicePublic.hashCode ^
+      pcKey.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -127,7 +158,10 @@ class ClientConfig {
           appVersion == other.appVersion &&
           screenW == other.screenW &&
           screenH == other.screenH &&
-          form == other.form;
+          form == other.form &&
+          devicePrivate == other.devicePrivate &&
+          devicePublic == other.devicePublic &&
+          pcKey == other.pcKey;
 }
 
 @freezed
@@ -157,4 +191,7 @@ sealed class LinkEvent with _$LinkEvent {
     required int stream,
     required Uint8List bytes,
   }) = LinkEvent_Media;
+
+  /// The PC's public key (store it; needed for encrypted Wi-Fi).
+  const factory LinkEvent.pcKey({required Uint8List key}) = LinkEvent_PcKey;
 }

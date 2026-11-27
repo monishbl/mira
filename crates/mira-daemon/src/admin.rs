@@ -31,6 +31,12 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/catalog", get(catalog))
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
+        .route("/api/devices", get(devices))
+        .route(
+            "/api/devices/{key}",
+            axum::routing::put(rename_device).delete(revoke_device),
+        )
+        .route("/api/pairing", post(start_pairing).delete(stop_pairing))
         .route("/api/plugins", get(plugins_status))
         .route("/api/plugins/reload", post(plugins_reload))
         .route(
@@ -256,4 +262,63 @@ async fn plugin_settings(
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+async fn devices(State(st): St) -> Json<serde_json::Value> {
+    let sec = &st.hub.security;
+    let list: Vec<_> = sec
+        .devices()
+        .into_iter()
+        .map(|d| json!({ "key": d.key, "name": d.name, "added": d.added, "last_seen": d.last_seen, "connected": sec.is_connected(&d.key) }))
+        .collect();
+    let pairing = sec
+        .pairing_status()
+        .map(|(code, left)| json!({ "code": code, "expires_in": left }));
+    Json(json!({
+        "devices": list,
+        "pairing": pairing,
+        "pc_key": crate::security::hex(&sec.identity.public),
+        "lan_urls": st.hub.lan_urls,
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct Rename {
+    name: String,
+}
+
+async fn rename_device(
+    State(st): St,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    Json(r): Json<Rename>,
+) -> Response {
+    if st.hub.security.rename(&key, r.name.trim()) {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "no such device")
+    }
+}
+
+async fn revoke_device(
+    State(st): St,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> Response {
+    if st.hub.security.revoke(&key).await {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "no such device")
+    }
+}
+
+async fn start_pairing(State(st): St) -> Json<serde_json::Value> {
+    if st.hub.lan_urls.is_empty() {
+        return Json(json!({ "error": "Wi-Fi is off (mirad --no-lan); pair over USB instead" }));
+    }
+    let (code, ttl) = st.hub.security.start_pairing();
+    Json(json!({ "code": code, "expires_in": ttl, "lan_urls": st.hub.lan_urls }))
+}
+
+async fn stop_pairing(State(st): St) -> Json<serde_json::Value> {
+    st.hub.security.stop_pairing();
+    Json(json!({ "ok": true }))
 }

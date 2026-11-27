@@ -14,6 +14,8 @@ pub struct Accepted {
     pub events: Events,
     /// Kind of the path that created it.
     pub kind: PathKind,
+    /// Who opened it (from the path's security handshake).
+    pub peer: crate::secure::Peer,
 }
 
 struct Entry {
@@ -44,7 +46,12 @@ impl Server {
 
     /// Runs the handshake on a fresh transport. Returns once the path has
     /// been handed to a session (or refused).
-    pub async fn accept(&self, mut path: PathHandle) -> Result<(), LinkError> {
+    /// `peer` is what the path's security handshake established.
+    pub async fn accept(
+        &self,
+        mut path: PathHandle,
+        peer: crate::secure::Peer,
+    ) -> Result<(), LinkError> {
         let first = tokio::time::timeout(self.cfg.handshake_timeout, path.rx.recv())
             .await
             .map_err(|_| LinkError::Timeout)?
@@ -127,6 +134,7 @@ impl Server {
             session: handle,
             events,
             kind,
+            peer,
         });
         Ok(())
     }

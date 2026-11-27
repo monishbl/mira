@@ -17,6 +17,7 @@ mod config;
 mod error;
 mod frame;
 mod path;
+pub mod secure;
 mod server;
 mod session;
 

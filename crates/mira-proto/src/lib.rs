@@ -58,6 +58,11 @@ pub enum ClientMsg {
     PcAudio {
         on: bool,
     },
+    /// Over USB: "trust this device key for Wi-Fi". Ignored on other paths.
+    RegisterDevice {
+        pubkey: Vec<u8>,
+        name: String,
+    },
 }
 
 /// Datagram stream ids.
@@ -162,6 +167,9 @@ pub enum ServerMsg {
         /// phone learns them over USB so unplugging can fail over to Wi-Fi
         /// with no setup. Empty when the daemon doesn't accept LAN phones.
         lan_urls: Vec<String>,
+        /// The PC's static public key (Noise). The phone remembers it to
+        /// connect over Wi-Fi with encryption.
+        pubkey: Vec<u8>,
     },
     Echo {
         n: u64,

@@ -50,7 +50,10 @@ impl Ctl {
         if !self.plugged.load(Ordering::SeqCst) {
             bail!("unplugged");
         }
-        let ws = ws_client::dial(&self.url, 8192).await?;
+        let raw = ws_client::dial(&self.url, 8192).await?;
+        // The sim runs on this PC: loopback paths may skip encryption.
+        let (ws, _) =
+            mira_link::secure::client(raw, mira_link::secure::ClientMode::Plain, 8192).await?;
         let (inner, outer, cut) = memory_pair(8192);
         bridge(outer, ws);
         *self.cutter.lock().unwrap() = Some(cut);

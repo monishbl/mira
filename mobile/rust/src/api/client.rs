@@ -6,7 +6,9 @@
 //! of [`LinkEvent`]s and a few input functions.
 
 use crate::frb_generated::StreamSink;
-use mira_link::{Event, LinkConfig, PathKind, SessionHandle, connect, keep_path, ws_client};
+use mira_link::{
+    Event, LinkConfig, PathKind, SessionHandle, connect, keep_path, secure, ws_client,
+};
 use mira_proto::{ClientMsg, InputMsg, MediaCmd, ServerMsg, decode, encode};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -28,6 +30,8 @@ pub enum LinkEvent {
     Reset,
     /// A media datagram from the PC (e.g. PC audio on stream 3).
     Media { stream: u8, bytes: Vec<u8> },
+    /// The PC's public key (store it; needed for encrypted Wi-Fi).
+    PcKey { key: Vec<u8> },
 }
 
 pub struct ClientConfig {
@@ -42,6 +46,54 @@ pub struct ClientConfig {
     pub screen_h: u32,
     /// "phone" or "tablet".
     pub form: String,
+    /// This device's key pair (from [`generate_identity`], stored by the app).
+    pub device_private: Vec<u8>,
+    pub device_public: Vec<u8>,
+    /// The PC's public key, once known (learned over USB or by pairing).
+    pub pc_key: Option<Vec<u8>>,
+}
+
+/// A new device key pair: (private, public). The app stores both.
+#[flutter_rust_bridge::frb(sync)]
+pub fn generate_identity() -> (Vec<u8>, Vec<u8>) {
+    let id = mira_link::secure::Identity::generate();
+    (id.private.to_vec(), id.public.to_vec())
+}
+
+/// Pairs over Wi-Fi with the code shown in the PC's admin panel. Returns
+/// the PC's public key to store.
+pub async fn pair(
+    url: String,
+    code: String,
+    device_private: Vec<u8>,
+    device_public: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    let identity = identity_of(&device_private, &device_public).ok_or("bad device key")?;
+    let url = if url.contains("://") {
+        url
+    } else {
+        format!("ws://{url}:7701/link")
+    };
+    rt().spawn(async move {
+        let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&url, 64))
+            .await
+            .map_err(|_| "PC not reachable".to_string())?
+            .map_err(|e| format!("PC not reachable: {e}"))?;
+        let (_path, key) = secure::client(io, secure::ClientMode::Pair { identity, code }, 64)
+            .await
+            .map_err(|e| e.to_string())?;
+        key.map(|k| k.to_vec())
+            .ok_or_else(|| "no key from PC".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn identity_of(private: &[u8], public: &[u8]) -> Option<secure::Identity> {
+    Some(secure::Identity::from_parts(
+        private.try_into().ok()?,
+        public.try_into().ok()?,
+    ))
 }
 
 struct Running {
@@ -223,22 +275,49 @@ pub fn type_text(text: String) {
 
 const DIAL_TIMEOUT: Duration = Duration::from_millis(1500);
 
-async fn dial(url: &str) -> Result<mira_link::PathHandle, String> {
-    match tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192)).await {
-        Ok(Ok(p)) => Ok(p),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err("timeout".into()),
-    }
+/// Shared secure-dial context for every path of the client.
+#[derive(Clone)]
+struct Dialer {
+    identity: Option<secure::Identity>,
+    pc_key: Arc<Mutex<Option<secure::Key>>>,
+    lan: Arc<Mutex<Vec<String>>>,
 }
 
-async fn dial_lan(lan: Arc<Mutex<Vec<String>>>) -> Result<mira_link::PathHandle, String> {
-    let urls = lan.lock().unwrap().clone();
-    for u in urls {
-        if let Ok(p) = dial(&u).await {
-            return Ok(p);
-        }
+impl Dialer {
+    /// USB: loopback through adb reverse, no encryption needed.
+    async fn usb(&self, url: &str) -> Result<mira_link::PathHandle, String> {
+        let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192))
+            .await
+            .map_err(|_| "timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        let (p, _) = secure::client(io, secure::ClientMode::Plain, 8192)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(p)
     }
-    Err("no Wi-Fi address reachable".into())
+
+    /// Wi-Fi: encrypted with the PC's known key; needs pairing first.
+    async fn lan(&self) -> Result<mira_link::PathHandle, String> {
+        let (Some(identity), Some(server)) = (self.identity.clone(), *self.pc_key.lock().unwrap())
+        else {
+            return Err("not paired yet".into());
+        };
+        let urls = self.lan.lock().unwrap().clone();
+        for u in urls {
+            let Ok(Ok(io)) = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&u, 8192)).await
+            else {
+                continue;
+            };
+            let mode = secure::ClientMode::Known {
+                identity: identity.clone(),
+                server,
+            };
+            if let Ok((p, _)) = secure::client(io, mode, 8192).await {
+                return Ok(p);
+            }
+        }
+        Err("no Wi-Fi address reachable".into())
+    }
 }
 
 async fn run(
@@ -247,6 +326,13 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<ClientMsg>,
     lan: Arc<Mutex<Vec<String>>>,
 ) {
+    let dialer = Dialer {
+        identity: identity_of(&cfg.device_private, &cfg.device_public),
+        pc_key: Arc::new(Mutex::new(
+            cfg.pc_key.as_deref().and_then(|k| k.try_into().ok()),
+        )),
+        lan: lan.clone(),
+    };
     let offline = || LinkEvent::Status {
         active: None,
         usb: false,
@@ -260,9 +346,9 @@ async fn run(
         // 1. Get a session over whatever works: USB first, then Wi-Fi.
         let (session, mut events, kind, watch) = loop {
             while rx.try_recv().is_ok() {} // don't replay taps made while offline
-            let attempt = match dial(&cfg.usb_url).await {
+            let attempt = match dialer.usb(&cfg.usb_url).await {
                 Ok(p) => Some((p, PathKind::Usb)),
-                Err(_) => dial_lan(lan.clone()).await.ok().map(|p| (p, PathKind::Lan)),
+                Err(_) => dialer.lan().await.ok().map(|p| (p, PathKind::Lan)),
             };
             if let Some((path, kind)) = attempt
                 && let Ok((s, ev, w)) = connect(path, kind, LinkConfig::default()).await
@@ -284,18 +370,26 @@ async fn run(
             } else {
                 None
             },
-            move || {
-                let u = usb_url.clone();
-                async move { dial(&u).await }
+            {
+                let d = dialer.clone();
+                move || {
+                    let (d, u) = (d.clone(), usb_url.clone());
+                    async move { d.usb(&u).await }
+                }
             },
         );
-        let lan2 = lan.clone();
         let lan_keeper = keep_path(
             session.clone(),
             PathKind::Lan,
             Duration::from_secs(2),
             initial.take(),
-            move || dial_lan(lan2.clone()),
+            {
+                let d = dialer.clone();
+                move || {
+                    let d = d.clone();
+                    async move { d.lan().await }
+                }
+            },
         );
 
         if let Some(r) = running().lock().unwrap().as_mut() {
@@ -346,7 +440,20 @@ async fn run(
                                 let _ = sink.add(LinkEvent::Art { key, bytes });
                             }
                             Ok(msg) => {
-                                if let ServerMsg::Welcome { host: h, lan_urls, .. } = &msg {
+                                if let ServerMsg::Welcome { host: h, lan_urls, pubkey, .. } = &msg {
+                                    if let Ok(k) = <secure::Key>::try_from(pubkey.as_slice()) {
+                                        *dialer.pc_key.lock().unwrap() = Some(k);
+                                        let _ = sink.add(LinkEvent::PcKey { key: k.to_vec() });
+                                    }
+                                    // Over USB, vouch for this device's key so Wi-Fi works.
+                                    if active == Some(PathKind::Usb) {
+                                        let _ = session
+                                            .send(encode(&ClientMsg::RegisterDevice {
+                                                pubkey: cfg.device_public.clone(),
+                                                name: cfg.device_name.clone(),
+                                            }))
+                                            .await;
+                                    }
                                     host = Some(h.clone());
                                     let mut l = lan.lock().unwrap();
                                     for u in lan_urls {

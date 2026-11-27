@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1–M5 done (M5 on Linux) (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1–M6 done (M5 on Linux) (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
@@ -44,7 +44,7 @@ system stats and integrations. Runs locally, free and open source.
 
 ```sh
 (cd admin && pnpm install && pnpm build)        # admin panel, embedded into mirad
-cargo run -p mira-daemon --bin mirad            # add --lan to allow Wi-Fi (no pairing yet!)
+cargo run -p mira-daemon --bin mirad            # Wi-Fi on (encrypted, paired devices only); --no-lan for USB only
 cargo run -p mira-sim -- --usb ws://127.0.0.1:7701/link --lan ws://127.0.0.1:7701/link
 # then type: unplug usb | plug usb | hang usb | unhang usb | stats | quit
 cargo test                                      # test suite

@@ -12,6 +12,8 @@ bytes.workspace = true
 serde.workspace = true
 postcard.workspace = true
 thiserror.workspace = true
+snow.workspace = true
+sha2 = "0.10"
 tracing.workspace = true
 rand.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }

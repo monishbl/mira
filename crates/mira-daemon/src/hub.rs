@@ -36,6 +36,7 @@ pub struct Hub {
     pub plugin_cards: watch::Sender<HashMap<(String, String), crate::plugins::Card>>,
     /// Short messages for every phone (plugin results, errors).
     pub toasts: tokio::sync::broadcast::Sender<String>,
+    pub security: Arc<crate::security::Security>,
 }
 
 impl Hub {
@@ -43,6 +44,9 @@ impl Hub {
         let cfg = Config::load_or_init(&config_path)
             .with_context(|| format!("loading {}", config_path.display()))?;
         info!(path = %config_path.display(), "config loaded");
+        let security = Arc::new(crate::security::Security::load(
+            config_path.parent().unwrap_or(std::path::Path::new(".")),
+        )?);
 
         let audio = match Audio::start().await {
             Ok(a) => Some(a),
@@ -94,6 +98,7 @@ impl Hub {
             ))),
             plugin_cards,
             toasts: tokio::sync::broadcast::channel(16).0,
+            security,
         }))
     }
 

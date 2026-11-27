@@ -827,6 +827,10 @@ class _Settings extends StatefulWidget {
 
 class _SettingsState extends State<_Settings> {
   final addr = TextEditingController();
+  final pairAddr = TextEditingController();
+  final pairCode = TextEditingController();
+  String? pairMsg;
+  bool pairing = false;
 
   @override
   Widget build(BuildContext context) {
@@ -876,6 +880,53 @@ class _SettingsState extends State<_Settings> {
                 ],
               ),
               TextButton(onPressed: s.forgetPcAddresses, child: const Text('Forget addresses')),
+              const Divider(color: kLine),
+              const Text('Pair with code (no USB)', style: TextStyle(color: kText, fontWeight: FontWeight.w700)),
+              const Text(
+                'On the PC: admin panel → Devices → Show pairing code. Wi-Fi is encrypted and only paired phones get in.',
+                style: TextStyle(color: kMuted),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: pairAddr,
+                      style: const TextStyle(color: kText),
+                      decoration: const InputDecoration(hintText: 'PC address', isDense: true),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 120,
+                    child: TextField(
+                      controller: pairCode,
+                      keyboardType: TextInputType.number,
+                      style: const TextStyle(color: kText, letterSpacing: 2),
+                      decoration: const InputDecoration(hintText: 'Code', isDense: true),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton(
+                    onPressed: pairing
+                        ? null
+                        : () async {
+                            setState(() {
+                              pairing = true;
+                              pairMsg = null;
+                            });
+                            final e = await s.pairWithCode(pairAddr.text.trim(), pairCode.text.trim());
+                            setState(() {
+                              pairing = false;
+                              pairMsg = e ?? 'Paired. Connected over encrypted Wi-Fi.';
+                            });
+                          },
+                    child: Text(pairing ? '…' : 'Pair'),
+                  ),
+                ],
+              ),
+              if (pairMsg != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(pairMsg!, style: const TextStyle(color: kMuted))),
+              _kv('Security', s.pcKey == null ? 'not paired yet (plug in USB once)' : 'paired · Wi-Fi encrypted'),
               const Divider(color: kLine),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

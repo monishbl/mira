@@ -20,7 +20,7 @@ async fn rig(kind: PathKind) -> (Rig, LinkCutter) {
     let (server, mut incoming) = Server::new(cfg.clone());
     let (c_end, s_end, cut) = memory_pair(cfg.path_queue);
     let srv = server.clone();
-    tokio::spawn(async move { srv.accept(s_end).await });
+    tokio::spawn(async move { srv.accept(s_end, mira_link::secure::Peer::Local).await });
     let (client, client_ev, _w) = connect(c_end, kind, cfg.clone()).await.unwrap();
     let acc = incoming.recv().await.unwrap();
     (
@@ -40,7 +40,7 @@ impl Rig {
     async fn add_path(&self, kind: PathKind) -> LinkCutter {
         let (c_end, s_end, cut) = memory_pair(self.cfg.path_queue);
         let srv = self.server.clone();
-        tokio::spawn(async move { srv.accept(s_end).await });
+        tokio::spawn(async move { srv.accept(s_end, mira_link::secure::Peer::Local).await });
         self.client.attach(c_end, kind).await.unwrap();
         cut
     }
@@ -179,7 +179,7 @@ async fn expired_session_rejects_resume() {
     // expired too; either way the session must end, not silently resume.
     let (c_end, s_end, _cut) = memory_pair(r.cfg.path_queue);
     let srv = r.server.clone();
-    tokio::spawn(async move { srv.accept(s_end).await });
+    tokio::spawn(async move { srv.accept(s_end, mira_link::secure::Peer::Local).await });
     let _ = r.client.attach(c_end, PathKind::Lan).await;
     let ev = next_matching(&mut r.client_ev, |e| matches!(e, Event::Closed(_))).await;
     assert!(matches!(

@@ -6,6 +6,7 @@ mod config;
 mod hub;
 mod media;
 mod plugins;
+mod security;
 mod session;
 mod tray;
 
@@ -32,8 +33,12 @@ struct Args {
     /// Device link port (USB via adb reverse, and Wi-Fi when --lan is set).
     #[arg(long, default_value_t = 7701)]
     port: u16,
-    /// Accept phones over the network. Off until pairing/encryption lands (M6).
+    /// Don't accept phones over the network (USB only). Network paths are
+    /// always encrypted and only paired devices get in.
     #[arg(long)]
+    no_lan: bool,
+    /// (Deprecated: Wi-Fi is on by default now.)
+    #[arg(long, hide = true)]
     lan: bool,
     /// Don't manage `adb reverse` for Android USB.
     #[arg(long)]
@@ -84,7 +89,8 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let lan_urls = if args.lan {
+    let lan_on = !args.no_lan;
+    let lan_urls = if lan_on {
         lan_urls(args.port)
     } else {
         Vec::new()
@@ -134,9 +140,11 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(adb::watch(args.port));
     }
 
-    let device_addr: SocketAddr = if args.lan {
-        warn!("--lan: phones on your network can connect WITHOUT pairing (pairing arrives in M6)");
-        info!(?lan_urls, "phones learn these Wi-Fi addresses over USB");
+    let device_addr: SocketAddr = if lan_on {
+        info!(
+            ?lan_urls,
+            "Wi-Fi: encrypted, paired devices only (phones learn these addresses over USB)"
+        );
         ([0, 0, 0, 0], args.port).into()
     } else {
         ([127, 0, 0, 1], args.port).into()
@@ -159,16 +167,47 @@ async fn main() -> anyhow::Result<()> {
     info!("admin panel at http://{}", args.admin);
 
     tokio::try_join!(
-        async { axum::serve(device_listener, device_app).await },
+        async {
+            // Connect info tells loopback (USB/adb) from network peers.
+            axum::serve(
+                device_listener,
+                device_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        },
         async { axum::serve(admin_listener, admin_app).await },
     )?;
     Ok(())
 }
 
-async fn link(ws: WebSocketUpgrade, State(st): State<Arc<AppState>>) -> impl IntoResponse {
+async fn link(
+    ws: WebSocketUpgrade,
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<SocketAddr>,
+    State(st): State<Arc<AppState>>,
+) -> impl IntoResponse {
     ws.on_upgrade(move |socket| async move {
-        let path = mira_link::ws_axum::path(socket, LinkConfig::default().path_queue);
-        if let Err(e) = st.server.accept(path).await {
+        let queue = LinkConfig::default().path_queue;
+        let io = mira_link::ws_axum::path(socket, queue);
+        let sec = st.hub.security.clone();
+        let sec2 = sec.clone();
+        let policy = mira_link::secure::ServerPolicy {
+            identity: sec.identity.clone(),
+            local: remote.ip().is_loopback(),
+            trusted: Arc::new(move |k| sec.is_trusted(k)),
+            pairing_code: Arc::new(move || sec2.pairing_attempt()),
+        };
+        let (path, peer) = match mira_link::secure::server(io, &policy, queue).await {
+            Ok(x) => x,
+            Err(e) => {
+                warn!(%remote, %e, "connection refused");
+                return;
+            }
+        };
+        if let mira_link::secure::Peer::Paired(k) = peer {
+            st.hub.security.trust(&k, "New device");
+            st.hub.security.paired();
+        }
+        if let Err(e) = st.server.accept(path, peer).await {
             warn!(%e, "path handshake failed");
         }
     })

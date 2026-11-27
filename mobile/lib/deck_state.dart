@@ -161,6 +161,10 @@ class DeckState extends ChangeNotifier {
   bool stayConnected = true;
   String _notified = '';
 
+  /// This device's key pair and the PC's key (base64 in prefs).
+  Uint8List? _devPriv, _devPub, pcKey;
+  int _screenW = 0, _screenH = 0;
+
   StreamSubscription<link.LinkEvent>? _sub;
   SharedPreferences? _prefs;
 
@@ -177,6 +181,8 @@ class DeckState extends ChangeNotifier {
 
   Future<void> start({required int screenW, required int screenH, required String form}) async {
     this.form = form;
+    _screenW = screenW;
+    _screenH = screenH;
     phoneMedia.init();
     phoneMedia.onError = (m) {
       lastToast = m;
@@ -188,6 +194,20 @@ class DeckState extends ChangeNotifier {
     lanUrls = _prefs!.getStringList('lan_urls') ?? [];
     deviceName = _prefs!.getString('device_name') ?? deviceName;
     stayConnected = _prefs!.getBool('stay_connected') ?? true;
+    // Device identity: generated once, kept in app-private storage.
+    final p = _prefs!.getString('device_priv'), q = _prefs!.getString('device_pub');
+    if (p == null || q == null) {
+      final (priv, pub) = link.generateIdentity();
+      _devPriv = priv;
+      _devPub = pub;
+      await _prefs!.setString('device_priv', base64Encode(priv));
+      await _prefs!.setString('device_pub', base64Encode(pub));
+    } else {
+      _devPriv = base64Decode(p);
+      _devPub = base64Decode(q);
+    }
+    final k = _prefs!.getString('pc_key');
+    pcKey = k == null ? null : base64Decode(k);
     if (stayConnected) unawaited(Background.start(statusText));
     await _sub?.cancel();
     _sub = link
@@ -201,6 +221,9 @@ class DeckState extends ChangeNotifier {
             screenW: screenW,
             screenH: screenH,
             form: form,
+            devicePrivate: _devPriv!,
+            devicePublic: _devPub!,
+            pcKey: pcKey,
           ),
         )
         .listen(_onEvent);
@@ -226,6 +249,25 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setBool('stay_connected', on);
     on ? await Background.start(statusText) : await Background.stop();
     notifyListeners();
+  }
+
+  /// Wi-Fi-only setup: pair with the code from the PC's admin panel.
+  Future<String?> pairWithCode(String address, String code) async {
+    try {
+      final key = await link.pair(
+        url: address,
+        code: code.replaceAll(' ', ''),
+        devicePrivate: _devPriv!,
+        devicePublic: _devPub!,
+      );
+      pcKey = Uint8List.fromList(key);
+      await _prefs?.setString('pc_key', base64Encode(key));
+      await addPcAddress(address);
+      await start(screenW: _screenW, screenH: _screenH, form: form); // reconnect, encrypted
+      return null;
+    } catch (e) {
+      return e.toString();
+    }
   }
 
   Future<void> forgetPcAddresses() async {
@@ -263,6 +305,11 @@ class DeckState extends ChangeNotifier {
         tileStates.clear();
         nowPlaying = null;
         phoneMedia.onReset();
+      case link.LinkEvent_PcKey(:final key):
+        if (pcKey == null || base64Encode(pcKey!) != base64Encode(key)) {
+          pcKey = key;
+          _prefs?.setString('pc_key', base64Encode(key));
+        }
       case link.LinkEvent_Media(:final stream, :final bytes):
         phoneMedia.onDatagram(stream, bytes);
         return; // high rate; no rebuild needed

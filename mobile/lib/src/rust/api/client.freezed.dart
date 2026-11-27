@@ -56,7 +56,7 @@ extension LinkEventPatterns on LinkEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,TResult Function( LinkEvent_PcKey value)?  pcKey,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -64,7 +64,8 @@ return status(_that);case LinkEvent_Message() when message != null:
 return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
 return reset(_that);case LinkEvent_Media() when media != null:
-return media(_that);case _:
+return media(_that);case LinkEvent_PcKey() when pcKey != null:
+return pcKey(_that);case _:
   return orElse();
 
 }
@@ -82,7 +83,7 @@ return media(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,required TResult Function( LinkEvent_PcKey value)  pcKey,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status():
@@ -90,7 +91,8 @@ return status(_that);case LinkEvent_Message():
 return message(_that);case LinkEvent_Art():
 return art(_that);case LinkEvent_Reset():
 return reset(_that);case LinkEvent_Media():
-return media(_that);}
+return media(_that);case LinkEvent_PcKey():
+return pcKey(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -104,7 +106,7 @@ return media(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,TResult? Function( LinkEvent_PcKey value)?  pcKey,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -112,7 +114,8 @@ return status(_that);case LinkEvent_Message() when message != null:
 return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
 return reset(_that);case LinkEvent_Media() when media != null:
-return media(_that);case _:
+return media(_that);case LinkEvent_PcKey() when pcKey != null:
+return pcKey(_that);case _:
   return null;
 
 }
@@ -129,14 +132,15 @@ return media(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
-return media(_that.stream,_that.bytes);case _:
+return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
+return pcKey(_that.key);case _:
   return orElse();
 
 }
@@ -154,14 +158,15 @@ return media(_that.stream,_that.bytes);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status():
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message():
 return message(_that.json);case LinkEvent_Art():
 return art(_that.key,_that.bytes);case LinkEvent_Reset():
 return reset();case LinkEvent_Media():
-return media(_that.stream,_that.bytes);}
+return media(_that.stream,_that.bytes);case LinkEvent_PcKey():
+return pcKey(_that.key);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -175,14 +180,15 @@ return media(_that.stream,_that.bytes);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
-return media(_that.stream,_that.bytes);case _:
+return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
+return pcKey(_that.key);case _:
   return null;
 
 }
@@ -497,6 +503,74 @@ class _$LinkEvent_MediaCopyWithImpl<$Res>
   return _then(LinkEvent_Media(
 stream: null == stream ? _self.stream : stream // ignore: cast_nullable_to_non_nullable
 as int,bytes: null == bytes ? _self.bytes : bytes // ignore: cast_nullable_to_non_nullable
+as Uint8List,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_PcKey extends LinkEvent {
+  const LinkEvent_PcKey({required this.key}): super._();
+  
+
+ final  Uint8List key;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_PcKeyCopyWith<LinkEvent_PcKey> get copyWith => _$LinkEvent_PcKeyCopyWithImpl<LinkEvent_PcKey>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_PcKey&&const DeepCollectionEquality().equals(other.key, key));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(key));
+}
+
+@override
+String toString() {
+    return 'LinkEvent.pcKey(key: $key)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_PcKeyCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_PcKeyCopyWith(LinkEvent_PcKey value, $Res Function(LinkEvent_PcKey) _then) = _$LinkEvent_PcKeyCopyWithImpl;
+@useResult
+$Res call({
+ Uint8List key
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_PcKeyCopyWithImpl<$Res>
+    implements $LinkEvent_PcKeyCopyWith<$Res> {
+  _$LinkEvent_PcKeyCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_PcKey _self;
+  final $Res Function(LinkEvent_PcKey) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? key = null,}) {
+  return _then(LinkEvent_PcKey(
+key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as Uint8List,
   ));
 }

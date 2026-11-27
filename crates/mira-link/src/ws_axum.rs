@@ -1,25 +1,24 @@
-//! WebSocket server transport for axum (daemon side).
+//! WebSocket server transport for axum (daemon side): raw messages; secure
+//! them with [`crate::secure::server`].
 
-use crate::frame::Frame;
-use crate::path::PathHandle;
+use crate::secure::MsgPath;
 use axum::extract::ws::{Message, WebSocket};
+use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
-use tracing::warn;
 
-/// Wraps an upgraded axum WebSocket as a path.
-pub fn path(ws: WebSocket, queue: usize) -> PathHandle {
+pub fn path(ws: WebSocket, queue: usize) -> MsgPath {
     let (mut sink, mut stream) = ws.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<Frame>(queue);
-    let (in_tx, in_rx) = mpsc::channel::<Frame>(queue);
+    let (out_tx, mut out_rx) = mpsc::channel::<Bytes>(queue);
+    let (in_tx, in_rx) = mpsc::channel::<Bytes>(queue);
 
     tokio::spawn(async move {
-        while let Some(f) = out_rx.recv().await {
-            if sink.feed(Message::Binary(f.encode().into())).await.is_err() {
+        while let Some(b) = out_rx.recv().await {
+            if sink.feed(Message::Binary(b)).await.is_err() {
                 return;
             }
-            while let Ok(f) = out_rx.try_recv() {
-                if sink.feed(Message::Binary(f.encode().into())).await.is_err() {
+            while let Ok(b) = out_rx.try_recv() {
+                if sink.feed(Message::Binary(b)).await.is_err() {
                     return;
                 }
             }
@@ -33,24 +32,18 @@ pub fn path(ws: WebSocket, queue: usize) -> PathHandle {
     tokio::spawn(async move {
         while let Some(Ok(msg)) = stream.next().await {
             match msg {
-                Message::Binary(b) => match Frame::decode(&b) {
-                    Ok(f) => {
-                        if in_tx.send(f).await.is_err() {
-                            return;
-                        }
-                    }
-                    Err(e) => {
-                        warn!(%e, "undecodable frame; dropping path");
+                Message::Binary(b) => {
+                    if in_tx.send(b).await.is_err() {
                         return;
                     }
-                },
+                }
                 Message::Close(_) => return,
                 _ => {}
             }
         }
     });
 
-    PathHandle {
+    MsgPath {
         tx: out_tx,
         rx: in_rx,
     }

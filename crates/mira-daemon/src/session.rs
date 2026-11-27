@@ -13,7 +13,12 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         session,
         mut events,
         kind,
+        peer,
     } = acc;
+    if let Some(k) = peer.key() {
+        hub.security.bind_session(k, session.clone());
+        hub.security.seen(&k);
+    }
     let id = session.id();
     info!(session = %id, %kind, "phone connected");
 
@@ -66,7 +71,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
                         Ok(msg) => {
                             let had_form = form.is_some();
-                            handle(&hub, &send, msg, &mut form, &mut media).await;
+                            handle(&hub, &send, msg, &mut form, &mut media, peer).await;
                             if !had_form && form.is_some() {
                                 sent_states.clear();
                                 push_states(&hub, &send, &mut sent_states).await;
@@ -156,6 +161,7 @@ async fn handle<F, Fut>(
     msg: ClientMsg,
     form: &mut Option<String>,
     media: &mut Media,
+    peer: mira_link::secure::Peer,
 ) where
     F: Fn(ServerMsg) -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -177,8 +183,12 @@ async fn handle<F, Fut>(
                 host: crate::hostname(),
                 os: std::env::consts::OS.into(),
                 lan_urls: hub.lan_urls.clone(),
+                pubkey: hub.security.identity.public.to_vec(),
             })
             .await;
+            if let Some(k) = peer.key() {
+                hub.security.trust(&k, &device_name); // keeps the name fresh
+            }
             let layout = hub.config.borrow().layout(&device_form);
             send(ServerMsg::Layout(layout)).await;
             send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
@@ -213,6 +223,16 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::Input(ev) => hub.input_event(ev),
+        ClientMsg::RegisterDevice { pubkey, name } => {
+            // Only USB (loopback) sessions may vouch for a key.
+            match (peer, <[u8; 32]>::try_from(pubkey.as_slice())) {
+                (mira_link::secure::Peer::Local, Ok(k)) => {
+                    hub.security.trust(&k, &name);
+                    hub.security.bind_session(k, media.session.clone());
+                }
+                _ => warn!("device registration refused (not over USB)"),
+            }
+        }
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {

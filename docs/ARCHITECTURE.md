@@ -77,10 +77,17 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
 
 ## Security
 
-- Pairing: QR code holds the daemon's address and a one-time secret, then a
-  **Noise XX** handshake (`snow`) with a short check code shown on both screens.
-- Every path afterwards: Noise **KK** with the stored static keys. The session
-  token is only accepted inside an authenticated path.
+- Each PC has a static X25519 identity (`~/.config/mira/identity.json`, 0600);
+  trusted devices are in `devices.json`.
+- **Network paths** are Noise `IK` (phone knows the PC's key; PC only accepts
+  trusted device keys). Large frames are chunked under Noise's 64 KiB limit.
+- **USB** (loopback via adb reverse) may be plain: it never leaves the PC, and
+  adb already required authorising the PC on the phone. Over USB the phone
+  learns the PC's key and registers its own, so plugging in once pairs it.
+- **Without USB**: the admin panel shows a 6-digit code (2 min, 5 tries); the
+  phone pairs with Noise `XXpsk3` (psk from the code).
+- Revoking a device in the admin panel closes its sessions immediately.
+- Session tokens are only accepted inside an authenticated path.
 - The admin panel binds to `127.0.0.1` only. Remote admin goes through
   Tailscale or Cloudflare Tunnel, and requires a login (M6).
 
