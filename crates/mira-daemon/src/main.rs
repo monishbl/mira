@@ -81,7 +81,16 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let hub = Hub::start(args.config.clone().unwrap_or_else(config::Config::path)).await?;
+    let lan_urls = if args.lan {
+        lan_urls(args.port)
+    } else {
+        Vec::new()
+    };
+    let hub = Hub::start(
+        args.config.clone().unwrap_or_else(config::Config::path),
+        lan_urls.clone(),
+    )
+    .await?;
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,
@@ -123,6 +132,7 @@ async fn main() -> anyhow::Result<()> {
 
     let device_addr: SocketAddr = if args.lan {
         warn!("--lan: phones on your network can connect WITHOUT pairing (pairing arrives in M6)");
+        info!(?lan_urls, "phones learn these Wi-Fi addresses over USB");
         ([0, 0, 0, 0], args.port).into()
     } else {
         ([127, 0, 0, 1], args.port).into()
@@ -170,4 +180,28 @@ pub fn hostname() -> String {
                 .map(|s| s.trim().to_string())
         })
         .unwrap_or_else(|| "unknown".into())
+}
+
+/// Private IPv4 addresses of this PC's real network interfaces.
+fn lan_urls(port: u16) -> Vec<String> {
+    let skip = [
+        "lo",
+        "docker",
+        "veth",
+        "br-",
+        "virbr",
+        "vEthernet",
+        "tailscale",
+    ];
+    let mut urls: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback() && !skip.iter().any(|p| i.name.starts_with(p)))
+        .filter_map(|i| match i.ip() {
+            std::net::IpAddr::V4(v4) if v4.is_private() => Some(format!("ws://{v4}:{port}/link")),
+            _ => None,
+        })
+        .collect();
+    urls.dedup();
+    urls
 }

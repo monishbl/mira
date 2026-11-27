@@ -26,10 +26,12 @@ pub struct Hub {
     pub toggles: watch::Sender<HashMap<String, bool>>,
     input: Arc<Mutex<Option<Input>>>,
     pub http: reqwest::Client,
+    /// Device-link URLs reachable over the network (empty without --lan).
+    pub lan_urls: Vec<String>,
 }
 
 impl Hub {
-    pub async fn start(config_path: PathBuf) -> anyhow::Result<Arc<Self>> {
+    pub async fn start(config_path: PathBuf, lan_urls: Vec<String>) -> anyhow::Result<Arc<Self>> {
         let cfg = Config::load_or_init(&config_path)
             .with_context(|| format!("loading {}", config_path.display()))?;
         info!(path = %config_path.display(), "config loaded");
@@ -75,6 +77,7 @@ impl Hub {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .build()?,
+            lan_urls,
         }))
     }
 

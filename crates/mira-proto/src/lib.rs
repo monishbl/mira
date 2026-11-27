@@ -61,6 +61,10 @@ pub enum ServerMsg {
         daemon_version: String,
         host: String,
         os: String,
+        /// Wi-Fi addresses of the PC (`ws://192.168.1.5:7701/link`). The
+        /// phone learns them over USB so unplugging can fail over to Wi-Fi
+        /// with no setup. Empty when the daemon doesn't accept LAN phones.
+        lan_urls: Vec<String>,
     },
     Echo {
         n: u64,

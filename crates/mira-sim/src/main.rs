@@ -236,7 +236,7 @@ async fn main() -> anyhow::Result<()> {
                         win_sum += rtt;
                         win_max = win_max.max(rtt);
                     }
-                    Ok(ServerMsg::Welcome { host, os, daemon_version }) => {
+                    Ok(ServerMsg::Welcome { host, os, daemon_version, .. }) => {
                         println!("connected to {host} ({os}), mirad {daemon_version}");
                     }
                     Ok(other) => println!("server: {other:?}"),

@@ -107,6 +107,7 @@ where
                 daemon_version: env!("CARGO_PKG_VERSION").into(),
                 host: crate::hostname(),
                 os: std::env::consts::OS.into(),
+                lan_urls: hub.lan_urls.clone(),
             })
             .await;
         }
