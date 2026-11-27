@@ -220,8 +220,8 @@ class _PressTileState extends State<PressTile> {
               ),
             );
           }
-          if (c.maxWidth < c.maxHeight) {
-            // Tall and narrow (e.g. a wide tile shown in portrait): stack it.
+          if (c.maxWidth < c.maxHeight || c.maxWidth < c.maxHeight * 1.4) {
+            // Tall or squarish (2×2, portrait): icon above the label.
             return Module(
               on: on,
               pressed: _down,
@@ -229,15 +229,24 @@ class _PressTileState extends State<PressTile> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  IconTheme(data: IconThemeData(size: (c.maxWidth * 0.36).clamp(18, 40)), child: icon),
-                  const SizedBox(height: 6),
+                  IconTheme(
+                    data: IconThemeData(size: (math.min(c.maxWidth, c.maxHeight) * 0.3).clamp(18, 56)),
+                    child: icon,
+                  ),
+                  const SizedBox(height: 8),
                   Text(
                     label,
                     maxLines: 2,
                     textAlign: TextAlign.center,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: on ? Colors.black : kText, fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                      color: on ? Colors.black : kText,
+                      fontSize: (math.min(c.maxWidth, c.maxHeight) * 0.09).clamp(12, 18),
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
+                  if (widget.toggle && c.maxHeight > 120)
+                    Text(on ? 'On' : 'Off', style: TextStyle(color: on ? Colors.black54 : kMuted, fontSize: 12)),
                 ],
               ),
             );
@@ -913,7 +922,8 @@ class AiSessionsTile extends StatelessWidget {
                         crossAxisCount: cols,
                         mainAxisSpacing: 10,
                         crossAxisSpacing: 10,
-                        childAspectRatio: (c.maxWidth / cols) / 118,
+                        // Room for the text at the phone's font size.
+                        childAspectRatio: (c.maxWidth / cols) / MediaQuery.textScalerOf(context).scale(118),
                         children: [for (final s in sessions) _AiCard(s: s)],
                       );
                     },
@@ -970,7 +980,7 @@ class _AiCard extends StatelessWidget {
           Text([s['project'], s['branch']].where((x) => (x as String).isNotEmpty).join(' · '),
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
           const Spacer(),
-          Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis,
+          Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(color: status == 'waiting' ? kOrange : kMuted, fontSize: 12)),
         ],
       ),

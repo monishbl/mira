@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -29,6 +31,12 @@ class MiraApp extends StatelessWidget {
       scaffoldBackgroundColor: kBg,
       colorScheme: const ColorScheme.dark(primary: Colors.white, secondary: kAccent, surface: kTile),
       fontFamily: 'Roboto',
+      snackBarTheme: const SnackBarThemeData(
+        backgroundColor: kTileHi,
+        contentTextStyle: TextStyle(color: kText, fontSize: 15),
+        actionTextColor: kAccent,
+        behavior: SnackBarBehavior.floating,
+      ),
     ),
     home: const DeckScreen(),
   );
@@ -178,6 +186,11 @@ class _DeckScreenState extends State<DeckScreen> {
                               page: layout.pages[i],
                               state: state,
                               onDragging: (d) => setState(() => dragging = d),
+                              onMoveTo: (i) => pager.animateToPage(
+                                i,
+                                duration: const Duration(milliseconds: 320),
+                                curve: Curves.easeOutCubic,
+                              ),
                             ),
                           ),
                   ),
@@ -205,6 +218,7 @@ class _DeckScreenState extends State<DeckScreen> {
       backgroundColor: kTile,
       isScrollControlled: true,
       showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: double.infinity),
       builder: (_) => _Gallery(state: state, pageId: pageId),
     );
   }
@@ -253,13 +267,13 @@ class _TopStrip extends StatelessWidget {
               label: const Text('Screens'),
               style: TextButton.styleFrom(foregroundColor: kText),
             ),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Drag to move · corner to resize',
+                'Drag to move · tap to edit · hold at a side to change screen',
                 maxLines: 1,
                 textAlign: TextAlign.right,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: kMuted, fontSize: 12),
+                style: const TextStyle(color: kMuted, fontSize: 12),
               ),
             ),
             const SizedBox(width: 12),
@@ -356,35 +370,70 @@ class _Dots extends StatelessWidget {
 // ---- grid with iOS-style edit mode ---------------------------------------------------
 
 class DeckGrid extends StatefulWidget {
-  const DeckGrid({super.key, required this.layout, required this.page, required this.state, required this.onDragging});
+  const DeckGrid({
+    super.key,
+    required this.layout,
+    required this.page,
+    required this.state,
+    required this.onDragging,
+    required this.onMoveTo,
+  });
   final DeckLayout layout;
   final PageDef page;
   final DeckState state;
   final ValueChanged<bool> onDragging;
+
+  /// Show screen [index] (a tile was carried there).
+  final ValueChanged<int> onMoveTo;
   @override
   State<DeckGrid> createState() => _DeckGridState();
 }
 
+/// Claims the pointer as soon as it lands, so a tile drag in edit mode
+/// never loses to the page swipe.
+class _EagerPan extends PanGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+}
+
 class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin {
   static const gap = 12.0;
+  static const edge = 44.0; // px from the side that carries a tile to the next screen
   late final AnimationController _jiggle = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 260),
+    duration: const Duration(milliseconds: 280),
   );
 
   // Active gesture
   String? _id;
   bool _resizing = false;
   Offset _delta = Offset.zero;
-  List<TileDef>? _preview; // others' positions while dragging
+  double _travel = 0; // total finger travel, to tell taps from drags
+  List<TileDef>? _preview; // everyone's positions while dragging
+  int _edgeSide = 0; // -1 / +1 while hovering a side
+  bool _edgeFull = false; // that screen has no room for the tile
+  Timer? _edgeTimer;
 
   @override
   void dispose() {
+    _edgeTimer?.cancel();
     _jiggle.dispose();
     super.dispose();
   }
 
   void _syncJiggle(bool editing) {
+    if (!editing && _id != null) {
+      // Left edit mode mid-gesture: drop it.
+      _edgeTimer?.cancel();
+      _id = null;
+      _preview = null;
+      _delta = Offset.zero;
+      _edgeSide = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.onDragging(false));
+    }
     if (editing && !_jiggle.isAnimating) {
       _jiggle.repeat(reverse: true);
     } else if (!editing && _jiggle.isAnimating) {
@@ -395,63 +444,166 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
 
   (int, int, int, int) _target(TileDef t, double cw, double ch) {
     final sx = cw + gap, sy = ch + gap;
+    final l = widget.layout;
     if (_resizing) {
-      final w = ((t.w * sx + _delta.dx) / sx).round().clamp(1, widget.layout.cols - t.x);
-      final h = ((t.h * sy + _delta.dy) / sy).round().clamp(1, widget.layout.rows - t.y);
+      final w = ((t.w * sx + _delta.dx) / sx).round().clamp(1, l.cols - t.x);
+      final h = ((t.h * sy + _delta.dy) / sy).round().clamp(1, l.rows - t.y);
       return (t.x, t.y, w, h);
     }
-    final x = ((t.x * sx + _delta.dx) / sx).round().clamp(0, widget.layout.cols - t.w);
-    final y = ((t.y * sy + _delta.dy) / sy).round().clamp(0, widget.layout.rows - t.h);
+    final x = ((t.x * sx + _delta.dx) / sx).round().clamp(0, l.cols - t.w);
+    final y = ((t.y * sy + _delta.dy) / sy).round().clamp(0, l.rows - t.h);
     return (x, y, t.w, t.h);
   }
 
   void _start(TileDef t, bool resize) {
-    HapticFeedback.selectionClick();
     setState(() {
       _id = t.id;
       _resizing = resize;
       _delta = Offset.zero;
+      _travel = 0;
       _preview = null;
     });
     widget.onDragging(true);
   }
 
-  void _update(TileDef t, Offset d, double cw, double ch) {
-    _delta += d;
+  void _update(TileDef t, DragUpdateDetails d, double cw, double ch) {
+    _delta += d.delta;
+    _travel += d.delta.distance;
+    if (_travel > 6 && _travel - d.delta.distance <= 6) HapticFeedback.selectionClick();
     final (x, y, w, h) = _target(t, cw, ch);
     final p = placeTile(widget.page.tiles, t.id, x, y, w, h, widget.layout.cols, widget.layout.rows);
+    if (!_resizing) _watchEdge(t, d.globalPosition);
     setState(() => _preview = p ?? _preview);
   }
 
-  void _end(TileDef t, double cw, double ch) {
+  /// Holding a dragged tile at the left/right edge carries it to that screen.
+  void _watchEdge(TileDef t, Offset global) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final local = box.globalToLocal(global);
+    final pages = widget.layout.pages;
+    final i = pages.indexWhere((p) => p.id == widget.page.id);
+    var side = 0;
+    if (local.dx < edge && i > 0) side = -1;
+    if (local.dx > box.size.width - edge && i < pages.length - 1) side = 1;
+    if (side == _edgeSide) return;
+    _edgeTimer?.cancel();
+    // Only carry it if it fits over there (checked here, before flipping).
+    final full = side != 0 &&
+        freeSpot(pages[i + side].tiles, t.w, t.h, widget.layout.cols, widget.layout.rows) == null;
+    setState(() {
+      _edgeSide = side;
+      _edgeFull = full;
+    });
+    if (side == 0) return;
+    if (full) {
+      HapticFeedback.heavyImpact();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('“${pages[i + side].name}” is full'),
+        ));
+      return;
+    }
+    _edgeTimer = Timer(const Duration(milliseconds: 650), () {
+      if (!mounted || _id != t.id) return;
+      HapticFeedback.mediumImpact();
+      final to = pages[i + side];
+      widget.state.moveTileToPage(t.id, to.id);
+      _reset();
+      widget.onMoveTo(i + side);
+    });
+  }
+
+  void _end(TileDef t, double cw, double ch, {bool fromBody = false}) {
+    if (_id != t.id) return; // already carried to another screen
+    if (fromBody && _travel < 8) {
+      _reset();
+      _openTile(t);
+      return;
+    }
     final (x, y, w, h) = _target(t, cw, ch);
     final p = placeTile(widget.page.tiles, t.id, x, y, w, h, widget.layout.cols, widget.layout.rows);
     if (p == null) {
       HapticFeedback.heavyImpact(); // no room: snap back
     } else {
-      final changed = <TileDef>[];
-      for (final n in p) {
-        final o = widget.page.tiles.firstWhere((e) => e.id == n.id);
-        if (o.x != n.x || o.y != n.y || o.w != n.w || o.h != n.h) {
-          o
-            ..x = n.x
-            ..y = n.y
-            ..w = n.w
-            ..h = n.h;
-          changed.add(o);
-        }
-      }
-      if (changed.isNotEmpty) {
-        HapticFeedback.lightImpact();
-        widget.state.place(widget.page.id, changed);
+      _commit(p);
+    }
+    _reset();
+  }
+
+  void _commit(List<TileDef> p) {
+    final changed = <TileDef>[];
+    for (final n in p) {
+      final o = widget.page.tiles.firstWhere((e) => e.id == n.id);
+      if (o.x != n.x || o.y != n.y || o.w != n.w || o.h != n.h) {
+        o
+          ..x = n.x
+          ..y = n.y
+          ..w = n.w
+          ..h = n.h;
+        changed.add(o);
       }
     }
+    if (changed.isNotEmpty) {
+      HapticFeedback.lightImpact();
+      widget.state.place(widget.page.id, changed);
+    }
+  }
+
+  void _reset() {
+    _edgeTimer?.cancel();
     setState(() {
       _id = null;
       _preview = null;
       _delta = Offset.zero;
+      _edgeSide = 0;
     });
     widget.onDragging(false);
+  }
+
+  void _remove(TileDef t) {
+    HapticFeedback.mediumImpact();
+    widget.state.removeTile(widget.page.id, t.id);
+    final m = ScaffoldMessenger.of(context);
+    m.hideCurrentSnackBar();
+    m.showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 5),
+      content: Text('Removed ${t.label.isEmpty ? 'control' : t.label}'),
+      action: SnackBarAction(label: 'Undo', onPressed: widget.state.undoRemove),
+    ));
+  }
+
+  void _openTile(TileDef t) {
+    HapticFeedback.selectionClick();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kTile,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _TileSheet(
+        tile: t,
+        page: widget.page,
+        layout: widget.layout,
+        state: widget.state,
+        onResize: (w, h) {
+          final l = widget.layout;
+          var p = placeTile(widget.page.tiles, t.id, t.x.clamp(0, l.cols - w), t.y.clamp(0, l.rows - h), w, h, l.cols, l.rows);
+          if (p == null) {
+            final others = widget.page.tiles.where((e) => e.id != t.id).toList();
+            final spot = freeSpot(others, w, h, l.cols, l.rows, near: (t.x, t.y));
+            if (spot != null) p = placeTile(widget.page.tiles, t.id, spot.$1, spot.$2, w, h, l.cols, l.rows);
+          }
+          if (p == null) return false;
+          _commit(p);
+          setState(() {});
+          return true;
+        },
+        onRemove: () => _remove(t),
+      ),
+    );
   }
 
   @override
@@ -473,9 +625,20 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
 
       final tiles = widget.page.tiles;
       final shown = _preview ?? tiles;
+      // Where the dragged tile would land.
+      Rect? landing;
+      if (_id != null) {
+        final t = tiles.where((e) => e.id == _id).firstOrNull;
+        if (t != null) {
+          final (x, y, w, h) = _target(t, cw, ch);
+          if (_preview != null) landing = rectOf(x, y, w, h);
+        }
+      }
+      // Draw the dragged tile last so it floats above the others.
+      final ordered = [...tiles.where((t) => t.id != _id), ...tiles.where((t) => t.id == _id)];
       return GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onLongPress: portrait
+        onLongPress: portrait || editing
             ? null
             : () {
                 HapticFeedback.mediumImpact();
@@ -498,14 +661,72 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
                       ),
                     ),
                   ),
+            if (landing != null)
+              Positioned.fromRect(
+                rect: landing,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(moduleRadius(landing.size)),
+                    border: Border.all(color: Colors.white38, width: 1.5),
+                  ),
+                ),
+              ),
             if (portrait && editing)
               const Center(child: Text('Rotate to landscape to edit', style: TextStyle(color: kMuted))),
-            for (final t in tiles) _tile(t, shown, rectOf, cw, ch, canEdit),
+            for (final t in ordered) _tile(t, shown, rectOf, cw, ch, canEdit),
+            // Edge glow: keep holding to carry the tile to the next screen.
+            if (_edgeSide != 0)
+              Positioned(
+                top: 0,
+                bottom: 0,
+                left: _edgeSide < 0 ? -10 : null,
+                right: _edgeSide > 0 ? -10 : null,
+                width: 14,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(8),
+                      boxShadow: [BoxShadow(color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.6), blurRadius: 16)],
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       );
     },
   );
+
+  Widget _badge({required IconData icon, required Color bg, required Color fg, double size = 26}) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: bg,
+      shape: BoxShape.circle,
+      boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 4)],
+    ),
+    child: Icon(icon, size: size * 0.66, color: fg),
+  );
+
+  Widget _pan({required TileDef t, required bool resize, required double cw, required double ch, required Widget child}) =>
+      RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: {
+          _EagerPan: GestureRecognizerFactoryWithHandlers<_EagerPan>(
+            _EagerPan.new,
+            (r) => r
+              ..onStart = ((_) => _start(t, resize))
+              ..onUpdate = ((d) => _update(t, d, cw, ch))
+              ..onEnd = ((_) => _end(t, cw, ch, fromBody: !resize))
+              ..onCancel = (() {
+                if (_id == t.id) _reset();
+              }),
+          ),
+        },
+        child: child,
+      );
 
   Widget _tile(
     TileDef t,
@@ -530,66 +751,88 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     Widget child = buildTile(t, widget.state);
     if (canEdit) {
       final phase = (t.id.hashCode % 7) / 7;
+      // Same ~1.2 px wobble at the corners whatever the tile's size.
+      final amp = 1.2 / (math.max(rect.width, rect.height) / 2);
       child = AnimatedBuilder(
         animation: _jiggle,
         builder: (_, w) => Transform.rotate(
-          angle: active ? 0 : (math.sin((_jiggle.value + phase) * math.pi * 2) * 0.012),
+          angle: active ? 0 : math.sin((_jiggle.value + phase) * math.pi * 2) * amp,
           child: w,
         ),
         child: IgnorePointer(child: child),
       );
+      final small = rect.shortestSide < 70;
       child = Stack(
         clipBehavior: Clip.none,
         children: [
+          // Footprint, so frameless tiles (clock) and round ones show their size.
           Positioned.fill(
-            child: GestureDetector(
-              onPanStart: (_) => _start(t, false),
-              onPanUpdate: (d) => _update(t, d.delta, cw, ch),
-              onPanEnd: (_) => _end(t, cw, ch),
-              child: AnimatedScale(
-                scale: active ? 1.06 : 1,
-                duration: const Duration(milliseconds: 120),
-                child: child,
-              ),
-            ),
-          ),
-          // Remove badge
-          Positioned(
-            left: -8,
-            top: -8,
-            child: GestureDetector(
-              onTap: () {
-                HapticFeedback.mediumImpact();
-                widget.state.removeTile(widget.page.id, t.id);
-              },
-              child: Container(
-                width: 28,
-                height: 28,
-                decoration: const BoxDecoration(color: Color(0xFF8E8E93), shape: BoxShape.circle),
-                child: const Icon(Icons.remove_rounded, size: 20, color: Colors.black),
-              ),
-            ),
-          ),
-          // Resize handle
-          Positioned(
-            right: -6,
-            bottom: -6,
-            child: GestureDetector(
-              onPanStart: (_) => _start(t, true),
-              onPanUpdate: (d) => _update(t, d.delta, cw, ch),
-              onPanEnd: (_) => _end(t, cw, ch),
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: const BoxDecoration(
-                  color: Colors.white,
-                  shape: BoxShape.circle,
-                  boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 6)],
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: kBg,
+                  borderRadius: BorderRadius.circular(moduleRadius(rect.size)),
+                  border: Border.all(color: active ? Colors.white54 : Colors.white24),
                 ),
-                child: const Icon(Icons.open_in_full_rounded, size: 16, color: Colors.black),
               ),
             ),
           ),
+          Positioned.fill(
+            child: _pan(
+              t: t,
+              resize: false,
+              cw: cw,
+              ch: ch,
+              child: AnimatedScale(
+                scale: active ? 1.05 : 1,
+                duration: const Duration(milliseconds: 120),
+                child: AnimatedOpacity(
+                  opacity: active ? 0.92 : 1,
+                  duration: const Duration(milliseconds: 120),
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+          // Both stay mounted while dragging: removing the widget that owns
+          // the gesture would drop the drag halfway.
+          ...[
+            // Remove (inside the tile, so it's never clipped)
+            Positioned(
+              left: 2,
+              top: 2,
+              child: IgnorePointer(
+                ignoring: active,
+                child: AnimatedOpacity(
+                  opacity: active ? 0 : 1,
+                  duration: const Duration(milliseconds: 120),
+                  child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _remove(t),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: _badge(icon: Icons.remove_rounded, bg: const Color(0xFFE5E5EA), fg: Colors.black, size: small ? 22 : 26),
+                ),
+              ),
+                ),
+              ),
+            ),
+            // Resize
+            Positioned(
+              right: 2,
+              bottom: 2,
+              child: _pan(
+                t: t,
+                resize: true,
+                cw: cw,
+                ch: ch,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: _badge(icon: Icons.open_in_full_rounded, bg: Colors.white, fg: Colors.black, size: small ? 22 : 26),
+                ),
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -606,97 +849,298 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
   }
 }
 
-// ---- add-control gallery --------------------------------------------------------------
-
-class _Gallery extends StatelessWidget {
-  const _Gallery({required this.state, required this.pageId});
+/// Tap a tile in edit mode: rename, size, move to another screen, remove.
+class _TileSheet extends StatefulWidget {
+  const _TileSheet({
+    required this.tile,
+    required this.page,
+    required this.layout,
+    required this.state,
+    required this.onResize,
+    required this.onRemove,
+  });
+  final TileDef tile;
+  final PageDef page;
+  final DeckLayout layout;
   final DeckState state;
-  final String pageId;
+  final bool Function(int w, int h) onResize;
+  final VoidCallback onRemove;
+  @override
+  State<_TileSheet> createState() => _TileSheetState();
+}
+
+class _TileSheetState extends State<_TileSheet> {
+  late final name = TextEditingController(text: widget.tile.label);
+  String? error;
+
+  @override
+  void dispose() {
+    name.dispose();
+    super.dispose();
+  }
+
+  void _saveName() {
+    final v = name.text.trim();
+    if (v != widget.tile.label) widget.state.setTileLabel(widget.tile.id, v);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final byCat = <String, List<CatalogEntry>>{};
-    for (final c in state.catalog) {
-      byCat.putIfAbsent(c.category, () => []).add(c);
-    }
-    return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.85,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-        children: [
-          const Text('Add a control', style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          const Text(
-            'Goes to the first free spot on this screen. Custom buttons are set up in the admin panel.',
-            style: TextStyle(color: kMuted),
+    final t = widget.tile, l = widget.layout;
+    const presets = [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (4, 1), (4, 2), (3, 3), (4, 3), (4, 4), (6, 4), (8, 2), (8, 4)];
+    final sizes = presets.where((s) => s.$1 <= l.cols && s.$2 <= l.rows).toList();
+    final others = l.pages.where((p) => p.id != widget.page.id).toList();
+    Widget label(String t) => Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(t, style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1)),
+    );
+    final header = Row(children: [
+      Icon(kindIcon(t.kind, t.icon), color: kText),
+      const SizedBox(width: 10),
+      Expanded(
+        child: TextField(
+          controller: name,
+          style: const TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+          decoration: const InputDecoration(
+            hintText: 'Name',
+            isDense: true,
+            suffixIcon: Icon(Icons.edit_rounded, size: 16, color: kMuted),
+            enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: kLine)),
           ),
-          for (final MapEntry(key: cat, value: items) in byCat.entries) ...[
-            const SizedBox(height: 18),
-            Text(
-              cat.toUpperCase(),
-              style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _saveName(),
+          onTapOutside: (_) => _saveName(),
+        ),
+      ),
+    ]);
+    final size = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      label('SIZE  ·  now ${t.w}×${t.h}'),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final (w, h) in sizes)
+          ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            label: Text('$w×$h'),
+            selected: t.w == w && t.h == h,
+            onSelected: (_) {
+              _saveName();
+              if (widget.onResize(w, h)) {
+                Navigator.pop(context);
+              } else {
+                HapticFeedback.heavyImpact();
+                setState(() => error = 'No room for $w×$h on this screen');
+              }
+            },
+          ),
+      ]),
+      if (error != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(error!, style: const TextStyle(color: kRed))),
+    ]);
+    final move = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+      label('MOVE TO SCREEN'),
+      if (others.isEmpty) const Text('Only one screen. Add more under Screens.', style: TextStyle(color: kMuted)),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final p in others)
+          ActionChip(
+            visualDensity: VisualDensity.compact,
+            avatar: const Icon(Icons.arrow_forward_rounded, size: 16),
+            label: Text(p.name),
+            onPressed: () {
+              _saveName();
+              widget.state.moveTileToPage(t.id, p.id);
+              Navigator.pop(context);
+            },
+          ),
+      ]),
+    ]);
+    final actions = Row(children: [
+      TextButton.icon(
+        onPressed: () {
+          Navigator.pop(context);
+          widget.onRemove();
+        },
+        icon: const Icon(Icons.delete_outline_rounded, color: kRed),
+        label: const Text('Remove', style: TextStyle(color: kRed)),
+      ),
+      const SizedBox(width: 8),
+      const Expanded(
+        child: Text(
+          'Actions are set in the admin panel',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.right,
+          style: TextStyle(color: kMuted, fontSize: 12),
+        ),
+      ),
+      const SizedBox(width: 12),
+      FilledButton(
+        onPressed: () {
+          _saveName();
+          Navigator.pop(context);
+        },
+        style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+        child: const Text('Done'),
+      ),
+    ]);
+    final mq = MediaQuery.of(context);
+    final wide = mq.size.width > mq.size.height;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 0, 20, 12 + mq.viewInsets.bottom),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            header,
+            const SizedBox(height: 12),
+            // Landscape phones are short: size and screens side by side.
+            if (wide)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(flex: 3, child: size),
+                const SizedBox(width: 20),
+                Expanded(flex: 2, child: move),
+              ])
+            else ...[size, const SizedBox(height: 14), move],
+            const SizedBox(height: 8),
+            actions,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---- add-control gallery --------------------------------------------------------------
+
+class _Gallery extends StatefulWidget {
+  const _Gallery({required this.state, required this.pageId});
+  final DeckState state;
+  final String pageId;
+  @override
+  State<_Gallery> createState() => _GalleryState();
+}
+
+class _GalleryState extends State<_Gallery> {
+  String cat = 'All';
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final cats = <String>['All', ...{for (final c in state.catalog) c.category}];
+    final items = state.catalog.where((c) => cat == 'All' || c.category == cat).toList();
+    final l = state.layout!;
+    final page = l.pages.firstWhere((p) => p.id == widget.pageId, orElse: () => l.pages.first);
+    bool fits(CatalogEntry c) => freeSpot(page.tiles, c.w.clamp(1, l.cols), c.h.clamp(1, l.rows), l.cols, l.rows) != null;
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.88,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Text('Add a control', style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text('to “${page.name}” · custom buttons are made in the admin panel',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
+              ),
+            ]),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  for (final c in cats)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(c),
+                        selected: c == cat,
+                        onSelected: (_) => setState(() => cat = c),
+                      ),
+                    ),
+                ],
+              ),
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (final c in items)
-                  _GalleryItem(
-                    entry: c,
-                    onTap: () {
-                      HapticFeedback.lightImpact();
-                      state.addControl(pageId, c.id);
-                      Navigator.pop(context);
-                    },
-                  ),
-              ],
+            Expanded(
+              child: GridView.extent(
+                maxCrossAxisExtent: 136,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 1.15,
+                padding: const EdgeInsets.only(bottom: 20),
+                children: [
+                  for (final c in items)
+                    _GalleryItem(
+                      entry: c,
+                      fits: fits(c),
+                      onTap: () {
+                        if (!fits(c)) {
+                          HapticFeedback.heavyImpact();
+                          return;
+                        }
+                        HapticFeedback.lightImpact();
+                        state.addControl(widget.pageId, c.id);
+                        Navigator.pop(context);
+                      },
+                    ),
+                ],
+              ),
             ),
           ],
-        ],
+        ),
       ),
     );
   }
 }
 
 class _GalleryItem extends StatelessWidget {
-  const _GalleryItem({required this.entry, required this.onTap});
+  const _GalleryItem({required this.entry, required this.onTap, this.fits = true});
   final CatalogEntry entry;
   final VoidCallback onTap;
+  final bool fits;
   @override
   Widget build(BuildContext context) {
-    const unit = 20.0;
+    const unit = 11.0;
     final w = entry.w * unit, h = entry.h * unit;
     final round = entry.w == entry.h && entry.w == 1;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        width: 150,
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(color: kTileHi, borderRadius: BorderRadius.circular(16)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              height: 4 * unit,
-              child: Center(
-                child: Container(
-                  width: w,
-                  height: h,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF3A3A3C),
-                    shape: round ? BoxShape.circle : BoxShape.rectangle,
-                    borderRadius: round ? null : BorderRadius.circular(10),
+    return Opacity(
+      opacity: fits ? 1 : 0.4,
+      child: Material(
+        color: kTileHi,
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Center(
+                    child: Container(
+                      width: math.max(w, 28),
+                      height: math.max(h, 28),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF3A3A3C),
+                        shape: round ? BoxShape.circle : BoxShape.rectangle,
+                        borderRadius: round ? null : BorderRadius.circular(8),
+                      ),
+                      child: Icon(kindIcon(entry.kind, entry.icon), size: 16, color: kText),
+                    ),
                   ),
-                  child: Icon(kindIcon(entry.kind, entry.icon), size: 16, color: kText),
                 ),
-              ),
+                const SizedBox(height: 6),
+                Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600)),
+                Text(fits ? '${entry.w}×${entry.h}' : '${entry.w}×${entry.h} · no room',
+                    maxLines: 1, style: TextStyle(color: fits ? kMuted : kOrange, fontSize: 11)),
+              ],
             ),
-            const SizedBox(height: 8),
-            Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText)),
-            Text('${entry.w}×${entry.h}', style: const TextStyle(color: kMuted, fontSize: 12)),
-          ],
+          ),
         ),
       ),
     );

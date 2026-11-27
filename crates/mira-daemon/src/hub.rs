@@ -49,6 +49,8 @@ pub struct Hub {
     pub feed_taps: std::sync::Mutex<Vec<(String, FeedTapFn)>>,
     pub spotify: crate::feeds::music::Spotify,
     pub mqtt: crate::feeds::mqtt::Mqtt,
+    /// The last removed tile (layout key, page id, tile), for undo.
+    last_removed: std::sync::Mutex<Option<(String, String, crate::config::TileCfg)>>,
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
@@ -139,6 +141,7 @@ impl Hub {
             feed_taps: Default::default(),
             spotify: crate::feeds::music::Spotify::new(),
             mqtt: Default::default(),
+            last_removed: Default::default(),
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
@@ -386,13 +389,11 @@ impl Hub {
             }
             E::Add { page, catalog, at } => {
                 let i = page_mut(&mut layout, &page)?;
-                let item = crate::catalog::with_extras(
-                    &self.plugins(),
-                    &self.config.borrow().notes.clone(),
-                )
-                .into_iter()
-                .find(|c| c.id == catalog)
-                .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+                // Same list the gallery shows (incl. OBS, Home Assistant, feeds…).
+                let item = crate::catalog::all(self)
+                    .into_iter()
+                    .find(|c| c.id == catalog)
+                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
                 let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
                 let (x, y) = match at {
                     Some(at) => at,
@@ -406,13 +407,81 @@ impl Hub {
                 layout.pages[i].tiles.push(tile);
             }
             E::Remove { tile } => {
-                let before: usize = layout.pages.iter().map(|p| p.tiles.len()).sum();
+                let mut removed = None;
                 for p in &mut layout.pages {
-                    p.tiles.retain(|t| t.id != tile);
+                    if let Some(i) = p.tiles.iter().position(|t| t.id == tile) {
+                        removed = Some((p.id.clone(), p.tiles.remove(i)));
+                    }
                 }
-                if layout.pages.iter().map(|p| p.tiles.len()).sum::<usize>() == before {
-                    anyhow::bail!("no tile `{tile}`");
+                let (page, t) = removed.ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+                *self.last_removed.lock().unwrap() = Some((key.clone(), page, t));
+            }
+            E::UndoRemove => {
+                let (lkey, page, mut t) = self
+                    .last_removed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| anyhow!("nothing to undo"))?;
+                if lkey != key {
+                    anyhow::bail!("nothing to undo on this device");
                 }
+                let i = page_mut(&mut layout, &page)?;
+                let p = &layout.pages[i];
+                let free = !p.tiles.iter().any(|o| {
+                    o.x < t.x + t.w && t.x < o.x + o.w && o.y < t.y + t.h && t.y < o.y + o.h
+                });
+                if !free {
+                    (t.x, t.y) = layout
+                        .free_spot(p, t.w, t.h)
+                        .ok_or_else(|| anyhow!("no room to put it back"))?;
+                }
+                if layout
+                    .pages
+                    .iter()
+                    .any(|p| p.tiles.iter().any(|o| o.id == t.id))
+                {
+                    t.id = unique_id(&layout, &t.id);
+                }
+                layout.pages[i].tiles.push(t);
+            }
+            E::MoveToPage { tile, page } => {
+                let to = page_mut(&mut layout, &page)?;
+                let from = layout
+                    .pages
+                    .iter()
+                    .position(|p| p.tiles.iter().any(|t| t.id == tile))
+                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+                if from != to {
+                    let ti = layout.pages[from]
+                        .tiles
+                        .iter()
+                        .position(|t| t.id == tile)
+                        .unwrap();
+                    let mut t = layout.pages[from].tiles.remove(ti);
+                    let (x, y) =
+                        layout
+                            .free_spot(&layout.pages[to], t.w, t.h)
+                            .ok_or_else(|| {
+                                anyhow!(
+                                    "no room for a {}x{} control on “{}”",
+                                    t.w,
+                                    t.h,
+                                    layout.pages[to].name
+                                )
+                            })?;
+                    (t.x, t.y) = (x, y);
+                    layout.pages[to].tiles.push(t);
+                }
+            }
+            E::SetLabel { tile, label } => {
+                let t = layout
+                    .pages
+                    .iter_mut()
+                    .flat_map(|p| p.tiles.iter_mut())
+                    .find(|t| t.id == tile)
+                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+                t.label = label.trim().chars().take(40).collect();
             }
             E::AddPage { name } => {
                 let id = unique_id(&layout, "page");

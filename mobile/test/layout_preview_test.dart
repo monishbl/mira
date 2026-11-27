@@ -145,6 +145,25 @@ void main() {
     await _loadFonts();
   });
 
+  // The test phone uses 115% text; nothing may overflow there either.
+  for (final page in [0, 1, 2, 3, 4]) {
+    testWidgets('large text, screen $page', (tester) async {
+      tester.view.physicalSize = const Size(915, 412) * 2.5;
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MediaQuery(
+        data: const MediaQueryData(size: Size(915, 412), textScaler: TextScaler.linear(1.15)),
+        child: MaterialApp(
+          theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+          builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.15)), child: w!),
+          home: DeckScreen(state: _sample(page: page), autoStart: false),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 1),

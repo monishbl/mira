@@ -505,7 +505,10 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _edit(Map<String, dynamic> op) => link.edit(json: jsonEncode(op));
+  /// Tests capture layout edits here instead of sending them.
+  void Function(String json)? editSink;
+  void _send(String json) => editSink != null ? editSink!(json) : link.edit(json: json);
+  void _edit(Map<String, dynamic> op) => _send(jsonEncode(op));
 
   /// Commits new positions for tiles on [page] (already applied locally).
   void place(String page, List<TileDef> tiles) {
@@ -528,6 +531,10 @@ class DeckState extends ChangeNotifier {
 
   void addPage(String name) => _edit({'AddPage': {'name': name}});
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
+  void undoRemove() => _send(jsonEncode('UndoRemove'));
+  void moveTileToPage(String tile, String page) => _edit({'MoveToPage': {'tile': tile, 'page': page}});
+  void setTileLabel(String tile, String label) => _edit({'SetLabel': {'tile': tile, 'label': label}});
+
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
   void feedTap(String feed, String tap) =>
       link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));

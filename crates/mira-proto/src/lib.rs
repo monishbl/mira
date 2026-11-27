@@ -145,6 +145,18 @@ pub enum LayoutEdit {
         page: String,
         apps: Vec<String>,
     },
+    /// Move a tile to another page (first free spot that fits).
+    MoveToPage {
+        tile: String,
+        page: String,
+    },
+    /// Change a tile's label.
+    SetLabel {
+        tile: String,
+        label: String,
+    },
+    /// Put back the tile removed last (with its actions).
+    UndoRemove,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
