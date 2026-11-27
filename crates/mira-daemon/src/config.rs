@@ -602,7 +602,15 @@ mod tests {
         assert!(c.validate().is_err());
 
         let mut c = Config::starter();
-        let p = &mut c.layouts.get_mut("phone").unwrap().pages[0];
+        // A page with several tiles (the first page is the one-tile Glance).
+        let p = c
+            .layouts
+            .get_mut("phone")
+            .unwrap()
+            .pages
+            .iter_mut()
+            .find(|p| p.id == "home")
+            .unwrap();
         let (x, y) = (p.tiles[0].x, p.tiles[0].y);
         p.tiles[1].x = x;
         p.tiles[1].y = y;
