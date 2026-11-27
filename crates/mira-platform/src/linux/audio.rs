@@ -5,7 +5,10 @@
 use crate::{PlatformError, Result};
 use mira_proto::{AudioState, AudioStream};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -51,6 +54,13 @@ impl Pactl {
 
     pub async fn set_volume(&self, target: &str, volume: f32) -> Result<()> {
         let pct = format!("{}%", (volume * 100.0).round() as i32);
+        // A slider drag sends dozens of these: only the newest one runs.
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        LATEST.lock().unwrap().insert(target.to_string(), seq);
+        let _turn = TURN.lock().await;
+        if LATEST.lock().unwrap().get(target) != Some(&seq) {
+            return Ok(());
+        }
         for (kind, obj) in self.resolve(target).await? {
             pactl(&[&format!("set-{kind}-volume"), &obj, &pct]).await?;
         }
@@ -110,12 +120,22 @@ impl Pactl {
 
 async fn watch_loop(tx: watch::Sender<AudioState>) {
     loop {
-        let child = Command::new("pactl")
-            .arg("subscribe")
+        let mut cmd = Command::new("pactl");
+        cmd.arg("subscribe")
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        // Dies with us however we die (kill, crash): a leftover subscriber
+        // holds one of PipeWire's few client slots, and once they're gone
+        // every volume/mute call is refused.
+        // SAFETY: prctl is async-signal-safe; nothing else runs here.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -238,7 +258,27 @@ async fn list(what: &str) -> Result<Vec<Value>> {
     }
 }
 
+/// Volume changes in arrival order, newest wins (see [`Pactl::set_volume`]).
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SEQ: AtomicU64 = AtomicU64::new(0);
+static LATEST: LazyLock<StdMutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
 async fn pactl(args: &[&str]) -> Result<String> {
+    // PipeWire refuses bursts of parallel clients: retry briefly.
+    let mut last = None;
+    for attempt in 0..3 {
+        match pactl_once(args).await {
+            Err(PlatformError::Other(m)) if m.contains("Connection") && attempt < 2 => {
+                last = Some(m);
+                tokio::time::sleep(Duration::from_millis(80 * (attempt + 1))).await;
+            }
+            r => return r,
+        }
+    }
+    Err(PlatformError::Other(last.unwrap_or_default()))
+}
+
+async fn pactl_once(args: &[&str]) -> Result<String> {
     let out = Command::new("pactl")
         .args(args)
         .output()
