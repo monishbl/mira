@@ -54,6 +54,7 @@ class _DeckScreenState extends State<DeckScreen> {
   int page = 0;
   bool dragging = false; // a tile is being moved/resized: freeze paging
   int _errorSeen = 0;
+  int _showSeen = 0;
 
   @override
   void initState() {
@@ -90,6 +91,14 @@ class _DeckScreenState extends State<DeckScreen> {
     }
     final pages = state.layout?.pages.length ?? 0;
     if (pages > 0 && page >= pages) setState(() => page = pages - 1);
+    // The PC switched apps and a screen follows that app.
+    if (state.showSeq != _showSeen) {
+      _showSeen = state.showSeq;
+      final i = state.layout?.pages.indexWhere((p) => p.id == state.showPageId) ?? -1;
+      if (i >= 0 && i != page && !state.editing && !dragging && pager.hasClients) {
+        pager.animateToPage(i, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
+      }
+    }
   }
 
   String? get _pageId {
@@ -689,6 +698,12 @@ class _ScreensSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text('Screens', style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700)),
+            Text(
+              state.focusedApp == null
+                  ? 'Link a screen to a PC app and it shows up when you switch to that app.'
+                  : 'Focused on your PC now: ${state.focusedApp}. Tap the app icon on a screen to link it.',
+              style: const TextStyle(color: kMuted),
+            ),
             const SizedBox(height: 8),
             for (var i = 0; i < pages.length; i++)
               ListTile(
@@ -698,7 +713,14 @@ class _ScreensSheet extends StatelessWidget {
                   child: Text('${i + 1}', style: const TextStyle(color: kText)),
                 ),
                 title: Text(pages[i].name, style: const TextStyle(color: kText)),
-                subtitle: Text('${pages[i].tiles.length} controls · tap to rename', style: const TextStyle(color: kMuted)),
+                subtitle: Text(
+                  [
+                    '${pages[i].tiles.length} controls',
+                    if (pages[i].apps.isNotEmpty) 'follows ${pages[i].apps.join(', ')}',
+                    'tap to rename',
+                  ].join(' · '),
+                  style: const TextStyle(color: kMuted),
+                ),
                 onTap: () async {
                   final n = await _ask(context, 'Rename screen', pages[i].name);
                   if (n != null && n.trim().isNotEmpty) state.renamePage(pages[i].id, n.trim());
@@ -706,6 +728,22 @@ class _ScreensSheet extends StatelessWidget {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    IconButton(
+                      tooltip: pages[i].apps.isNotEmpty
+                          ? 'Stop following ${pages[i].apps.join(', ')}'
+                          : (state.focusedApp == null
+                                ? 'Focus an app on the PC to link it'
+                                : 'Show when ${state.focusedApp} is focused'),
+                      onPressed: pages[i].apps.isNotEmpty
+                          ? () => state.setPageApps(pages[i].id, [])
+                          : (state.focusedApp == null
+                                ? null
+                                : () => state.setPageApps(pages[i].id, [state.focusedApp!])),
+                      icon: Icon(
+                        pages[i].apps.isNotEmpty ? Icons.link_off_rounded : Icons.app_shortcut_rounded,
+                        color: pages[i].apps.isNotEmpty ? kOrange : null,
+                      ),
+                    ),
                     IconButton(
                       tooltip: 'Move left',
                       onPressed: i == 0 ? null : () => state.movePage(pages[i].id, i - 1),

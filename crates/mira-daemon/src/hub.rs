@@ -29,6 +29,8 @@ pub struct Hub {
     pub http: reqwest::Client,
     /// Device-link URLs reachable over the network (empty without --lan).
     pub lan_urls: Vec<String>,
+    /// The app focused on the PC (for screens that follow it).
+    pub focus: watch::Receiver<Option<mira_proto::FocusInfo>>,
 }
 
 impl Hub {
@@ -79,6 +81,7 @@ impl Hub {
                 .timeout(Duration::from_secs(5))
                 .build()?,
             lan_urls,
+            focus: mira_platform::focus::watch(),
         }))
     }
 
@@ -160,6 +163,7 @@ impl Hub {
                 layout.pages.push(crate::config::PageCfg {
                     id,
                     name,
+                    apps: vec![],
                     tiles: vec![],
                 });
             }
@@ -173,6 +177,14 @@ impl Hub {
             E::RenamePage { page, name } => {
                 let i = page_mut(&mut layout, &page)?;
                 layout.pages[i].name = name;
+            }
+            E::SetPageApps { page, apps } => {
+                let i = page_mut(&mut layout, &page)?;
+                layout.pages[i].apps = apps
+                    .into_iter()
+                    .map(|a| a.trim().to_lowercase())
+                    .filter(|a| !a.is_empty())
+                    .collect();
             }
             E::MovePage { page, index } => {
                 let i = page_mut(&mut layout, &page)?;

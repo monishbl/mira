@@ -22,6 +22,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut audio_rx = hub.audio.as_ref().map(|a| a.state());
     let mut np_rx = hub.media.as_ref().map(|m| m.now_playing());
     let mut stats_rx = hub.stats.clone();
+    let mut focus_rx = hub.focus.clone();
+    let mut shown_for: Option<String> = None; // page auto-shown for the current app
+    focus_rx.borrow_and_update(); // sent after Hello, with the layout
     // Start from "seen": the snapshot below covers the current values.
     if let Some(r) = audio_rx.as_mut() {
         r.borrow_and_update();
@@ -60,6 +63,13 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             if !had_form && form.is_some() {
                                 sent_states.clear();
                                 push_states(&hub, &send, &mut sent_states).await;
+                                // Open on the screen linked to the app in use right now.
+                                let info = focus_rx.borrow().clone();
+                                send(ServerMsg::Focus(info.clone())).await;
+                                if let Some(page) = info.and_then(|i| page_for(&hub, form_of(&form), &i)) {
+                                    send(ServerMsg::ShowPage { page: page.clone() }).await;
+                                    shown_for = Some(page);
+                                }
                             }
                         }
                         Err(e) => warn!(session = %id, %e, "undecodable message"),
@@ -90,6 +100,20 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Some(np) = changed(&mut np_rx) => {
                 push_now_playing(&hub, &send, np, &mut sent_art).await;
+            }
+            Ok(()) = focus_rx.changed() => {
+                let info = focus_rx.borrow_and_update().clone();
+                send(ServerMsg::Focus(info.clone())).await;
+                if let (Some(f), Some(info)) = (form.as_deref(), info) {
+                    match page_for(&hub, f, &info) {
+                        Some(page) if shown_for.as_deref() != Some(page.as_str()) => {
+                            send(ServerMsg::ShowPage { page: page.clone() }).await;
+                            shown_for = Some(page);
+                        }
+                        Some(_) => {}
+                        None => shown_for = None,
+                    }
+                }
             }
             Ok(()) = stats_rx.changed() => {
                 let st = stats_rx.borrow_and_update().clone();
@@ -216,4 +240,15 @@ async fn changed<T: Clone>(rx: &mut Option<watch::Receiver<T>>) -> Option<T> {
 
 fn form_of(form: &Option<String>) -> &str {
     form.as_deref().unwrap_or("phone")
+}
+
+/// The first screen in this device's layout that follows `info.app`.
+fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<String> {
+    hub.config
+        .borrow()
+        .layout(form)
+        .pages
+        .into_iter()
+        .find(|p| mira_platform::focus::matches(info, &p.apps))
+        .map(|p| p.id)
 }

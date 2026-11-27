@@ -10,7 +10,13 @@ export type Stats = {
 	net_rx_bps: number; net_tx_bps: number; disks: { mount: string; used: number; total: number }[];
 	uptime_s: number;
 };
-export type LiveState = { audio: Audio; now_playing: NowPlaying | null; stats: Stats; tiles: Record<string, unknown> };
+export type LiveState = {
+	audio: Audio;
+	now_playing: NowPlaying | null;
+	stats: Stats;
+	tiles: Record<string, unknown>;
+	focus: { app: string; title: string } | null;
+};
 export type PathInfo = { kind: string; up: boolean; active: boolean; rtt_ms: number | null };
 export type Status = {
 	version: string; host: string; os: string; config_path: string;
@@ -23,7 +29,7 @@ export type TileCfg = {
 	kind: string | Record<string, unknown>; bind?: string;
 	on_press?: Action; on_release?: Action; off_press?: Action;
 };
-export type PageCfg = { id: string; name: string; tiles: TileCfg[] };
+export type PageCfg = { id: string; name: string; apps?: string[]; tiles: TileCfg[] };
 export type LayoutCfg = { cols: number; rows: number; pages: PageCfg[] };
 /** v2: one landscape grid per device form ("phone", "tablet"); tablets fall back to phone. */
 export type Config = { version: number; layouts: Record<string, LayoutCfg> };
@@ -44,8 +50,19 @@ export const api = {
 	state: () => req<LiveState>('GET', '/api/state'),
 	config: () => req<Config>('GET', '/api/config'),
 	saveConfig: (c: Config) => req<{ ok: true }>('PUT', '/api/config', c),
-	run: (a: Action) => req<{ ok: true }>('POST', '/api/run', a)
+	run: (a: Action) => req<{ ok: true }>('POST', '/api/run', a),
+	catalog: () => req<CatalogItem[]>('GET', '/api/catalog'),
+	edit: (form: string, edit: Record<string, unknown>) => req<{ ok: true }>('POST', '/api/edit', { form, edit }),
+	putTile: (form: string, tile: TileCfg) => req<{ ok: true }>('PUT', '/api/tile', { form, tile })
 };
+
+export type CatalogItem = { id: string; name: string; category: string; w: number; h: number; tile: TileCfg };
+
+export const ICONS = [
+	'play_pause', 'skip_previous', 'skip_next', 'mic', 'mic_off', 'volume_up', 'volume_off', 'screenshot',
+	'public', 'edit', 'do_not_disturb', 'terminal', 'code', 'lock', 'power', 'folder', 'music', 'videocam',
+	'home', 'light', 'keyboard', 'touchpad', 'copy', 'paste', 'undo', 'bolt'
+];
 
 export const fmtBytes = (n: number) => {
 	const u = ['B', 'KB', 'MB', 'GB', 'TB'];

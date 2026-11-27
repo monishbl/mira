@@ -43,9 +43,12 @@ class CatalogEntry {
 }
 
 class PageDef {
-  PageDef(this.id, this.name, this.tiles);
+  PageDef(this.id, this.name, this.tiles, [this.apps = const []]);
   final String id, name;
   final List<TileDef> tiles;
+
+  /// Apps on the PC that auto-show this screen.
+  final List<String> apps;
 }
 
 class DeckLayout {
@@ -56,7 +59,9 @@ class DeckLayout {
 
   factory DeckLayout.fromJson(Map<String, dynamic> j) => DeckLayout(j['form'] ?? 'phone', j['cols'], j['rows'], [
     for (final p in j['pages'] as List)
-      PageDef(p['id'], p['name'], [for (final t in p['tiles'] as List) TileDef.fromJson(t)]),
+      PageDef(p['id'], p['name'], [
+        for (final t in p['tiles'] as List) TileDef.fromJson(t),
+      ], [for (final a in (p['apps'] as List?) ?? const []) a as String]),
   ]);
 }
 
@@ -129,6 +134,13 @@ class DeckState extends ChangeNotifier {
   /// Last refused edit, shown as a snackbar; [errorSeq] bumps on each one.
   String? lastError;
   int errorSeq = 0;
+
+  /// App focused on the PC (class/exe), if known.
+  String? focusedApp;
+
+  /// Screen the PC asked us to show (its apps matched); [showSeq] bumps.
+  String? showPageId;
+  int showSeq = 0;
 
   /// "phone" or "tablet" (shortest side >= 600 dp).
   String form = 'phone';
@@ -270,6 +282,11 @@ class DeckState extends ChangeNotifier {
         stats = body;
         _push(cpuHistory, (body['cpu_pct'] as num).toDouble());
         _push(netHistory, ((body['net_rx_bps'] as num) + (body['net_tx_bps'] as num)).toDouble());
+      case 'Focus':
+        focusedApp = body == null ? null : body['app'] as String?;
+      case 'ShowPage':
+        showPageId = body['page'];
+        showSeq++;
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
       case 'EditRejected':
@@ -328,6 +345,9 @@ class DeckState extends ChangeNotifier {
   void addPage(String name) => _edit({'AddPage': {'name': name}});
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
+  void setPageApps(String page, List<String> apps) => _edit({
+    'SetPageApps': {'page': page, 'apps': apps},
+  });
   void movePage(String page, int index) => _edit({'MovePage': {'page': page, 'index': index}});
   void setVolume(String target, double v) => link.setVolume(target: target, volume: v);
   void setMute(String target, bool mute) => link.setMute(target: target, mute: mute);

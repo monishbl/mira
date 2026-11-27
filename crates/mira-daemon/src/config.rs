@@ -31,6 +31,10 @@ pub struct LayoutCfg {
 pub struct PageCfg {
     pub id: String,
     pub name: String,
+    /// Auto-show this screen when one of these apps is focused on the PC
+    /// (case-insensitive substring of the window class / exe name).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
     pub tiles: Vec<TileCfg>,
 }
 
@@ -219,6 +223,7 @@ impl Config {
                 .map(|p| Page {
                     id: p.id.clone(),
                     name: p.name.clone(),
+                    apps: p.apps.clone(),
                     tiles: p
                         .tiles
                         .iter()
@@ -375,6 +380,7 @@ mod tests {
             pages: vec![PageCfg {
                 id: "p".into(),
                 name: "P".into(),
+                apps: vec![],
                 tiles: vec![
                     serde_json::from_str(r#"{"id":"a","x":0,"y":0,"kind":"Button"}"#).unwrap(),
                 ],

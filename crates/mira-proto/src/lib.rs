@@ -81,6 +81,11 @@ pub enum LayoutEdit {
         page: String,
         index: u8,
     },
+    /// Apps that auto-show this page when focused (empty = never).
+    SetPageApps {
+        page: String,
+        apps: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -148,6 +153,12 @@ pub enum ServerMsg {
     NowPlaying(Option<NowPlaying>),
     Audio(AudioState),
     Stats(SysStats),
+    /// The app focused on the PC changed.
+    Focus(Option<FocusInfo>),
+    /// Switch to this screen (its `apps` matched the focused app).
+    ShowPage {
+        page: String,
+    },
     /// Controls the phone can add in edit mode.
     Catalog(Vec<CatalogEntry>),
     /// An edit was refused (e.g. no room); the layout is unchanged.
@@ -159,6 +170,14 @@ pub enum ServerMsg {
         key: String,
         bytes: Vec<u8>,
     },
+}
+
+/// The focused window on the PC.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct FocusInfo {
+    /// Window class / executable name, lowercase (e.g. "firefox", "code").
+    pub app: String,
+    pub title: String,
 }
 
 /// A ready-made control for the "add control" gallery.
@@ -186,6 +205,8 @@ pub struct Layout {
 pub struct Page {
     pub id: String,
     pub name: String,
+    /// Auto-show when one of these apps is focused on the PC.
+    pub apps: Vec<String>,
     pub tiles: Vec<Tile>,
 }
 

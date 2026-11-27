@@ -28,6 +28,9 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/state", get(live_state))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/run", post(run_action))
+        .route("/api/catalog", get(catalog))
+        .route("/api/edit", post(edit))
+        .route("/api/tile", axum::routing::put(put_tile))
         .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
@@ -139,6 +142,7 @@ async fn live_state(State(st): St) -> Json<serde_json::Value> {
         "now_playing": np,
         "stats": *st.hub.stats.borrow(),
         "tiles": tiles,
+        "focus": *st.hub.focus.borrow(),
     }))
 }
 
@@ -158,5 +162,58 @@ async fn run_action(State(st): St, Json(action): Json<Action>) -> Response {
     match st.hub.run(action).await {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
+    }
+}
+
+async fn catalog() -> Json<serde_json::Value> {
+    let items: Vec<_> = crate::catalog::items()
+        .into_iter()
+        .map(|i| json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
+        .collect();
+    Json(json!(items))
+}
+
+#[derive(serde::Deserialize)]
+struct EditReq {
+    form: String,
+    edit: mira_proto::LayoutEdit,
+}
+
+/// Same edit operations the phone uses (move, resize, add, remove, screens).
+async fn edit(State(st): St, Json(req): Json<EditReq>) -> Response {
+    match st.hub.apply_edit(&req.form, req.edit) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct TileReq {
+    form: String,
+    tile: crate::config::TileCfg,
+}
+
+/// Replaces one tile's settings (label, icon, kind, bind, actions); its
+/// position and size stay as they are.
+async fn put_tile(State(st): St, Json(req): Json<TileReq>) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    let key = cfg.layout_for(&req.form).0.to_string();
+    let Some(layout) = cfg.layouts.get_mut(&key) else {
+        return err(StatusCode::NOT_FOUND, "no such layout");
+    };
+    let Some(t) = layout
+        .pages
+        .iter_mut()
+        .flat_map(|p| p.tiles.iter_mut())
+        .find(|t| t.id == req.tile.id)
+    else {
+        return err(StatusCode::NOT_FOUND, format!("no tile `{}`", req.tile.id));
+    };
+    let (x, y, w, h) = (t.x, t.y, t.w, t.h);
+    *t = req.tile;
+    (t.x, t.y, t.w, t.h) = (x, y, w, h);
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }

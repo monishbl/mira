@@ -2,6 +2,7 @@
 //! implementation is chosen per OS (Linux first, Windows next, macOS later).
 
 pub mod audio;
+pub mod focus;
 pub mod input;
 pub mod keys;
 pub mod launch;

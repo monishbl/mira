@@ -1,0 +1,166 @@
+<script lang="ts">
+	import ActionEditor from './ActionEditor.svelte';
+	import { comboFromEvent } from './keys';
+	import type { Action } from './api';
+
+	let {
+		action = $bindable(),
+		targets = [],
+		onremove
+	}: { action: Action; targets?: { id: string; label: string }[]; onremove?: () => void } = $props();
+
+	const TYPES: Record<string, string> = {
+		hotkey: 'Key combo',
+		launch: 'Open app / file / URL',
+		type: 'Type text',
+		media: 'Media control',
+		volume: 'Volume',
+		mute: 'Mute',
+		multi: 'Several steps',
+		delay: 'Wait'
+	};
+	const DEFAULTS: Record<string, Action> = {
+		hotkey: { type: 'hotkey', keys: '' },
+		launch: { type: 'launch', target: '', args: [] },
+		type: { type: 'type', text: '' },
+		media: { type: 'media', cmd: 'PlayPause' },
+		volume: { type: 'volume', target: 'out:default', step: 0.05 },
+		mute: { type: 'mute', target: 'in:default' },
+		multi: { type: 'multi', actions: [] },
+		delay: { type: 'delay', ms: 100 }
+	};
+
+	let recording = $state(false);
+	function record(e: KeyboardEvent) {
+		if (!recording) return;
+		e.preventDefault();
+		const c = comboFromEvent(e);
+		if (c) {
+			action.keys = c;
+			recording = false;
+		}
+	}
+
+	const allTargets = $derived([
+		{ id: 'out:default', label: 'Default output' },
+		{ id: 'in:default', label: 'Default microphone' },
+		...targets.filter((t) => !t.id.endsWith(':default'))
+	]);
+
+	const volMode = $derived(action.type === 'volume' ? (action.set != null ? 'set' : 'step') : '');
+	const muteMode = $derived(action.mute === true ? 'mute' : action.mute === false ? 'unmute' : 'toggle');
+	const seek = $derived(typeof action.cmd === 'object' && action.cmd !== null);
+</script>
+
+<svelte:window onkeydown={record} />
+
+<div class="action">
+	<div class="row">
+		<select
+			value={action.type}
+			onchange={(e) => (action = structuredClone(DEFAULTS[(e.currentTarget as HTMLSelectElement).value]))}
+		>
+			{#each Object.entries(TYPES) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+		</select>
+		{#if onremove}<button class="x" title="Remove step" onclick={onremove}>✕</button>{/if}
+	</div>
+
+	{#if action.type === 'hotkey'}
+		<div class="row">
+			<input type="text" placeholder="ctrl+shift+t" bind:value={action.keys} />
+			<button class:primary={recording} onclick={() => (recording = !recording)}>
+				{recording ? 'Press keys…' : '⏺ Record'}
+			</button>
+		</div>
+	{:else if action.type === 'launch'}
+		<input type="text" placeholder="firefox · /path/to/file · https://… · spotify:…" bind:value={action.target} />
+		<input
+			type="text"
+			placeholder="arguments (optional, space-separated)"
+			value={((action.args as string[]) ?? []).join(' ')}
+			onchange={(e) => (action.args = (e.currentTarget as HTMLInputElement).value.split(' ').filter(Boolean))}
+		/>
+	{:else if action.type === 'type'}
+		<textarea rows="3" bind:value={action.text}></textarea>
+	{:else if action.type === 'delay'}
+		<div class="row"><input type="number" min="0" max="60000" bind:value={action.ms} /> <span class="muted">ms</span></div>
+	{:else if action.type === 'media'}
+		<div class="row">
+			<select
+				value={seek ? 'Seek' : (action.cmd as string)}
+				onchange={(e) => {
+					const v = (e.currentTarget as HTMLSelectElement).value;
+					action.cmd = v === 'Seek' ? { Seek: 0 } : v;
+				}}
+			>
+				{#each ['PlayPause', 'Play', 'Pause', 'Next', 'Previous', 'Seek'] as c (c)}<option>{c}</option>{/each}
+			</select>
+			{#if seek}
+				<input type="number" min="0" bind:value={(action.cmd as { Seek: number }).Seek} />
+				<span class="muted">ms</span>
+			{/if}
+		</div>
+	{:else if action.type === 'volume' || action.type === 'mute'}
+		<select bind:value={action.target}>
+			{#each allTargets as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
+		</select>
+		{#if action.type === 'volume'}
+			<div class="row">
+				<select
+					value={volMode}
+					onchange={(e) => {
+						if ((e.currentTarget as HTMLSelectElement).value === 'set') {
+							action.set = 0.5;
+							delete action.step;
+						} else {
+							action.step = 0.05;
+							delete action.set;
+						}
+					}}
+				>
+					<option value="step">Change by</option>
+					<option value="set">Set to</option>
+				</select>
+				{#if volMode === 'set'}
+					<input type="range" min="0" max="1" step="0.01" bind:value={action.set} />
+					<span>{Math.round((action.set as number) * 100)}%</span>
+				{:else}
+					<input type="number" min="-1" max="1" step="0.01" bind:value={action.step} />
+					<span class="muted">(0.05 = 5%)</span>
+				{/if}
+			</div>
+		{:else}
+			<select
+				value={muteMode}
+				onchange={(e) => {
+					const v = (e.currentTarget as HTMLSelectElement).value;
+					if (v === 'toggle') delete action.mute;
+					else action.mute = v === 'mute';
+				}}
+			>
+				<option value="toggle">Toggle</option>
+				<option value="mute">Mute</option>
+				<option value="unmute">Unmute</option>
+			</select>
+		{/if}
+	{:else if action.type === 'multi'}
+		<div class="steps">
+			{#each action.actions as Action[] as _, i (i)}
+				<ActionEditor
+					bind:action={(action.actions as Action[])[i]}
+					{targets}
+					onremove={() => (action.actions as Action[]).splice(i, 1)}
+				/>
+			{/each}
+			<button onclick={() => (action.actions as Action[]).push(structuredClone(DEFAULTS.hotkey))}>+ Add step</button>
+		</div>
+	{/if}
+</div>
+
+<style>
+	.action { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+	.row { display: flex; gap: 8px; align-items: center; }
+	select, input[type='number'] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.steps { display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 2px solid var(--accent-soft); }
+	.x { padding: 4px 8px; margin-left: auto; }
+</style>
