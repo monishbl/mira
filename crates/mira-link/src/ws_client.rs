@@ -54,5 +54,8 @@ pub async fn dial(url: &str, queue: usize) -> Result<PathHandle, LinkError> {
         }
     });
 
-    Ok(PathHandle { tx: out_tx, rx: in_rx })
+    Ok(PathHandle {
+        tx: out_tx,
+        rx: in_rx,
+    })
 }

@@ -1,0 +1,186 @@
+//! One connected phone: answers its messages and pushes live state.
+
+use crate::hub::Hub;
+use mira_link::{Accepted, Event};
+use mira_proto::{ClientMsg, ServerMsg, TileState, decode, encode};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::watch;
+use tracing::{info, warn};
+
+pub async fn run(hub: Arc<Hub>, acc: Accepted) {
+    let Accepted {
+        session,
+        mut events,
+        kind,
+    } = acc;
+    let id = session.id();
+    info!(session = %id, %kind, "phone connected");
+
+    let mut cfg_rx = hub.config.subscribe();
+    let mut toggles_rx = hub.toggles.subscribe();
+    let mut audio_rx = hub.audio.as_ref().map(|a| a.state());
+    let mut np_rx = hub.media.as_ref().map(|m| m.now_playing());
+    let mut stats_rx = hub.stats.clone();
+    // Start from "seen": the snapshot below covers the current values.
+    if let Some(r) = audio_rx.as_mut() {
+        r.borrow_and_update();
+    }
+    if let Some(r) = np_rx.as_mut() {
+        r.borrow_and_update();
+    }
+
+    let mut sent_states: HashMap<String, TileState> = HashMap::new();
+    let mut sent_art: HashSet<String> = HashSet::new();
+
+    let send = |msg: ServerMsg| {
+        let s = session.clone();
+        async move { s.send(encode(&msg)).await.is_ok() }
+    };
+
+    // Initial snapshot.
+    let layout = hub.config.borrow().layout();
+    send(ServerMsg::Layout(layout)).await;
+    send(ServerMsg::Audio(hub.audio_state())).await;
+    push_states(&hub, &send, &mut sent_states).await;
+    if let Some(rx) = &np_rx {
+        let np = rx.borrow().clone();
+        push_now_playing(&hub, &send, np, &mut sent_art).await;
+    }
+
+    loop {
+        tokio::select! {
+            ev = events.recv() => {
+                let Some(ev) = ev else { break };
+                match ev {
+                    Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
+                        Ok(msg) => handle(&hub, &send, msg).await,
+                        Err(e) => warn!(session = %id, %e, "undecodable message"),
+                    },
+                    Event::ActivePath(k) => info!(session = %id, active = ?k, "active path"),
+                    Event::Closed(reason) => {
+                        info!(session = %id, ?reason, "phone session ended");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(()) = cfg_rx.changed() => {
+                let layout = cfg_rx.borrow_and_update().layout();
+                send(ServerMsg::Layout(layout)).await;
+                sent_states.clear();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = toggles_rx.changed() => {
+                toggles_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Some(st) = changed(&mut audio_rx) => {
+                send(ServerMsg::Audio(st)).await;
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Some(np) = changed(&mut np_rx) => {
+                push_now_playing(&hub, &send, np, &mut sent_art).await;
+            }
+            Ok(()) = stats_rx.changed() => {
+                let st = stats_rx.borrow_and_update().clone();
+                send(ServerMsg::Stats(st)).await;
+            }
+        }
+    }
+}
+
+async fn handle<F, Fut>(hub: &Arc<Hub>, send: &F, msg: ClientMsg)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    match msg {
+        ClientMsg::Hello {
+            device_name,
+            platform,
+            app_version,
+            ..
+        } => {
+            info!(device_name, platform, app_version, "device hello");
+            send(ServerMsg::Welcome {
+                daemon_version: env!("CARGO_PKG_VERSION").into(),
+                host: crate::hostname(),
+                os: std::env::consts::OS.into(),
+            })
+            .await;
+        }
+        ClientMsg::Echo { n, sent_us } => {
+            send(ServerMsg::Echo { n, sent_us }).await;
+        }
+        ClientMsg::Press { tile } => hub.press(&tile).await,
+        ClientMsg::Release { tile } => hub.release(&tile).await,
+        ClientMsg::Slider { tile, value } => hub.slider(&tile, value).await,
+        ClientMsg::Media(cmd) => {
+            if let Some(m) = &hub.media
+                && let Err(e) = m.control(cmd).await
+            {
+                warn!(%e, "media control failed");
+            }
+        }
+        ClientMsg::SetVolume { target, volume } => {
+            if let Err(e) = hub.set_volume(&target, volume).await {
+                warn!(%e, "set volume failed");
+            }
+        }
+        ClientMsg::SetMute { target, mute } => {
+            if let Some(a) = &hub.audio
+                && let Err(e) = a.set_mute(&target, Some(mute)).await
+            {
+                warn!(%e, "set mute failed");
+            }
+        }
+    }
+}
+
+/// Sends only tile states that changed since the last push.
+async fn push_states<F, Fut>(hub: &Hub, send: &F, sent: &mut HashMap<String, TileState>)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for (tile, state) in hub.tile_states() {
+        if sent.get(&tile) != Some(&state) {
+            sent.insert(tile.clone(), state.clone());
+            send(ServerMsg::TileState { tile, state }).await;
+        }
+    }
+}
+
+async fn push_now_playing<F, Fut>(
+    hub: &Hub,
+    send: &F,
+    np: Option<mira_proto::NowPlaying>,
+    sent_art: &mut HashSet<String>,
+) where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    if let Some(key) = np.as_ref().and_then(|n| n.art_key.clone())
+        && !sent_art.contains(&key)
+        && let Some(bytes) = hub.art(&key).await
+    {
+        sent_art.insert(key.clone());
+        send(ServerMsg::Art { key, bytes }).await;
+    }
+    send(ServerMsg::NowPlaying(np)).await;
+}
+
+/// Like `watch::Receiver::changed`, but pends forever for `None`.
+async fn changed<T: Clone>(rx: &mut Option<watch::Receiver<T>>) -> Option<T> {
+    match rx {
+        Some(r) => match r.changed().await {
+            Ok(()) => Some(r.borrow_and_update().clone()),
+            Err(_) => {
+                *rx = None;
+                None
+            }
+        },
+        None => std::future::pending().await,
+    }
+}

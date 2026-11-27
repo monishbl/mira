@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1 (link core). See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1 done, M2 in progress (desktop platform). See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
@@ -15,6 +15,14 @@ system stats and integrations. Runs locally, free and open source.
 - `mirad`: daemon with the device link (`:7701/link`), automatic
   `adb reverse` for Android USB, and a status API (`127.0.0.1:7700/api/status`).
 - `mira-sim`: a fake phone for testing failover without hardware.
+- `mira-platform` (Linux tested, Windows type-checked):
+  hotkeys/macros/typing (uinput / SendInput), launch apps/files/URLs,
+  volume + mute + per-app mixer (PipeWire via pactl / WASAPI), now playing +
+  controls for any player (MPRIS / Windows media session), system stats.
+- Config with pages, tiles and actions at `~/.config/mira/config.json`;
+  phones get layout and live state (tile states, mixer, now playing, art, stats).
+- Admin API on `127.0.0.1:7700`: `GET /api/status`, `GET /api/state`,
+  `GET|PUT /api/config`, `POST /api/run` (test an action).
 
 ## Try it
 
@@ -22,7 +30,12 @@ system stats and integrations. Runs locally, free and open source.
 cargo run -p mira-daemon --bin mirad            # add --lan to allow Wi-Fi (no pairing yet!)
 cargo run -p mira-sim -- --usb ws://127.0.0.1:7701/link --lan ws://127.0.0.1:7701/link
 # then type: unplug usb | plug usb | hang usb | unhang usb | stats | quit
-cargo test                                      # failover test suite
+cargo test                                      # test suite
+curl -XPOST -H 'content-type: application/json' 127.0.0.1:7700/api/run \
+     -d '{"type":"hotkey","keys":"ctrl+shift+t"}'  # try an action
+
+# Windows type-check from Linux (rustup toolchain in ~/.cargo/bin):
+~/.cargo/bin/cargo clippy --target x86_64-pc-windows-msvc -p mira-daemon
 ```
 
 ## License

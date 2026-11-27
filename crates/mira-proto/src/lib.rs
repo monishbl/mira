@@ -1,23 +1,187 @@
 //! Application-level messages carried over a `mira-link` session.
-//! Grows milestone by milestone; M1 only has what the link tests need.
 
 use serde::{Deserialize, Serialize};
 
+// ---- phone -> daemon ------------------------------------------------------
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ClientMsg {
-    Hello { device_name: String, platform: String, app_version: String, screen: (u32, u32) },
+    Hello {
+        device_name: String,
+        platform: String,
+        app_version: String,
+        screen: (u32, u32),
+    },
     /// Round-trip test; the daemon echoes it back unchanged.
-    Echo { n: u64, sent_us: u64 },
-    Press { button: String },
-    Release { button: String },
-    Slider { id: String, value: f32 },
+    Echo {
+        n: u64,
+        sent_us: u64,
+    },
+    /// Finger down / up on a tile. Down/up are separate so push-to-talk and
+    /// held keys work.
+    Press {
+        tile: String,
+    },
+    Release {
+        tile: String,
+    },
+    /// Slider moved, 0.0..=1.0.
+    Slider {
+        tile: String,
+        value: f32,
+    },
+    Media(MediaCmd),
+    /// Mixer row changed. `target` as in [`AudioStream::id`].
+    SetVolume {
+        target: String,
+        volume: f32,
+    },
+    SetMute {
+        target: String,
+        mute: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum MediaCmd {
+    PlayPause,
+    Play,
+    Pause,
+    Next,
+    Previous,
+    /// Absolute position in milliseconds.
+    Seek(u64),
+}
+
+// ---- daemon -> phone ------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ServerMsg {
-    Welcome { daemon_version: String, host: String, os: String },
-    Echo { n: u64, sent_us: u64 },
-    Toast { text: String },
+    Welcome {
+        daemon_version: String,
+        host: String,
+        os: String,
+    },
+    Echo {
+        n: u64,
+        sent_us: u64,
+    },
+    Toast {
+        text: String,
+    },
+    Layout(Layout),
+    TileState {
+        tile: String,
+        state: TileState,
+    },
+    NowPlaying(Option<NowPlaying>),
+    Audio(AudioState),
+    Stats(SysStats),
+    /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
+    Art {
+        key: String,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub cols: u8,
+    pub rows: u8,
+    pub pages: Vec<Page>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Page {
+    pub id: String,
+    pub name: String,
+    pub tiles: Vec<Tile>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub id: String,
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
+    pub label: String,
+    pub icon: Option<String>,
+    pub kind: TileKind,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum TileKind {
+    Button,
+    Toggle,
+    Slider,
+    NowPlaying,
+    Mixer,
+    Stat { metric: String },
+    Clock,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum TileState {
+    On(bool),
+    Value(f32),
+    Text(String),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct NowPlaying {
+    /// Player identity, e.g. "spotify", "firefox", "cider".
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    pub position_ms: Option<u64>,
+    pub length_ms: Option<u64>,
+    pub can_seek: bool,
+    /// Cover art id. The image itself arrives once as [`ServerMsg::Art`];
+    /// the phone caches it by this key.
+    pub art_key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AudioState {
+    pub outputs: Vec<AudioStream>,
+    pub inputs: Vec<AudioStream>,
+    /// Per-application playback streams.
+    pub apps: Vec<AudioStream>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AudioStream {
+    /// Stable target id: `out:<name>`, `in:<name>`, `app:<name>`.
+    pub id: String,
+    pub label: String,
+    pub volume: f32,
+    pub mute: bool,
+    pub is_default: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct SysStats {
+    pub cpu_pct: f32,
+    pub per_core_pct: Vec<f32>,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    pub cpu_temp_c: Option<f32>,
+    pub net_rx_bps: u64,
+    pub net_tx_bps: u64,
+    pub disks: Vec<DiskStat>,
+    pub uptime_s: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DiskStat {
+    pub mount: String,
+    pub used: u64,
+    pub total: u64,
 }
 
 pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {

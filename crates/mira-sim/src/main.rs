@@ -6,10 +6,12 @@
 //!
 //! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit
 
-use anyhow::{bail, Context};
+use anyhow::{Context, bail};
 use clap::Parser;
-use mira_link::{connect, keep_path, memory_pair, ws_client, Event, LinkConfig, LinkCutter, PathHandle, PathKind};
-use mira_proto::{decode, encode, ClientMsg, ServerMsg};
+use mira_link::{
+    Event, LinkConfig, LinkCutter, PathHandle, PathKind, connect, keep_path, memory_pair, ws_client,
+};
+use mira_proto::{ClientMsg, ServerMsg, decode, encode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +38,11 @@ struct Ctl {
 
 impl Ctl {
     fn new(url: String) -> Arc<Self> {
-        Arc::new(Self { url, plugged: AtomicBool::new(true), cutter: Mutex::new(None) })
+        Arc::new(Self {
+            url,
+            plugged: AtomicBool::new(true),
+            cutter: Mutex::new(None),
+        })
     }
 
     /// Dials the daemon through an in-memory relay so the path can be cut.
@@ -57,8 +63,14 @@ impl Ctl {
 }
 
 fn bridge(a: PathHandle, b: PathHandle) {
-    let PathHandle { tx: a_tx, rx: mut a_rx } = a;
-    let PathHandle { tx: b_tx, rx: mut b_rx } = b;
+    let PathHandle {
+        tx: a_tx,
+        rx: mut a_rx,
+    } = a;
+    let PathHandle {
+        tx: b_tx,
+        rx: mut b_rx,
+    } = b;
     tokio::spawn(async move {
         while let Some(f) = a_rx.recv().await {
             if b_tx.send(f).await.is_err() {
@@ -78,7 +90,9 @@ fn bridge(a: PathHandle, b: PathHandle) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
         .init();
     let args = Args::parse();
     let mut ctls: Vec<(PathKind, Arc<Ctl>)> = Vec::new();
@@ -100,8 +114,18 @@ async fn main() -> anyhow::Result<()> {
     let mut initial = Some(watch);
     for (kind, ctl) in &ctls {
         let ctl = ctl.clone();
-        let w = if *kind == first_kind { initial.take() } else { None };
-        keep_path(session.clone(), *kind, Duration::from_millis(300), w, move || ctl.clone().dial());
+        let w = if *kind == first_kind {
+            initial.take()
+        } else {
+            None
+        };
+        keep_path(
+            session.clone(),
+            *kind,
+            Duration::from_millis(300),
+            w,
+            move || ctl.clone().dial(),
+        );
     }
 
     session
@@ -122,7 +146,11 @@ async fn main() -> anyhow::Result<()> {
         for n in 0.. {
             tick.tick().await;
             let sent_us = t0.elapsed().as_micros() as u64;
-            if tx.send(encode(&ClientMsg::Echo { n, sent_us })).await.is_err() {
+            if tx
+                .send(encode(&ClientMsg::Echo { n, sent_us }))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -135,7 +163,12 @@ async fn main() -> anyhow::Result<()> {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let parts: Vec<_> = line.split_whitespace().collect();
-            let find = |name: &str| ctl_list.iter().find(|(k, _)| k.to_string() == name).map(|(_, c)| c.clone());
+            let find = |name: &str| {
+                ctl_list
+                    .iter()
+                    .find(|(k, _)| k.to_string() == name)
+                    .map(|(_, c)| c.clone())
+            };
             match parts.as_slice() {
                 ["unplug", p] => match find(p) {
                     Some(c) => {
@@ -158,7 +191,14 @@ async fn main() -> anyhow::Result<()> {
                     Some(cut) => {
                         let on = parts[0] == "hang";
                         cut.blackhole(on);
-                        println!(">> {p} {}", if on { "silently dropping frames" } else { "flowing again" });
+                        println!(
+                            ">> {p} {}",
+                            if on {
+                                "silently dropping frames"
+                            } else {
+                                "flowing again"
+                            }
+                        );
                     }
                     None => println!("no such path"),
                 },

@@ -1,6 +1,6 @@
 use crate::config::LinkConfig;
 use crate::error::LinkError;
-use crate::frame::{Frame, PathKind, Resume, SessionId, Token, PROTOCOL_VERSION};
+use crate::frame::{Frame, PROTOCOL_VERSION, PathKind, Resume, SessionId, Token};
 use crate::path::PathHandle;
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -16,7 +16,10 @@ pub enum Event {
     /// Reliable message, exactly once and in order.
     Message(Bytes),
     /// Best-effort datagram.
-    Datagram { stream: u8, payload: Bytes },
+    Datagram {
+        stream: u8,
+        payload: Bytes,
+    },
     PathUp(PathKind),
     PathDown(PathKind),
     /// The path now carrying traffic. `None` = no path, session is lingering.
@@ -77,8 +80,16 @@ pub(crate) enum AttachMode {
 }
 
 pub(crate) enum Cmd {
-    Attach { path: PathHandle, kind: PathKind, mode: AttachMode, watch: Option<oneshot::Sender<()>> },
-    Datagram { stream: u8, payload: Bytes },
+    Attach {
+        path: PathHandle,
+        kind: PathKind,
+        mode: AttachMode,
+        watch: Option<oneshot::Sender<()>>,
+    },
+    Datagram {
+        stream: u8,
+        payload: Bytes,
+    },
     Stats(oneshot::Sender<Stats>),
     Close,
 }
@@ -98,12 +109,18 @@ impl SessionHandle {
 
     /// Reliable send. Waits while too much data is unacked (back-pressure).
     pub async fn send(&self, payload: impl Into<Bytes>) -> Result<(), LinkError> {
-        self.data.send(payload.into()).await.map_err(|_| LinkError::Closed)
+        self.data
+            .send(payload.into())
+            .await
+            .map_err(|_| LinkError::Closed)
     }
 
     /// Best-effort send. Silently dropped if no path is ready or queues are full.
     pub fn send_datagram(&self, stream: u8, payload: impl Into<Bytes>) {
-        let _ = self.cmd.try_send(Cmd::Datagram { stream, payload: payload.into() });
+        let _ = self.cmd.try_send(Cmd::Datagram {
+            stream,
+            payload: payload.into(),
+        });
     }
 
     /// Client side: attach another path (e.g. Wi-Fi next to USB, or a
@@ -120,7 +137,12 @@ impl SessionHandle {
     ) -> Result<PathWatch, LinkError> {
         let (tx, rx) = oneshot::channel();
         self.cmd
-            .send(Cmd::Attach { path, kind, mode, watch: Some(tx) })
+            .send(Cmd::Attach {
+                path,
+                kind,
+                mode,
+                watch: Some(tx),
+            })
             .await
             .map_err(|_| LinkError::Closed)?;
         Ok(PathWatch(rx))
@@ -128,7 +150,10 @@ impl SessionHandle {
 
     pub async fn stats(&self) -> Result<Stats, LinkError> {
         let (tx, rx) = oneshot::channel();
-        self.cmd.send(Cmd::Stats(tx)).await.map_err(|_| LinkError::Closed)?;
+        self.cmd
+            .send(Cmd::Stats(tx))
+            .await
+            .map_err(|_| LinkError::Closed)?;
         rx.await.map_err(|_| LinkError::Closed)
     }
 
@@ -170,7 +195,14 @@ pub(crate) fn spawn(id: SessionId, token: Token, cfg: LinkConfig) -> (SessionHan
         closed: None,
     };
     tokio::spawn(actor.run());
-    (SessionHandle { id, cmd: cmd_tx, data: data_tx }, ev_rx)
+    (
+        SessionHandle {
+            id,
+            cmd: cmd_tx,
+            data: data_tx,
+        },
+        ev_rx,
+    )
 }
 
 type PathId = u64;
@@ -271,7 +303,12 @@ impl Actor {
 
     fn on_cmd(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Attach { path, kind, mode, watch } => self.attach(path, kind, mode, watch),
+            Cmd::Attach {
+                path,
+                kind,
+                mode,
+                watch,
+            } => self.attach(path, kind, mode, watch),
             Cmd::Datagram { stream, payload } => {
                 if let Some(p) = self.active.and_then(|a| self.paths.get(&a)) {
                     // Leave headroom for reliable traffic.
@@ -287,7 +324,13 @@ impl Actor {
         }
     }
 
-    fn attach(&mut self, path: PathHandle, kind: PathKind, mode: AttachMode, watch: Option<oneshot::Sender<()>>) {
+    fn attach(
+        &mut self,
+        path: PathHandle,
+        kind: PathKind,
+        mode: AttachMode,
+        watch: Option<oneshot::Sender<()>>,
+    ) {
         let pid = self.next_path_id;
         self.next_path_id += 1;
         let PathHandle { tx, mut rx } = path;
@@ -302,22 +345,35 @@ impl Actor {
         });
         let now = Instant::now();
         let (up, first, peer_last_rx) = match mode {
-            AttachMode::SendWelcome { peer_last_rx, resumed } => (
+            AttachMode::SendWelcome {
+                peer_last_rx,
+                resumed,
+            } => (
                 true,
-                Frame::Welcome { session_id: self.id, token: self.token, last_rx: self.rx_seq, resumed },
+                Frame::Welcome {
+                    session_id: self.id,
+                    token: self.token,
+                    last_rx: self.rx_seq,
+                    resumed,
+                },
                 Some(peer_last_rx),
             ),
             AttachMode::SendHello => (
                 false,
                 Frame::Hello {
                     version: PROTOCOL_VERSION,
-                    resume: Some(Resume { session_id: self.id, token: self.token }),
+                    resume: Some(Resume {
+                        session_id: self.id,
+                        token: self.token,
+                    }),
                     kind,
                     last_rx: self.rx_seq,
                 },
                 None,
             ),
-            AttachMode::Established { peer_last_rx } => (true, Frame::Ping { nonce: 0 }, Some(peer_last_rx)),
+            AttachMode::Established { peer_last_rx } => {
+                (true, Frame::Ping { nonce: 0 }, Some(peer_last_rx))
+            }
         };
         if tx.try_send(first).is_err() {
             return; // dead on arrival; dropping `watch` notifies the caller
@@ -345,7 +401,9 @@ impl Actor {
     }
 
     fn on_path_up(&mut self, pid: PathId, peer_last_rx: u64) {
-        let Some(p) = self.paths.get_mut(&pid) else { return };
+        let Some(p) = self.paths.get_mut(&pid) else {
+            return;
+        };
         p.up = true;
         p.up_since = Instant::now();
         let kind = p.kind;
@@ -363,7 +421,9 @@ impl Actor {
             self.kill_path(pid, "transport closed");
             return;
         };
-        let Some(p) = self.paths.get_mut(&pid) else { return }; // stale frame from a removed path
+        let Some(p) = self.paths.get_mut(&pid) else {
+            return;
+        }; // stale frame from a removed path
         let now = Instant::now();
         p.last_rx = now;
         match frame {
@@ -436,7 +496,9 @@ impl Actor {
     // ---- outbound ------------------------------------------------------
 
     fn send_frame(&self, pid: PathId, frame: Frame) -> bool {
-        self.paths.get(&pid).is_some_and(|p| p.tx.try_send(frame).is_ok())
+        self.paths
+            .get(&pid)
+            .is_some_and(|p| p.tx.try_send(frame).is_ok())
     }
 
     fn send_reliable(&mut self, payload: Bytes) {
@@ -446,7 +508,14 @@ impl Actor {
         self.unacked.push_back((seq, payload.clone()));
         if let Some(a) = self.active {
             self.ack_dirty = false;
-            if !self.send_frame(a, Frame::Data { seq, ack: self.rx_seq, payload }) {
+            if !self.send_frame(
+                a,
+                Frame::Data {
+                    seq,
+                    ack: self.rx_seq,
+                    payload,
+                },
+            ) {
                 // Queue full or transport gone. Failover retransmits this frame.
                 self.kill_path(a, "send failed");
             }
@@ -456,7 +525,9 @@ impl Actor {
     // ---- path management -----------------------------------------------
 
     fn kill_path(&mut self, pid: PathId, why: &str) {
-        let Some(p) = self.paths.remove(&pid) else { return };
+        let Some(p) = self.paths.remove(&pid) else {
+            return;
+        };
         info!(session = %self.id, kind = %p.kind, why, "path down");
         if p.up {
             self.emit(Event::PathDown(p.kind));
@@ -496,7 +567,8 @@ impl Actor {
             (Some(a), Some(b)) => {
                 let (pa, pb) = (&self.paths[&a], &self.paths[&b]);
                 let active_quiet = !self.healthy(pa, now);
-                let better_and_stable = pb.kind < pa.kind && now - pb.up_since >= self.cfg.upgrade_stable;
+                let better_and_stable =
+                    pb.kind < pa.kind && now - pb.up_since >= self.cfg.upgrade_stable;
                 if active_quiet || better_and_stable {
                     Some(b)
                 } else {
@@ -528,7 +600,14 @@ impl Actor {
             // Resend everything the peer hasn't acked. It drops duplicates.
             let rx_seq = self.rx_seq;
             let ok = self.unacked.iter().all(|(seq, payload)| {
-                self.send_frame(pid, Frame::Data { seq: *seq, ack: rx_seq, payload: payload.clone() })
+                self.send_frame(
+                    pid,
+                    Frame::Data {
+                        seq: *seq,
+                        ack: rx_seq,
+                        payload: payload.clone(),
+                    },
+                )
             });
             if ok {
                 return;
@@ -593,7 +672,12 @@ impl Actor {
             paths: self
                 .paths
                 .iter()
-                .map(|(id, p)| PathInfo { kind: p.kind, up: p.up, active: self.active == Some(*id), rtt: p.rtt })
+                .map(|(id, p)| PathInfo {
+                    kind: p.kind,
+                    up: p.up,
+                    active: self.active == Some(*id),
+                    rtt: p.rtt,
+                })
                 .collect(),
             active: self.active.map(|a| self.paths[&a].kind),
             unacked_frames: self.unacked.len(),

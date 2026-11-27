@@ -23,7 +23,17 @@ async fn rig(kind: PathKind) -> (Rig, LinkCutter) {
     tokio::spawn(async move { srv.accept(s_end).await });
     let (client, client_ev, _w) = connect(c_end, kind, cfg.clone()).await.unwrap();
     let acc = incoming.recv().await.unwrap();
-    (Rig { server_sess: acc.session, server_ev: acc.events, client, client_ev, server, cfg }, cut)
+    (
+        Rig {
+            server_sess: acc.session,
+            server_ev: acc.events,
+            client,
+            client_ev,
+            server,
+            cfg,
+        },
+        cut,
+    )
 }
 
 impl Rig {
@@ -119,7 +129,10 @@ async fn silent_drop_fails_over_without_loss() {
         }
     });
     collect(&mut r.server_ev, 500).await;
-    assert_eq!(r.client.stats().await.unwrap().active, Some(PathKind::Remote));
+    assert_eq!(
+        r.client.stats().await.unwrap().active,
+        Some(PathKind::Remote)
+    );
 }
 
 #[tokio::test]
@@ -143,16 +156,25 @@ async fn replug_usb_moves_traffic_back() {
     let _lan = r.add_path(PathKind::Lan).await;
     next_matching(&mut r.client_ev, |e| *e == Event::PathUp(PathKind::Lan)).await;
     usb.close();
-    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(Some(PathKind::Lan))).await;
+    next_matching(&mut r.client_ev, |e| {
+        *e == Event::ActivePath(Some(PathKind::Lan))
+    })
+    .await;
     let _usb2 = r.add_path(PathKind::Usb).await;
-    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(Some(PathKind::Usb))).await;
+    next_matching(&mut r.client_ev, |e| {
+        *e == Event::ActivePath(Some(PathKind::Usb))
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn expired_session_rejects_resume() {
     let (mut r, lan) = rig(PathKind::Lan).await;
     lan.close();
-    next_matching(&mut r.server_ev, |e| *e == Event::Closed(CloseReason::Expired)).await;
+    next_matching(&mut r.server_ev, |e| {
+        *e == Event::Closed(CloseReason::Expired)
+    })
+    .await;
     // Client still lingering? Its linger equals the server's, so it may have
     // expired too; either way the session must end, not silently resume.
     let (c_end, s_end, _cut) = memory_pair(r.cfg.path_queue);
@@ -160,7 +182,10 @@ async fn expired_session_rejects_resume() {
     tokio::spawn(async move { srv.accept(s_end).await });
     let _ = r.client.attach(c_end, PathKind::Lan).await;
     let ev = next_matching(&mut r.client_ev, |e| matches!(e, Event::Closed(_))).await;
-    assert!(matches!(ev, Event::Closed(CloseReason::Rejected(_) | CloseReason::Expired)));
+    assert!(matches!(
+        ev,
+        Event::Closed(CloseReason::Rejected(_) | CloseReason::Expired)
+    ));
 }
 
 #[tokio::test]
@@ -168,7 +193,13 @@ async fn datagrams_flow_and_are_not_retransmitted() {
     let (mut r, _cut) = rig(PathKind::Usb).await;
     r.server_sess.send_datagram(1, Bytes::from_static(b"frame"));
     let ev = next_matching(&mut r.client_ev, |e| matches!(e, Event::Datagram { .. })).await;
-    assert_eq!(ev, Event::Datagram { stream: 1, payload: Bytes::from_static(b"frame") });
+    assert_eq!(
+        ev,
+        Event::Datagram {
+            stream: 1,
+            payload: Bytes::from_static(b"frame")
+        }
+    );
     let st = r.server_sess.stats().await.unwrap();
     assert_eq!(st.unacked_frames, 0);
 }

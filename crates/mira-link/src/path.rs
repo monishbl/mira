@@ -32,7 +32,11 @@ impl LinkCutter {
             if *s == CutState::Closed {
                 return false;
             }
-            *s = if on { CutState::Blackhole } else { CutState::Open };
+            *s = if on {
+                CutState::Blackhole
+            } else {
+                CutState::Open
+            };
             true
         });
     }
@@ -54,7 +58,11 @@ pub fn memory_pair(queue: usize) -> (PathHandle, PathHandle, LinkCutter) {
     )
 }
 
-async fn relay(mut from: mpsc::Receiver<Frame>, to: mpsc::Sender<Frame>, mut state: watch::Receiver<CutState>) {
+async fn relay(
+    mut from: mpsc::Receiver<Frame>,
+    to: mpsc::Sender<Frame>,
+    mut state: watch::Receiver<CutState>,
+) {
     let mut watching = true;
     loop {
         tokio::select! {

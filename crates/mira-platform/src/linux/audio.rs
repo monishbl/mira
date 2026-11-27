@@ -1,0 +1,236 @@
+//! PipeWire / PulseAudio through `pactl` (works with pipewire-pulse).
+//! `pactl subscribe` pushes change events; on each burst we re-read the
+//! state as JSON. No native libraries to link, nothing to break on upgrades.
+
+use crate::{PlatformError, Result};
+use mira_proto::{AudioState, AudioStream};
+use serde_json::Value;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::watch;
+use tracing::{debug, warn};
+
+pub struct Pactl {
+    state: watch::Receiver<AudioState>,
+}
+
+impl Pactl {
+    pub async fn start() -> Result<Self> {
+        let initial = read_state().await?;
+        let (tx, rx) = watch::channel(initial);
+        tokio::spawn(watch_loop(tx));
+        Ok(Self { state: rx })
+    }
+
+    pub fn state(&self) -> watch::Receiver<AudioState> {
+        self.state.clone()
+    }
+
+    pub async fn set_volume(&self, target: &str, volume: f32) -> Result<()> {
+        let pct = format!("{}%", (volume * 100.0).round() as i32);
+        for (kind, obj) in self.resolve(target).await? {
+            pactl(&[&format!("set-{kind}-volume"), &obj, &pct]).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
+        let arg = match mute {
+            Some(true) => "1".to_string(),
+            Some(false) => "0".to_string(),
+            None => {
+                // Toggle per app as a whole, not per stream.
+                let cur = crate::audio::find(&self.state.borrow(), target).map(|s| s.mute);
+                match cur {
+                    Some(m) => if m { "0" } else { "1" }.to_string(),
+                    None => "toggle".to_string(),
+                }
+            }
+        };
+        for (kind, obj) in self.resolve(target).await? {
+            pactl(&[&format!("set-{kind}-mute"), &obj, &arg]).await?;
+        }
+        Ok(())
+    }
+
+    /// Target id -> list of (pactl object kind, object name/index).
+    async fn resolve(&self, target: &str) -> Result<Vec<(&'static str, String)>> {
+        Ok(match target {
+            "out:default" => vec![("sink", "@DEFAULT_SINK@".into())],
+            "in:default" => vec![("source", "@DEFAULT_SOURCE@".into())],
+            t if t.starts_with("out:") => vec![("sink", t[4..].to_string())],
+            t if t.starts_with("in:") => vec![("source", t[3..].to_string())],
+            t if t.starts_with("app:") => {
+                let app = &t[4..];
+                let streams = list("sink-inputs").await?;
+                let idx: Vec<_> = streams
+                    .iter()
+                    .filter(|s| app_name(s) == app)
+                    .filter_map(|s| s["index"].as_u64())
+                    .map(|i| ("sink-input", i.to_string()))
+                    .collect();
+                if idx.is_empty() {
+                    return Err(PlatformError::Other(format!(
+                        "no audio stream for app `{app}`"
+                    )));
+                }
+                idx
+            }
+            other => {
+                return Err(PlatformError::Other(format!(
+                    "unknown audio target `{other}`"
+                )));
+            }
+        })
+    }
+}
+
+async fn watch_loop(tx: watch::Sender<AudioState>) {
+    loop {
+        let child = Command::new("pactl")
+            .arg("subscribe")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(%e, "pactl subscribe failed; audio state won't update live");
+                return;
+            }
+        };
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if !(line.contains("sink") || line.contains("source") || line.contains("server")) {
+                continue;
+            }
+            // Debounce: one change usually comes as a burst of events.
+            let _ = tokio::time::timeout(Duration::from_millis(40), async {
+                while let Ok(Some(_)) = lines.next_line().await {}
+            })
+            .await;
+            match read_state().await {
+                Ok(st) => {
+                    tx.send_if_modified(|cur| {
+                        let changed = *cur != st;
+                        *cur = st;
+                        changed
+                    });
+                }
+                Err(e) => debug!(%e, "audio refresh failed"),
+            }
+        }
+        // pactl exited (e.g. PipeWire restarted): resubscribe.
+        if tx.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn read_state() -> Result<AudioState> {
+    let (sinks, sources, inputs, def_sink, def_source) = tokio::try_join!(
+        list("sinks"),
+        list("sources"),
+        list("sink-inputs"),
+        pactl(&["get-default-sink"]),
+        pactl(&["get-default-source"]),
+    )?;
+    let (def_sink, def_source) = (def_sink.trim().to_string(), def_source.trim().to_string());
+
+    let device = |prefix: &str, v: &Value, default: &str| {
+        let name = v["name"].as_str().unwrap_or_default();
+        AudioStream {
+            id: format!("{prefix}:{name}"),
+            label: v["description"].as_str().unwrap_or(name).to_string(),
+            volume: volume(v),
+            mute: v["mute"].as_bool().unwrap_or(false),
+            is_default: name == default,
+        }
+    };
+    let outputs = sinks.iter().map(|v| device("out", v, &def_sink)).collect();
+    let inputs_dev = sources
+        .iter()
+        .filter(|v| !v["name"].as_str().unwrap_or_default().ends_with(".monitor"))
+        .map(|v| device("in", v, &def_source))
+        .collect();
+
+    // One row per application, even if it has several streams.
+    let mut apps: Vec<AudioStream> = Vec::new();
+    for s in &inputs {
+        let name = app_name(s);
+        if name.is_empty() {
+            continue;
+        }
+        if apps.iter().any(|a| a.id == format!("app:{name}")) {
+            continue;
+        }
+        apps.push(AudioStream {
+            id: format!("app:{name}"),
+            label: name.to_string(),
+            volume: volume(s),
+            mute: s["mute"].as_bool().unwrap_or(false),
+            is_default: false,
+        });
+    }
+    Ok(AudioState {
+        outputs,
+        inputs: inputs_dev,
+        apps,
+    })
+}
+
+fn app_name(v: &Value) -> &str {
+    let p = &v["properties"];
+    p["application.name"]
+        .as_str()
+        .or_else(|| p["application.process.binary"].as_str())
+        .unwrap_or_default()
+}
+
+/// Average channel volume, 1.0 = 100%.
+fn volume(v: &Value) -> f32 {
+    let Some(chans) = v["volume"].as_object() else {
+        return 0.0;
+    };
+    let vals: Vec<f64> = chans.values().filter_map(|c| c["value"].as_f64()).collect();
+    if vals.is_empty() {
+        return 0.0;
+    }
+    (vals.iter().sum::<f64>() / vals.len() as f64 / 65536.0) as f32
+}
+
+async fn list(what: &str) -> Result<Vec<Value>> {
+    let out = pactl(&["-f", "json", "list", what]).await?;
+    match serde_json::from_str(&out)? {
+        Value::Array(a) => Ok(a),
+        _ => Ok(vec![]),
+    }
+}
+
+async fn pactl(args: &[&str]) -> Result<String> {
+    let out = Command::new("pactl")
+        .args(args)
+        .output()
+        .await
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                PlatformError::Other(
+                    "`pactl` not found (install libpulse / pulseaudio-utils)".into(),
+                )
+            } else {
+                e.into()
+            }
+        })?;
+    if !out.status.success() {
+        return Err(PlatformError::Other(format!(
+            "pactl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}

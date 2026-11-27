@@ -50,5 +50,8 @@ pub fn path(ws: WebSocket, queue: usize) -> PathHandle {
         }
     });
 
-    PathHandle { tx: out_tx, rx: in_rx }
+    PathHandle {
+        tx: out_tx,
+        rx: in_rx,
+    }
 }

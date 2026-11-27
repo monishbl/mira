@@ -39,7 +39,11 @@ impl Token {
 
     /// Constant-time comparison.
     pub fn matches(&self, other: &Token) -> bool {
-        self.0.iter().zip(other.0.iter()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
     }
 }
 
@@ -77,17 +81,42 @@ pub struct Resume {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Frame {
     /// Client -> server, first frame on every path.
-    Hello { version: u16, resume: Option<Resume>, kind: PathKind, last_rx: u64 },
+    Hello {
+        version: u16,
+        resume: Option<Resume>,
+        kind: PathKind,
+        last_rx: u64,
+    },
     /// Server -> client reply to `Hello`.
-    Welcome { session_id: SessionId, token: Token, last_rx: u64, resumed: bool },
-    Reject { reason: String },
+    Welcome {
+        session_id: SessionId,
+        token: Token,
+        last_rx: u64,
+        resumed: bool,
+    },
+    Reject {
+        reason: String,
+    },
     /// Reliable, sequenced payload with a piggybacked cumulative ack.
-    Data { seq: u64, ack: u64, payload: Bytes },
+    Data {
+        seq: u64,
+        ack: u64,
+        payload: Bytes,
+    },
     /// Best-effort payload, e.g. media.
-    Datagram { stream: u8, payload: Bytes },
-    Ack { ack: u64 },
-    Ping { nonce: u64 },
-    Pong { nonce: u64 },
+    Datagram {
+        stream: u8,
+        payload: Bytes,
+    },
+    Ack {
+        ack: u64,
+    },
+    Ping {
+        nonce: u64,
+    },
+    Pong {
+        nonce: u64,
+    },
     Close,
 }
 

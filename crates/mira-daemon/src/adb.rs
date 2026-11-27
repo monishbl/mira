@@ -19,25 +19,35 @@ pub async fn watch(port: u16) {
                 let mut ready = HashSet::new();
                 for line in text.lines().skip(1) {
                     let mut cols = line.split_whitespace();
-                    let (Some(serial), Some(state)) = (cols.next(), cols.next()) else { continue };
+                    let (Some(serial), Some(state)) = (cols.next(), cols.next()) else {
+                        continue;
+                    };
                     match state {
                         "device" => {
                             ready.insert(serial.to_string());
                         }
                         "unauthorized" if warned_unauth.insert(serial.to_string()) => {
-                            warn!(serial, "device connected but USB debugging not authorized; accept the prompt on the phone");
+                            warn!(
+                                serial,
+                                "device connected but USB debugging not authorized; accept the prompt on the phone"
+                            );
                         }
                         _ => {}
                     }
                 }
                 for serial in ready.difference(&reversed).cloned().collect::<Vec<_>>() {
-                    let res = Command::new("adb").args(["-s", &serial, "reverse", &spec, &spec]).output().await;
+                    let res = Command::new("adb")
+                        .args(["-s", &serial, "reverse", &spec, &spec])
+                        .output()
+                        .await;
                     match res {
                         Ok(o) if o.status.success() => {
                             info!(serial, port, "USB link ready (adb reverse)");
                             reversed.insert(serial);
                         }
-                        Ok(o) => warn!(serial, err = %String::from_utf8_lossy(&o.stderr).trim(), "adb reverse failed"),
+                        Ok(o) => {
+                            warn!(serial, err = %String::from_utf8_lossy(&o.stderr).trim(), "adb reverse failed")
+                        }
                         Err(e) => warn!(serial, %e, "adb reverse failed"),
                     }
                 }

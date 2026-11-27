@@ -1,0 +1,38 @@
+//! OS integration for Mira. Every module has one public API; the
+//! implementation is chosen per OS (Linux first, Windows next, macOS later).
+
+pub mod audio;
+pub mod input;
+pub mod keys;
+pub mod launch;
+pub mod media;
+pub mod stats;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformError {
+    #[error("not supported on this platform yet: {0}")]
+    Unsupported(&'static str),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl PlatformError {
+    pub(crate) fn other(e: impl std::fmt::Display) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, PlatformError>;
+
+impl From<serde_json::Error> for PlatformError {
+    fn from(e: serde_json::Error) -> Self {
+        PlatformError::other(e)
+    }
+}

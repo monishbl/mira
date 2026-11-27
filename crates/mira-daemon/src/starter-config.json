@@ -1,0 +1,45 @@
+{
+  "cols": 5,
+  "rows": 3,
+  "pages": [
+    {
+      "id": "home",
+      "name": "Home",
+      "tiles": [
+        { "id": "np", "x": 0, "y": 0, "w": 2, "h": 2, "kind": "NowPlaying" },
+        { "id": "prev", "x": 2, "y": 0, "label": "Prev", "icon": "skip_previous", "kind": "Button",
+          "on_press": { "type": "media", "cmd": "Previous" } },
+        { "id": "play", "x": 3, "y": 0, "label": "Play/Pause", "icon": "play_pause", "kind": "Button",
+          "on_press": { "type": "media", "cmd": "PlayPause" } },
+        { "id": "next", "x": 4, "y": 0, "label": "Next", "icon": "skip_next", "kind": "Button",
+          "on_press": { "type": "media", "cmd": "Next" } },
+        { "id": "mic", "x": 2, "y": 1, "label": "Mic", "icon": "mic_off", "kind": "Toggle",
+          "bind": "mute:in:default", "on_press": { "type": "mute", "target": "in:default" } },
+        { "id": "ptt", "x": 3, "y": 1, "label": "Push to talk", "icon": "mic", "kind": "Button",
+          "on_press": { "type": "mute", "target": "in:default", "mute": false },
+          "on_release": { "type": "mute", "target": "in:default", "mute": true } },
+        { "id": "speaker", "x": 4, "y": 1, "label": "Speakers", "icon": "volume_off", "kind": "Toggle",
+          "bind": "mute:out:default", "on_press": { "type": "mute", "target": "out:default" } },
+        { "id": "vol", "x": 0, "y": 2, "w": 3, "label": "Volume", "kind": "Slider", "bind": "volume:out:default" },
+        { "id": "cpu", "x": 3, "y": 2, "label": "CPU", "kind": { "Stat": { "metric": "cpu" } } },
+        { "id": "clock", "x": 4, "y": 2, "kind": "Clock" }
+      ]
+    },
+    {
+      "id": "tools",
+      "name": "Tools",
+      "tiles": [
+        { "id": "screenshot", "x": 0, "y": 0, "label": "Screenshot", "icon": "screenshot", "kind": "Button",
+          "on_press": { "type": "hotkey", "keys": "printscreen" } },
+        { "id": "browser", "x": 1, "y": 0, "label": "Browser", "icon": "public", "kind": "Button",
+          "on_press": { "type": "launch", "target": "https://github.com/monishbl/mira" } },
+        { "id": "sig", "x": 2, "y": 0, "label": "Signature", "icon": "edit", "kind": "Button",
+          "on_press": { "type": "type", "text": "Sent from Mira" } },
+        { "id": "focus", "x": 3, "y": 0, "label": "Focus mode", "icon": "do_not_disturb", "kind": "Toggle",
+          "on_press": { "type": "volume", "target": "out:default", "set": 0.2 },
+          "off_press": { "type": "volume", "target": "out:default", "set": 0.5 } },
+        { "id": "mixer", "x": 0, "y": 1, "w": 5, "h": 2, "label": "Mixer", "kind": "Mixer" }
+      ]
+    }
+  ]
+}

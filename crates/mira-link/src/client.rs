@@ -1,6 +1,6 @@
 use crate::config::LinkConfig;
 use crate::error::LinkError;
-use crate::frame::{Frame, PathKind, PROTOCOL_VERSION};
+use crate::frame::{Frame, PROTOCOL_VERSION, PathKind};
 use crate::path::PathHandle;
 use crate::session::{self, AttachMode, Events, PathWatch, SessionHandle};
 use std::future::Future;
@@ -16,7 +16,12 @@ pub async fn connect(
     cfg: LinkConfig,
 ) -> Result<(SessionHandle, Events, PathWatch), LinkError> {
     path.tx
-        .send(Frame::Hello { version: PROTOCOL_VERSION, resume: None, kind, last_rx: 0 })
+        .send(Frame::Hello {
+            version: PROTOCOL_VERSION,
+            resume: None,
+            kind,
+            last_rx: 0,
+        })
         .await
         .map_err(|_| LinkError::Transport("closed during handshake".into()))?;
     let reply = tokio::time::timeout(cfg.handshake_timeout, path.rx.recv())
@@ -24,13 +29,28 @@ pub async fn connect(
         .map_err(|_| LinkError::Timeout)?
         .ok_or_else(|| LinkError::Transport("closed during handshake".into()))?;
     match reply {
-        Frame::Welcome { session_id, token, last_rx, .. } => {
+        Frame::Welcome {
+            session_id,
+            token,
+            last_rx,
+            ..
+        } => {
             let (handle, events) = session::spawn(session_id, token, cfg);
-            let watch = handle.attach_with(path, kind, AttachMode::Established { peer_last_rx: last_rx }).await?;
+            let watch = handle
+                .attach_with(
+                    path,
+                    kind,
+                    AttachMode::Established {
+                        peer_last_rx: last_rx,
+                    },
+                )
+                .await?;
             Ok((handle, events, watch))
         }
         Frame::Reject { reason } => Err(LinkError::Rejected(reason)),
-        other => Err(LinkError::Protocol(format!("expected Welcome, got {other:?}"))),
+        other => Err(LinkError::Protocol(format!(
+            "expected Welcome, got {other:?}"
+        ))),
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::config::LinkConfig;
 use crate::error::LinkError;
-use crate::frame::{Frame, PathKind, SessionId, Token, PROTOCOL_VERSION};
+use crate::frame::{Frame, PROTOCOL_VERSION, PathKind, SessionId, Token};
 use crate::path::PathHandle;
 use crate::session::{self, AttachMode, Events, SessionHandle};
 use std::collections::HashMap;
@@ -32,7 +32,14 @@ pub struct Server {
 impl Server {
     pub fn new(cfg: LinkConfig) -> (Self, mpsc::UnboundedReceiver<Accepted>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Self { cfg, sessions: Default::default(), incoming: tx }, rx)
+        (
+            Self {
+                cfg,
+                sessions: Default::default(),
+                incoming: tx,
+            },
+            rx,
+        )
     }
 
     /// Runs the handshake on a fresh transport. Returns once the path has
@@ -43,12 +50,23 @@ impl Server {
             .map_err(|_| LinkError::Timeout)?
             .ok_or_else(|| LinkError::Transport("closed during handshake".into()))?;
 
-        let Frame::Hello { version, resume, kind, last_rx } = first else {
+        let Frame::Hello {
+            version,
+            resume,
+            kind,
+            last_rx,
+        } = first
+        else {
             return Err(LinkError::Protocol("expected Hello".into()));
         };
         if version != PROTOCOL_VERSION {
             let reason = format!("unsupported protocol version {version}");
-            let _ = path.tx.send(Frame::Reject { reason: reason.clone() }).await;
+            let _ = path
+                .tx
+                .send(Frame::Reject {
+                    reason: reason.clone(),
+                })
+                .await;
             return Err(LinkError::Protocol(reason));
         }
 
@@ -63,12 +81,24 @@ impl Server {
             };
             let Some(handle) = handle else {
                 let reason = "unknown session".to_string();
-                let _ = path.tx.send(Frame::Reject { reason: reason.clone() }).await;
+                let _ = path
+                    .tx
+                    .send(Frame::Reject {
+                        reason: reason.clone(),
+                    })
+                    .await;
                 return Err(LinkError::Rejected(reason));
             };
             info!(session = %resume.session_id, %kind, "path resumed into session");
             handle
-                .attach_with(path, kind, AttachMode::SendWelcome { peer_last_rx: last_rx, resumed: true })
+                .attach_with(
+                    path,
+                    kind,
+                    AttachMode::SendWelcome {
+                        peer_last_rx: last_rx,
+                        resumed: true,
+                    },
+                )
                 .await?;
             return Ok(());
         }
@@ -76,11 +106,28 @@ impl Server {
         let (id, token) = (SessionId::random(), Token::random());
         let (handle, events) = session::spawn(id, token, self.cfg.clone());
         handle
-            .attach_with(path, kind, AttachMode::SendWelcome { peer_last_rx: 0, resumed: false })
+            .attach_with(
+                path,
+                kind,
+                AttachMode::SendWelcome {
+                    peer_last_rx: 0,
+                    resumed: false,
+                },
+            )
             .await?;
-        self.sessions.lock().unwrap().insert(id, Entry { token, handle: handle.clone() });
+        self.sessions.lock().unwrap().insert(
+            id,
+            Entry {
+                token,
+                handle: handle.clone(),
+            },
+        );
         info!(session = %id, %kind, "new session");
-        let _ = self.incoming.send(Accepted { session: handle, events, kind });
+        let _ = self.incoming.send(Accepted {
+            session: handle,
+            events,
+            kind,
+        });
         Ok(())
     }
 
