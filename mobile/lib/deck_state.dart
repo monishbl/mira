@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
 import 'media.dart';
+import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
 
 // ---- models (mirror mira-proto, decoded from JSON) --------------------------
@@ -129,6 +130,9 @@ class DeckState extends ChangeNotifier {
   String deviceName = 'Phone';
 
   List<CatalogEntry> catalog = [];
+
+  /// Phone-local timers / pomodoro / stopwatch.
+  final time = TimeTools();
 
   /// Phone mic/camera → PC, PC audio → phone.
   final phoneMedia = MediaController();

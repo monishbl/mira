@@ -286,6 +286,10 @@ pub fn items() -> Vec<Item> {
             1,
             button("Screenshot", "screenshot", hotkey("printscreen")),
         ),
+        // Time (run on the phone)
+        item("timer", "Timer", "Time", 2, 2, tile("Timer", None, TileKind::Timer)),
+        item("pomodoro", "Pomodoro", "Time", 2, 2, tile("Focus", None, TileKind::Pomodoro)),
+        item("stopwatch", "Stopwatch", "Time", 2, 1, tile("Stopwatch", None, TileKind::Stopwatch)),
         // Phone media (handled on the phone; the PC side appears on demand)
         item(
             "phone_mic",

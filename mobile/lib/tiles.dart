@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'timers.dart';
 import 'touchpad.dart';
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
@@ -69,6 +70,9 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Touchpad' => Icons.touch_app_rounded,
         'Plugin' => Icons.extension_rounded,
         'Weather' => Icons.wb_sunny_rounded,
+        'Timer' => Icons.timer_rounded,
+        'Pomodoro' => Icons.self_improvement_rounded,
+        'Stopwatch' => Icons.av_timer_rounded,
         _ => Icons.circle_outlined,
       };
 
@@ -84,6 +88,9 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Clock' => const ClockTile(),
   'Plugin' || 'Display' => CardTile(tile: t, state: s),
   'Weather' => WeatherTile(state: s),
+  'Timer' => TimerTile(id: t.id, tools: s.time),
+  'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
+  'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 

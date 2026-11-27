@@ -300,6 +300,10 @@ pub enum TileKind {
     Display,
     /// Current weather + next hours (Open-Meteo).
     Weather,
+    /// Phone-local time tools.
+    Timer,
+    Pomodoro,
+    Stopwatch,
     /// Phone-side media toggles: stream the phone's mic / camera to the PC,
     /// or play the PC's audio on the phone.
     PhoneMic,
