@@ -4,3 +4,4 @@
 /mobile/build
 .DS_Store
 /admin/.svelte-kit
+/dist
