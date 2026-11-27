@@ -7,7 +7,6 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -28,6 +27,28 @@ class Cover {
 /// History · now playing · queue, oldest first. Returns the list and the
 /// index of the current track.
 (List<Cover>, int) coversOf(DeckState s) {
+  final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
+  final np0 = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
+  final nowBytes = np0?.artKey == null ? null : s.art[np0!.artKey];
+  ImageProvider? img(Map q) => q['image'] == null ? null : NetworkImage(q['image'] as String);
+  if (queue.any((q) => q['accent'] == 'green')) {
+    // The player's own queue: played (left) · playing · up next (right).
+    final past = queue.where((q) => q['accent'] == 'past').toList();
+    final cur = queue.firstWhere((q) => q['accent'] == 'green');
+    final next = queue.where((q) => q['accent'] != 'past' && q['accent'] != 'green').toList();
+    final shownPast = past.length > 8 ? past.sublist(past.length - 8) : past;
+    final out = <Cover>[
+      for (final q in shownPast) Cover(title: q['title'] ?? '', artist: q['sub'] ?? '', image: img(q), tap: q['tap']),
+      Cover(
+        title: np0?.title ?? cur['title'] ?? '',
+        artist: np0?.artist ?? (cur['sub'] as String? ?? '').replaceFirst('Now playing · ', ''),
+        image: nowBytes != null ? MemoryImage(nowBytes) : img(cur),
+        current: true,
+      ),
+      for (final q in next.take(12)) Cover(title: q['title'] ?? '', artist: q['sub'] ?? '', image: img(q), tap: q['tap']),
+    ];
+    return (out, shownPast.length);
+  }
   final out = <Cover>[];
   for (final h in s.history) {
     final bytes = h.artKey == null ? null : s.art[h.artKey];
@@ -43,7 +64,6 @@ class Cover {
     // Keep the stage's shape when nothing plays.
     out.add(Cover(title: 'Not playing', artist: 'Play something on your PC', current: true));
   }
-  final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
   for (final q in queue) {
     if ((q['accent'] as String?) == 'green') continue; // that's the current track
     final url = q['image'] as String?;
@@ -116,21 +136,17 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
       final side = math.min(c.maxHeight * 0.86, c.maxWidth * 0.36);
       _step = side * 0.62;
       final order = List.generate(covers.length, (i) => i)..sort((a, b) => (b - _pos).abs().compareTo((a - _pos).abs()));
-      return RawGestureDetector(
+      // Standard slop: a tap stays a tap and vertical swipes still scroll.
+      return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        gestures: {
-          QuickHorizontalDrag: GestureRecognizerFactoryWithHandlers<QuickHorizontalDrag>(QuickHorizontalDrag.new, (r) {
-            r
-              ..onStart = ((_) {
-                _anim.stop();
-                widget.onInteract?.call();
-              })
-              ..onUpdate = ((d) => setState(() => _pos = (_pos - d.delta.dx / _step).clamp(-0.4, covers.length - 0.6)))
-              ..onEnd = ((d) {
-                final fling = -(d.primaryVelocity ?? 0) / _step / 6;
-                _animateTo((_pos + fling).roundToDouble().clamp(0, covers.length - 1.0));
-              });
-          }),
+        onHorizontalDragStart: (_) {
+          _anim.stop();
+          widget.onInteract?.call();
+        },
+        onHorizontalDragUpdate: (d) => setState(() => _pos = (_pos - d.delta.dx / _step).clamp(-0.4, covers.length - 0.6)),
+        onHorizontalDragEnd: (d) {
+          final fling = -(d.primaryVelocity ?? 0) / _step / 6;
+          _animateTo((_pos + fling).roundToDouble().clamp(0, covers.length - 1.0));
         },
         child: Stack(alignment: Alignment.center, children: [
           for (final i in order) _card(covers[i], i, side, c.maxWidth),
@@ -176,7 +192,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
         },
         child: Opacity(
           opacity: (1.15 - ad * 0.18).clamp(0.0, 1.0),
-          child: _CoverCard(cover: cv, side: side, showText: ad < 0.6, dim: (ad * 0.35).clamp(0.0, 0.6)),
+          child: _CoverCard(cover: cv, side: side, showText: ad < 0.6, dim: (ad * 0.35).clamp(0.0, 0.6), playBadge: front && !cv.current && cv.tap != null),
         ),
       ),
     );
@@ -184,11 +200,14 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
 }
 
 class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.cover, required this.side, required this.showText, required this.dim});
+  const _CoverCard({required this.cover, required this.side, required this.showText, required this.dim, this.playBadge = false});
   final Cover cover;
   final double side;
   final bool showText;
   final double dim;
+
+  /// "Tap to play" on a queued/played track brought to the front.
+  final bool playBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -217,6 +236,16 @@ class _CoverCard extends StatelessWidget {
               ? placeholder
               : Image(image: cover.image!, fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => placeholder),
           if (dim > 0) ColoredBox(color: Colors.black.withValues(alpha: dim)),
+          if (playBadge)
+            Center(
+              child: Container(
+                width: side * 0.26,
+                height: side * 0.26,
+                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.9), shape: BoxShape.circle,
+                    boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 16)]),
+                child: Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.16),
+              ),
+            ),
           if (showText)
             Align(
               alignment: Alignment.bottomCenter,
@@ -383,30 +412,33 @@ class GlanceTile extends StatelessWidget {
           padding: const EdgeInsets.only(left: 6, bottom: 8),
           child: Text(title.toUpperCase(), style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1)),
         ),
+        // Not the primary scroll view: nested lists stay still, the page scrolls.
         height == null ? child : SizedBox(height: height, child: child),
       ]),
     );
     final feeds = state.feeds;
     return ScrollConfiguration(
-      behavior: const ScrollBehavior().copyWith(scrollbars: false, overscroll: false),
-      child: ListView(padding: EdgeInsets.zero, children: [
+      behavior: const ScrollBehavior().copyWith(scrollbars: false),
+      // Embedded tiles don't scroll by themselves: every vertical swipe scrolls this page.
+      child: ListView(padding: EdgeInsets.zero, physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()), children: [
         // First screen: the music, like the reference.
         SizedBox(height: h - 30, child: MusicHero(state: state)),
         if (alerts.isNotEmpty) section('Needs you', Column(children: [for (final a in alerts) a])),
         if (state.notifications.isNotEmpty)
-          section('Notifications', NotificationsTile(state: state),
-              height: math.min(260, 40 + 62.0 * state.notifications.length)),
+          section('Notifications', NotificationsTile(state: state, embedded: true),
+              height: 40 + 62.0 * math.min(6, state.notifications.length)),
         section('Today', Row(children: [
           Expanded(child: SizedBox(height: 190, child: WeatherTile(state: state))),
           if (feeds.containsKey('calendar')) ...[
             const SizedBox(width: 12),
-            Expanded(child: SizedBox(height: 190, child: FeedTile(tile: TileDef('g-cal', 0, 0, 4, 2, 'Calendar', null, 'Feed', 'calendar'), state: state))),
+            Expanded(child: SizedBox(height: 190, child: FeedTile(tile: TileDef('g-cal', 0, 0, 4, 2, 'Calendar', null, 'Feed', 'calendar'), state: state, embedded: true))),
           ],
         ])),
         if ((state.ai?['sessions'] as List?)?.isNotEmpty ?? false)
-          section('AI sessions', AiSessionsTile(state: state), height: 300),
+          section('AI sessions', AiSessionsTile(state: state, embedded: true),
+              height: 70 + 132.0 * (((state.ai?['sessions'] as List).length + 1) ~/ 2).clamp(1, 4)),
         if (feeds.containsKey('github'))
-          section('GitHub', FeedTile(tile: TileDef('g-gh', 0, 0, 4, 2, 'GitHub', null, 'Feed', 'github'), state: state), height: 220),
+          section('GitHub', FeedTile(tile: TileDef('g-gh', 0, 0, 4, 2, 'GitHub', null, 'Feed', 'github'), state: state, embedded: true), height: 220),
         const SizedBox(height: 24),
       ]),
     );

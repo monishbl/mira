@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
 import 'package:mira/ai_screen.dart';
+import 'package:mira/glance.dart';
 import 'package:mira/tiles.dart';
 
 DeckState _deck(List<String> sent) {
@@ -291,5 +292,49 @@ void main() {
     expect(find.text('1 running · 2 total'), findsOneWidget);
     expect(find.text('Worktrees'), findsOneWidget);
     await expectLater(find.byType(AiSessionScreen), matchesGoldenFile('goldens/ai-session-detail.png'));
+  });
+
+  testWidgets('Glance: swipe to a queued song and tap plays it; vertical swipes scroll', (tester) async {
+    final presses = <String>[];
+    final s = DeckState()..pressSink = presses.add;
+    s.applyMessage({'NowPlaying': {'player': 'cider', 'title': 'The Way You Make Me Feel', 'artist': 'Michael Jackson', 'album': '',
+      'playing': true, 'position_ms': 0, 'length_ms': 1000, 'can_seek': false, 'art_key': null}});
+    Map<String, dynamic> item(String t, String accent, String? tap) => {'title': t, 'sub': 'Michael Jackson', 'trailing': '', 'accent': accent, 'tap': tap, 'image': null};
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next · Apple Music', 'status': '', 'items': [
+      item('Billie Jean', 'past', 'cider:0'),
+      item('The Way You Make Me Feel', 'green', null),
+      item('Beat It', '', 'cider:2'),
+      item('Thriller', '', 'cider:3'),
+    ]}}});
+    s.applyMessage({'Notifications': [for (var i = 0; i < 5; i++) {'app': 'App', 'title': 'Note $i', 'body': 'body', 'time': 0}]});
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark),
+      home: Scaffold(body: Padding(padding: const EdgeInsets.all(14), child: GlanceTile(state: s))),
+    ));
+    await _frames(tester, 300);
+    // Order: played · playing · next.
+    expect(find.text('Billie Jean'), findsNothing, reason: 'only the front card shows its title');
+    expect(find.text('The Way You Make Me Feel'), findsWidgets);
+    // Swipe left once: "Beat It" comes to the front with a play badge.
+    final stage = tester.getRect(find.byType(CoverFlowStage));
+    await tester.dragFrom(stage.center, const Offset(-200, 0));
+    await _frames(tester, 600);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsWidgets);
+    await tester.tapAt(stage.center);
+    await _frames(tester, 100);
+    expect(presses, contains('feed:queue:cider:2'));
+    // A vertical swipe over the covers scrolls the page down to notifications.
+    final before = tester.getTopLeft(find.byType(CoverFlowStage)).dy;
+    await tester.dragFrom(stage.center, const Offset(0, -250));
+    await _frames(tester, 600);
+    expect(tester.getTopLeft(find.byType(CoverFlowStage)).dy, lessThan(before - 150));
+    // ... and over the notifications too.
+    final nBefore = tester.getTopLeft(find.byType(NotificationsTile)).dy;
+    await tester.dragFrom(tester.getCenter(find.byType(NotificationsTile)), const Offset(0, -150));
+    await _frames(tester, 600);
+    expect(tester.getTopLeft(find.byType(NotificationsTile)).dy, lessThan(nBefore - 60));
   });
 }

@@ -18,8 +18,29 @@ pub struct Pactl {
 
 impl Pactl {
     pub async fn start() -> Result<Self> {
-        let initial = read_state().await?;
-        let (tx, rx) = watch::channel(initial);
+        // PipeWire may be restarting right now (e.g. a Bluetooth device just
+        // connected): retry for a few seconds rather than give up on audio.
+        let mut initial = None;
+        for attempt in 0..10 {
+            match read_state().await {
+                Ok(st) => {
+                    initial = Some(st);
+                    break;
+                }
+                // No pactl at all: audio control really isn't available.
+                Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(PlatformError::Io(e));
+                }
+                Err(e) => {
+                    debug!(%e, attempt, "audio not ready yet");
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                }
+            }
+        }
+        if initial.is_none() {
+            warn!("audio server not reachable yet; will keep trying");
+        }
+        let (tx, rx) = watch::channel(initial.unwrap_or_default());
         tokio::spawn(watch_loop(tx));
         Ok(Self { state: rx })
     }
@@ -103,6 +124,8 @@ async fn watch_loop(tx: watch::Sender<AudioState>) {
             }
         };
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        // (Re)connected: read everything now, without waiting for an event.
+        refresh(&tx).await;
         while let Ok(Some(line)) = lines.next_line().await {
             if !(line.contains("sink") || line.contains("source") || line.contains("server")) {
                 continue;
@@ -112,16 +135,7 @@ async fn watch_loop(tx: watch::Sender<AudioState>) {
                 while let Ok(Some(_)) = lines.next_line().await {}
             })
             .await;
-            match read_state().await {
-                Ok(st) => {
-                    tx.send_if_modified(|cur| {
-                        let changed = *cur != st;
-                        *cur = st;
-                        changed
-                    });
-                }
-                Err(e) => debug!(%e, "audio refresh failed"),
-            }
+            refresh(&tx).await;
         }
         // pactl exited (e.g. PipeWire restarted): resubscribe.
         if tx.is_closed() {
@@ -131,14 +145,27 @@ async fn watch_loop(tx: watch::Sender<AudioState>) {
     }
 }
 
+async fn refresh(tx: &watch::Sender<AudioState>) {
+    match read_state().await {
+        Ok(st) => {
+            tx.send_if_modified(|cur| {
+                let changed = *cur != st;
+                *cur = st;
+                changed
+            });
+        }
+        Err(e) => debug!(%e, "audio refresh failed"),
+    }
+}
+
 async fn read_state() -> Result<AudioState> {
-    let (sinks, sources, inputs, def_sink, def_source) = tokio::try_join!(
-        list("sinks"),
-        list("sources"),
-        list("sink-inputs"),
-        pactl(&["get-default-sink"]),
-        pactl(&["get-default-source"]),
-    )?;
+    // One at a time: with some setups (e.g. Bluetooth audio connected)
+    // pipewire-pulse drops parallel client connections.
+    let sinks = list("sinks").await?;
+    let sources = list("sources").await?;
+    let inputs = list("sink-inputs").await?;
+    let def_sink = pactl(&["get-default-sink"]).await?;
+    let def_source = pactl(&["get-default-source"]).await?;
     let (def_sink, def_source) = (def_sink.trim().to_string(), def_source.trim().to_string());
 
     let device = |prefix: &str, v: &Value, default: &str| {
@@ -233,4 +260,25 @@ async fn pactl(args: &[&str]) -> Result<String> {
         )));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod live {
+    /// `cargo test -p mira-platform live_audio -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_audio() {
+        for what in ["sinks", "sources", "sink-inputs"] {
+            let t = std::time::Instant::now();
+            let r = super::list(what).await.map(|v| v.len());
+            println!("{what}: {r:?} in {:?}", t.elapsed());
+        }
+        for a in [&["get-default-sink"][..], &["get-default-source"][..]] {
+            println!("{a:?}: {:?}", super::pactl(a).await);
+        }
+        println!(
+            "state: {:?}",
+            super::read_state().await.map(|s| s.outputs.len())
+        );
+    }
 }

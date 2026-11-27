@@ -109,8 +109,22 @@ fn mmss(s: u64) -> String {
     }
 }
 
-pub fn to_feed(src: Source, now: Option<&Track>, upcoming: &[Track]) -> Feed {
+/// A queue: what's playing, what comes next, what already played (oldest first).
+pub type Queue = (Option<Track>, Vec<Track>, Vec<Track>);
+
+pub fn to_feed(src: Source, now: Option<&Track>, upcoming: &[Track], past: &[Track]) -> Feed {
     let mut items = Vec::new();
+    // Recently played first (oldest → newest), so lists read in order.
+    for t in past.iter().rev().take(12).rev() {
+        items.push(FeedItem {
+            title: t.title.clone(),
+            sub: t.artist.clone(),
+            trailing: mmss(t.length_s),
+            accent: "past".into(),
+            tap: Some(format!("{}:{}", src.id(), t.index)),
+            image: t.art.clone(),
+        });
+    }
     if let Some(t) = now {
         items.push(FeedItem {
             title: t.title.clone(),
@@ -262,7 +276,7 @@ impl Spotify {
             .context("no access token")
     }
 
-    async fn queue(&self, hub: &Hub, cfg: &MusicCfg) -> Result<(Option<Track>, Vec<Track>)> {
+    async fn queue(&self, hub: &Hub, cfg: &MusicCfg) -> Result<Queue> {
         let tok = self.token(hub, cfg).await?;
         let r = hub
             .http
@@ -271,10 +285,11 @@ impl Spotify {
             .send()
             .await?;
         if r.status() == reqwest::StatusCode::NO_CONTENT {
-            return Ok((None, vec![]));
+            return Ok((None, vec![], vec![]));
         }
         let v: Value = r.error_for_status()?.json().await?;
-        Ok(parse_spotify(&v))
+        let (now, up) = parse_spotify(&v);
+        Ok((now, up, vec![]))
     }
 }
 
@@ -340,7 +355,7 @@ fn cider_req(
     }
 }
 
-pub fn parse_cider(v: &Value) -> (Option<Track>, Vec<Track>) {
+pub fn parse_cider(v: &Value, playing: Option<&Value>) -> Queue {
     let arr = v
         .as_array()
         .cloned()
@@ -358,10 +373,37 @@ pub fn parse_cider(v: &Value) -> (Option<Track>, Vec<Track>) {
                 .map(|u| u.replace("{w}", "300").replace("{h}", "300")),
         }
     };
-    // Cider marks the playing item; everything after it is up next.
-    let cur = arr.iter().position(|x| {
-        x["_state"]["current"].as_u64() == Some(2) || x["_state"]["current"].as_bool() == Some(true)
-    });
+    // The queue keeps played tracks; find the playing one: an explicit
+    // marker if present, else match Cider's now-playing (id, then name).
+    let id_of = |x: &Value| {
+        x["attributes"]["playParams"]["id"]
+            .as_str()
+            .or(x["playParams"]["id"].as_str())
+            .or(x["id"].as_str())
+            .map(String::from)
+    };
+    let cur = arr
+        .iter()
+        .position(|x| {
+            x["_state"]["current"].as_u64() == Some(2)
+                || x["_state"]["current"].as_bool() == Some(true)
+        })
+        .or_else(|| {
+            let np = playing?;
+            let want = id_of(np);
+            want.as_ref()
+                .and_then(|w| arr.iter().position(|x| id_of(x).as_ref() == Some(w)))
+                .or_else(|| {
+                    let (n, a) = (
+                        np["name"].as_str()?,
+                        np["artistName"].as_str().unwrap_or(""),
+                    );
+                    arr.iter().position(|x| {
+                        x["attributes"]["name"].as_str() == Some(n)
+                            && x["attributes"]["artistName"].as_str().unwrap_or("") == a
+                    })
+                })
+        });
     match cur {
         Some(c) => (
             Some(track(c, &arr[c])),
@@ -370,10 +412,16 @@ pub fn parse_cider(v: &Value) -> (Option<Track>, Vec<Track>) {
                 .skip(c + 1)
                 .map(|(i, x)| track(i, x))
                 .collect(),
+            arr.iter()
+                .enumerate()
+                .take(c)
+                .map(|(i, x)| track(i, x))
+                .collect(),
         ),
         None => (
             None,
             arr.iter().enumerate().map(|(i, x)| track(i, x)).collect(),
+            vec![],
         ),
     }
 }
@@ -405,10 +453,11 @@ fn ytm_thumb(r: &Value) -> Option<String> {
         .map(String::from)
 }
 
-pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
+pub fn parse_ytm(v: &Value) -> Queue {
     let items = v["items"].as_array().cloned().unwrap_or_default();
     let mut now = None;
     let mut up = Vec::new();
+    let mut past = Vec::new();
     let mut seen_current = false;
     for (i, it) in items.iter().enumerate() {
         let r = it.get("playlistPanelVideoRenderer").or_else(|| {
@@ -428,6 +477,8 @@ pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
             seen_current = true;
         } else if seen_current {
             up.push(t);
+        } else {
+            past.push(t);
         }
     }
     if !seen_current {
@@ -448,9 +499,10 @@ pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
                     })
                 })
                 .collect(),
+            vec![],
         );
     }
-    (now, up)
+    (now, up, past)
 }
 
 fn ytm_req(
@@ -496,10 +548,7 @@ async fn mpd(addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-pub fn parse_mpd(
-    playlist: &[(String, String)],
-    current_pos: Option<usize>,
-) -> (Option<Track>, Vec<Track>) {
+pub fn parse_mpd(playlist: &[(String, String)], current_pos: Option<usize>) -> Queue {
     let mut tracks: Vec<Track> = Vec::new();
     for (k, v) in playlist {
         match k.as_str() {
@@ -534,19 +583,18 @@ pub fn parse_mpd(
         }
     }
     match current_pos.and_then(|p| tracks.iter().position(|t| t.index == p)) {
-        Some(c) => (Some(tracks[c].clone()), tracks[c + 1..].to_vec()),
-        None => (None, tracks),
+        Some(c) => (
+            Some(tracks[c].clone()),
+            tracks[c + 1..].to_vec(),
+            tracks[..c].to_vec(),
+        ),
+        None => (None, tracks, vec![]),
     }
 }
 
 // ---- polling -------------------------------------------------------------------
 
-async fn read(
-    hub: &Hub,
-    spotify: &Spotify,
-    cfg: &MusicCfg,
-    src: Source,
-) -> Result<(Option<Track>, Vec<Track>)> {
+async fn read(hub: &Hub, spotify: &Spotify, cfg: &MusicCfg, src: Source) -> Result<Queue> {
     match src {
         Source::Spotify => spotify.queue(hub, cfg).await,
         Source::Cider => {
@@ -557,7 +605,23 @@ async fn read(
                 .error_for_status()?
                 .json()
                 .await?;
-            Ok(parse_cider(&v))
+            // What's playing, to place it in the queue.
+            let playing = cider_req(&hub.http, reqwest::Method::GET, "/now-playing", &tok)
+                .send()
+                .await
+                .ok()
+                .and_then(|r| r.error_for_status().ok());
+            let playing = match playing {
+                Some(r) => r.json::<Value>().await.ok().map(|v| {
+                    if v["info"].is_object() {
+                        v["info"].clone()
+                    } else {
+                        v
+                    }
+                }),
+                None => None,
+            };
+            Ok(parse_cider(&v, playing.as_ref()))
         }
         Source::YtMusic => {
             let tok = cfg.ytmusic.clone().unwrap_or_default();
@@ -700,12 +764,12 @@ pub fn spawn(hub: Arc<Hub>) {
             let mut shown = false;
             for src in order {
                 match read(&hub, &hub.spotify, &cfg, src).await {
-                    Ok((now, up)) if now.is_some() || !up.is_empty() => {
+                    Ok((now, up, past)) if now.is_some() || !up.is_empty() => {
                         if src == Source::Spotify {
                             upcoming.store(up.len(), std::sync::atomic::Ordering::Relaxed);
                         }
                         failures.remove(src.id());
-                        hub.set_feed("queue", to_feed(src, now.as_ref(), &up));
+                        hub.set_feed("queue", to_feed(src, now.as_ref(), &up, &past));
                         shown = true;
                         break;
                     }
@@ -753,7 +817,7 @@ mod tests {
         let (now, up) = parse_spotify(&v);
         assert_eq!(now.unwrap().artist, "X, Y");
         assert_eq!(up[1].artist, "Pod");
-        let f = to_feed(Source::Spotify, None, &up);
+        let f = to_feed(Source::Spotify, None, &up, &[]);
         assert_eq!(f.items[0].trailing, "1:01");
         assert_eq!(f.items[1].tap.as_deref(), Some("spotify:1"));
     }
@@ -763,7 +827,7 @@ mod tests {
         let c = json!([{"attributes": {"name": "Old"}, "_state": {"current": 0}},
                        {"attributes": {"name": "Now", "artistName": "A"}, "_state": {"current": 2}},
                        {"attributes": {"name": "Next", "durationInMillis": 90000}}]);
-        let (now, up) = parse_cider(&c);
+        let (now, up, _) = parse_cider(&c, None);
         assert_eq!(now.unwrap().title, "Now");
         assert_eq!((up[0].title.as_str(), up[0].index), ("Next", 2));
 
@@ -772,7 +836,8 @@ mod tests {
             {"playlistPanelVideoRenderer": {"title": {"runs": [{"text": "Cur"}]}, "selected": true}},
             {"playlistPanelVideoWrapperRenderer": {"primaryRenderer": {"playlistPanelVideoRenderer": {
                 "title": {"runs": [{"text": "Nx"}]}, "shortBylineText": {"runs": [{"text": "Band"}]}, "lengthText": {"runs": [{"text": "3:05"}]}}}}}]});
-        let (now, up) = parse_ytm(&y);
+        let (now, up, past) = parse_ytm(&y);
+        assert_eq!(past[0].title, "Prev");
         assert_eq!(now.unwrap().title, "Cur");
         assert_eq!(
             (up[0].artist.as_str(), up[0].length_s, up[0].index),
@@ -796,11 +861,43 @@ mod tests {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-        let (now, up) = parse_mpd(&pl, Some(0));
+        let (now, up, _) = parse_mpd(&pl, Some(0));
         assert_eq!(now.unwrap().title, "B");
         assert_eq!(
             up.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
             ["c.flac", "d.ogg"]
         );
+    }
+
+    #[test]
+    fn cider_queue_keeps_history_and_matches_now_playing() {
+        // Real shape: no marker; played tracks stay at the front.
+        let q = json!([
+            {"id": "1", "attributes": {"name": "Billie Jean", "artistName": "Michael Jackson", "playParams": {"id": "1"},
+              "artwork": {"url": "https://x/{w}x{h}bb.jpg"}}},
+            {"id": "2", "attributes": {"name": "The Way You Make Me Feel", "artistName": "Michael Jackson", "playParams": {"id": "2"}}},
+            {"id": "3", "attributes": {"name": "Beat It", "artistName": "Michael Jackson", "playParams": {"id": "3"}}}
+        ]);
+        let np = json!({"name": "The Way You Make Me Feel", "artistName": "Michael Jackson", "playParams": {"id": "2"}});
+        let (now, up, past) = parse_cider(&q, Some(&np));
+        assert_eq!(now.as_ref().unwrap().title, "The Way You Make Me Feel");
+        assert_eq!(
+            up.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["Beat It"]
+        );
+        assert_eq!((past[0].title.as_str(), past[0].index), ("Billie Jean", 0));
+        assert_eq!(past[0].art.as_deref(), Some("https://x/300x300bb.jpg"));
+        // Name match when ids differ (library vs catalog).
+        let np = json!({"name": "Beat It", "artistName": "Michael Jackson", "playParams": {"id": "i.999"}});
+        assert_eq!(parse_cider(&q, Some(&np)).0.unwrap().index, 2);
+        let f = to_feed(Source::Cider, now.as_ref(), &up, &past);
+        assert_eq!(
+            f.items
+                .iter()
+                .map(|i| i.accent.as_str())
+                .collect::<Vec<_>>(),
+            ["past", "green", ""]
+        );
+        assert_eq!(f.items[0].tap.as_deref(), Some("cider:0"));
     }
 }

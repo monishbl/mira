@@ -523,7 +523,7 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void media(String cmd) => link.media(cmd: cmd);
+  void media(String cmd) => pressSink != null ? pressSink!('media:$cmd') : link.media(cmd: cmd);
 
   // ---- editing (daemon applies, saves and echoes the new layout) -------------
 
@@ -567,8 +567,9 @@ class DeckState extends ChangeNotifier {
       ? pressSink!('ai:$session')
       : link.sendMessage(json: jsonEncode({'AiDetail': {'session': session}}));
 
-  void feedTap(String feed, String tap) =>
-      link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
+  void feedTap(String feed, String tap) => pressSink != null
+      ? pressSink!('feed:$feed:$tap')
+      : link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
 
   void noteOp(Map<String, dynamic> op) => link.sendMessage(json: jsonEncode({'Note': op}));
 

@@ -928,8 +928,9 @@ class WeatherTile extends StatelessWidget {
 String _tok(num n) => n >= 1e6 ? '${(n / 1e6).toStringAsFixed(1)}M' : (n >= 1e3 ? '${(n / 1e3).toStringAsFixed(0)}k' : '$n');
 
 class AiSessionsTile extends StatelessWidget {
-  const AiSessionsTile({super.key, required this.state});
+  const AiSessionsTile({super.key, required this.state, this.embedded = false});
   final DeckState state;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -960,6 +961,8 @@ class AiSessionsTile extends StatelessWidget {
                     builder: (context, c) {
                       final cols = (c.maxWidth / 260).floor().clamp(1, 4);
                       return GridView.count(
+                        physics: embedded ? const NeverScrollableScrollPhysics() : null,
+                        primary: embedded ? false : null,
                         padding: EdgeInsets.zero,
                         crossAxisCount: cols,
                         mainAxisSpacing: 10,
@@ -1041,8 +1044,11 @@ class _AiCard extends StatelessWidget {
 // ---- PC notifications ---------------------------------------------------------------------
 
 class NotificationsTile extends StatelessWidget {
-  const NotificationsTile({super.key, required this.state});
+  const NotificationsTile({super.key, required this.state, this.embedded = false});
   final DeckState state;
+
+  /// Inside a scrolling page (Glance): never scroll by itself.
+  final bool embedded;
 
   String _ago(int t) {
     final s = DateTime.now().millisecondsSinceEpoch ~/ 1000 - t;
@@ -1058,6 +1064,8 @@ class NotificationsTile extends StatelessWidget {
       child: list.isEmpty
           ? const Center(child: Text('No notifications', style: TextStyle(color: kMuted)))
           : ListView.separated(
+              physics: embedded ? const NeverScrollableScrollPhysics() : null,
+              primary: embedded ? false : null,
               padding: EdgeInsets.zero,
               itemCount: list.length,
               separatorBuilder: (_, _) => const Divider(height: 10, color: kLine),
@@ -1336,9 +1344,10 @@ Color accentColor(String a) => switch (a) {
 };
 
 class FeedTile extends StatelessWidget {
-  const FeedTile({super.key, required this.tile, required this.state});
+  const FeedTile({super.key, required this.tile, required this.state, this.embedded = false});
   final TileDef tile;
   final DeckState state;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
@@ -1376,6 +1385,8 @@ class FeedTile extends StatelessWidget {
                   : items.isEmpty
                       ? const Center(child: Text('Nothing here', style: TextStyle(color: kMuted)))
                       : ListView.separated(
+                          physics: embedded ? const NeverScrollableScrollPhysics() : null,
+                          primary: embedded ? false : null,
                           padding: EdgeInsets.zero,
                           itemCount: items.length,
                           separatorBuilder: (_, _) => const SizedBox(height: 6),
