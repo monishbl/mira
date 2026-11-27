@@ -93,17 +93,24 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
 
 ## Platform matrix (target)
 
+Status: ✅ built and verified on hardware · ☑️ built, type-checked only · — not yet
+
 | Feature | Linux (Hyprland first) | Windows 10/11 | macOS (best effort) |
 |---|---|---|---|
-| Hotkeys / macros | uinput (udev rule), portal fallback | SendInput | CGEvent (Accessibility) |
-| Launch apps | `.desktop` / exec | ShellExecute | `open` |
-| Focus-based profiles | Hyprland IPC, then other compositors | WinEvent hook | NSWorkspace |
-| Volume / per-app | PipeWire / Pulse | WASAPI sessions | CoreAudio, process taps (14.2+) |
-| Now playing | MPRIS (D-Bus) | GSMTC | limited (MediaRemote locked on 15.4+) |
-| Phone camera → PC | v4l2loopback | MFCreateVirtualCamera (Win 11) | CMIO extension (needs signing) |
-| Phone mic → PC | PipeWire virtual source | needs a signed virtual audio driver (see below) | BlackHole |
-| PC audio → phone | PipeWire monitor | WASAPI loopback | process taps |
-| System stats | sysinfo + hwmon/NVML | sysinfo + PDH/NVML | sysinfo |
+| Hotkeys / macros / typing | ✅ uinput (no root via logind ACL) | ☑️ SendInput (Unicode typing) | ☑️ CGEvent (Accessibility) |
+| Touchpad | ✅ uinput | ☑️ SendInput | ☑️ CGEvent |
+| Launch apps / URLs | ✅ exec, `.desktop`, `open` | ☑️ detached process / ShellExecute | ☑️ `open` |
+| Screens follow focused app | ✅ Hyprland event socket | ☑️ foreground window (300 ms) | ☑️ AppleScript (1 s) |
+| Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ AppleScript (default devices) |
+| Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
+| Now playing + art | ✅ MPRIS | ☑️ GSMTC | — (MediaRemote restricted) |
+| PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — |
+| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | — (needs signed driver) | — |
+| Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — |
+| PC audio → phone | ✅ parec monitor | — | — |
+| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | — / ☑️ LaunchAgent |
+| System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
+| Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
 
 ### Windows virtual mic
 

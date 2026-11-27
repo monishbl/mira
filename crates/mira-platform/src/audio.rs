@@ -12,6 +12,8 @@ pub struct Audio {
     imp: crate::linux::audio::Pactl,
     #[cfg(windows)]
     imp: crate::windows::audio::Wasapi,
+    #[cfg(target_os = "macos")]
+    imp: crate::mac::audio::AppleScriptAudio,
 }
 
 impl Audio {
@@ -24,7 +26,11 @@ impl Audio {
         return Ok(Self {
             imp: crate::windows::audio::Wasapi::start().await?,
         });
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        return Ok(Self {
+            imp: crate::mac::audio::AppleScriptAudio::start().await?,
+        });
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         Err(crate::PlatformError::Unsupported("audio"))
     }
 

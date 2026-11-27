@@ -12,6 +12,8 @@ pub struct Media {
     imp: crate::linux::media::Mpris,
     #[cfg(windows)]
     imp: crate::windows::media::Gsmtc,
+    #[cfg(not(any(target_os = "linux", windows)))]
+    imp: crate::stub::NoMedia,
 }
 
 impl Media {
@@ -25,7 +27,9 @@ impl Media {
             imp: crate::windows::media::Gsmtc::start().await?,
         });
         #[cfg(not(any(target_os = "linux", windows)))]
-        Err(crate::PlatformError::Unsupported("media"))
+        return Ok(Self {
+            imp: crate::stub::NoMedia::start().await?,
+        });
     }
 
     /// The player that is playing (or last played), updated live.

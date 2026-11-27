@@ -20,6 +20,8 @@ pub struct Input {
     imp: crate::linux::input::Uinput,
     #[cfg(windows)]
     imp: crate::windows::input::Win32Input,
+    #[cfg(target_os = "macos")]
+    imp: crate::mac::input::CgInput,
 }
 
 impl Input {
@@ -32,7 +34,11 @@ impl Input {
         return Ok(Self {
             imp: crate::windows::input::Win32Input,
         });
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        return Ok(Self {
+            imp: crate::mac::input::CgInput::new()?,
+        });
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         Err(crate::PlatformError::Unsupported("input"))
     }
 

@@ -40,3 +40,6 @@ windows = { version = "0.62", features = [
     "Foundation_Collections",
     "Storage_Streams",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.25", features = ["highsierra"] }

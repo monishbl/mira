@@ -111,7 +111,56 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use std::path::PathBuf;
+
+    const LABEL: &str = "dev.mira.mirad";
+
+    fn plist() -> Option<PathBuf> {
+        directories::BaseDirs::new().map(|d| {
+            d.home_dir()
+                .join("Library/LaunchAgents")
+                .join(format!("{LABEL}.plist"))
+        })
+    }
+
+    pub fn enabled() -> bool {
+        plist().is_some_and(|p| p.exists())
+    }
+
+    pub fn enable(exe: &str) -> Result<()> {
+        let path = plist().context("no home directory")?;
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(
+            &path,
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key><array><string>{exe}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>EnvironmentVariables</key><dict><key>MIRA_SUPERVISED</key><string>1</string></dict>
+</dict></plist>
+"#
+            ),
+        )?;
+        run(Command::new("launchctl").args(["load", "-w"]).arg(&path))
+    }
+
+    pub fn disable() -> Result<()> {
+        if let Some(p) = plist() {
+            let _ = run(Command::new("launchctl").args(["unload", "-w"]).arg(&p));
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
     use super::*;
     pub fn enabled() -> bool {

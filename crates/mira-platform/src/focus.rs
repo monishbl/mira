@@ -14,7 +14,9 @@ pub fn watch() -> watch::Receiver<Option<FocusInfo>> {
     tokio::spawn(crate::linux::focus::run(tx));
     #[cfg(windows)]
     crate::windows::focus::spawn(tx);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    tokio::spawn(crate::mac::focus::run(tx));
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     drop(tx);
     rx
 }

@@ -12,6 +12,10 @@ pub mod stats;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(not(any(target_os = "linux", windows)))]
+mod stub;
 #[cfg(windows)]
 mod windows;
 

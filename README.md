@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1–M6 done (M5 on Linux) (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1–M8 done. Linux is the reference platform; Windows and macOS are type-checked (see docs/ARCHITECTURE.md for per-OS coverage) (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today

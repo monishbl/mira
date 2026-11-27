@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone)]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct TrayInfo {
     pub admin_url: String,
     /// Number of connected phones, kept fresh by the daemon.
     pub phones: Arc<AtomicUsize>,
 }
 
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 impl TrayInfo {
     fn status_line(&self) -> String {
         match self.phones.load(Ordering::Relaxed) {
@@ -24,6 +26,7 @@ impl TrayInfo {
 }
 
 /// 32x32 rounded square with the Mira gradient, as RGBA.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn icon_rgba() -> Vec<u8> {
     const N: i32 = 32;
     let (a, b) = ([0x5b, 0x5b, 0xd6], [0xc0, 0x84, 0xfc]);
