@@ -40,6 +40,25 @@ pub enum ClientMsg {
         target: String,
         mute: bool,
     },
+    /// Touchpad / keyboard mode.
+    Input(InputMsg),
+}
+
+/// Remote mouse and keyboard. Applied on the PC in the order sent.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum InputMsg {
+    /// Relative pointer motion in PC pixels (acceleration applied on the phone).
+    Move { dx: i32, dy: i32 },
+    /// 0 = left, 1 = right, 2 = middle.
+    Button { button: u8, down: bool },
+    /// Wheel notches; positive `dy` scrolls up, positive `dx` right.
+    Scroll { dx: i32, dy: i32 },
+    /// A named key (see `mira_platform::keys`), e.g. "enter", "ctrl".
+    Key { key: String, down: bool },
+    /// Combo tap, e.g. "ctrl+c".
+    Combo(String),
+    /// Type text as-is.
+    Text(String),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

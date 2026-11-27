@@ -16,47 +16,47 @@ const kAccent = Color(0xFF8B8BF5);
 const kAccent2 = Color(0xFFC084FC);
 const kRadius = 20.0;
 
-const kGradient = LinearGradient(
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-  colors: [kAccent, kAccent2],
-);
+const kGradient = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [kAccent, kAccent2]);
 
 IconData iconFor(String? name) => switch (name) {
-      'skip_previous' => Icons.skip_previous_rounded,
-      'skip_next' => Icons.skip_next_rounded,
-      'play_pause' => Icons.play_arrow_rounded,
-      'mic' => Icons.mic_rounded,
-      'mic_off' => Icons.mic_off_rounded,
-      'volume_off' => Icons.volume_off_rounded,
-      'volume_up' => Icons.volume_up_rounded,
-      'screenshot' => Icons.screenshot_monitor_rounded,
-      'public' => Icons.public_rounded,
-      'edit' => Icons.edit_rounded,
-      'do_not_disturb' => Icons.do_not_disturb_on_rounded,
-      'terminal' => Icons.terminal_rounded,
-      'code' => Icons.code_rounded,
-      'lock' => Icons.lock_rounded,
-      'power' => Icons.power_settings_new_rounded,
-      'folder' => Icons.folder_rounded,
-      'music' => Icons.music_note_rounded,
-      'videocam' => Icons.videocam_rounded,
-      'home' => Icons.home_rounded,
-      'light' => Icons.lightbulb_rounded,
-      'keyboard' => Icons.keyboard_rounded,
-      _ => Icons.circle_outlined,
-    };
+  'skip_previous' => Icons.skip_previous_rounded,
+  'skip_next' => Icons.skip_next_rounded,
+  'play_pause' => Icons.play_arrow_rounded,
+  'mic' => Icons.mic_rounded,
+  'mic_off' => Icons.mic_off_rounded,
+  'volume_off' => Icons.volume_off_rounded,
+  'volume_up' => Icons.volume_up_rounded,
+  'screenshot' => Icons.screenshot_monitor_rounded,
+  'public' => Icons.public_rounded,
+  'edit' => Icons.edit_rounded,
+  'do_not_disturb' => Icons.do_not_disturb_on_rounded,
+  'terminal' => Icons.terminal_rounded,
+  'code' => Icons.code_rounded,
+  'lock' => Icons.lock_rounded,
+  'power' => Icons.power_settings_new_rounded,
+  'folder' => Icons.folder_rounded,
+  'music' => Icons.music_note_rounded,
+  'videocam' => Icons.videocam_rounded,
+  'home' => Icons.home_rounded,
+  'light' => Icons.lightbulb_rounded,
+  'keyboard' => Icons.keyboard_rounded,
+  _ => Icons.circle_outlined,
+};
 
 Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
-      'Button' => PressTile(tile: t, state: s),
-      'Toggle' => PressTile(tile: t, state: s, toggle: true),
-      'Slider' => SliderTile(tile: t, state: s),
-      'NowPlaying' => NowPlayingTile(state: s),
-      'Mixer' => MixerTile(state: s),
-      'Stat' => StatTile(tile: t, state: s),
-      'Clock' => const ClockTile(),
-      _ => _Frame(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
-    };
+  'Button' => PressTile(tile: t, state: s),
+  'Toggle' => PressTile(tile: t, state: s, toggle: true),
+  'Slider' => SliderTile(tile: t, state: s),
+  'NowPlaying' => NowPlayingTile(state: s),
+  'Mixer' => MixerTile(state: s),
+  'Stat' => StatTile(tile: t, state: s),
+  'Clock' => const ClockTile(),
+  _ => _Frame(
+    child: Center(
+      child: Text(t.kind, style: const TextStyle(color: kMuted)),
+    ),
+  ),
+};
 
 class _Frame extends StatelessWidget {
   const _Frame({required this.child, this.active = false, this.pressed = false, this.padding = 14});
@@ -66,20 +66,20 @@ class _Frame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AnimatedScale(
-        scale: pressed ? 0.95 : 1,
-        duration: const Duration(milliseconds: 90),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: EdgeInsets.all(padding),
-          decoration: BoxDecoration(
-            color: active ? null : (pressed ? kTileHi : kTile),
-            gradient: active ? kGradient : null,
-            borderRadius: BorderRadius.circular(kRadius),
-            border: Border.all(color: active ? Colors.transparent : kLine),
-          ),
-          child: child,
-        ),
-      );
+    scale: pressed ? 0.95 : 1,
+    duration: const Duration(milliseconds: 90),
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      padding: EdgeInsets.all(padding),
+      decoration: BoxDecoration(
+        color: active ? null : (pressed ? kTileHi : kTile),
+        gradient: active ? kGradient : null,
+        borderRadius: BorderRadius.circular(kRadius),
+        border: Border.all(color: active ? Colors.transparent : kLine),
+      ),
+      child: child,
+    ),
+  );
 }
 
 // ---- buttons & toggles --------------------------------------------------------
@@ -118,23 +118,26 @@ class _PressTileState extends State<PressTile> {
       child: _Frame(
         active: on,
         pressed: _down,
-        child: LayoutBuilder(builder: (context, c) {
-          final big = math.min(c.maxWidth, c.maxHeight);
-          return Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(iconFor(widget.tile.icon), size: (big * 0.36).clamp(20, 56), color: on ? Colors.white : kText),
-              if (c.maxHeight > 70) ...[
-                const SizedBox(height: 6),
-                Text(label,
+        child: LayoutBuilder(
+          builder: (context, c) {
+            final big = math.min(c.maxWidth, c.maxHeight);
+            return Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(iconFor(widget.tile.icon), size: (big * 0.36).clamp(20, 56), color: on ? Colors.white : kText),
+                if (c.maxHeight > 70) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: on ? Colors.white : kMuted, fontSize: 12.5, fontWeight: FontWeight.w600)),
+                    style: TextStyle(color: on ? Colors.white : kMuted, fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ],
               ],
-            ],
-          );
-        }),
+            );
+          },
+        ),
       ),
     );
   }
@@ -173,59 +176,83 @@ class _SliderTileState extends State<SliderTile> {
   Widget build(BuildContext context) {
     final remote = widget.state.tileStates[widget.tile.id];
     final v = _drag ?? (remote is double ? remote : 0.0);
-    return LayoutBuilder(builder: (context, c) {
-      final vertical = c.maxHeight > c.maxWidth * 1.2;
-      double frac(Offset p) => vertical ? 1 - p.dy / c.maxHeight : p.dx / c.maxWidth;
-      final icon = Icon(v == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: kText);
-      final pct = Text('${(v * 100).round()}%',
-          style: const TextStyle(color: kText, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]));
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        // Claim only the slider's own axis so page swipes still reach the pager.
-        onVerticalDragStart: vertical ? (d) => _update(frac(d.localPosition)) : null,
-        onVerticalDragUpdate: vertical ? (d) => _update(frac(d.localPosition)) : null,
-        onVerticalDragEnd: vertical ? (_) => _end() : null,
-        onHorizontalDragStart: vertical ? null : (d) => _update(frac(d.localPosition)),
-        onHorizontalDragUpdate: vertical ? null : (d) => _update(frac(d.localPosition)),
-        onHorizontalDragEnd: vertical ? null : (_) => _end(),
-        onTapDown: (d) => _update(frac(d.localPosition)),
-        onTapUp: (_) => _end(),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(kRadius),
-          child: Stack(children: [
-            Container(
-                decoration: BoxDecoration(
-                    color: kTile, border: Border.all(color: kLine), borderRadius: BorderRadius.circular(kRadius))),
-            Align(
-              alignment: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
-              child: FractionallySizedBox(
-                widthFactor: vertical ? 1 : v.clamp(0.0, 1.0),
-                heightFactor: vertical ? v.clamp(0.0, 1.0) : 1,
-                child: Container(decoration: const BoxDecoration(gradient: kGradient)),
-              ),
+    return LayoutBuilder(
+      builder: (context, c) {
+        final vertical = c.maxHeight > c.maxWidth * 1.2;
+        double frac(Offset p) => vertical ? 1 - p.dy / c.maxHeight : p.dx / c.maxWidth;
+        final icon = Icon(v == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: kText);
+        final pct = Text(
+          '${(v * 100).round()}%',
+          style: const TextStyle(
+            color: kText,
+            fontWeight: FontWeight.w700,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // Claim only the slider's own axis so page swipes still reach the pager.
+          onVerticalDragStart: vertical ? (d) => _update(frac(d.localPosition)) : null,
+          onVerticalDragUpdate: vertical ? (d) => _update(frac(d.localPosition)) : null,
+          onVerticalDragEnd: vertical ? (_) => _end() : null,
+          onHorizontalDragStart: vertical ? null : (d) => _update(frac(d.localPosition)),
+          onHorizontalDragUpdate: vertical ? null : (d) => _update(frac(d.localPosition)),
+          onHorizontalDragEnd: vertical ? null : (_) => _end(),
+          onTapDown: (d) => _update(frac(d.localPosition)),
+          onTapUp: (_) => _end(),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(kRadius),
+            child: Stack(
+              children: [
+                Container(
+                  decoration: BoxDecoration(
+                    color: kTile,
+                    border: Border.all(color: kLine),
+                    borderRadius: BorderRadius.circular(kRadius),
+                  ),
+                ),
+                Align(
+                  alignment: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: vertical ? 1 : v.clamp(0.0, 1.0),
+                    heightFactor: vertical ? v.clamp(0.0, 1.0) : 1,
+                    child: Container(decoration: const BoxDecoration(gradient: kGradient)),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: vertical
+                      ? Column(
+                          children: [
+                            pct,
+                            const Spacer(),
+                            icon,
+                            const SizedBox(height: 6),
+                            Text(
+                              widget.tile.label,
+                              style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            icon,
+                            const SizedBox(width: 10),
+                            Text(
+                              widget.tile.label,
+                              style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+                            ),
+                            const Spacer(),
+                            pct,
+                          ],
+                        ),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: vertical
-                  ? Column(children: [
-                      pct,
-                      const Spacer(),
-                      icon,
-                      const SizedBox(height: 6),
-                      Text(widget.tile.label, style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
-                    ])
-                  : Row(children: [
-                      icon,
-                      const SizedBox(width: 10),
-                      Text(widget.tile.label, style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
-                      const Spacer(),
-                      pct,
-                    ]),
-            ),
-          ]),
-        ),
-      );
-    });
+          ),
+        );
+      },
+    );
   }
 }
 
@@ -261,14 +288,14 @@ class _NowPlayingTileState extends State<NowPlayingTile> {
   }
 
   Widget _btn(IconData i, String cmd, {bool big = false}) => IconButton(
-        onPressed: () {
-          HapticFeedback.lightImpact();
-          widget.state.media(cmd);
-        },
-        iconSize: big ? 40 : 30,
-        color: kText,
-        icon: Icon(i),
-      );
+    onPressed: () {
+      HapticFeedback.lightImpact();
+      widget.state.media(cmd);
+    },
+    iconSize: big ? 40 : 30,
+    color: kText,
+    icon: Icon(i),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -276,11 +303,14 @@ class _NowPlayingTileState extends State<NowPlayingTile> {
     if (np == null) {
       return const _Frame(
         child: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.music_off_rounded, color: kMuted, size: 36),
-            SizedBox(height: 8),
-            Text('Nothing playing', style: TextStyle(color: kMuted)),
-          ]),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.music_off_rounded, color: kMuted, size: 36),
+              SizedBox(height: 8),
+              Text('Nothing playing', style: TextStyle(color: kMuted)),
+            ],
+          ),
         ),
       );
     }
@@ -290,49 +320,79 @@ class _NowPlayingTileState extends State<NowPlayingTile> {
       padding: 0,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(kRadius),
-        child: Stack(fit: StackFit.expand, children: [
-          if (art != null) Image.memory(art, fit: BoxFit.cover, gaplessPlayback: true),
-          Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Colors.black.withValues(alpha: art == null ? 0 : 0.15), Colors.black.withValues(alpha: 0.85)],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(np.player.toUpperCase(),
-                  style: const TextStyle(color: kMuted, fontSize: 11, letterSpacing: 1.2, fontWeight: FontWeight.w700)),
-              const Spacer(),
-              Text(np.title.isEmpty ? 'Unknown' : np.title,
-                  maxLines: 2, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w700)),
-              Text(np.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFFCDD1DA))),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: (pos != null && len != null && len > 0) ? pos / len : null,
-                  minHeight: 4,
-                  color: kAccent,
-                  backgroundColor: Colors.white24,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (art != null) Image.memory(art, fit: BoxFit.cover, gaplessPlayback: true),
+            Container(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: art == null ? 0 : 0.15),
+                    Colors.black.withValues(alpha: 0.85),
+                  ],
                 ),
               ),
-              Row(children: [
-                Text(_mmss(pos), style: const TextStyle(color: kMuted, fontSize: 11)),
-                const Spacer(),
-                _btn(Icons.skip_previous_rounded, 'Previous'),
-                _btn(np.playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded, 'PlayPause', big: true),
-                _btn(Icons.skip_next_rounded, 'Next'),
-                const Spacer(),
-                Text(_mmss(len), style: const TextStyle(color: kMuted, fontSize: 11)),
-              ]),
-            ]),
-          ),
-        ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    np.player.toUpperCase(),
+                    style: const TextStyle(
+                      color: kMuted,
+                      fontSize: 11,
+                      letterSpacing: 1.2,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    np.title.isEmpty ? 'Unknown' : np.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    np.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xFFCDD1DA)),
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: (pos != null && len != null && len > 0) ? pos / len : null,
+                      minHeight: 4,
+                      color: kAccent,
+                      backgroundColor: Colors.white24,
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Text(_mmss(pos), style: const TextStyle(color: kMuted, fontSize: 11)),
+                      const Spacer(),
+                      _btn(Icons.skip_previous_rounded, 'Previous'),
+                      _btn(
+                        np.playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded,
+                        'PlayPause',
+                        big: true,
+                      ),
+                      _btn(Icons.skip_next_rounded, 'Next'),
+                      const Spacer(),
+                      Text(_mmss(len), style: const TextStyle(color: kMuted, fontSize: 11)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -347,16 +407,16 @@ class MixerTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = state.audio;
-    final rows = [
-      ...a.outputs.where((s) => s.isDefault),
-      ...a.inputs.where((s) => s.isDefault),
-      ...a.apps,
-    ];
+    final rows = [...a.outputs.where((s) => s.isDefault), ...a.inputs.where((s) => s.isDefault), ...a.apps];
     return _Frame(
       padding: 8,
       child: rows.isEmpty
-          ? const Center(child: Text('No audio streams', style: TextStyle(color: kMuted)))
-          : ListView(children: [for (final s in rows) _MixerRow(stream: s, state: state)]),
+          ? const Center(
+              child: Text('No audio streams', style: TextStyle(color: kMuted)),
+            )
+          : ListView(
+              children: [for (final s in rows) _MixerRow(stream: s, state: state)],
+            ),
     );
   }
 }
@@ -377,36 +437,48 @@ class _MixerRowState extends State<_MixerRow> {
     final icon = s.id.startsWith('in:')
         ? (s.mute ? Icons.mic_off_rounded : Icons.mic_rounded)
         : s.id.startsWith('out:')
-            ? (s.mute ? Icons.volume_off_rounded : Icons.speaker_rounded)
-            : (s.mute ? Icons.volume_off_rounded : Icons.apps_rounded);
-    return Row(children: [
-      IconButton(
-        icon: Icon(icon, color: s.mute ? const Color(0xFFF87171) : kText),
-        onPressed: () => widget.state.setMute(s.id, !s.mute),
-      ),
-      SizedBox(
-        width: 120,
-        child: Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText)),
-      ),
-      Expanded(
-        child: SliderTheme(
-          data: SliderTheme.of(context).copyWith(activeTrackColor: kAccent, thumbColor: Colors.white, inactiveTrackColor: kLine),
-          child: Slider(
-            value: (_drag ?? s.volume).clamp(0.0, 1.0),
-            onChanged: (v) {
-              setState(() => _drag = v);
-              widget.state.setVolume(s.id, v);
-            },
-            onChangeEnd: (_) => setState(() => _drag = null),
+        ? (s.mute ? Icons.volume_off_rounded : Icons.speaker_rounded)
+        : (s.mute ? Icons.volume_off_rounded : Icons.apps_rounded);
+    return Row(
+      children: [
+        IconButton(
+          icon: Icon(icon, color: s.mute ? const Color(0xFFF87171) : kText),
+          onPressed: () => widget.state.setMute(s.id, !s.mute),
+        ),
+        SizedBox(
+          width: 120,
+          child: Text(
+            s.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kText),
           ),
         ),
-      ),
-      SizedBox(
-        width: 40,
-        child: Text('${((_drag ?? s.volume) * 100).round()}', textAlign: TextAlign.right, style: const TextStyle(color: kMuted)),
-      ),
-      const SizedBox(width: 8),
-    ]);
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context)
+                .copyWith(activeTrackColor: kAccent, thumbColor: Colors.white, inactiveTrackColor: kLine),
+            child: Slider(
+              value: (_drag ?? s.volume).clamp(0.0, 1.0),
+              onChanged: (v) {
+                setState(() => _drag = v);
+                widget.state.setVolume(s.id, v);
+              },
+              onChangeEnd: (_) => setState(() => _drag = null),
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            '${((_drag ?? s.volume) * 100).round()}',
+            textAlign: TextAlign.right,
+            style: const TextStyle(color: kMuted),
+          ),
+        ),
+        const SizedBox(width: 8),
+      ],
+    );
   }
 }
 
@@ -455,19 +527,32 @@ class StatTile extends StatelessWidget {
       }
     }
     return _Frame(
-      child: Stack(children: [
-        if (hist.length > 1)
-          Positioned.fill(top: 30, child: CustomPaint(painter: _Spark(hist, max))),
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(sub.isEmpty ? tile.label : sub,
-              style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w600)),
-          const Spacer(),
-          FittedBox(
-            child: Text(value,
-                style: const TextStyle(color: kText, fontSize: 30, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()])),
+      child: Stack(
+        children: [
+          if (hist.length > 1) Positioned.fill(top: 30, child: CustomPaint(painter: _Spark(hist, max))),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                sub.isEmpty ? tile.label : sub,
+                style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const Spacer(),
+              FittedBox(
+                child: Text(
+                  value,
+                  style: const TextStyle(
+                    color: kText,
+                    fontSize: 30,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
           ),
-        ]),
-      ]),
+        ],
+      ),
     );
   }
 }
@@ -490,11 +575,12 @@ class _Spark extends CustomPainter {
       ..close();
     canvas.drawPath(fill, Paint()..color = kAccent.withValues(alpha: 0.12));
     canvas.drawPath(
-        path,
-        Paint()
-          ..color = kAccent.withValues(alpha: 0.7)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2);
+      path,
+      Paint()
+        ..color = kAccent.withValues(alpha: 0.7)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
   }
 
   @override
@@ -529,13 +615,26 @@ class _ClockTileState extends State<ClockTile> {
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return _Frame(
-      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-        FittedBox(
-          child: Text('${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}',
-              style: const TextStyle(color: kText, fontSize: 34, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()])),
-        ),
-        Text('${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]}', style: const TextStyle(color: kMuted, fontSize: 12)),
-      ]),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          FittedBox(
+            child: Text(
+              '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}',
+              style: const TextStyle(
+                color: kText,
+                fontSize: 34,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          Text(
+            '${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]}',
+            style: const TextStyle(color: kMuted, fontSize: 12),
+          ),
+        ],
+      ),
     );
   }
 }

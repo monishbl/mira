@@ -36,14 +36,10 @@ class DeckLayout {
   final int cols, rows;
   final List<PageDef> pages;
 
-  factory DeckLayout.fromJson(Map<String, dynamic> j) => DeckLayout(
-        j['cols'],
-        j['rows'],
-        [
-          for (final p in j['pages'] as List)
-            PageDef(p['id'], p['name'], [for (final t in p['tiles'] as List) TileDef.fromJson(t)])
-        ],
-      );
+  factory DeckLayout.fromJson(Map<String, dynamic> j) => DeckLayout(j['cols'], j['rows'], [
+    for (final p in j['pages'] as List)
+      PageDef(p['id'], p['name'], [for (final t in p['tiles'] as List) TileDef.fromJson(t)]),
+  ]);
 }
 
 class NowPlaying {
@@ -82,10 +78,10 @@ class Audio {
   final List<AudioStream> outputs, inputs, apps;
   static Audio empty() => Audio([], [], []);
   factory Audio.fromJson(Map<String, dynamic> j) => Audio(
-        [for (final s in j['outputs'] as List) AudioStream.fromJson(s)],
-        [for (final s in j['inputs'] as List) AudioStream.fromJson(s)],
-        [for (final s in j['apps'] as List) AudioStream.fromJson(s)],
-      );
+    [for (final s in j['outputs'] as List) AudioStream.fromJson(s)],
+    [for (final s in j['inputs'] as List) AudioStream.fromJson(s)],
+    [for (final s in j['apps'] as List) AudioStream.fromJson(s)],
+  );
 }
 
 enum LinkPath { offline, usb, wifi, remote }
@@ -134,7 +130,7 @@ class DeckState extends ChangeNotifier {
     final url = address.contains('://') ? address : 'ws://$address:7701/link';
     lanUrls = [url, ...lanUrls.where((u) => u != url)];
     await _prefs?.setStringList('lan_urls', lanUrls);
-    await link.addLanUrl(url: url);
+    link.addLanUrl(url: url);
     notifyListeners();
   }
 

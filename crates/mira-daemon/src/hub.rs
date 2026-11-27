@@ -11,7 +11,7 @@ use mira_platform::media::Media;
 use mira_proto::{AudioState, SysStats, TileKind, TileState};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -24,7 +24,8 @@ pub struct Hub {
     pub stats: watch::Receiver<SysStats>,
     /// Internal on/off for toggles without a `bind`. Bumped on change.
     pub toggles: watch::Sender<HashMap<String, bool>>,
-    input: Arc<Mutex<Option<Input>>>,
+    /// Ordered queue to the input thread (owns the virtual devices).
+    input: std::sync::mpsc::Sender<InputJob>,
     pub http: reqwest::Client,
     /// Device-link URLs reachable over the network (empty without --lan).
     pub lan_urls: Vec<String>,
@@ -73,7 +74,7 @@ impl Hub {
             media,
             stats: stats_rx,
             toggles: watch::Sender::new(HashMap::new()),
-            input: Arc::new(Mutex::new(None)),
+            input: spawn_input_thread(),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .build()?,
@@ -216,22 +217,54 @@ impl Hub {
         Ok(())
     }
 
-    /// Input injection runs on a blocking thread; the virtual device is
-    /// created on first use and kept.
+    /// Runs `f` on the input thread, in order with every other input event.
     async fn with_input<F>(&self, f: F) -> anyhow::Result<()>
     where
         F: FnOnce(&mut Input) -> mira_platform::Result<()> + Send + 'static,
     {
-        let input = self.input.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut guard = input.lock().unwrap();
-            if guard.is_none() {
-                *guard = Some(Input::new()?);
-            }
-            f(guard.as_mut().unwrap())
-        })
-        .await??;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.input
+            .send(Box::new(move |i| {
+                let _ = tx.send(f(i));
+            }))
+            .map_err(|_| anyhow!("input thread stopped"))?;
+        rx.await.map_err(|_| anyhow!("input unavailable"))??;
         Ok(())
+    }
+
+    /// Fire-and-forget pointer/keyboard event from touchpad mode.
+    pub fn input_event(&self, msg: mira_proto::InputMsg) {
+        use mira_platform::input::MouseButton;
+        use mira_proto::InputMsg as M;
+        let job: InputJob = Box::new(move |i| {
+            let res = match msg {
+                M::Move { dx, dy } => i.mouse_move(dx, dy),
+                M::Button { button, down } => {
+                    let b = match button {
+                        1 => MouseButton::Right,
+                        2 => MouseButton::Middle,
+                        _ => MouseButton::Left,
+                    };
+                    i.mouse_button(b, down)
+                }
+                M::Scroll { dx, dy } => i.scroll(dx, dy),
+                M::Key { key, down } => match mira_platform::keys::Key::from_name(&key) {
+                    Some(k) => i.key(k, down),
+                    None => Err(mira_platform::PlatformError::Other(format!(
+                        "unknown key `{key}`"
+                    ))),
+                },
+                M::Combo(c) => match c.parse::<Combo>() {
+                    Ok(c) => i.combo(&c),
+                    Err(e) => Err(mira_platform::PlatformError::Other(e)),
+                },
+                M::Text(t) => i.type_text(&t),
+            };
+            if let Err(e) = res {
+                tracing::debug!(%e, "input event failed");
+            }
+        });
+        let _ = self.input.send(job);
     }
 
     // ---- derived state ---------------------------------------------------
@@ -290,4 +323,30 @@ impl Hub {
         }
         None
     }
+}
+
+type InputJob = Box<dyn FnOnce(&mut Input) + Send>;
+
+/// One thread owns the virtual input device; jobs run strictly in order.
+fn spawn_input_thread() -> std::sync::mpsc::Sender<InputJob> {
+    let (tx, rx) = std::sync::mpsc::channel::<InputJob>();
+    std::thread::Builder::new()
+        .name("mira-input".into())
+        .spawn(move || {
+            let mut input: Option<Input> = None;
+            for job in rx {
+                if input.is_none() {
+                    match Input::new() {
+                        Ok(i) => input = Some(i),
+                        Err(e) => {
+                            warn!(%e, "input injection unavailable");
+                            continue; // job dropped: its caller sees "input unavailable"
+                        }
+                    }
+                }
+                job(input.as_mut().unwrap());
+            }
+        })
+        .expect("spawn input thread");
+    tx
 }

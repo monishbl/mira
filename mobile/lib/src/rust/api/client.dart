@@ -9,8 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `close_quietly`, `dial_lan`, `dial`, `rt`, `run`, `running`, `send`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Running`
+// These functions are ignored because they are not marked as `pub`: `dial_lan`, `dial`, `rt`, `run`, `running`, `send`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Running`, `SessionGuard`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
 
 /// Starts (or restarts) the link. Events arrive on the returned stream.
 Stream<LinkEvent> start({required ClientConfig cfg}) =>
@@ -19,30 +20,50 @@ Stream<LinkEvent> start({required ClientConfig cfg}) =>
 Future<void> stop() => RustLib.instance.api.crateApiClientStop();
 
 /// Adds a Wi-Fi URL (or bare IP) to try, e.g. from settings.
-Future<void> addLanUrl({required String url}) =>
+void addLanUrl({required String url}) =>
     RustLib.instance.api.crateApiClientAddLanUrl(url: url);
 
-Future<void> press({required String tile}) =>
+void press({required String tile}) =>
     RustLib.instance.api.crateApiClientPress(tile: tile);
 
-Future<void> release({required String tile}) =>
+void release({required String tile}) =>
     RustLib.instance.api.crateApiClientRelease(tile: tile);
 
-Future<void> slider({required String tile, required double value}) =>
+void slider({required String tile, required double value}) =>
     RustLib.instance.api.crateApiClientSlider(tile: tile, value: value);
 
-Future<void> setVolume({required String target, required double volume}) =>
-    RustLib.instance.api.crateApiClientSetVolume(
-      target: target,
-      volume: volume,
-    );
+void setVolume({required String target, required double volume}) => RustLib
+    .instance
+    .api
+    .crateApiClientSetVolume(target: target, volume: volume);
 
-Future<void> setMute({required String target, required bool mute}) =>
+void setMute({required String target, required bool mute}) =>
     RustLib.instance.api.crateApiClientSetMute(target: target, mute: mute);
 
 /// `PlayPause`, `Play`, `Pause`, `Next`, `Previous` or `Seek:MILLIS`.
-Future<void> media({required String cmd}) =>
+void media({required String cmd}) =>
     RustLib.instance.api.crateApiClientMedia(cmd: cmd);
+
+void pointerMove({required int dx, required int dy}) =>
+    RustLib.instance.api.crateApiClientPointerMove(dx: dx, dy: dy);
+
+/// 0 = left, 1 = right, 2 = middle.
+void pointerButton({required int button, required bool down}) => RustLib
+    .instance
+    .api
+    .crateApiClientPointerButton(button: button, down: down);
+
+void pointerScroll({required int dx, required int dy}) =>
+    RustLib.instance.api.crateApiClientPointerScroll(dx: dx, dy: dy);
+
+void key({required String key, required bool down}) =>
+    RustLib.instance.api.crateApiClientKey(key: key, down: down);
+
+void keyCombo({required String combo}) =>
+    RustLib.instance.api.crateApiClientKeyCombo(combo: combo);
+
+void typeText({required String text}) =>
+    RustLib.instance.api.crateApiClientTypeText(text: text);
 
 class ClientConfig {
   /// Usually `ws://127.0.0.1:7701/link` (works through `adb reverse`).

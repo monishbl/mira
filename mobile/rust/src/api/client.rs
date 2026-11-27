@@ -7,7 +7,7 @@
 
 use crate::frb_generated::StreamSink;
 use mira_link::{Event, LinkConfig, PathKind, SessionHandle, connect, keep_path, ws_client};
-use mira_proto::{ClientMsg, MediaCmd, ServerMsg, decode, encode};
+use mira_proto::{ClientMsg, InputMsg, MediaCmd, ServerMsg, decode, encode};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -90,6 +90,7 @@ fn send(msg: ClientMsg) {
 }
 
 /// Adds a Wi-Fi URL (or bare IP) to try, e.g. from settings.
+#[flutter_rust_bridge::frb(sync)]
 pub fn add_lan_url(url: String) {
     let url = if url.contains("://") {
         url
@@ -104,22 +105,28 @@ pub fn add_lan_url(url: String) {
     }
 }
 
+#[flutter_rust_bridge::frb(sync)]
 pub fn press(tile: String) {
     send(ClientMsg::Press { tile });
 }
+#[flutter_rust_bridge::frb(sync)]
 pub fn release(tile: String) {
     send(ClientMsg::Release { tile });
 }
+#[flutter_rust_bridge::frb(sync)]
 pub fn slider(tile: String, value: f32) {
     send(ClientMsg::Slider { tile, value });
 }
+#[flutter_rust_bridge::frb(sync)]
 pub fn set_volume(target: String, volume: f32) {
     send(ClientMsg::SetVolume { target, volume });
 }
+#[flutter_rust_bridge::frb(sync)]
 pub fn set_mute(target: String, mute: bool) {
     send(ClientMsg::SetMute { target, mute });
 }
 /// `PlayPause`, `Play`, `Pause`, `Next`, `Previous` or `Seek:MILLIS`.
+#[flutter_rust_bridge::frb(sync)]
 pub fn media(cmd: String) {
     let cmd = match cmd.as_str() {
         "PlayPause" => MediaCmd::PlayPause,
@@ -133,6 +140,34 @@ pub fn media(cmd: String) {
         },
     };
     send(ClientMsg::Media(cmd));
+}
+
+// ---- touchpad & keyboard ----------------------------------------------------
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn pointer_move(dx: i32, dy: i32) {
+    send(ClientMsg::Input(InputMsg::Move { dx, dy }));
+}
+/// 0 = left, 1 = right, 2 = middle.
+#[flutter_rust_bridge::frb(sync)]
+pub fn pointer_button(button: u8, down: bool) {
+    send(ClientMsg::Input(InputMsg::Button { button, down }));
+}
+#[flutter_rust_bridge::frb(sync)]
+pub fn pointer_scroll(dx: i32, dy: i32) {
+    send(ClientMsg::Input(InputMsg::Scroll { dx, dy }));
+}
+#[flutter_rust_bridge::frb(sync)]
+pub fn key(key: String, down: bool) {
+    send(ClientMsg::Input(InputMsg::Key { key, down }));
+}
+#[flutter_rust_bridge::frb(sync)]
+pub fn key_combo(combo: String) {
+    send(ClientMsg::Input(InputMsg::Combo(combo)));
+}
+#[flutter_rust_bridge::frb(sync)]
+pub fn type_text(text: String) {
+    send(ClientMsg::Input(InputMsg::Text(text)));
 }
 
 // ---- background task -------------------------------------------------------

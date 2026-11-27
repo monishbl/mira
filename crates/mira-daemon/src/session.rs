@@ -129,6 +129,7 @@ where
                 warn!(%e, "set volume failed");
             }
         }
+        ClientMsg::Input(ev) => hub.input_event(ev),
         ClientMsg::SetMute { target, mute } => {
             if let Some(a) = &hub.audio
                 && let Err(e) = a.set_mute(&target, Some(mute)).await
