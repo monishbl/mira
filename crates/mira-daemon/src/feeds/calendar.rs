@@ -337,6 +337,7 @@ pub fn to_feed(events: &[Event], now: DateTime<Utc>, status: String) -> Feed {
                 trailing,
                 accent: accent.into(),
                 tap: None,
+                image: None,
             }
         })
         .collect();

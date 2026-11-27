@@ -299,6 +299,8 @@ pub struct FeedItem {
     pub accent: String,
     /// What a tap does (interpreted by the daemon), e.g. "open:https://…".
     pub tap: Option<String>,
+    /// Picture (cover art) URL, if any.
+    pub image: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -97,6 +97,8 @@ pub struct Track {
     pub length_s: u64,
     /// Index the source uses to jump to it.
     pub index: usize,
+    /// Cover art URL.
+    pub art: Option<String>,
 }
 
 fn mmss(s: u64) -> String {
@@ -116,6 +118,7 @@ pub fn to_feed(src: Source, now: Option<&Track>, upcoming: &[Track]) -> Feed {
             trailing: mmss(t.length_s),
             accent: "green".into(),
             tap: None,
+            image: t.art.clone(),
         });
     }
     for t in upcoming.iter().take(40) {
@@ -125,6 +128,7 @@ pub fn to_feed(src: Source, now: Option<&Track>, upcoming: &[Track]) -> Feed {
             trailing: mmss(t.length_s),
             accent: String::new(),
             tap: Some(format!("{}:{}", src.id(), t.index)),
+            image: t.art.clone(),
         });
     }
     Feed {
@@ -290,6 +294,13 @@ fn spotify_track(t: &Value, index: usize) -> Track {
         artist,
         length_s: t["duration_ms"].as_u64().unwrap_or(0) / 1000,
         index,
+        // Medium-size cover (album for tracks, show/episode for podcasts).
+        art: t["album"]["images"]
+            .as_array()
+            .or(t["images"].as_array())
+            .and_then(|i| i.get(1).or(i.first()))
+            .and_then(|i| i["url"].as_str())
+            .map(String::from),
     }
 }
 
@@ -342,6 +353,9 @@ pub fn parse_cider(v: &Value) -> (Option<Track>, Vec<Track>) {
             artist: a["artistName"].as_str().unwrap_or("").into(),
             length_s: a["durationInMillis"].as_u64().unwrap_or(0) / 1000,
             index: i,
+            art: a["artwork"]["url"]
+                .as_str()
+                .map(|u| u.replace("{w}", "300").replace("{h}", "300")),
         }
     };
     // Cider marks the playing item; everything after it is up next.
@@ -385,6 +399,12 @@ fn parse_len(s: &str) -> u64 {
         .fold(0, |acc, p| acc * 60 + p.parse::<u64>().unwrap_or(0))
 }
 
+fn ytm_thumb(r: &Value) -> Option<String> {
+    r["thumbnail"]["thumbnails"].as_array()?.last()?["url"]
+        .as_str()
+        .map(String::from)
+}
+
 pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
     let items = v["items"].as_array().cloned().unwrap_or_default();
     let mut now = None;
@@ -401,6 +421,7 @@ pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
             artist: runs(&r["shortBylineText"]),
             length_s: parse_len(&runs(&r["lengthText"])),
             index: i,
+            art: ytm_thumb(r),
         };
         if r["selected"].as_bool() == Some(true) {
             now = Some(t);
@@ -423,6 +444,7 @@ pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
                         artist: runs(&r["shortBylineText"]),
                         length_s: parse_len(&runs(&r["lengthText"])),
                         index: i,
+                        art: ytm_thumb(r),
                     })
                 })
                 .collect(),
@@ -486,6 +508,7 @@ pub fn parse_mpd(
                 artist: String::new(),
                 length_s: 0,
                 index: tracks.len(),
+                art: None,
             }),
             "Title" => {
                 if let Some(t) = tracks.last_mut() {

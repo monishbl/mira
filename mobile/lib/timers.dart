@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'dots.dart';
 import 'tiles.dart';
 
 /// Phone-local timers, kept outside the widgets so they survive page
@@ -239,11 +240,10 @@ class TimerTile extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(c.done ? Icons.alarm_on_rounded : Icons.timer_rounded, color: color),
-                      Text(
-                        c.idle ? 'Timer' : (c.done ? 'Done' : mmss(c.remaining)),
-                        style: const TextStyle(color: kText, fontSize: 26, fontWeight: FontWeight.w700,
-                            fontFeatures: [FontFeature.tabularFigures()]),
-                      ),
+                      c.idle || c.done
+                          ? Text(c.idle ? 'Timer' : 'Done',
+                              style: const TextStyle(color: kText, fontSize: 24, fontWeight: FontWeight.w600))
+                          : DotMatrix(mmss(c.remaining), height: 22),
                       Text(c.idle ? 'tap to set' : (c.running ? 'tap to pause' : (c.done ? 'tap to clear' : 'paused')),
                           style: const TextStyle(color: kMuted, fontSize: 11)),
                     ],
@@ -294,11 +294,7 @@ class PomodoroTile extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(p.onBreak ? 'Break' : 'Focus', style: TextStyle(color: color, fontWeight: FontWeight.w700)),
-                      Text(
-                        mmss(started ? p.remaining : p.phaseTotal),
-                        style: const TextStyle(color: kText, fontSize: 26, fontWeight: FontWeight.w700,
-                            fontFeatures: [FontFeature.tabularFigures()]),
-                      ),
+                      DotMatrix(mmss(started ? p.remaining : p.phaseTotal), height: 22),
                       Text('${'●' * (p.completed % 4)}${'○' * (4 - p.completed % 4)}',
                           style: const TextStyle(color: kMuted, letterSpacing: 2)),
                     ],
@@ -346,9 +342,7 @@ class StopwatchTile extends StatelessWidget {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text('${mmss(e)}.$tenths',
-                      style: const TextStyle(color: kText, fontSize: 28, fontWeight: FontWeight.w700,
-                          fontFeatures: [FontFeature.tabularFigures()])),
+                  child: DotMatrix('${mmss(e)}.$tenths', height: 24),
                 ),
               ),
             ],

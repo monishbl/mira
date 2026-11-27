@@ -89,6 +89,7 @@ pub fn to_feed(data: &Value) -> (Feed, HashMap<String, String>) {
             trailing: "review".into(),
             accent: "orange".into(),
             tap: Some(format!("open:{url}")),
+            image: None,
         });
     }
     for pr in data["mine"]["nodes"]
@@ -129,6 +130,7 @@ pub fn to_feed(data: &Value) -> (Feed, HashMap<String, String>) {
             trailing: trailing.into(),
             accent: accent.into(),
             tap: Some(format!("open:{url}")),
+            image: None,
         });
     }
     let status = match reviews.len() {

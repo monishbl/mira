@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
+import 'theme.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
 
@@ -30,7 +31,7 @@ class MiraApp extends StatelessWidget {
       brightness: Brightness.dark,
       scaffoldBackgroundColor: kBg,
       colorScheme: const ColorScheme.dark(primary: Colors.white, secondary: kAccent, surface: kTile),
-      fontFamily: 'Roboto',
+      fontFamily: 'Inter',
       snackBarTheme: const SnackBarThemeData(
         backgroundColor: kTileHi,
         contentTextStyle: TextStyle(color: kText, fontSize: 15),
@@ -162,10 +163,24 @@ class _DeckScreenState extends State<DeckScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: ListenableBuilder(
-          listenable: state,
-          builder: (context, _) {
+      backgroundColor: Colors.black,
+      body: ListenableBuilder(
+        listenable: state,
+        builder: (context, _) {
+          final look = Look.of(state.style, state.seed);
+          return MiraLook(
+            look: look,
+            child: Stack(children: [
+              Positioned.fill(child: MiraBackdrop(look: look, art: state.currentArt)),
+              SafeArea(child: _deck(context)),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _deck(BuildContext context) {
             final layout = state.layout;
             return Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
@@ -209,10 +224,6 @@ class _DeckScreenState extends State<DeckScreen> {
                 ],
               ),
             );
-          },
-        ),
-      ),
-    );
   }
 
   void _gallery(BuildContext context) {
@@ -301,42 +312,48 @@ class _TopStrip extends StatelessWidget {
       LinkPath.offline => (Icons.link_off_rounded, kRed),
     };
     return SizedBox(
-      height: 32,
+      height: 34,
       child: Row(
         children: [
-          Icon(icon, size: 15, color: color),
-          if (state.path == LinkPath.usb && state.wifiUp) ...[
-            const SizedBox(width: 4),
-            Icon(Icons.wifi_rounded, size: 13, color: color.withValues(alpha: 0.5)),
-          ],
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              state.host ?? (state.path == LinkPath.offline ? 'Offline' : ''),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: kMuted, fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
+          Pill(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 15, color: color),
+              if (state.path == LinkPath.usb && state.wifiUp) ...[
+                const SizedBox(width: 4),
+                Icon(Icons.wifi_rounded, size: 13, color: color.withValues(alpha: 0.6)),
+              ],
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 220),
+                child: Text(
+                  state.host ?? (state.path == LinkPath.offline ? 'Offline' : ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ]),
           ),
+          const Spacer(),
           _iconBtn(Icons.mouse_rounded, 'Touchpad & keyboard', () {
             Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
           }),
+          const SizedBox(width: 6),
           _iconBtn(Icons.edit_rounded, 'Edit screens', () {
             HapticFeedback.mediumImpact();
             state.setEditing(true);
           }),
+          const SizedBox(width: 6),
           _iconBtn(Icons.tune_rounded, 'Settings', onSettings),
         ],
       ),
     );
   }
 
-  Widget _iconBtn(IconData i, String tip, VoidCallback onTap) => IconButton(
-    tooltip: tip,
-    onPressed: onTap,
-    visualDensity: VisualDensity.compact,
-    iconSize: 20,
-    icon: Icon(i, color: kMuted),
+  Widget _iconBtn(IconData i, String tip, VoidCallback onTap) => Tooltip(
+    message: tip,
+    child: Pill(onTap: onTap, padding: const EdgeInsets.all(7), child: Icon(i, size: 18)),
   );
 }
 
@@ -1414,6 +1431,25 @@ class _SettingsState extends State<_Settings> {
               if (pairMsg != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(pairMsg!, style: const TextStyle(color: kMuted))),
               _kv('Security', s.pcKey == null ? 'not paired yet (plug in USB once)' : 'paired · Wi-Fi encrypted'),
               const Divider(color: kLine),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  const Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Style', style: TextStyle(color: kText, fontSize: 16)),
+                      Text('Colours follow what\'s playing', style: TextStyle(color: kMuted)),
+                    ]),
+                  ),
+                  SegmentedButton<MiraStyle>(
+                    segments: const [
+                      ButtonSegment(value: MiraStyle.material, label: Text('Material'), icon: Icon(Icons.palette_outlined)),
+                      ButtonSegment(value: MiraStyle.glass, label: Text('Glass'), icon: Icon(Icons.blur_on_rounded)),
+                    ],
+                    selected: {s.style},
+                    onSelectionChanged: (v) => s.setStyle(v.first),
+                  ),
+                ]),
+              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 value: s.stayConnected,

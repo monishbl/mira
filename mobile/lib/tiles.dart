@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,9 @@ import 'package:flutter/services.dart';
 
 import 'ai_screen.dart';
 import 'deck_state.dart';
+import 'coverflow.dart';
+import 'dots.dart';
+import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
 
@@ -112,9 +116,12 @@ double moduleRadius(Size s) => math.min(30, math.min(s.width, s.height) * 0.28);
 /// The rounded dark module every control sits in. Square 1×1 controls
 /// become circles, like Control Center.
 class Module extends StatelessWidget {
-  const Module({super.key, required this.child, this.on = false, this.pressed = false, this.padding = 14, this.circle});
+  const Module({super.key, required this.child, this.on = false, this.pressed = false, this.padding = 14, this.circle, this.tint});
   final Widget child;
   final bool on, pressed;
+
+  /// Content colour mixed into the tile (Material style).
+  final Color? tint;
   final double padding;
   final bool? circle;
 
@@ -131,7 +138,19 @@ class Module extends StatelessWidget {
           duration: const Duration(milliseconds: 180),
           padding: EdgeInsets.all(padding),
           decoration: BoxDecoration(
-            color: on ? Colors.white : (pressed ? kTileHi : kTile),
+            color: MiraLook.of(context).tile(on: on, pressed: pressed, tint: tint),
+            // Content colour glows in from the corner (both styles).
+            gradient: tint == null || on
+                ? null
+                : LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color.alphaBlend(tint!.withValues(alpha: MiraLook.of(context).glass ? 0.34 : 0.30), MiraLook.of(context).tile(pressed: pressed)),
+                      MiraLook.of(context).tile(pressed: pressed),
+                    ],
+                  ),
+            border: MiraLook.of(context).border(on: on),
             shape: round ? BoxShape.circle : BoxShape.rectangle,
             borderRadius: round ? null : BorderRadius.circular(moduleRadius(size)),
           ),
@@ -401,41 +420,38 @@ class _SliderTileState extends State<SliderTile> {
           child: AnimatedScale(
             scale: _drag != null ? 1.03 : 1,
             duration: const Duration(milliseconds: 150),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(radius),
-              child: Stack(
-                children: [
-                  Container(color: kTile),
-                  Align(
-                    alignment: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
-                    child: FractionallySizedBox(
-                      widthFactor: vertical ? 1 : v.clamp(0.0, 1.0),
-                      heightFactor: vertical ? v.clamp(0.0, 1.0) : 1,
-                      child: Container(color: Colors.white),
-                    ),
-                  ),
-                  Align(
-                    alignment: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
-                    child: Padding(padding: EdgeInsets.all(thick * 0.3), child: icon),
-                  ),
-                  if (_drag != null || !vertical)
-                    Align(
-                      alignment: vertical ? Alignment.topCenter : Alignment.centerRight,
-                      child: Padding(
-                        padding: EdgeInsets.all(thick * 0.28),
-                        child: Text(
-                          '${(v * 100).round()}%',
-                          style: TextStyle(
-                            color: !vertical && v > 0.85 ? Colors.black : kMuted,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            child: Builder(builder: (context) {
+              final look = MiraLook.of(context);
+              final pct = (v * 100).round();
+              final readout = DotMatrix('$pct', height: (thick * 0.2).clamp(12.0, 22.0), color: Colors.white);
+              final ruler = CustomPaint(
+                painter: RulerPainter(value: v, vertical: vertical, color: Colors.white, active: _drag != null),
+                size: Size.infinite,
+              );
+              return Container(
+                decoration: BoxDecoration(
+                  color: look.tile(),
+                  border: look.border(),
+                  borderRadius: BorderRadius.circular(radius),
+                ),
+                padding: EdgeInsets.all(thick * 0.18),
+                child: vertical
+                    ? Column(children: [
+                        readout,
+                        SizedBox(height: thick * 0.12),
+                        Expanded(child: ruler),
+                        SizedBox(height: thick * 0.12),
+                        Icon(icon.icon, color: Colors.white, size: icon.size),
+                      ])
+                    : Row(children: [
+                        Icon(icon.icon, color: Colors.white, size: icon.size),
+                        SizedBox(width: thick * 0.18),
+                        Expanded(child: ruler),
+                        SizedBox(width: thick * 0.18),
+                        SizedBox(width: thick * 0.5, child: Align(alignment: Alignment.centerRight, child: readout)),
+                      ]),
+              );
+            }),
           ),
         );
       },
@@ -474,119 +490,167 @@ class _NowPlayingTileState extends State<NowPlayingTile> {
     super.dispose();
   }
 
-  Widget _btn(IconData i, String cmd, double size) => IconButton(
-    onPressed: () {
-      HapticFeedback.lightImpact();
-      widget.state.media(cmd);
-    },
-    iconSize: size,
-    color: kText,
-    padding: EdgeInsets.zero,
-    icon: Icon(i),
+  /// Frosted round control floating over the art.
+  Widget _btn(IconData i, String cmd, double size, {bool solid = false}) => ClipOval(
+    child: BackdropFilter(
+      filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+      child: Material(
+        color: solid ? Colors.white.withValues(alpha: 0.92) : Colors.white.withValues(alpha: 0.16),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: () {
+            HapticFeedback.lightImpact();
+            widget.state.media(cmd);
+          },
+          child: SizedBox.square(
+            dimension: size,
+            child: Icon(i, size: size * 0.5, color: solid ? Colors.black : Colors.white),
+          ),
+        ),
+      ),
+    ),
   );
-
-  Widget _art(NowPlaying? np, double radius) {
-    final bytes = np?.artKey == null ? null : widget.state.art[np!.artKey];
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: bytes != null
-          ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-          : Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF3A2F6B), Color(0xFF2C2C2E)],
-                ),
-              ),
-              child: const Center(child: Icon(Icons.music_note_rounded, color: Colors.white38, size: 40)),
-            ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
     final np = widget.state.nowPlaying;
+    final look = MiraLook.of(context);
+    final bytes = np?.artKey == null ? null : widget.state.art[np!.artKey];
     return LayoutBuilder(
       builder: (context, c) {
         final s = math.min(c.maxWidth, c.maxHeight);
-        final pad = (s * 0.07).clamp(10.0, 22.0);
-        final wide = c.maxWidth > c.maxHeight * 1.5;
+        final pad = (s * 0.07).clamp(12.0, 22.0);
+        final wide = c.maxWidth > c.maxHeight * 1.6;
         final pos = np?.positionMs, len = np?.lengthMs;
+        final radius = moduleRadius(Size(c.maxWidth, c.maxHeight));
+        final hsl = HSLColor.fromColor(look.seed);
 
-        final info = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        final title = Text(
+          np == null ? 'Not Playing' : (np.title.isEmpty ? 'Unknown' : np.title),
+          maxLines: wide ? 1 : 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: Colors.white, fontSize: (s * 0.09).clamp(16, 30), fontWeight: FontWeight.w600, height: 1.1, letterSpacing: -0.3),
+        );
+        final artist = Text(
+          np == null ? 'Play something on your PC' : np.artist,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: (s * 0.058).clamp(12, 19)),
+        );
+        final progress = Column(mainAxisSize: MainAxisSize.min, children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: (pos != null && len != null && len > 0) ? pos / len : 0,
+              minHeight: 3,
+              color: Colors.white,
+              backgroundColor: Colors.white.withValues(alpha: 0.22),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(children: [
+            Text(_mmss(pos), style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()])),
+            const Spacer(),
+            Text(len == null || pos == null ? '' : '-${_mmss(len - pos)}',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 11, fontFeatures: const [FontFeature.tabularFigures()])),
+          ]),
+        ]);
+        final b = (s * 0.17).clamp(34.0, 58.0);
+        final controls = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              np == null ? 'Not Playing' : (np.title.isEmpty ? 'Unknown' : np.title),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: kText, fontSize: (s * 0.075).clamp(15, 26), fontWeight: FontWeight.w700),
-            ),
-            Text(
-              np == null ? 'Play something on your PC' : [np.artist, np.player].where((e) => e.isNotEmpty).join(' · '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: kMuted, fontSize: (s * 0.055).clamp(12, 18)),
-            ),
-            SizedBox(height: pad * 0.6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: LinearProgressIndicator(
-                value: (pos != null && len != null && len > 0) ? pos / len : 0,
-                minHeight: 5,
-                color: Colors.white,
-                backgroundColor: Colors.white24,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Text(_mmss(pos), style: const TextStyle(color: kMuted, fontSize: 11)),
-                const Spacer(),
-                Text(_mmss(len), style: const TextStyle(color: kMuted, fontSize: 11)),
-              ],
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _btn(Icons.fast_rewind_rounded, 'Previous', (s * 0.12).clamp(26, 44)),
-                _btn(
-                  np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  'PlayPause',
-                  (s * 0.16).clamp(32, 58),
-                ),
-                _btn(Icons.fast_forward_rounded, 'Next', (s * 0.12).clamp(26, 44)),
-              ],
-            ),
+            _btn(Icons.skip_previous_rounded, 'Previous', b * 0.82),
+            SizedBox(width: pad * 0.6),
+            _btn(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, 'PlayPause', b, solid: true),
+            SizedBox(width: pad * 0.6),
+            _btn(Icons.skip_next_rounded, 'Next', b * 0.82),
           ],
         );
-
-        return Module(
-          padding: pad,
-          circle: false,
-          child: wide
-              ? Row(
-                  children: [
-                    AspectRatio(aspectRatio: 1, child: _art(np, 14)),
-                    SizedBox(width: pad),
-                    Expanded(child: Center(child: info)),
-                  ],
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.topLeft,
-                        child: AspectRatio(aspectRatio: 1, child: _art(np, 16)),
-                      ),
-                    ),
-                    SizedBox(height: pad * 0.7),
-                    info,
-                  ],
+        final player = (np?.player ?? '').isEmpty
+            ? const SizedBox.shrink()
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    color: Colors.white.withValues(alpha: 0.16),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.graphic_eq_rounded, size: 14, color: Colors.white),
+                      const SizedBox(width: 5),
+                      Text(np!.player, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                    ]),
+                  ),
                 ),
+              );
+
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(radius),
+          child: Stack(fit: StackFit.expand, children: [
+            // Art fills the tile; without it, the seed colour.
+            if (bytes != null)
+              Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
+            else
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [hsl.withLightness(0.34).withSaturation(hsl.saturation * 0.55).toColor(), hsl.withLightness(0.12).withSaturation(hsl.saturation * 0.4).toColor()],
+                  ),
+                ),
+                child: Align(
+                  alignment: const Alignment(0.55, -0.35),
+                  child: Icon(Icons.music_note_rounded, color: Colors.white.withValues(alpha: 0.18), size: s * 0.4),
+                ),
+              ),
+            // Scrim so text reads on any art.
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0, 0.35, 1],
+                  colors: [Colors.black.withValues(alpha: 0.25), Colors.transparent, Colors.black.withValues(alpha: 0.78)],
+                ),
+              ),
+            ),
+            if (look.glass)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.all(pad),
+              child: wide
+                  ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Align(alignment: Alignment.topLeft, child: player),
+                      const Spacer(),
+                      Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [title, artist]),
+                        ),
+                        SizedBox(width: pad),
+                        controls,
+                      ]),
+                      SizedBox(height: pad * 0.6),
+                      progress,
+                    ])
+                  : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      player,
+                      const Spacer(),
+                      title,
+                      artist,
+                      SizedBox(height: pad * 0.7),
+                      progress,
+                      SizedBox(height: pad * 0.4),
+                      Center(child: controls),
+                    ]),
+            ),
+          ]),
         );
       },
     );
@@ -733,15 +797,16 @@ class StatTile extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, c) {
           final big = c.maxHeight > 90;
-          final valueText = Text(
-            value,
-            style: const TextStyle(
-              color: kText,
-              fontSize: 32,
-              fontWeight: FontWeight.w700,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          );
+          // Big readout in dot-matrix (units like "KB/s" as a small caption).
+          final unit = RegExp(r'[A-Za-z/]+$').firstMatch(value)?.group(0) ?? '';
+          final digits = value.substring(0, value.length - unit.length).trim();
+          final valueText = Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+            DotMatrix(digits, height: big ? 26 : 18),
+            if (unit.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              Text(unit, style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w600)),
+            ],
+          ]);
           final label = Text(
             sub.isEmpty ? tile.label : sub,
             maxLines: 1,
@@ -862,6 +927,7 @@ class WeatherTile extends StatelessWidget {
     String t(num v) => '${v.round()}$unit';
     final hourly = (w['hourly'] as List).cast<List>();
     return Module(
+      tint: _skyTint(code, day),
       circle: false,
       child: LayoutBuilder(
         builder: (context, c) {
@@ -878,8 +944,7 @@ class WeatherTile extends StatelessWidget {
                   children: [
                     FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: Text(t(w['temp'] as num),
-                          style: TextStyle(color: kText, fontSize: big, fontWeight: FontWeight.w700, height: 1)),
+                      child: DotMatrix('${(w['temp'] as num).round()}°', height: big * 0.8),
                     ),
                     Text('$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}',
                         maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
@@ -995,11 +1060,19 @@ class _AiCard extends StatelessWidget {
     final agents = (s['agents_running'] as num?)?.toInt() ?? 0;
     final toks = (s['tokens_today'] as num?) ?? 0;
     return GestureDetector(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSessionScreen(state: state, id: s['id']))),
+      onTap: () {
+        final look = MiraLook.of(context);
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => MiraLook(look: look, child: AiSessionScreen(state: state, id: s['id']))));
+      },
       child: Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: kTileHi,
+        // Status tints the card: needs you / working / your turn.
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.alphaBlend(color.withValues(alpha: status == 'idle' ? 0.0 : 0.16), MiraLook.of(context).inner()), MiraLook.of(context).inner()],
+        ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: status == 'waiting' ? kOrange : Colors.transparent, width: 1.5),
       ),
@@ -1287,21 +1360,15 @@ class _ClockTileState extends State<ClockTile> {
           children: [
             Text(
               '${days[n.weekday - 1]}, ${n.day} ${months[n.month - 1]}',
-              style: TextStyle(color: kRed, fontSize: (c.maxHeight * 0.1).clamp(12, 26), fontWeight: FontWeight.w600),
+              style: TextStyle(color: kRed, fontSize: (c.maxHeight * 0.1).clamp(12, 24), fontWeight: FontWeight.w500, letterSpacing: 0.2),
             ),
+            SizedBox(height: c.maxHeight * 0.05),
+            // StandBy time in LED dots.
             Flexible(
               child: FittedBox(
-                child: Text(
-                  '$hh:$mm',
-                  style: const TextStyle(
-                    color: kText,
-                    fontSize: 120,
-                    height: 1.0,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -2,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
+                fit: BoxFit.contain,
+                alignment: Alignment.centerLeft,
+                child: DotMatrix('$hh:$mm', height: 140, ghost: true),
               ),
             ),
           ],
@@ -1368,7 +1435,9 @@ class FeedTile extends StatelessWidget {
             ]),
             if (!compact) const SizedBox(height: 8),
             Expanded(
-              child: f == null
+              child: f != null && id == 'queue' && items.isNotEmpty && c.maxHeight >= 150
+                  ? CoverFlow(state: state, feedId: id, items: items)
+                  : f == null
                   ? const Center(child: Text('Not set up — see Integrations', style: TextStyle(color: kMuted)))
                   : items.isEmpty
                       ? const Center(child: Text('Nothing here', style: TextStyle(color: kMuted)))
@@ -1399,7 +1468,7 @@ class _FeedRow extends StatelessWidget {
     final sub = item['sub'] as String? ?? '';
     final trailing = item['trailing'] as String? ?? '';
     return Material(
-      color: kTileHi,
+      color: MiraLook.of(context).inner(),
       borderRadius: BorderRadius.circular(12),
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
@@ -1466,7 +1535,7 @@ class _MixerBar extends StatelessWidget {
           child: SizedBox(
             height: 18,
             child: Stack(alignment: Alignment.centerLeft, clipBehavior: Clip.none, children: [
-            Container(height: 6, decoration: BoxDecoration(color: kTileHi, borderRadius: BorderRadius.circular(3))),
+            Container(height: 6, decoration: BoxDecoration(color: MiraLook.of(context).inner(), borderRadius: BorderRadius.circular(3))),
             FractionallySizedBox(
               widthFactor: value,
               child: Container(height: 6, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(3))),
@@ -1486,4 +1555,15 @@ class _MixerBar extends StatelessWidget {
       ),
     );
   });
+}
+
+
+/// Sky colour for a WMO weather code (tile tint).
+Color _skyTint(int code, bool day) {
+  if (!day) return const Color(0xFF3B4CCA);
+  if (code == 0 || code == 1) return const Color(0xFF2F8CFF);
+  if (code <= 3) return const Color(0xFF7D8FA8);
+  if (code >= 95) return const Color(0xFF6A4FD8);
+  if (code >= 71 && code <= 86) return const Color(0xFFB8D4F0);
+  return const Color(0xFF3D6E9E); // rain, drizzle, fog
 }

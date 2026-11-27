@@ -111,6 +111,7 @@ async fn chat_session(hub: &Hub, channel: &str, log: &mut VecDeque<FeedItem>) ->
                 trailing: String::new(),
                 accent: "purple".into(),
                 tap: None,
+                image: None,
             });
             log.truncate(40);
             hub.set_feed(
@@ -238,6 +239,7 @@ pub fn twitch_feed(channels: &[String], live: &Value) -> Feed {
                 ),
                 accent: "red".into(),
                 tap: Some(format!("open:https://twitch.tv/{login}")),
+                image: None,
             },
             None => FeedItem {
                 title: login.clone(),
@@ -245,6 +247,7 @@ pub fn twitch_feed(channels: &[String], live: &Value) -> Feed {
                 trailing: String::new(),
                 accent: String::new(),
                 tap: Some(format!("open:https://twitch.tv/{login}")),
+                image: None,
             },
         });
     }
@@ -335,6 +338,7 @@ pub fn youtube_feed(
                     String::new()
                 },
                 tap: Some(format!("open:https://www.youtube.com/watch?v={}", u.id)),
+                image: Some(format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", u.id)),
             }
         })
         .collect();
