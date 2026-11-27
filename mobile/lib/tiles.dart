@@ -1017,7 +1017,7 @@ class _AiCard extends StatelessWidget {
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
           const Spacer(),
           Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: status == 'waiting' ? kOrange : kMuted, fontSize: 12)),
+              style: TextStyle(color: status == 'waiting' || detail.contains('approval') ? kOrange : kMuted, fontSize: 12)),
         ],
       ),
     );

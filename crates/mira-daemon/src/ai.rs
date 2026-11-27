@@ -33,6 +33,12 @@ struct FileState {
     stop_reason: String,
     /// A tool call is waiting for its result (permission prompt or running).
     tool_pending: bool,
+    /// Name of that tool (Bash, Edit, …).
+    pending_tool: String,
+    /// The turn is over: Claude finished, or the user interrupted it.
+    turn_ended: bool,
+    /// "default", "acceptEdits", "plan", "bypassPermissions".
+    permission_mode: String,
     /// (unix seconds, tokens) per assistant message, for usage windows.
     usage: Vec<(u64, u64)>,
 }
@@ -41,6 +47,98 @@ struct FileState {
 #[derive(Default)]
 pub struct HookState {
     waiting: HashMap<String, (String, u64)>,
+    /// Sessions that report through hooks: their "waiting" is exact, so we
+    /// don't guess from the log.
+    hooked: std::collections::HashSet<String>,
+}
+
+/// Tools Claude Code never asks permission for.
+const NO_PROMPT_TOOLS: &[&str] = &[
+    "Read",
+    "Grep",
+    "Glob",
+    "LS",
+    "TodoWrite",
+    "TodoRead",
+    "Task",
+    "Agent",
+    "ToolSearch",
+    "Skill",
+    "AskUserQuestion",
+    "ExitPlanMode",
+    "EnterPlanMode",
+    "TaskStop",
+    "Monitor",
+];
+
+/// Could this pending tool be sitting on a permission prompt?
+fn may_prompt(f: &FileState) -> bool {
+    match f.permission_mode.as_str() {
+        "bypassPermissions" => false,
+        "acceptEdits"
+            if matches!(
+                f.pending_tool.as_str(),
+                "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
+            ) =>
+        {
+            false
+        }
+        _ => !NO_PROMPT_TOOLS.contains(&f.pending_tool.as_str()),
+    }
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m", secs / 60),
+        _ => format!("{}h", secs / 3600),
+    }
+}
+
+/// (status, detail) for one session.
+fn status_of(
+    f: &FileState,
+    hook: Option<&String>,
+    hooked: bool,
+    age: u64,
+) -> (&'static str, String) {
+    if let Some(msg) = hook {
+        // Claude's idle reminder isn't a question: it's simply your turn.
+        if msg.to_lowercase().contains("waiting for your input") {
+            return ("your-turn", String::new());
+        }
+        return ("waiting", msg.clone());
+    }
+    if f.turn_ended || (f.stop_reason == "end_turn" && !f.tool_pending) {
+        return if age < 3600 {
+            ("your-turn", String::new())
+        } else {
+            ("idle", String::new())
+        };
+    }
+    if f.tool_pending {
+        let running = if f.pending_tool.is_empty() {
+            "a tool".to_string()
+        } else {
+            f.pending_tool.clone()
+        };
+        if age >= 1800 {
+            return ("idle", String::new()); // stuck or closed mid-tool
+        }
+        if !hooked && age >= 10 && may_prompt(f) {
+            // Without hooks we can't tell a long command from a prompt.
+            return (
+                "working",
+                format!("Running {running} for {} · may need approval", ago(age)),
+            );
+        }
+        return ("working", format!("Running {running}"));
+    }
+    if age < 120 {
+        ("working", String::new()) // thinking or writing
+    } else {
+        ("idle", String::new())
+    }
 }
 
 pub struct Ai {
@@ -155,18 +253,10 @@ impl Ai {
                 let hook_wait = hooks
                     .waiting
                     .get(&f.session_id)
-                    .filter(|(_, at)| *at + 2 >= f.last_ts);
-                let (status, detail) = if let Some((msg, _)) = hook_wait {
-                    ("waiting", msg.clone())
-                } else if f.tool_pending && age >= 8 {
-                    ("waiting", "Waiting for approval".into())
-                } else if age < 20 && (f.tool_pending || f.stop_reason != "end_turn") {
-                    ("working", String::new())
-                } else if f.stop_reason == "end_turn" && age < 3600 {
-                    ("your-turn", String::new())
-                } else {
-                    ("idle", String::new())
-                };
+                    .filter(|(_, at)| *at + 2 >= f.last_ts)
+                    .map(|(m, _)| m);
+                let hooked = hooks.hooked.contains(&f.session_id);
+                let (status, detail) = status_of(f, hook_wait, hooked, age);
                 let project = Path::new(&f.cwd)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -228,6 +318,7 @@ impl Ai {
             return;
         };
         let mut h = self.hooks.lock().unwrap();
+        h.hooked.insert(id.to_string());
         match v["hook_event_name"].as_str().unwrap_or_default() {
             "Notification" => {
                 let msg = v["message"]
@@ -303,6 +394,13 @@ fn read_new(path: &Path, st: &mut FileState) {
 }
 
 fn apply(st: &mut FileState, v: &Value) {
+    if let Some(m) = v["permissionMode"].as_str() {
+        st.permission_mode = m.to_string();
+    }
+    // Sub-agent traffic doesn't change the main session's state.
+    if v["isSidechain"].as_bool() == Some(true) {
+        return;
+    }
     if let Some(id) = v["sessionId"].as_str() {
         st.session_id = id.to_string();
     }
@@ -324,15 +422,24 @@ fn apply(st: &mut FileState, v: &Value) {
                 st.last_prompt = p.replace('\n', " ");
             }
         }
+        "system" if v["subtype"] == "turn_duration" => {
+            st.turn_ended = true;
+            st.tool_pending = false;
+            if let Some(t) = ts {
+                st.last_ts = st.last_ts.max(t);
+            }
+        }
         "assistant" => {
+            st.turn_ended = false;
             let m = &v["message"];
             if let Some(model) = m["model"].as_str() {
                 st.model = model.to_string();
             }
             st.stop_reason = m["stop_reason"].as_str().unwrap_or_default().to_string();
             let content = m["content"].as_array().cloned().unwrap_or_default();
-            if content.iter().any(|c| c["type"] == "tool_use") {
+            if let Some(tool) = content.iter().find(|c| c["type"] == "tool_use") {
                 st.tool_pending = true;
+                st.pending_tool = tool["name"].as_str().unwrap_or_default().to_string();
             }
             let u = &m["usage"];
             let n = [
@@ -357,13 +464,30 @@ fn apply(st: &mut FileState, v: &Value) {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            if content.iter().any(|c| c["type"] == "tool_result") {
+            let text: String = content
+                .iter()
+                .filter(|c| c["type"] == "text")
+                .filter_map(|c| c["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if text.starts_with("[Request interrupted") {
+                // Esc: the turn is over.
+                st.turn_ended = true;
                 st.tool_pending = false;
-            } else if let Some(t) = v["message"]["content"].as_str() {
-                // A typed prompt.
-                st.last_prompt = t.replace('\n', " ");
+            } else if content.iter().any(|c| c["type"] == "tool_result") {
                 st.tool_pending = false;
-                st.stop_reason.clear();
+            } else if v["isMeta"].as_bool() != Some(true) {
+                let typed = v["message"]["content"]
+                    .as_str()
+                    .map(String::from)
+                    .or((!text.is_empty()).then_some(text));
+                if let Some(t) = typed {
+                    // A typed prompt: a new turn starts.
+                    st.last_prompt = t.replace('\n', " ");
+                    st.tool_pending = false;
+                    st.turn_ended = false;
+                    st.stop_reason.clear();
+                }
             }
             if let Some(t) = ts {
                 st.last_ts = st.last_ts.max(t);
@@ -403,5 +527,84 @@ mod tests {
         );
         apply(&mut st, &serde_json::from_str(r#"{"type":"user","timestamp":"2026-11-27T10:00:09Z","message":{"content":[{"type":"tool_result"}]}}"#).unwrap());
         assert!(!st.tool_pending);
+    }
+
+    fn state(lines: &[&str]) -> FileState {
+        let mut st = FileState::default();
+        for l in lines {
+            apply(&mut st, &serde_json::from_str(l).unwrap());
+        }
+        st
+    }
+
+    const PROMPT: &str = r#"{"type":"user","sessionId":"s","timestamp":"2026-11-27T10:00:00Z","message":{"content":"build it"}}"#;
+    const BASH: &str = r#"{"type":"assistant","sessionId":"s","timestamp":"2026-11-27T10:00:05Z","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}"#;
+
+    #[test]
+    fn long_commands_in_bypass_mode_are_working_not_waiting() {
+        let st = state(&[
+            r#"{"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s"}"#,
+            PROMPT,
+            BASH,
+        ]);
+        assert_eq!(
+            status_of(&st, None, false, 300),
+            ("working", "Running Bash".into())
+        );
+    }
+
+    #[test]
+    fn default_mode_without_hooks_hints_but_does_not_claim_waiting() {
+        let st = state(&[PROMPT, BASH]);
+        let (s, d) = status_of(&st, None, false, 120);
+        assert_eq!(s, "working");
+        assert!(d.contains("may need approval"), "{d}");
+        // Reading never prompts.
+        let st = state(&[
+            PROMPT,
+            r#"{"type":"assistant","sessionId":"s","timestamp":"2026-11-27T10:00:05Z","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"Read"}]}}"#,
+        ]);
+        assert_eq!(status_of(&st, None, false, 120).1, "Running Read");
+    }
+
+    #[test]
+    fn hooks_are_exact() {
+        let st = state(&[PROMPT, BASH]);
+        let ask = "Claude needs your permission to use Bash".to_string();
+        assert_eq!(
+            status_of(&st, Some(&ask), true, 30),
+            ("waiting", ask.clone())
+        );
+        let idle = "Claude is waiting for your input".to_string();
+        assert_eq!(status_of(&st, Some(&idle), true, 30).0, "your-turn");
+        // Hooked but no notification: a long command is just working.
+        assert_eq!(
+            status_of(&st, None, true, 120),
+            ("working", "Running Bash".into())
+        );
+    }
+
+    #[test]
+    fn turn_end_and_interrupts() {
+        let done = state(&[
+            PROMPT,
+            BASH,
+            r#"{"type":"user","timestamp":"2026-11-27T10:00:09Z","message":{"content":[{"type":"tool_result"}]}}"#,
+            r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-11-27T10:00:12Z"}"#,
+        ]);
+        assert_eq!(status_of(&done, None, false, 30).0, "your-turn");
+        let esc = state(&[
+            PROMPT,
+            BASH,
+            r#"{"type":"user","timestamp":"2026-11-27T10:00:09Z","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+        ]);
+        assert_eq!(status_of(&esc, None, false, 30).0, "your-turn");
+        // Sub-agent tool calls don't make the main session look busy.
+        let side = state(&[
+            PROMPT,
+            r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-11-27T10:00:12Z"}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-11-27T10:00:13Z","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+        ]);
+        assert_eq!(status_of(&side, None, false, 5).0, "your-turn");
     }
 }
