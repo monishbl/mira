@@ -111,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
     weather::spawn(hub.clone());
     hub.spawn_notifications();
     hub.ai.clone().spawn();
+    ai::spawn_quota(hub.clone());
     hub.obs.clone().spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());

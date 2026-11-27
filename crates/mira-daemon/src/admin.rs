@@ -39,6 +39,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             get(claude_hooks_status).post(install_claude_hooks),
         )
         .route("/api/ai", get(ai_overview))
+        .route("/api/ai/{session}", get(ai_detail))
         .route(
             "/api/integrations/weather",
             post(set_weather).delete(clear_weather),
@@ -769,4 +770,15 @@ async fn feeds_status(State(st): St) -> Json<serde_json::Value> {
         })
         .collect();
     Json(json!({ "feeds": feeds, "mqtt_connected": *st.hub.mqtt.connected.borrow() }))
+}
+
+async fn ai_detail(
+    State(st): St,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    let ai = st.hub.ai.clone();
+    match tokio::task::spawn_blocking(move || ai.detail(&id)).await {
+        Ok(Some(d)) => Json(d).into_response(),
+        _ => err(StatusCode::NOT_FOUND, "no such session"),
+    }
 }

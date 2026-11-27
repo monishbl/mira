@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
+import 'package:mira/ai_screen.dart';
 import 'package:mira/tiles.dart';
 
 DeckState _deck(List<String> sent) {
@@ -251,5 +252,44 @@ void main() {
     await e.up();
     await _frames(tester, 1500);
     expect(pager().controller!.page, closeTo(1, 0.01));
+  });
+
+  testWidgets('AI session detail page: agents, worktrees, tasks, activity', (tester) async {
+    final presses = <String>[];
+    final s = DeckState()..pressSink = presses.add;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    s.applyMessage({'Ai': {'tokens_today': 1, 'tokens_5h': 1, 'usage': {'cost_today': 0, 'cost_week': 0, 'tokens_week': 0, 'models': [], 'days': [], 'profiles': [], 'quota': [], 'quota_note': 'off'},
+      'sessions': [{'tool': 'claude', 'id': 's1', 'title': 'Spaces on Cloudflare D1', 'project': 'Spaces', 'branch': 'd1-migration', 'model': 'claude-opus-5-5',
+        'status': 'working', 'detail': 'Running Agent', 'last_activity': now, 'last_prompt': '', 'tokens_today': 1, 'cost_today': 119.4, 'agents_running': 2, 'profile': 'claude'}]}});
+    s.applyMessage({'AiDetail': {'id': 's1', 'cwd': '/home/u/Spaces', 'permission_mode': 'auto', 'started': now - 7200, 'tokens_total': 3500000, 'cost_total': 119.45,
+      'prompts': ['make the card art photoreal', 'deploy it'],
+      'recent': [for (var i = 0; i < 6; i++) {'at': now - i * 60, 'tool': ['Agent', 'Bash', 'Read', 'Edit', 'Grep', 'TodoWrite'][i], 'summary': 'step $i of the photoreal pass with a long description'}],
+      'files': ['/home/u/Spaces/src/lib/card/render.ts', '/home/u/Spaces/src/routes/+page.svelte'],
+      'todos': [{'text': 'New kinds 11–13', 'status': 'completed'}, {'text': 'Detail pass', 'status': 'in_progress'}, {'text': 'Deploy', 'status': 'pending'}],
+      'agents': [
+        {'id': 'a1', 'kind': 'general-purpose', 'description': 'Photoreal pass: new kinds 11–13', 'model': 'opus-5-5', 'running': true, 'background': true,
+         'worktree': '/home/u/Spaces/.claude/worktrees/agent-a1', 'branch': 'worktree-agent-a1', 'last_activity': now, 'current': 'Bash: npm run build', 'tokens': 800000},
+        {'id': 'a2', 'kind': 'Explore', 'description': 'Find card renderers', 'model': 'haiku-5-5', 'running': false, 'background': false,
+         'worktree': '', 'branch': '', 'last_activity': now - 3600, 'current': '', 'tokens': 90000},
+      ],
+      'worktrees': [{'path': '/home/u/Spaces', 'branch': 'd1-migration', 'head': 'abc12345', 'is_main': true, 'agent': ''},
+        {'path': '/home/u/Spaces/.claude/worktrees/agent-a1', 'branch': 'worktree-agent-a1', 'head': 'def67890', 'is_main': false, 'agent': 'Photoreal pass'}],
+      'background': [{'description': 'npm run dev', 'started': now - 600, 'done': false}, {'description': 'deploy', 'started': now - 3000, 'done': true}],
+    }});
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg),
+      builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.15)), child: w!),
+      home: AiSessionScreen(state: s, id: 's1'),
+    ));
+    await _frames(tester, 300);
+    expect(tester.takeException(), isNull);
+    expect(presses, contains('ai:s1'), reason: 'asks the PC for details');
+    expect(find.text('Photoreal pass: new kinds 11–13'), findsOneWidget);
+    expect(find.text('1 running · 2 total'), findsOneWidget);
+    expect(find.text('Worktrees'), findsOneWidget);
+    await expectLater(find.byType(AiSessionScreen), matchesGoldenFile('goldens/ai-session-detail.png'));
   });
 }

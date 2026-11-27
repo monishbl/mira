@@ -307,6 +307,12 @@ async fn handle<F, Fut>(
         }
         ClientMsg::Input(ev) => hub.input_event(ev),
         ClientMsg::FeedTap { feed, tap } => hub.feed_tap(&feed, &tap).await,
+        ClientMsg::AiDetail { session: id } => {
+            let ai = hub.ai.clone();
+            if let Ok(Some(d)) = tokio::task::spawn_blocking(move || ai.detail(&id)).await {
+                send(ServerMsg::AiDetail(d)).await;
+            }
+        }
         ClientMsg::RegisterDevice { pubkey, name } => {
             // Only USB (loopback) sessions may vouch for a key.
             match (peer, <[u8; 32]>::try_from(pubkey.as_slice())) {

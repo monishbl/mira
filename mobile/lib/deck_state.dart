@@ -132,6 +132,9 @@ class DeckState extends ChangeNotifier {
   NowPlaying? nowPlaying;
   Map<String, dynamic>? weather;
 
+  /// Session details by id (AI screen; requested while a detail page is open).
+  Map<String, Map<String, dynamic>> aiDetails = {};
+
   /// List feeds by id (calendar, github, queue, twitch…).
   Map<String, Map<String, dynamic>> feeds = {};
 
@@ -466,6 +469,8 @@ class DeckState extends ChangeNotifier {
         bannerSeq++;
       case 'Notes':
         notes = {for (final n in body as List) (n as Map)['id'] as String: Map<String, dynamic>.from(n)};
+      case 'AiDetail':
+        aiDetails = {...aiDetails, body['id'] as String: Map<String, dynamic>.from(body)};
       case 'Weather':
         weather = body == null ? null : Map<String, dynamic>.from(body);
       case 'Feed':
@@ -538,6 +543,10 @@ class DeckState extends ChangeNotifier {
   void setTileLabel(String tile, String label) => _edit({'SetLabel': {'tile': tile, 'label': label}});
 
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
+  void requestAiDetail(String session) => pressSink != null
+      ? pressSink!('ai:$session')
+      : link.sendMessage(json: jsonEncode({'AiDetail': {'session': session}}));
+
   void feedTap(String feed, String tap) =>
       link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
 

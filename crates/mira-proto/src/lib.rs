@@ -65,6 +65,10 @@ pub enum ClientMsg {
         pubkey: Vec<u8>,
         name: String,
     },
+    /// Details for one AI session (agents, worktrees, activity…).
+    AiDetail {
+        session: String,
+    },
     /// A feed item was tapped (its `tap` string).
     FeedTap {
         feed: String,
@@ -253,6 +257,8 @@ pub enum ServerMsg {
     },
     /// AI coding sessions and usage.
     Ai(AiOverview),
+    /// Reply to `ClientMsg::AiDetail`.
+    AiDetail(AiSessionDetail),
     /// A desktop notification on the PC.
     Notification(PcNotification),
     /// Recent notifications (on connect).
@@ -318,6 +324,140 @@ pub struct AiOverview {
     pub sessions: Vec<AiSession>,
     pub tokens_today: u64,
     pub tokens_5h: u64,
+    pub usage: AiUsage,
+}
+
+/// Usage from local logs (API-equivalent cost estimates) plus, if turned
+/// on, the subscription limits Anthropic reports.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiUsage {
+    pub cost_today: f64,
+    pub cost_week: f64,
+    pub tokens_week: u64,
+    /// Today, per model.
+    pub models: Vec<AiModelUse>,
+    /// Last 7 days, oldest first.
+    pub days: Vec<AiDay>,
+    /// Per Claude Code profile (~/.claude, ~/.claude-…): today + current block.
+    pub profiles: Vec<AiProfileUse>,
+    /// Live limits (when enabled).
+    pub quota: Vec<AiQuota>,
+    /// Where this week's usage went (Claude Code, Chats…), per login.
+    pub shares: Vec<AiShare>,
+    /// Why there are no live limits ("off", an error…); empty when shown.
+    pub quota_note: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiModelUse {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiDay {
+    /// "Mon", "Tue"…
+    pub day: String,
+    pub tokens: u64,
+    pub cost: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiProfileUse {
+    pub profile: String,
+    pub tokens_today: u64,
+    pub cost_today: f64,
+    /// Current 5-hour window estimated from activity: (start, resets) unix s.
+    pub block: Option<(u64, u64)>,
+    pub block_tokens: u64,
+    pub block_cost: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiShare {
+    pub profile: String,
+    pub name: String,
+    /// Share of the weekly limit this used.
+    pub percent_of_limit: f32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiQuota {
+    pub profile: String,
+    /// "5-hour", "Week", "Week · Opus"…
+    pub label: String,
+    pub used_pct: f32,
+    /// Unix seconds (0 = unknown).
+    pub resets_at: u64,
+}
+
+/// Everything about one session (on request).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiSessionDetail {
+    pub id: String,
+    pub cwd: String,
+    pub permission_mode: String,
+    pub started: u64,
+    pub tokens_total: u64,
+    pub cost_total: f64,
+    pub prompts: Vec<String>,
+    pub recent: Vec<AiEvent>,
+    pub files: Vec<String>,
+    pub todos: Vec<AiTodo>,
+    pub agents: Vec<AiAgent>,
+    pub worktrees: Vec<AiWorktree>,
+    pub background: Vec<AiTask>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiEvent {
+    pub at: u64,
+    pub tool: String,
+    pub summary: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiTodo {
+    pub text: String,
+    /// "pending" | "in_progress" | "completed"
+    pub status: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiAgent {
+    pub id: String,
+    pub kind: String,
+    pub description: String,
+    pub model: String,
+    pub running: bool,
+    pub background: bool,
+    pub worktree: String,
+    pub branch: String,
+    pub last_activity: u64,
+    /// What it's doing now ("Bash: cargo test"), if running.
+    pub current: String,
+    pub tokens: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiWorktree {
+    pub path: String,
+    pub branch: String,
+    pub head: String,
+    pub is_main: bool,
+    /// Agent working in it, if any.
+    pub agent: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiTask {
+    pub description: String,
+    pub started: u64,
+    pub done: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -337,6 +477,11 @@ pub struct AiSession {
     pub last_activity: u64,
     pub last_prompt: String,
     pub tokens_today: u64,
+    pub cost_today: f64,
+    /// Sub-agents running right now.
+    pub agents_running: u8,
+    /// Claude Code profile ("claude", "claude-sol"…).
+    pub profile: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -419,6 +564,8 @@ pub enum TileKind {
     Notifications,
     /// Gallery of AI coding sessions (Claude Code).
     AiSessions,
+    /// AI usage, cost estimates and subscription limits.
+    AiUsage,
     /// Phone-local time tools.
     Timer,
     Pomodoro,

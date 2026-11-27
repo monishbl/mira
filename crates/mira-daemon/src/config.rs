@@ -68,6 +68,10 @@ pub struct Integrations {
     /// the virtual mic). Default: the first one named "Virtual Audio…".
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub windows_mic_device: String,
+    /// Show Claude subscription limits: reads each Claude Code login token
+    /// and asks Anthropic's usage endpoint (off unless turned on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_quota: bool,
     /// Calendars (private iCal links).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calendars: Vec<crate::feeds::calendar::CalendarCfg>,
@@ -401,6 +405,10 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Keep the previous version (last 30) so no edit is ever unrecoverable.
+        if path.exists() {
+            let _ = backup(path);
+        }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
         std::fs::rename(tmp, path)?; // atomic replace
@@ -545,6 +553,27 @@ fn validate_action(a: &Action) -> Result<(), String> {
         Action::Multi { actions } => actions.iter().try_for_each(validate_action),
         _ => Ok(()),
     }
+}
+
+/// Copies `path` into `backups/config-<time>.json` next to it, keeping 30.
+fn backup(path: &Path) -> anyhow::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    std::fs::copy(path, dir.join(format!("config-{stamp}.json")))?;
+    let mut all: Vec<_> = std::fs::read_dir(&dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("config-"))
+        })
+        .collect();
+    all.sort();
+    while all.len() > 30 {
+        let _ = std::fs::remove_file(all.remove(0));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

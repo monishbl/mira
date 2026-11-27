@@ -236,6 +236,14 @@ pub fn items() -> Vec<Item> {
             tile("AI sessions", None, TileKind::AiSessions),
         ),
         item(
+            "ai_usage",
+            "AI usage & limits",
+            "AI",
+            3,
+            4,
+            tile("AI usage", None, TileKind::AiUsage),
+        ),
+        item(
             "ai_sessions_half",
             "AI sessions (half)",
             "AI",
@@ -685,6 +693,7 @@ mod tests {
             "Weather",
             "Notifications",
             "AiSessions",
+            "AiUsage",
             "Timer",
             "Pomodoro",
             "Stopwatch",

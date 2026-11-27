@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -75,6 +76,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Notes' => Icons.checklist_rounded,
         'Notifications' => Icons.notifications_rounded,
         'AiSessions' => Icons.auto_awesome_rounded,
+        'AiUsage' => Icons.data_usage_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
         'Feed' => Icons.view_list_rounded,
@@ -96,6 +98,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Notes' => NotesTile(tile: t, state: s),
   'Notifications' => NotificationsTile(state: s),
   'AiSessions' => AiSessionsTile(state: s),
+  'AiUsage' => AiUsageTile(state: s),
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
@@ -960,7 +963,7 @@ class AiSessionsTile extends StatelessWidget {
                         crossAxisSpacing: 10,
                         // Room for the text at the phone's font size.
                         childAspectRatio: (c.maxWidth / cols) / MediaQuery.textScalerOf(context).scale(118),
-                        children: [for (final s in sessions) _AiCard(s: s)],
+                        children: [for (final s in sessions) _AiCard(s: s, state: state)],
                       );
                     },
                   ),
@@ -972,8 +975,9 @@ class AiSessionsTile extends StatelessWidget {
 }
 
 class _AiCard extends StatelessWidget {
-  const _AiCard({required this.s});
+  const _AiCard({required this.s, required this.state});
   final Map s;
+  final DeckState state;
 
   @override
   Widget build(BuildContext context) {
@@ -988,7 +992,11 @@ class _AiCard extends StatelessWidget {
     final ago = age < 60 ? 'now' : (age < 3600 ? '${age ~/ 60}m' : '${age ~/ 3600}h');
     final detail = (s['detail'] as String).isNotEmpty ? s['detail'] as String : s['last_prompt'] as String;
     final model = (s['model'] as String).replaceFirst('claude-', '');
-    return Container(
+    final agents = (s['agents_running'] as num?)?.toInt() ?? 0;
+    final toks = (s['tokens_today'] as num?) ?? 0;
+    return GestureDetector(
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSessionScreen(state: state, id: s['id']))),
+      child: Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: kTileHi,
@@ -1013,14 +1021,17 @@ class _AiCard extends StatelessWidget {
           Text(s['title'] as String,
               maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: kText, fontWeight: FontWeight.w700)),
-          Text([s['project'], s['branch']].where((x) => (x as String).isNotEmpty).join(' · '),
+          Text(
+              [s['project'], s['branch'], if (agents > 0) '$agents agent${agents == 1 ? '' : 's'}', if (toks > 0) tokens(toks)]
+                  .where((x) => (x as String).isNotEmpty)
+                  .join(' · '),
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
           const Spacer(),
           Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis,
               style: TextStyle(color: status == 'waiting' || detail.contains('approval') ? kOrange : kMuted, fontSize: 12)),
         ],
       ),
-    );
+    ));
   }
 }
 

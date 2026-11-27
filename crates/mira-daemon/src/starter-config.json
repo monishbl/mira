@@ -328,10 +328,19 @@
               "id": "ai-gallery",
               "x": 0,
               "y": 0,
-              "w": 8,
+              "w": 5,
               "h": 4,
               "label": "AI sessions",
               "kind": "AiSessions"
+            },
+            {
+              "id": "ai-usage",
+              "x": 5,
+              "y": 0,
+              "w": 3,
+              "h": 4,
+              "label": "AI usage",
+              "kind": "AiUsage"
             }
           ]
         }

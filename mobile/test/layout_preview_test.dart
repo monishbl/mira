@@ -99,15 +99,33 @@ DeckState _sample({bool editing = false, int page = 0}) {
   s.applyMessage({
     'Ai': {
       'tokens_today': 4720364, 'tokens_5h': 1053387,
+      'usage': {
+        'cost_today': 112.4, 'cost_week': 980.2, 'tokens_week': 90000000,
+        'models': [{'model': 'opus-5-5', 'input': 1000, 'output': 2100000, 'cache_read': 400000000, 'cache_write': 5000000, 'cost': 110.2}],
+        'days': [for (final (i, d) in ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'].indexed) {'day': d, 'tokens': 1000000 * (i + 1), 'cost': 20.0 * ((i * 37) % 7 + 1)}],
+        'profiles': [{'profile': 'claude', 'tokens_today': 3000000, 'cost_today': 90.0, 'block': [t0 - 7200, t0 + 10800], 'block_tokens': 2400000, 'block_cost': 40.0}],
+        'quota': [
+          {'profile': 'claude', 'label': 'Week', 'used_pct': 51.0, 'resets_at': t0 + 480000},
+          {'profile': 'claude', 'label': 'Week · Fable', 'used_pct': 0.0, 'resets_at': t0 + 480000},
+          {'profile': 'claude-sol', 'label': 'Week', 'used_pct': 39.0, 'resets_at': t0 + 300000},
+          {'profile': 'claude-sol', 'label': 'Week · Fable', 'used_pct': 6.0, 'resets_at': t0 + 300000},
+        ],
+        'shares': [
+          {'profile': 'claude', 'name': 'Claude Code', 'percent_of_limit': 50.0},
+          {'profile': 'claude-sol', 'name': 'Claude Code', 'percent_of_limit': 31.0},
+          {'profile': 'claude-sol', 'name': 'Cowork', 'percent_of_limit': 8.0},
+        ],
+        'quota_note': 'claude-mov: login expired (open this Claude Code profile once to refresh it)',
+      },
       'sessions': [
         {'tool': 'claude', 'id': 'a', 'title': 'Fix flaky login test', 'project': 'webapp', 'branch': 'main', 'model': 'claude-opus-5-5',
-         'status': 'waiting', 'detail': 'Claude needs your permission to use Bash', 'last_activity': t0 - 20, 'last_prompt': '', 'tokens_today': 12000},
+         'status': 'waiting', 'detail': 'Claude needs your permission to use Bash', 'last_activity': t0 - 20, 'last_prompt': '', 'tokens_today': 12000, 'cost_today': 1.2, 'agents_running': 0, 'profile': 'claude'},
         {'tool': 'claude', 'id': 'b', 'title': 'Mira M7 integrations', 'project': 'mira', 'branch': 'main', 'model': 'claude-opus-5-5',
-         'status': 'working', 'detail': '', 'last_activity': t0 - 2, 'last_prompt': 'add the AI sessions gallery', 'tokens_today': 900000},
+         'status': 'working', 'detail': '', 'last_activity': t0 - 2, 'last_prompt': 'add the AI sessions gallery', 'tokens_today': 900000, 'cost_today': 98.4, 'agents_running': 3, 'profile': 'claude-sol'},
         {'tool': 'claude', 'id': 'c', 'title': 'Tessera audit findings', 'project': 'iRice', 'branch': 'audit-fixes', 'model': 'claude-opus-5-5',
-         'status': 'your-turn', 'detail': '', 'last_activity': t0 - 70, 'last_prompt': 'summarise the remaining issues', 'tokens_today': 300000},
+         'status': 'your-turn', 'detail': '', 'last_activity': t0 - 70, 'last_prompt': 'summarise the remaining issues', 'tokens_today': 300000, 'cost_today': 12.1, 'agents_running': 0, 'profile': 'claude'},
         {'tool': 'claude', 'id': 'd', 'title': 'Spaces on Cloudflare D1', 'project': 'Spaces', 'branch': 'd1-migration', 'model': 'claude-sonnet-5-5',
-         'status': 'idle', 'detail': '', 'last_activity': t0 - 9900, 'last_prompt': 'migrate the schema', 'tokens_today': 40000},
+         'status': 'idle', 'detail': '', 'last_activity': t0 - 9900, 'last_prompt': 'migrate the schema', 'tokens_today': 40000, 'cost_today': 0.0, 'agents_running': 0, 'profile': 'claude'},
       ],
     }
   });

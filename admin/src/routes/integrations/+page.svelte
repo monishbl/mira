@@ -349,6 +349,16 @@
 		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
 		Optional hooks make "needs your permission" instant and exact.
 	</p>
+	<label class="inline quota">
+		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />
+		Show live subscription limits (5-hour and weekly %)
+	</label>
+	<p class="muted small">
+		Off by default. When on, Mira reads each Claude Code login's current access token (<code>~/.claude*/.credentials.json</code>)
+		every 5 minutes and sends it only to Anthropic's usage endpoint (api.anthropic.com), the same request Claude Code's
+		<code>/usage</code> makes. It never refreshes or stores the token. Without it, the AI screen shows estimates from local logs.
+		{#if feedStatus && ints.claude_quota}<br />{/if}
+	</p>
 	{#if hooksInstalled}
 		<p class="ok">Claude Code hooks installed.</p>
 	{:else if hooksInstalled === false}
@@ -435,6 +445,7 @@
 <style>
 	.plugins { margin-bottom: 16px; }
 	.hidden { display: none; }
+	.quota { margin: 8px 0 2px; color: var(--text); }
 	.btn { padding: 6px 12px; border-radius: 8px; background: var(--accent, #9b8cff); color: #000; text-decoration: none; font-weight: 600; }
 	textarea.txt { resize: vertical; }
 	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
