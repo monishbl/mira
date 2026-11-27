@@ -24,6 +24,23 @@
 	const ms = (v: number | null) =>
 		v == null ? '–' : `${Math.floor(v / 60000)}:${String(Math.floor(v / 1000) % 60).padStart(2, '0')}`;
 
+	// Updates
+	type Upd = { version: string; platform: string; url: string | null; available: { version: string; notes: string } | null };
+	let upd = $state<Upd | null>(null);
+	let updUrl = $state('');
+	let updMsg = $state('');
+	async function loadUpd() {
+		upd = await fetch('/api/update').then((r) => r.json()).catch(() => null);
+		if (upd?.url && !updUrl) updUrl = upd.url;
+	}
+	onMount(loadUpd);
+	async function updCall(path: string, method = 'POST', body?: unknown) {
+		updMsg = '…';
+		const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+		updMsg = r.error ?? (r.results ? r.results.join(' · ') : r.version ? `Updating to ${r.version}… the page reconnects in a moment.` : 'Checked.');
+		loadUpd();
+	}
+
 	async function setVol(s: Stream, v: number) {
 		s.volume = v;
 		await api.run({ type: 'volume', target: s.id, set: v }).catch((e) => (error = e.message));
@@ -49,6 +66,27 @@
 					<span class="badge" class:off={!on}>{k}</span>
 				{/each}
 			</div>
+		</section>
+
+		<section class="card">
+			<h2>Updates</h2>
+			{#if upd}
+				<div class="kv"><span>Installed</span><b>mirad {upd.version} · {upd.platform}</b></div>
+				{#if upd.available}
+					<p><b>Version {upd.available.version} is available.</b> <span class="muted">{upd.available.notes}</span></p>
+					<div class="row">
+						<button class="primary" onclick={() => updCall('/api/update/apply')}>Update mirad</button>
+						<button onclick={() => updCall('/api/update/phones')}>Update phones (USB)</button>
+					</div>
+				{:else if upd.url}
+					<p class="muted">Up to date.</p>
+				{/if}
+				<div class="row" style="margin-top:8px">
+					<input class="txt" placeholder="https://…/latest.json or file:///…/latest.json" bind:value={updUrl} />
+					<button onclick={() => updCall('/api/update', 'PUT', { url: updUrl })}>{upd.url ? 'Check' : 'Set'}</button>
+				</div>
+				{#if updMsg}<p class="muted small">{updMsg}</p>{/if}
+			{/if}
 		</section>
 
 		<section class="card">
@@ -125,6 +163,8 @@
 {/if}
 
 <style>
+	.txt { flex: 1; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.small { font-size: 12px; }
 	.kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
 	.kv span { color: var(--muted); }
 	.device { padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }

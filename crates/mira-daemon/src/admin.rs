@@ -49,6 +49,10 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         )
         .route("/api/radio", get(radio_stations).put(put_radio))
         .route("/api/rules", get(get_rules).put(put_rules))
+        .route("/api/update", get(update_status).put(set_update_url))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/apply", post(update_apply))
+        .route("/api/update/phones", post(update_phones))
         .route("/api/radio/search", get(radio_search))
         .route(
             "/api/integrations/home-assistant",
@@ -623,5 +627,69 @@ async fn put_rules(State(st): St, Json(rules): Json<Vec<crate::config::Rule>>) -
     match st.hub.replace_config(cfg) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn update_status(State(st): St) -> Json<serde_json::Value> {
+    Json(json!({
+        "version": crate::update::VERSION,
+        "platform": crate::update::platform(),
+        "url": st.hub.config.borrow().update_url,
+        "available": *st.hub.update.borrow(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct UrlReq {
+    url: Option<String>,
+}
+
+async fn set_update_url(State(st): St, Json(r): Json<UrlReq>) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.update_url = r.url.filter(|u| !u.trim().is_empty());
+    if let Err(e) = st.hub.replace_config(cfg) {
+        return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    }
+    update_check(State(st)).await
+}
+
+async fn update_check(State(st): St) -> Response {
+    match st.hub.check_update().await {
+        None => Json(json!({ "ok": true, "available": *st.hub.update.borrow() })).into_response(),
+        Some(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// Downloads, verifies and installs the new mirad, then restarts.
+async fn update_apply(State(st): St) -> Response {
+    let Some(m) = st.hub.update.borrow().clone() else {
+        return err(StatusCode::BAD_REQUEST, "no update available");
+    };
+    match crate::update::apply_self(&st.hub.http, &m).await {
+        Ok(exe) => {
+            // Answer first, then restart.
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                crate::update::restart(&exe);
+            });
+            Json(json!({ "ok": true, "version": m.version })).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+/// Installs the release's Android app on phones connected over USB.
+async fn update_phones(State(st): St) -> Response {
+    let url = st.hub.config.borrow().update_url.clone();
+    let Some(url) = url else {
+        return err(StatusCode::BAD_REQUEST, "set an update URL first");
+    };
+    let m = match crate::update::check(&st.hub.http, &url).await {
+        Ok(m) => m,
+        Err(e) => return err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    };
+    match crate::update::update_phones(&st.hub.http, &m).await {
+        Ok(r) => Json(json!({ "ok": true, "results": r })).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }

@@ -17,6 +17,9 @@ pub struct Config {
     pub version: u32,
     /// Keyed by form factor: "phone", "tablet".
     pub layouts: BTreeMap<String, LayoutCfg>,
+    /// Where to look for updates (latest.json over https:// or file://).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_url: Option<String>,
     /// Automations: when a trigger fires, run actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
@@ -339,6 +342,7 @@ impl Config {
                         integrations: Integrations::default(),
                         notes: default_notes(),
                         rules: vec![],
+                        update_url: None,
                     };
                     cfg.save(path)?;
                     cfg

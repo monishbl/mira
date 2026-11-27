@@ -21,4 +21,22 @@ echo "==> Android APKs"
 cp mobile/build/app/outputs/flutter-apk/app-*-release.apk dist/
 
 (cd dist && sha256sum mirad app-*-release.apk > SHA256SUMS)
+
+# Update manifest (asset URLs are relative to latest.json; host dist/ anywhere,
+# or point mirad at file:///path/to/dist/latest.json).
+VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+sum() { sha256sum "dist/$1" | cut -d' ' -f1; }
+{
+  echo "{"
+  echo "  \"version\": \"$VERSION\","
+  echo "  \"notes\": \"$(git log -1 --pretty=%s | sed 's/"/\\"/g')\","
+  echo "  \"assets\": {"
+  echo "    \"linux-$(uname -m)\": { \"url\": \"mirad\", \"sha256\": \"$(sum mirad)\" }"
+  if [ -f dist/mirad.exe ]; then
+    echo "    ,\"windows-x86_64\": { \"url\": \"mirad.exe\", \"sha256\": \"$(sum mirad.exe)\" }"
+  fi
+  echo "  },"
+  echo "  \"android\": { \"url\": \"app-arm64-v8a-release.apk\", \"sha256\": \"$(sum app-arm64-v8a-release.apk)\" }"
+  echo "}"
+} > dist/latest.json
 ls -la dist

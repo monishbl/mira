@@ -50,6 +50,8 @@ pub struct Hub {
     pub radio: Arc<crate::radio::Radio>,
     /// Things rules and sessions react to.
     pub events: tokio::sync::broadcast::Sender<HubEvent>,
+    /// A newer release, if the update manifest has one.
+    pub update: watch::Sender<Option<crate::update::Manifest>>,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +132,7 @@ impl Hub {
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
             radio: Arc::new(crate::radio::Radio::new()),
             events: tokio::sync::broadcast::channel(64).0,
+            update: watch::Sender::new(None),
         }))
     }
 
@@ -163,6 +166,22 @@ impl Hub {
                 let _ = hub.notify_tx.send(n);
             }
         });
+    }
+
+    /// Checks the update manifest (if configured). Returns an error message.
+    pub async fn check_update(&self) -> Option<String> {
+        let url = self.config.borrow().update_url.clone()?;
+        match crate::update::check(&self.http, &url).await {
+            Ok(m) => {
+                let newer = crate::update::newer(&m.version, crate::update::VERSION);
+                if newer {
+                    info!(version = %m.version, "update available");
+                }
+                self.update.send_replace(newer.then_some(m));
+                None
+            }
+            Err(e) => Some(format!("{e:#}")),
+        }
     }
 
     pub fn toast(&self, text: impl Into<String>) {

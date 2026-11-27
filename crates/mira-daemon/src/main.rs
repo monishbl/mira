@@ -13,6 +13,7 @@ mod rules;
 mod security;
 mod session;
 mod tray;
+mod update;
 mod weather;
 
 use anyhow::Context;
@@ -113,6 +114,16 @@ async fn main() -> anyhow::Result<()> {
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     {
+        // Check for updates now and every 6 hours.
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            loop {
+                hub.check_update().await;
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+            }
+        });
+    }
+    {
         let radio = hub.radio.clone();
         tokio::spawn(async move {
             loop {
@@ -172,7 +183,7 @@ async fn main() -> anyhow::Result<()> {
     let device_app = Router::new()
         .route("/link", get(link))
         .with_state(state.clone());
-    let device_listener = tokio::net::TcpListener::bind(device_addr)
+    let device_listener = bind_retry(device_addr)
         .await
         .with_context(|| format!("binding device port {device_addr}"))?
         .tap_io(|tcp| {
@@ -181,7 +192,7 @@ async fn main() -> anyhow::Result<()> {
     info!(%device_addr, "device link listening");
 
     let admin_app = admin::router(state.clone(), args.admin);
-    let admin_listener = tokio::net::TcpListener::bind(args.admin)
+    let admin_listener = bind_retry(args.admin)
         .await
         .with_context(|| format!("binding admin {}", args.admin))?;
     info!("admin panel at http://{}", args.admin);
@@ -267,4 +278,19 @@ fn lan_urls(port: u16) -> Vec<String> {
         .collect();
     urls.dedup();
     urls
+}
+
+/// Binds, retrying for a few seconds: right after an update or restart the
+/// previous process may still be letting go of the port.
+async fn bind_retry(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let mut tries = 0;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 20 => {
+                tries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            r => return r,
+        }
+    }
 }

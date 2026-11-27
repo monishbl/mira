@@ -59,6 +59,7 @@ mod imp {
                  After=graphical-session.target\n\n\
                  [Service]\n\
                  ExecStart={exe}\n\
+                 Environment=MIRA_SUPERVISED=1\n\
                  Restart=on-failure\n\
                  RestartSec=2\n\n\
                  [Install]\n\
