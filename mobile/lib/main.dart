@@ -346,6 +346,17 @@ class _SettingsState extends State<_Settings> {
               ],
             ),
             TextButton(onPressed: s.forgetPcAddresses, child: const Text('Forget addresses')),
+            const Divider(color: kLine),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: s.stayConnected,
+              onChanged: s.setStayConnected,
+              title: const Text('Stay connected with the screen off', style: TextStyle(color: kText)),
+              subtitle: const Text(
+                'Shows a quiet notification while Mira runs in the background.',
+                style: TextStyle(color: kMuted),
+              ),
+            ),
           ],
         ),
       ),

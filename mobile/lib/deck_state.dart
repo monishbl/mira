@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'background.dart';
 import 'src/rust/api/client.dart' as link;
 
 // ---- models (mirror mira-proto, decoded from JSON) --------------------------
@@ -103,6 +104,10 @@ class DeckState extends ChangeNotifier {
   List<String> lanUrls = [];
   String deviceName = 'Phone';
 
+  /// Keep the link alive with the screen off (Android foreground service).
+  bool stayConnected = true;
+  String _notified = '';
+
   StreamSubscription<link.LinkEvent>? _sub;
   SharedPreferences? _prefs;
 
@@ -110,6 +115,8 @@ class DeckState extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     lanUrls = _prefs!.getStringList('lan_urls') ?? [];
     deviceName = _prefs!.getString('device_name') ?? deviceName;
+    stayConnected = _prefs!.getBool('stay_connected') ?? true;
+    if (stayConnected) unawaited(Background.start(statusText));
     await _sub?.cancel();
     _sub = link
         .start(
@@ -134,6 +141,20 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  String get statusText => switch (path) {
+    LinkPath.usb => 'Connected to ${host ?? 'your PC'} over USB${wifiUp ? ' · Wi-Fi ready' : ''}',
+    LinkPath.wifi => 'Connected to ${host ?? 'your PC'} over Wi-Fi',
+    LinkPath.remote => 'Connected to ${host ?? 'your PC'} remotely',
+    LinkPath.offline => 'Looking for your PC…',
+  };
+
+  Future<void> setStayConnected(bool on) async {
+    stayConnected = on;
+    await _prefs?.setBool('stay_connected', on);
+    on ? await Background.start(statusText) : await Background.stop();
+    notifyListeners();
+  }
+
   Future<void> forgetPcAddresses() async {
     lanUrls = [];
     await _prefs?.setStringList('lan_urls', lanUrls);
@@ -152,6 +173,10 @@ class DeckState extends ChangeNotifier {
         usbUp = usb;
         wifiUp = lan;
         host = h ?? host;
+        if (stayConnected && statusText != _notified) {
+          _notified = statusText;
+          unawaited(Background.update(statusText));
+        }
       case link.LinkEvent_Message(:final json):
         _onMessage(jsonDecode(json) as Map<String, dynamic>);
       case link.LinkEvent_Art(:final key, :final bytes):

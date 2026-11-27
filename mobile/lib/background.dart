@@ -1,0 +1,75 @@
+import 'dart:io';
+
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+
+/// Android foreground service that keeps the process (and the Rust link
+/// inside it) running while the screen is off. Android 14 otherwise
+/// freezes backgrounded apps and the PC sees the phone vanish.
+class Background {
+  static bool _inited = false;
+
+  static void _init() {
+    if (_inited) return;
+    _inited = true;
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'mira_link',
+        channelName: 'PC connection',
+        channelDescription: 'Keeps Mira connected to your PC while the screen is off',
+        onlyAlertOnce: true,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(showNotification: false),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+        allowWakeLock: true,
+        allowWifiLock: true, // keep the Wi-Fi backup path alive with the screen off
+        stopWithTask: true,
+      ),
+    );
+  }
+
+  static Future<void> start(String text) async {
+    if (!Platform.isAndroid) return;
+    _init();
+    if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
+      await FlutterForegroundTask.requestNotificationPermission();
+    }
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(notificationTitle: 'Mira', notificationText: text);
+      return;
+    }
+    await FlutterForegroundTask.startService(
+      serviceId: 7701,
+      serviceTypes: [ForegroundServiceTypes.connectedDevice],
+      notificationTitle: 'Mira',
+      notificationText: text,
+      callback: startCallback,
+    );
+  }
+
+  static Future<void> update(String text) async {
+    if (!Platform.isAndroid || !_inited) return;
+    if (await FlutterForegroundTask.isRunningService) {
+      await FlutterForegroundTask.updateService(notificationTitle: 'Mira', notificationText: text);
+    }
+  }
+
+  static Future<void> stop() async {
+    if (!Platform.isAndroid) return;
+    if (await FlutterForegroundTask.isRunningService) await FlutterForegroundTask.stopService();
+  }
+}
+
+/// The service needs an entry point; the link itself runs in Rust, so the
+/// handler has nothing to do.
+@pragma('vm:entry-point')
+void startCallback() => FlutterForegroundTask.setTaskHandler(_Idle());
+
+class _Idle extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+  @override
+  Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {}
+}

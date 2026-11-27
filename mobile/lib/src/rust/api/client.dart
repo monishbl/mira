@@ -14,56 +14,43 @@ part 'client.freezed.dart';
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
 
 /// Starts (or restarts) the link. Events arrive on the returned stream.
-Stream<LinkEvent> start({required ClientConfig cfg}) =>
-    RustLib.instance.api.crateApiClientStart(cfg: cfg);
+Stream<LinkEvent> start({required ClientConfig cfg}) => RustLib.instance.api.crateApiClientStart(cfg: cfg);
 
 Future<void> stop() => RustLib.instance.api.crateApiClientStop();
 
 /// Adds a Wi-Fi URL (or bare IP) to try, e.g. from settings.
-void addLanUrl({required String url}) =>
-    RustLib.instance.api.crateApiClientAddLanUrl(url: url);
+void addLanUrl({required String url}) => RustLib.instance.api.crateApiClientAddLanUrl(url: url);
 
-void press({required String tile}) =>
-    RustLib.instance.api.crateApiClientPress(tile: tile);
+void press({required String tile}) => RustLib.instance.api.crateApiClientPress(tile: tile);
 
-void release({required String tile}) =>
-    RustLib.instance.api.crateApiClientRelease(tile: tile);
+void release({required String tile}) => RustLib.instance.api.crateApiClientRelease(tile: tile);
 
 void slider({required String tile, required double value}) =>
     RustLib.instance.api.crateApiClientSlider(tile: tile, value: value);
 
-void setVolume({required String target, required double volume}) => RustLib
-    .instance
-    .api
-    .crateApiClientSetVolume(target: target, volume: volume);
+void setVolume({required String target, required double volume}) =>
+    RustLib.instance.api.crateApiClientSetVolume(target: target, volume: volume);
 
 void setMute({required String target, required bool mute}) =>
     RustLib.instance.api.crateApiClientSetMute(target: target, mute: mute);
 
 /// `PlayPause`, `Play`, `Pause`, `Next`, `Previous` or `Seek:MILLIS`.
-void media({required String cmd}) =>
-    RustLib.instance.api.crateApiClientMedia(cmd: cmd);
+void media({required String cmd}) => RustLib.instance.api.crateApiClientMedia(cmd: cmd);
 
-void pointerMove({required int dx, required int dy}) =>
-    RustLib.instance.api.crateApiClientPointerMove(dx: dx, dy: dy);
+void pointerMove({required int dx, required int dy}) => RustLib.instance.api.crateApiClientPointerMove(dx: dx, dy: dy);
 
 /// 0 = left, 1 = right, 2 = middle.
-void pointerButton({required int button, required bool down}) => RustLib
-    .instance
-    .api
-    .crateApiClientPointerButton(button: button, down: down);
+void pointerButton({required int button, required bool down}) =>
+    RustLib.instance.api.crateApiClientPointerButton(button: button, down: down);
 
 void pointerScroll({required int dx, required int dy}) =>
     RustLib.instance.api.crateApiClientPointerScroll(dx: dx, dy: dy);
 
-void key({required String key, required bool down}) =>
-    RustLib.instance.api.crateApiClientKey(key: key, down: down);
+void key({required String key, required bool down}) => RustLib.instance.api.crateApiClientKey(key: key, down: down);
 
-void keyCombo({required String combo}) =>
-    RustLib.instance.api.crateApiClientKeyCombo(combo: combo);
+void keyCombo({required String combo}) => RustLib.instance.api.crateApiClientKeyCombo(combo: combo);
 
-void typeText({required String text}) =>
-    RustLib.instance.api.crateApiClientTypeText(text: text);
+void typeText({required String text}) => RustLib.instance.api.crateApiClientTypeText(text: text);
 
 class ClientConfig {
   /// Usually `ws://127.0.0.1:7701/link` (works through `adb reverse`).
@@ -116,19 +103,14 @@ sealed class LinkEvent with _$LinkEvent {
   const LinkEvent._();
 
   /// Connection state. `active` is "usb", "lan", "remote" or None (offline).
-  const factory LinkEvent.status({
-    String? active,
-    required bool usb,
-    required bool lan,
-    String? host,
-  }) = LinkEvent_Status;
+  const factory LinkEvent.status({String? active, required bool usb, required bool lan, String? host}) =
+      LinkEvent_Status;
 
   /// A daemon message (`ServerMsg`) as JSON. Art comes separately.
   const factory LinkEvent.message({required String json}) = LinkEvent_Message;
 
   /// Cover art for a `NowPlaying.art_key`.
-  const factory LinkEvent.art({required String key, required Uint8List bytes}) =
-      LinkEvent_Art;
+  const factory LinkEvent.art({required String key, required Uint8List bytes}) = LinkEvent_Art;
 
   /// The old session expired and a new one started: drop cached state.
   const factory LinkEvent.reset() = LinkEvent_Reset;

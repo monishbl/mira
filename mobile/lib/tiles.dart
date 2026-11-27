@@ -135,8 +135,10 @@ class _PressTileState extends State<PressTile> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                    color: on ? Colors.white : kMuted,
-                    fontSize: (big * 0.085).clamp(12.0, 17.0), fontWeight: FontWeight.w600),
+                      color: on ? Colors.white : kMuted,
+                      fontSize: (big * 0.085).clamp(12.0, 17.0),
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ],
