@@ -25,7 +25,7 @@ class TileDef {
     final kind = k is String ? k : (k as Map).keys.first as String;
     // Kind arguments: Stat{metric}, Notes{note} (reuses the same slot).
     final args = k is Map ? k.values.first as Map : const {};
-    final metric = (args['metric'] ?? args['note']) as String?;
+    final metric = (args['metric'] ?? args['note'] ?? args['feed']) as String?;
     return TileDef(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], kind, metric);
   }
 
@@ -131,6 +131,9 @@ class DeckState extends ChangeNotifier {
   final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
   Map<String, dynamic>? weather;
+
+  /// List feeds by id (calendar, github, queue, twitch…).
+  Map<String, Map<String, dynamic>> feeds = {};
 
   /// AI coding sessions + usage.
   Map<String, dynamic>? ai;
@@ -465,6 +468,8 @@ class DeckState extends ChangeNotifier {
         notes = {for (final n in body as List) (n as Map)['id'] as String: Map<String, dynamic>.from(n)};
       case 'Weather':
         weather = body == null ? null : Map<String, dynamic>.from(body);
+      case 'Feed':
+        feeds = {...feeds, body['id'] as String: Map<String, dynamic>.from(body['feed'])};
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
       case 'EditRejected':
@@ -524,6 +529,9 @@ class DeckState extends ChangeNotifier {
   void addPage(String name) => _edit({'AddPage': {'name': name}});
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
+  void feedTap(String feed, String tap) =>
+      link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
+
   void noteOp(Map<String, dynamic> op) => link.sendMessage(json: jsonEncode({'Note': op}));
 
   void setPageApps(String page, List<String> apps) => _edit({

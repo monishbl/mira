@@ -20,6 +20,7 @@ pub enum Happening {
     Notification(PcNotification),
     Recording(bool),
     Streaming(bool),
+    Mqtt(String, String),
 }
 
 fn has(hay: &str, needle: &str) -> bool {
@@ -52,6 +53,10 @@ pub fn matches(t: &Trigger, h: &Happening) -> bool {
         }
         (Trigger::ObsRecording { on }, Happening::Recording(r)) => on == r,
         (Trigger::ObsStreaming { on }, Happening::Streaming(s)) => on == s,
+        (Trigger::Mqtt { topic, payload }, Happening::Mqtt(t, p)) => {
+            crate::feeds::mqtt::topic_matches(topic, t)
+                && payload.as_deref().is_none_or(|want| want == p)
+        }
         _ => false,
     }
 }
@@ -95,6 +100,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     HubEvent::PhoneConnected(_) => fire(&hub, &Happening::PhoneConnected),
                     HubEvent::PhoneDisconnected(_) => fire(&hub, &Happening::PhoneDisconnected),
                     HubEvent::Hook(n) => fire(&hub, &Happening::Webhook(n)),
+                    HubEvent::Mqtt(t, p) => fire(&hub, &Happening::Mqtt(t, p)),
                     HubEvent::ShowPage(_) => {}
                 },
                 Ok(()) = focus.changed() => {

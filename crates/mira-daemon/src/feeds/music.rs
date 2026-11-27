@@ -1,0 +1,783 @@
+//! Music services and the play queue (C2).
+//!
+//! * Spotify — Web API with your own app's client id (PKCE, no secret).
+//!   Reading the queue works on free accounts; tapping a queued track skips
+//!   to it with media keys, so that works without Premium too.
+//! * Cider (Apple Music) — its local RPC on :10767.
+//! * YouTube Music desktop app (th-ch) — its API server plugin on :26538.
+//! * MPD — the plain protocol on :6600.
+//!
+//! The queue shown is the one of the player that's currently playing.
+
+use crate::hub::Hub;
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use mira_proto::{Feed, FeedItem, MediaCmd};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing::warn;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct MusicCfg {
+    /// Spotify app client id (developer.spotify.com → Create app, redirect
+    /// URI http://127.0.0.1:7700/api/spotify/callback).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spotify_client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub spotify_refresh_token: String,
+    /// Cider: Settings → Connectivity → API token (empty if auth is off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cider: Option<String>,
+    /// YouTube Music desktop: API server plugin token (empty if auth is off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ytmusic: Option<String>,
+    /// MPD address, e.g. "127.0.0.1:6600".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mpd: Option<String>,
+}
+
+pub const SPOTIFY_REDIRECT: &str = "http://127.0.0.1:7700/api/spotify/callback";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Spotify,
+    Cider,
+    YtMusic,
+    Mpd,
+}
+
+impl Source {
+    fn id(self) -> &'static str {
+        match self {
+            Source::Spotify => "spotify",
+            Source::Cider => "cider",
+            Source::YtMusic => "ytmusic",
+            Source::Mpd => "mpd",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Source::Spotify => "Spotify",
+            Source::Cider => "Apple Music",
+            Source::YtMusic => "YouTube Music",
+            Source::Mpd => "MPD",
+        }
+    }
+    fn from_id(s: &str) -> Option<Self> {
+        [Source::Spotify, Source::Cider, Source::YtMusic, Source::Mpd]
+            .into_iter()
+            .find(|x| x.id() == s)
+    }
+    /// Which source an MPRIS/GSMTC player name belongs to.
+    fn for_player(player: &str) -> Option<Self> {
+        let p = player.to_ascii_lowercase();
+        if p.contains("spotify") {
+            Some(Source::Spotify)
+        } else if p.contains("cider") {
+            Some(Source::Cider)
+        } else if p.contains("youtube") || p.contains("ytm") {
+            Some(Source::YtMusic)
+        } else if p.contains("mpd") {
+            Some(Source::Mpd)
+        } else {
+            None
+        }
+    }
+}
+
+/// One queued track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub length_s: u64,
+    /// Index the source uses to jump to it.
+    pub index: usize,
+}
+
+fn mmss(s: u64) -> String {
+    if s == 0 {
+        String::new()
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub fn to_feed(src: Source, now: Option<&Track>, upcoming: &[Track]) -> Feed {
+    let mut items = Vec::new();
+    if let Some(t) = now {
+        items.push(FeedItem {
+            title: t.title.clone(),
+            sub: format!("Now playing · {}", t.artist),
+            trailing: mmss(t.length_s),
+            accent: "green".into(),
+            tap: None,
+        });
+    }
+    for t in upcoming.iter().take(40) {
+        items.push(FeedItem {
+            title: t.title.clone(),
+            sub: t.artist.clone(),
+            trailing: mmss(t.length_s),
+            accent: String::new(),
+            tap: Some(format!("{}:{}", src.id(), t.index)),
+        });
+    }
+    Feed {
+        title: format!("Up next · {}", src.label()),
+        status: format!("{} queued", upcoming.len()),
+        items,
+    }
+}
+
+// ---- Spotify -----------------------------------------------------------------
+
+pub struct Spotify {
+    access: Mutex<Option<(String, Instant)>>,
+    /// PKCE verifier of a login in progress.
+    pub verifier: Mutex<Option<String>>,
+}
+
+impl Spotify {
+    pub fn new() -> Self {
+        Self {
+            access: Mutex::new(None),
+            verifier: Mutex::new(None),
+        }
+    }
+
+    /// URL to send the browser to.
+    pub fn login_url(&self, client_id: &str) -> String {
+        use rand::Rng;
+        let verifier: String = rand::rng()
+            .sample_iter(rand::distr::Alphanumeric)
+            .take(64)
+            .map(char::from)
+            .collect();
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(Sha256::digest(verifier.as_bytes()));
+        *self.verifier.lock().unwrap() = Some(verifier);
+        let mut u = reqwest::Url::parse("https://accounts.spotify.com/authorize").unwrap();
+        u.query_pairs_mut()
+            .append_pair("client_id", client_id)
+            .append_pair("response_type", "code")
+            .append_pair("redirect_uri", SPOTIFY_REDIRECT)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("code_challenge", &challenge)
+            .append_pair(
+                "scope",
+                "user-read-playback-state user-read-currently-playing",
+            );
+        u.to_string()
+    }
+
+    /// Exchanges the callback code; returns the refresh token.
+    pub async fn finish_login(
+        &self,
+        http: &reqwest::Client,
+        client_id: &str,
+        code: &str,
+    ) -> Result<String> {
+        let verifier = self
+            .verifier
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| anyhow!("no login in progress"))?;
+        let v: Value = http
+            .post("https://accounts.spotify.com/api/token")
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", SPOTIFY_REDIRECT),
+                ("client_id", client_id),
+                ("code_verifier", &verifier),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        self.store(&v);
+        v["refresh_token"]
+            .as_str()
+            .map(String::from)
+            .context("no refresh token")
+    }
+
+    fn store(&self, v: &Value) {
+        if let Some(t) = v["access_token"].as_str() {
+            let ttl = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
+            *self.access.lock().unwrap() =
+                Some((t.to_string(), Instant::now() + Duration::from_secs(ttl)));
+        }
+    }
+
+    async fn token(&self, hub: &Hub, cfg: &MusicCfg) -> Result<String> {
+        if let Some((t, until)) = self.access.lock().unwrap().clone()
+            && Instant::now() < until
+        {
+            return Ok(t);
+        }
+        if cfg.spotify_refresh_token.is_empty() {
+            bail!("Spotify isn't connected");
+        }
+        let v: Value = hub
+            .http
+            .post("https://accounts.spotify.com/api/token")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", cfg.spotify_refresh_token.as_str()),
+                ("client_id", cfg.spotify_client_id.as_str()),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        self.store(&v);
+        // Spotify may rotate the refresh token.
+        if let Some(r) = v["refresh_token"].as_str()
+            && r != cfg.spotify_refresh_token
+        {
+            let mut c = (**hub.config.borrow()).clone();
+            if let Some(m) = c.integrations.music.as_mut() {
+                m.spotify_refresh_token = r.to_string();
+            }
+            let _ = hub.replace_config(c);
+        }
+        self.access
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|a| a.0)
+            .context("no access token")
+    }
+
+    async fn queue(&self, hub: &Hub, cfg: &MusicCfg) -> Result<(Option<Track>, Vec<Track>)> {
+        let tok = self.token(hub, cfg).await?;
+        let r = hub
+            .http
+            .get("https://api.spotify.com/v1/me/player/queue")
+            .bearer_auth(tok)
+            .send()
+            .await?;
+        if r.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok((None, vec![]));
+        }
+        let v: Value = r.error_for_status()?.json().await?;
+        Ok(parse_spotify(&v))
+    }
+}
+
+fn spotify_track(t: &Value, index: usize) -> Track {
+    let artist = t["artists"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .or_else(|| t["show"]["name"].as_str().map(String::from))
+        .unwrap_or_default();
+    Track {
+        title: t["name"].as_str().unwrap_or("").into(),
+        artist,
+        length_s: t["duration_ms"].as_u64().unwrap_or(0) / 1000,
+        index,
+    }
+}
+
+pub fn parse_spotify(v: &Value) -> (Option<Track>, Vec<Track>) {
+    let now = v["currently_playing"]
+        .as_object()
+        .map(|_| spotify_track(&v["currently_playing"], 0));
+    let q = v["queue"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .enumerate()
+                .map(|(i, t)| spotify_track(t, i))
+                .collect()
+        })
+        .unwrap_or_default();
+    (now, q)
+}
+
+// ---- Cider ---------------------------------------------------------------------
+
+const CIDER: &str = "http://127.0.0.1:10767/api/v1/playback";
+
+fn cider_req(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    token: &str,
+) -> reqwest::RequestBuilder {
+    let r = http
+        .request(method, format!("{CIDER}{path}"))
+        .timeout(Duration::from_secs(3));
+    if token.is_empty() {
+        r
+    } else {
+        r.header("apptoken", token)
+    }
+}
+
+pub fn parse_cider(v: &Value) -> (Option<Track>, Vec<Track>) {
+    let arr = v
+        .as_array()
+        .cloned()
+        .or_else(|| v["queue"].as_array().cloned())
+        .unwrap_or_default();
+    let track = |i: usize, x: &Value| {
+        let a = &x["attributes"];
+        Track {
+            title: a["name"].as_str().unwrap_or("").into(),
+            artist: a["artistName"].as_str().unwrap_or("").into(),
+            length_s: a["durationInMillis"].as_u64().unwrap_or(0) / 1000,
+            index: i,
+        }
+    };
+    // Cider marks the playing item; everything after it is up next.
+    let cur = arr.iter().position(|x| {
+        x["_state"]["current"].as_u64() == Some(2) || x["_state"]["current"].as_bool() == Some(true)
+    });
+    match cur {
+        Some(c) => (
+            Some(track(c, &arr[c])),
+            arr.iter()
+                .enumerate()
+                .skip(c + 1)
+                .map(|(i, x)| track(i, x))
+                .collect(),
+        ),
+        None => (
+            None,
+            arr.iter().enumerate().map(|(i, x)| track(i, x)).collect(),
+        ),
+    }
+}
+
+// ---- YouTube Music desktop ----------------------------------------------------
+
+const YTM: &str = "http://127.0.0.1:26538/api/v1";
+
+fn runs(v: &Value) -> String {
+    v["runs"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|x| x["text"].as_str())
+                .collect::<String>()
+        })
+        .or_else(|| v["simpleText"].as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+fn parse_len(s: &str) -> u64 {
+    s.split(':')
+        .fold(0, |acc, p| acc * 60 + p.parse::<u64>().unwrap_or(0))
+}
+
+pub fn parse_ytm(v: &Value) -> (Option<Track>, Vec<Track>) {
+    let items = v["items"].as_array().cloned().unwrap_or_default();
+    let mut now = None;
+    let mut up = Vec::new();
+    let mut seen_current = false;
+    for (i, it) in items.iter().enumerate() {
+        let r = it.get("playlistPanelVideoRenderer").or_else(|| {
+            it["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]
+                .get("playlistPanelVideoRenderer")
+        });
+        let Some(r) = r else { continue };
+        let t = Track {
+            title: runs(&r["title"]),
+            artist: runs(&r["shortBylineText"]),
+            length_s: parse_len(&runs(&r["lengthText"])),
+            index: i,
+        };
+        if r["selected"].as_bool() == Some(true) {
+            now = Some(t);
+            seen_current = true;
+        } else if seen_current {
+            up.push(t);
+        }
+    }
+    if !seen_current {
+        // Nothing selected: show the whole queue.
+        return (
+            None,
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, it)| {
+                    let r = it.get("playlistPanelVideoRenderer")?;
+                    Some(Track {
+                        title: runs(&r["title"]),
+                        artist: runs(&r["shortBylineText"]),
+                        length_s: parse_len(&runs(&r["lengthText"])),
+                        index: i,
+                    })
+                })
+                .collect(),
+        );
+    }
+    (now, up)
+}
+
+fn ytm_req(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    token: &str,
+) -> reqwest::RequestBuilder {
+    let r = http
+        .request(method, format!("{YTM}{path}"))
+        .timeout(Duration::from_secs(3));
+    if token.is_empty() {
+        r
+    } else {
+        r.bearer_auth(token)
+    }
+}
+
+// ---- MPD -----------------------------------------------------------------------
+
+async fn mpd(addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
+    let stream = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
+        .await??;
+    let (r, mut w) = stream.into_split();
+    let mut lines = BufReader::new(r).lines();
+    let hello = lines.next_line().await?.unwrap_or_default();
+    if !hello.starts_with("OK MPD") {
+        bail!("not an MPD server");
+    }
+    w.write_all(format!("{cmd}\n").as_bytes()).await?;
+    let mut out = Vec::new();
+    while let Some(l) = lines.next_line().await? {
+        if l == "OK" {
+            break;
+        }
+        if let Some(e) = l.strip_prefix("ACK ") {
+            bail!("mpd: {e}");
+        }
+        if let Some((k, v)) = l.split_once(": ") {
+            out.push((k.to_string(), v.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+pub fn parse_mpd(
+    playlist: &[(String, String)],
+    current_pos: Option<usize>,
+) -> (Option<Track>, Vec<Track>) {
+    let mut tracks: Vec<Track> = Vec::new();
+    for (k, v) in playlist {
+        match k.as_str() {
+            "file" => tracks.push(Track {
+                title: v.rsplit('/').next().unwrap_or(v).into(),
+                artist: String::new(),
+                length_s: 0,
+                index: tracks.len(),
+            }),
+            "Title" => {
+                if let Some(t) = tracks.last_mut() {
+                    t.title = v.clone()
+                }
+            }
+            "Artist" => {
+                if let Some(t) = tracks.last_mut() {
+                    t.artist = v.clone()
+                }
+            }
+            "Time" => {
+                if let Some(t) = tracks.last_mut() {
+                    t.length_s = v.parse().unwrap_or(0)
+                }
+            }
+            "Pos" => {
+                if let Some(t) = tracks.last_mut() {
+                    t.index = v.parse().unwrap_or(t.index)
+                }
+            }
+            _ => {}
+        }
+    }
+    match current_pos.and_then(|p| tracks.iter().position(|t| t.index == p)) {
+        Some(c) => (Some(tracks[c].clone()), tracks[c + 1..].to_vec()),
+        None => (None, tracks),
+    }
+}
+
+// ---- polling -------------------------------------------------------------------
+
+async fn read(
+    hub: &Hub,
+    spotify: &Spotify,
+    cfg: &MusicCfg,
+    src: Source,
+) -> Result<(Option<Track>, Vec<Track>)> {
+    match src {
+        Source::Spotify => spotify.queue(hub, cfg).await,
+        Source::Cider => {
+            let tok = cfg.cider.clone().unwrap_or_default();
+            let v: Value = cider_req(&hub.http, reqwest::Method::GET, "/queue", &tok)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            Ok(parse_cider(&v))
+        }
+        Source::YtMusic => {
+            let tok = cfg.ytmusic.clone().unwrap_or_default();
+            let v: Value = ytm_req(&hub.http, reqwest::Method::GET, "/queue", &tok)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            Ok(parse_ytm(&v))
+        }
+        Source::Mpd => {
+            let addr = cfg.mpd.clone().unwrap_or_else(|| "127.0.0.1:6600".into());
+            let cur = mpd(&addr, "status")
+                .await?
+                .into_iter()
+                .find(|(k, _)| k == "song")
+                .and_then(|(_, v)| v.parse().ok());
+            Ok(parse_mpd(&mpd(&addr, "playlistinfo").await?, cur))
+        }
+    }
+}
+
+fn configured(cfg: &MusicCfg) -> Vec<Source> {
+    let mut v = Vec::new();
+    if !cfg.spotify_refresh_token.is_empty() {
+        v.push(Source::Spotify);
+    }
+    if cfg.cider.is_some() {
+        v.push(Source::Cider);
+    }
+    if cfg.ytmusic.is_some() {
+        v.push(Source::YtMusic);
+    }
+    if cfg.mpd.is_some() {
+        v.push(Source::Mpd);
+    }
+    v
+}
+
+/// Jumps to a queued track ("<source>:<index>").
+async fn jump(hub: Arc<Hub>, spotify_upcoming: usize, tap: String) -> Result<()> {
+    let (src, idx) = tap.split_once(':').context("bad tap")?;
+    let idx: usize = idx.parse()?;
+    let cfg = hub
+        .config
+        .borrow()
+        .integrations
+        .music
+        .clone()
+        .unwrap_or_default();
+    match Source::from_id(src).context("unknown source")? {
+        Source::Spotify => {
+            // No Premium needed: skip forward with media keys.
+            let media = hub.media.as_ref().context("media control unavailable")?;
+            for _ in 0..=idx.min(spotify_upcoming) {
+                media.control(MediaCmd::Next).await?;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        Source::Cider => {
+            cider_req(
+                &hub.http,
+                reqwest::Method::POST,
+                "/queue/change-to-index",
+                &cfg.cider.unwrap_or_default(),
+            )
+            .json(&json!({ "index": idx }))
+            .send()
+            .await?
+            .error_for_status()?;
+        }
+        Source::YtMusic => {
+            ytm_req(
+                &hub.http,
+                reqwest::Method::PATCH,
+                "/queue",
+                &cfg.ytmusic.unwrap_or_default(),
+            )
+            .json(&json!({ "index": idx }))
+            .send()
+            .await?
+            .error_for_status()?;
+        }
+        Source::Mpd => {
+            mpd(
+                cfg.mpd.as_deref().unwrap_or("127.0.0.1:6600"),
+                &format!("play {idx}"),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+pub fn spawn(hub: Arc<Hub>) {
+    let upcoming = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (h, up) = (hub.clone(), upcoming.clone());
+        hub.on_feed_tap(
+            "queue",
+            Arc::new(move |tap| {
+                Box::pin(jump(
+                    h.clone(),
+                    up.load(std::sync::atomic::Ordering::Relaxed),
+                    tap,
+                ))
+            }),
+        );
+    }
+    tokio::spawn(async move {
+        let mut cfg_rx = hub.config.subscribe();
+        let mut failures: std::collections::HashMap<&'static str, String> = Default::default();
+        loop {
+            let cfg = hub
+                .config
+                .borrow()
+                .integrations
+                .music
+                .clone()
+                .unwrap_or_default();
+            let sources = configured(&cfg);
+            if sources.is_empty() {
+                hub.feeds.send_if_modified(|m| m.remove("queue").is_some());
+                let _ = cfg_rx.changed().await;
+                continue;
+            }
+            // Prefer the source that matches what's playing right now.
+            let player = hub
+                .media
+                .as_ref()
+                .and_then(|m| m.now_playing().borrow().clone())
+                .map(|n| n.player);
+            let mut order = sources.clone();
+            if let Some(p) = player.as_deref().and_then(Source::for_player)
+                && let Some(i) = order.iter().position(|s| *s == p)
+            {
+                order.swap(0, i);
+            }
+            let mut shown = false;
+            for src in order {
+                match read(&hub, &hub.spotify, &cfg, src).await {
+                    Ok((now, up)) if now.is_some() || !up.is_empty() => {
+                        if src == Source::Spotify {
+                            upcoming.store(up.len(), std::sync::atomic::Ordering::Relaxed);
+                        }
+                        failures.remove(src.id());
+                        hub.set_feed("queue", to_feed(src, now.as_ref(), &up));
+                        shown = true;
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        if failures.insert(src.id(), msg.clone()).as_ref() != Some(&msg) {
+                            warn!("{}: {msg}", src.label());
+                        }
+                    }
+                }
+            }
+            if !shown {
+                let status = if failures.is_empty() {
+                    "nothing playing".to_string()
+                } else {
+                    failures.keys().copied().collect::<Vec<_>>().join(", ") + " unreachable"
+                };
+                hub.set_feed(
+                    "queue",
+                    Feed {
+                        title: "Up next".into(),
+                        status,
+                        items: vec![],
+                    },
+                );
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                Ok(()) = cfg_rx.changed() => {}
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spotify_queue() {
+        let v = json!({"currently_playing": {"name": "A", "duration_ms": 200000, "artists": [{"name": "X"}, {"name": "Y"}]},
+                       "queue": [{"name": "B", "duration_ms": 61000, "artists": [{"name": "Z"}]},
+                                 {"name": "Ep", "duration_ms": 0, "show": {"name": "Pod"}}]});
+        let (now, up) = parse_spotify(&v);
+        assert_eq!(now.unwrap().artist, "X, Y");
+        assert_eq!(up[1].artist, "Pod");
+        let f = to_feed(Source::Spotify, None, &up);
+        assert_eq!(f.items[0].trailing, "1:01");
+        assert_eq!(f.items[1].tap.as_deref(), Some("spotify:1"));
+    }
+
+    #[test]
+    fn cider_and_ytm_find_current() {
+        let c = json!([{"attributes": {"name": "Old"}, "_state": {"current": 0}},
+                       {"attributes": {"name": "Now", "artistName": "A"}, "_state": {"current": 2}},
+                       {"attributes": {"name": "Next", "durationInMillis": 90000}}]);
+        let (now, up) = parse_cider(&c);
+        assert_eq!(now.unwrap().title, "Now");
+        assert_eq!((up[0].title.as_str(), up[0].index), ("Next", 2));
+
+        let y = json!({"items": [
+            {"playlistPanelVideoRenderer": {"title": {"runs": [{"text": "Prev"}]}}},
+            {"playlistPanelVideoRenderer": {"title": {"runs": [{"text": "Cur"}]}, "selected": true}},
+            {"playlistPanelVideoWrapperRenderer": {"primaryRenderer": {"playlistPanelVideoRenderer": {
+                "title": {"runs": [{"text": "Nx"}]}, "shortBylineText": {"runs": [{"text": "Band"}]}, "lengthText": {"runs": [{"text": "3:05"}]}}}}}]});
+        let (now, up) = parse_ytm(&y);
+        assert_eq!(now.unwrap().title, "Cur");
+        assert_eq!(
+            (up[0].artist.as_str(), up[0].length_s, up[0].index),
+            ("Band", 185, 2)
+        );
+    }
+
+    #[test]
+    fn mpd_playlist() {
+        let pl: Vec<(String, String)> = [
+            ("file", "a/b.mp3"),
+            ("Title", "B"),
+            ("Time", "100"),
+            ("Pos", "0"),
+            ("file", "c.flac"),
+            ("Pos", "1"),
+            ("file", "d.ogg"),
+            ("Artist", "D"),
+            ("Pos", "2"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let (now, up) = parse_mpd(&pl, Some(0));
+        assert_eq!(now.unwrap().title, "B");
+        assert_eq!(
+            up.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["c.flac", "d.ogg"]
+        );
+    }
+}

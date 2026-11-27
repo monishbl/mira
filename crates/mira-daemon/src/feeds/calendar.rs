@@ -1,0 +1,525 @@
+//! Calendars (D4) from private iCal links: Google ("Secret address in iCal
+//! format"), Apple iCloud (public calendar link), Outlook ("Publish
+//! calendar" ICS link) or any .ics URL. Read-only, no sign-in.
+
+use crate::hub::Hub;
+use anyhow::{Context, Result};
+use chrono::{DateTime, Duration as CDuration, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use mira_proto::{Feed, FeedItem};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::warn;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CalendarCfg {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub title: String,
+    pub location: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub all_day: bool,
+    pub calendar: String,
+}
+
+/// Unfolds continuation lines and splits into (name, params, value).
+fn lines(ics: &str) -> Vec<(String, String, String)> {
+    let mut unfolded: Vec<String> = Vec::new();
+    for l in ics.lines() {
+        let l = l.trim_end_matches('\r');
+        if (l.starts_with(' ') || l.starts_with('\t')) && !unfolded.is_empty() {
+            unfolded.last_mut().unwrap().push_str(&l[1..]);
+        } else {
+            unfolded.push(l.to_string());
+        }
+    }
+    unfolded
+        .into_iter()
+        .filter_map(|l| {
+            let colon = find_value_colon(&l)?;
+            let (head, value) = (&l[..colon], &l[colon + 1..]);
+            let (name, params) = head.split_once(';').unwrap_or((head, ""));
+            Some((
+                name.to_ascii_uppercase(),
+                params.to_string(),
+                value.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// The first ':' that isn't inside a quoted parameter value.
+fn find_value_colon(l: &str) -> Option<usize> {
+    let mut quoted = false;
+    for (i, c) in l.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ':' if !quoted => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unescape(v: &str) -> String {
+    v.replace("\\n", " ")
+        .replace("\\N", " ")
+        .replace("\\,", ",")
+        .replace("\\;", ";")
+        .replace("\\\\", "\\")
+}
+
+fn param<'a>(params: &'a str, key: &str) -> Option<&'a str> {
+    params.split(';').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.eq_ignore_ascii_case(key).then(|| v.trim_matches('"'))
+    })
+}
+
+/// Parses a DATE or DATE-TIME value into UTC. Unknown TZIDs (e.g. Windows
+/// zone names from Outlook) are treated as local time.
+fn parse_dt(params: &str, v: &str) -> Option<(DateTime<Utc>, bool)> {
+    let v = v.trim();
+    if param(params, "VALUE") == Some("DATE") || v.len() == 8 {
+        let d = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
+        let local = Local
+            .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
+            .earliest()?;
+        return Some((local.with_timezone(&Utc), true));
+    }
+    if let Some(z) = v.strip_suffix('Z') {
+        let n = NaiveDateTime::parse_from_str(z, "%Y%m%dT%H%M%S").ok()?;
+        return Some((Utc.from_utc_datetime(&n), false));
+    }
+    let n = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").ok()?;
+    if let Some(tz) = param(params, "TZID").and_then(|t| t.parse::<chrono_tz::Tz>().ok()) {
+        return Some((
+            tz.from_local_datetime(&n).earliest()?.with_timezone(&Utc),
+            false,
+        ));
+    }
+    Some((
+        Local
+            .from_local_datetime(&n)
+            .earliest()?
+            .with_timezone(&Utc),
+        false,
+    ))
+}
+
+#[derive(Default)]
+struct Raw {
+    uid: String,
+    title: String,
+    location: String,
+    start: Option<(DateTime<Utc>, bool)>,
+    start_line: String,
+    end: Option<DateTime<Utc>>,
+    duration: Option<CDuration>,
+    rrule: Option<String>,
+    exdates: Vec<String>,
+    recurrence_id: Option<DateTime<Utc>>,
+    cancelled: bool,
+}
+
+/// ISO-8601 duration like "PT1H30M" or "P1D".
+fn parse_duration(v: &str) -> Option<CDuration> {
+    let mut total = 0i64;
+    let mut num = String::new();
+    for c in v.trim_start_matches(['+', 'P']).chars() {
+        match c {
+            '0'..='9' => num.push(c),
+            'T' => {}
+            'W' | 'D' | 'H' | 'M' | 'S' => {
+                let n: i64 = num.parse().ok()?;
+                num.clear();
+                total += n * match c {
+                    'W' => 604_800,
+                    'D' => 86_400,
+                    'H' => 3600,
+                    'M' => 60,
+                    _ => 1,
+                };
+            }
+            _ => return None,
+        }
+    }
+    Some(CDuration::seconds(total))
+}
+
+/// Events overlapping [from, to), recurring ones expanded.
+pub fn parse(ics: &str, calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Event> {
+    let mut raws: Vec<Raw> = Vec::new();
+    let mut cur: Option<Raw> = None;
+    for (name, params, value) in lines(ics) {
+        match name.as_str() {
+            "BEGIN" if value.eq_ignore_ascii_case("VEVENT") => cur = Some(Raw::default()),
+            "END" if value.eq_ignore_ascii_case("VEVENT") => raws.extend(cur.take()),
+            _ => {
+                let Some(r) = cur.as_mut() else { continue };
+                match name.as_str() {
+                    "UID" => r.uid = value,
+                    "SUMMARY" => r.title = unescape(&value),
+                    "LOCATION" => r.location = unescape(&value),
+                    "DTSTART" => {
+                        r.start = parse_dt(&params, &value);
+                        r.start_line = format!(
+                            "DTSTART{}:{}",
+                            if params.is_empty() {
+                                String::new()
+                            } else {
+                                format!(";{params}")
+                            },
+                            value.trim()
+                        );
+                    }
+                    "DTEND" => r.end = parse_dt(&params, &value).map(|d| d.0),
+                    "DURATION" => r.duration = parse_duration(&value),
+                    "RRULE" => r.rrule = Some(value),
+                    "EXDATE" => r.exdates.push(format!(
+                        "EXDATE{}:{}",
+                        if params.is_empty() {
+                            String::new()
+                        } else {
+                            format!(";{params}")
+                        },
+                        value.trim()
+                    )),
+                    "RECURRENCE-ID" => r.recurrence_id = parse_dt(&params, &value).map(|d| d.0),
+                    "STATUS" => r.cancelled = value.eq_ignore_ascii_case("CANCELLED"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Moved/cancelled single instances replace their slot in the series.
+    let overridden: Vec<(String, DateTime<Utc>)> = raws
+        .iter()
+        .filter_map(|r| Some((r.uid.clone(), r.recurrence_id?)))
+        .collect();
+
+    let mut out = Vec::new();
+    for r in &raws {
+        let Some((start, all_day)) = r.start else {
+            continue;
+        };
+        let len = r
+            .end
+            .map(|e| e - start)
+            .or(r.duration)
+            .unwrap_or(if all_day {
+                CDuration::days(1)
+            } else {
+                CDuration::zero()
+            });
+        let starts: Vec<DateTime<Utc>> = match (&r.rrule, r.recurrence_id) {
+            (Some(rule), None) => expand(r, rule, from - len, to).unwrap_or_else(|| vec![start]),
+            _ => vec![start],
+        };
+        for s in starts {
+            if r.recurrence_id.is_none() && overridden.iter().any(|(u, d)| *u == r.uid && *d == s) {
+                continue;
+            }
+            let e = s + len;
+            if r.cancelled || e <= from || s >= to || (e == s && s < from) {
+                continue;
+            }
+            out.push(Event {
+                title: if r.title.is_empty() {
+                    "(busy)".into()
+                } else {
+                    r.title.clone()
+                },
+                location: r.location.clone(),
+                start: s,
+                end: e,
+                all_day,
+                calendar: calendar.to_string(),
+            });
+        }
+    }
+    out.sort_by_key(|e| (e.start, !e.all_day));
+    out
+}
+
+fn expand(
+    r: &Raw,
+    rule: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Option<Vec<DateTime<Utc>>> {
+    // rrule only understands IANA zones; anything else becomes floating (local).
+    let fix = |line: &str| -> String {
+        match line
+            .split_once(';')
+            .and_then(|(_, rest)| param(rest.split(':').next()?, "TZID"))
+        {
+            Some(tz) if tz.parse::<chrono_tz::Tz>().is_err() => {
+                let (head, value) = line.split_once(':').unwrap();
+                format!("{}:{}", head.split(';').next().unwrap(), value)
+            }
+            _ => line.to_string(),
+        }
+    };
+    let mut text = format!("{}\nRRULE:{rule}", fix(&r.start_line));
+    for ex in &r.exdates {
+        text.push('\n');
+        text.push_str(&fix(ex));
+    }
+    let set: rrule::RRuleSet = text.parse().ok()?;
+    let tz = rrule::Tz::Tz(chrono_tz::UTC);
+    let res = set
+        .after(from.with_timezone(&tz))
+        .before(to.with_timezone(&tz))
+        .all(200);
+    Some(
+        res.dates
+            .into_iter()
+            .map(|d| d.with_timezone(&Utc))
+            .collect(),
+    )
+}
+
+/// "Today 14:00–15:00" / "Tomorrow · all day" / "Fri 28 · 09:30".
+fn when(e: &Event, now: DateTime<Local>) -> String {
+    let s = e.start.with_timezone(&Local);
+    let day = match (s.date_naive() - now.date_naive()).num_days() {
+        d if d <= 0 => "Today".to_string(),
+        1 => "Tomorrow".to_string(),
+        _ => s.format("%a %-d").to_string(),
+    };
+    if e.all_day {
+        format!("{day} · all day")
+    } else {
+        format!(
+            "{day} {}–{}",
+            s.format("%H:%M"),
+            e.end.with_timezone(&Local).format("%H:%M")
+        )
+    }
+}
+
+pub fn to_feed(events: &[Event], now: DateTime<Utc>, status: String) -> Feed {
+    let local_now = now.with_timezone(&Local);
+    let items = events
+        .iter()
+        .filter(|e| e.end > now)
+        .take(30)
+        .map(|e| {
+            let mins = (e.start - now).num_minutes();
+            let (trailing, accent) = if e.start <= now {
+                ("now".to_string(), "green")
+            } else if e.all_day {
+                (String::new(), "purple")
+            } else if mins < 60 {
+                (
+                    format!("in {}m", mins.max(1)),
+                    if mins <= 15 { "orange" } else { "blue" },
+                )
+            } else if mins < 24 * 60 {
+                (format!("in {}h", mins / 60), "blue")
+            } else {
+                (String::new(), "blue")
+            };
+            let mut sub = when(e, local_now);
+            if !e.location.is_empty() {
+                sub.push_str(" · ");
+                sub.push_str(&e.location);
+            }
+            FeedItem {
+                title: e.title.clone(),
+                sub,
+                trailing,
+                accent: accent.into(),
+                tap: None,
+            }
+        })
+        .collect();
+    Feed {
+        title: "Calendar".into(),
+        status,
+        items,
+    }
+}
+
+async fn fetch_all(hub: &Hub, cals: &[CalendarCfg]) -> (Vec<Event>, Vec<String>) {
+    let now = Utc::now();
+    let (from, to) = (now - CDuration::days(1), now + CDuration::days(8));
+    let mut events = Vec::new();
+    let mut errors = Vec::new();
+    for c in cals {
+        let url = c.url.replacen("webcal://", "https://", 1);
+        let res: Result<String> = async {
+            Ok(hub
+                .http
+                .get(&url)
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?)
+        }
+        .await;
+        match res.context(c.name.clone()) {
+            Ok(text) => events.extend(parse(&text, &c.name, from, to)),
+            Err(e) => {
+                warn!("calendar {}: {e:#}", c.name);
+                errors.push(c.name.clone());
+            }
+        }
+    }
+    events.sort_by_key(|e| (e.start, !e.all_day));
+    (events, errors)
+}
+
+/// Fetches every 10 minutes, re-renders every 30 s ("in 5m"), and toasts
+/// phones 5 minutes before an event starts.
+pub fn spawn(hub: Arc<Hub>) {
+    tokio::spawn(async move {
+        let mut cfg_rx = hub.config.subscribe();
+        let mut events: Vec<Event> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut fetched_at: Option<std::time::Instant> = None;
+        let mut announced: std::collections::HashSet<(String, i64)> = Default::default();
+        loop {
+            let cals = hub.config.borrow().integrations.calendars.clone();
+            if cals.is_empty() {
+                hub.feeds
+                    .send_if_modified(|m| m.remove("calendar").is_some());
+                let _ = cfg_rx.changed().await;
+                fetched_at = None;
+                continue;
+            }
+            if fetched_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+                (events, errors) = fetch_all(&hub, &cals).await;
+                fetched_at = Some(std::time::Instant::now());
+            }
+            let now = Utc::now();
+            for e in &events {
+                let mins = (e.start - now).num_minutes();
+                if !e.all_day
+                    && (0..5).contains(&mins)
+                    && announced.insert((e.title.clone(), e.start.timestamp()))
+                {
+                    hub.toast(format!("{} in {} min", e.title, mins + 1));
+                }
+            }
+            let status = if errors.is_empty() {
+                let today = events
+                    .iter()
+                    .filter(|e| {
+                        e.end > now
+                            && e.start.with_timezone(&Local).date_naive()
+                                == now.with_timezone(&Local).date_naive()
+                    })
+                    .count();
+                format!("{today} today")
+            } else {
+                format!("can't load {}", errors.join(", "))
+            };
+            hub.set_feed("calendar", to_feed(&events, now, status));
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                Ok(()) = cfg_rx.changed() => fetched_at = None,
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ICS: &str = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Standup\r\nDTSTART:20261123T040000Z\r\nDTEND:20261123T041500Z\r\nRRULE:FREQ=DAILY;COUNT=10\r\nEXDATE:20261125T040000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID:20261126T040000Z\r\nSUMMARY:Standup (moved)\r\nDTSTART:20261126T060000Z\r\nDTEND:20261126T061500Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:b\r\nSUMMARY:Launch\\, party\r\nLOCATION:Office\r\nDTSTART;VALUE=DATE:20261127\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:c\r\nSUMMARY:Review\r\nDTSTART;TZID=India Standard Time:20261124T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:d\r\nSUMMARY:Lon\r\n ger title\r\nDTSTART;TZID=Europe/London:20261124T090000\r\nDTEND;TZID=Europe/London:20261124T093000\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn utc(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn parses_and_expands() {
+        let ev = parse(
+            ICS,
+            "Work",
+            utc("2026-11-23T00:00:00Z"),
+            utc("2026-11-28T00:00:00Z"),
+        );
+        let standups: Vec<_> = ev
+            .iter()
+            .filter(|e| e.title.starts_with("Standup"))
+            .map(|e| (e.title.as_str(), e.start))
+            .collect();
+        assert_eq!(
+            standups,
+            vec![
+                ("Standup", utc("2026-11-23T04:00:00Z")),
+                ("Standup", utc("2026-11-24T04:00:00Z")),
+                ("Standup (moved)", utc("2026-11-26T06:00:00Z")),
+                ("Standup", utc("2026-11-27T04:00:00Z")),
+            ],
+            "EXDATE skips the 25th; the 26th is moved"
+        );
+        let launch = ev.iter().find(|e| e.title == "Launch, party").unwrap();
+        assert!(launch.all_day && launch.location == "Office");
+        assert_eq!(launch.end - launch.start, CDuration::days(1));
+        let review = ev.iter().find(|e| e.title == "Review").unwrap();
+        assert_eq!(
+            review.end - review.start,
+            CDuration::hours(1),
+            "DURATION + unknown TZID"
+        );
+        let london = ev.iter().find(|e| e.title == "Longer title").unwrap();
+        assert_eq!(
+            london.start,
+            utc("2026-11-24T09:00:00Z"),
+            "folded line + IANA zone"
+        );
+    }
+
+    #[test]
+    fn feed_marks_current_and_soon() {
+        let ev = parse(
+            ICS,
+            "Work",
+            utc("2026-11-24T00:00:00Z"),
+            utc("2026-11-25T00:00:00Z"),
+        );
+        let f = to_feed(&ev, utc("2026-11-24T04:05:00Z"), String::new());
+        assert_eq!(f.items[0].title, "Standup");
+        assert_eq!(
+            (f.items[0].trailing.as_str(), f.items[0].accent.as_str()),
+            ("now", "green")
+        );
+        let lon = f.items.iter().find(|i| i.title == "Longer title").unwrap();
+        assert_eq!(lon.trailing, "in 4h");
+    }
+}
+
+#[cfg(test)]
+mod real_file {
+    /// `MIRA_ICS=/path/file.ics cargo test -p mira-daemon real_ics -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_ics() {
+        let path = std::env::var("MIRA_ICS").expect("set MIRA_ICS");
+        let text = std::fs::read_to_string(path).unwrap();
+        let now = chrono::Utc::now();
+        let ev = super::parse(&text, "test", now, now + chrono::Duration::days(60));
+        for e in ev.iter().take(8) {
+            println!(
+                "{} | {} | all_day={}",
+                e.start.with_timezone(&chrono::Local).format("%Y-%m-%d"),
+                e.title,
+                e.all_day
+            );
+        }
+        println!("{} events in the next 60 days", ev.len());
+        assert!(!ev.is_empty());
+    }
+}

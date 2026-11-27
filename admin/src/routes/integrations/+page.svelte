@@ -141,11 +141,65 @@
 		{ name: 'Launch apps & URLs', on: true, how: 'system handler' },
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);
-	const planned = [
-		['Spotify', 'playlists, queue (works on free)', 'later'],
-		['Cider', 'Apple Music queue via local RPC', 'later'],
-		['YouTube Music', 'th-ch desktop app API', 'later'],
-	];
+	const planned: string[][] = [];
+
+	// Feeds: calendars, GitHub, music queue, Twitch/YouTube, MQTT. Edited
+	// straight in config.integrations.
+	type Int = Record<string, any>;
+	let ints = $state<Int>({});
+	let feedStatus = $state<{ feeds: Record<string, { status: string; items: number }>; mqtt_connected: boolean } | null>(null);
+	async function loadFeeds() {
+		const c = (await api.config().catch(() => null)) as unknown as { integrations?: Int } | null;
+		ints = structuredClone(c?.integrations ?? {});
+		feedStatus = await fetch('/api/feeds').then((r) => r.json()).catch(() => null);
+	}
+	onMount(() => {
+		loadFeeds();
+		const t = setInterval(async () => (feedStatus = await fetch('/api/feeds').then((r) => r.json()).catch(() => feedStatus)), 4000);
+		return () => clearInterval(t);
+	});
+	async function saveInt(key: string, value: unknown) {
+		const c = (await api.config()) as unknown as Record<string, any>;
+		const next = { ...(c.integrations ?? {}) };
+		if (value === null || value === undefined) delete next[key];
+		else next[key] = value;
+		c.integrations = next;
+		try {
+			await api.saveConfig(c as never);
+			msg = value === null ? `${key} turned off.` : `${key} saved.`;
+		} catch (e) {
+			msg = (e as Error).message;
+		}
+		setTimeout(loadFeeds, 600);
+	}
+	const fstat = (id: string) => feedStatus?.feeds?.[id]?.status ?? '';
+	const lines = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+	let calName = $state('');
+	let calUrl = $state('');
+	let ghToken = $state('');
+	let music = $state({ spotify_client_id: '', cider: false, cider_token: '', ytmusic: false, ytmusic_token: '', mpd: '' });
+	let tw = $state({ channels: '', chat: '', client_id: '', client_secret: '' });
+	let yt = $state({ channels: '', api_key: '' });
+	let mq = $state({ host: '', port: 1883, username: '', password: '' });
+	$effect(() => {
+		const m = ints.music ?? {};
+		music = { spotify_client_id: m.spotify_client_id ?? '', cider: m.cider != null, cider_token: m.cider ?? '', ytmusic: m.ytmusic != null, ytmusic_token: m.ytmusic ?? '', mpd: m.mpd ?? '' };
+		const t = ints.twitch ?? {};
+		tw = { channels: (t.channels ?? []).join(', '), chat: t.chat ?? '', client_id: t.client_id ?? '', client_secret: t.client_secret ?? '' };
+		const y = ints.youtube ?? {};
+		yt = { channels: (y.channels ?? []).join('\n'), api_key: y.api_key ?? '' };
+		const q = ints.mqtt ?? {};
+		mq = { host: q.host ?? '', port: q.port ?? 1883, username: q.username ?? '', password: q.password ?? '' };
+	});
+	function saveMusic() {
+		const prev = ints.music ?? {};
+		const v: Int = { spotify_client_id: music.spotify_client_id.trim(), spotify_refresh_token: prev.spotify_refresh_token ?? '' };
+		if (music.cider) v.cider = music.cider_token.trim();
+		if (music.ytmusic) v.ytmusic = music.ytmusic_token.trim();
+		if (music.mpd.trim()) v.mpd = music.mpd.trim();
+		return saveInt('music', v);
+	}
 </script>
 
 <h1>Integrations</h1>
@@ -171,6 +225,81 @@
 			<button disabled={stations.some((s) => s.url === r.url)} onclick={() => saveStations([...stations, { name: r.name, url: r.url }])}>Add</button>
 		</div>
 	{/each}
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
+	<p class="muted">Paste a private iCal link. Google: calendar settings → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish → ICS. iCloud: share calendar → Public calendar. Phones get a reminder 5 minutes before events.</p>
+	{#each ints.calendars ?? [] as c, i (c.url)}
+		<div class="row st"><b class="grow">{c.name}</b><span class="muted small">{c.url.slice(0, 48)}…</span>
+			<button onclick={() => saveInt('calendars', (ints.calendars as Int[]).filter((_, j) => j !== i))}>Remove</button></div>
+	{/each}
+	<div class="row">
+		<input class="txt sm" bind:value={calName} placeholder="Name, e.g. Work" />
+		<input class="txt" bind:value={calUrl} placeholder="https://… .ics or webcal://…" />
+		<button class="primary" disabled={!calUrl.trim()} onclick={() => { saveInt('calendars', [...(ints.calendars ?? []), { name: calName.trim() || 'Calendar', url: calUrl.trim() }]); calName = ''; calUrl = ''; }}>Add</button>
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
+	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read).</p>
+	<div class="row">
+		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
+		<button class="primary" onclick={() => saveInt('github', ghToken.trim() ? { token: ghToken.trim() } : {})}>{ints.github ? 'Save' : 'Turn on'}</button>
+		{#if ints.github}<button onclick={() => saveInt('github', null)}>Turn off</button>{/if}
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Music services · play queue</h2><span class="grow"></span><span class="badge" class:off={!ints.music}>{ints.music ? fstat('queue') || 'on' : 'off'}</span></div>
+	<p class="muted">Shows “Up next” for whatever is playing; tap a track to jump to it. Play/pause/skip already work for every player through the system media controls.</p>
+	<label>Spotify app client id — developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:7700/api/spotify/callback</code>, Web API. Works with free accounts.
+		<input type="text" bind:value={music.spotify_client_id} placeholder="client id" /></label>
+	<div class="row">
+		{#if ints.music?.spotify_client_id}
+			<a class="btn" href="/api/spotify/login">{ints.music?.spotify_refresh_token ? 'Reconnect Spotify' : 'Connect Spotify'}</a>
+			{#if ints.music?.spotify_refresh_token}<span class="ok small">Spotify connected</span>{/if}
+		{/if}
+	</div>
+	<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.cider} /> Cider (Apple Music)</label>
+		{#if music.cider}<input class="txt sm" type="password" bind:value={music.cider_token} placeholder="API token (if enabled)" />{/if}</div>
+	<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.ytmusic} /> YouTube Music desktop (API server plugin)</label>
+		{#if music.ytmusic}<input class="txt sm" type="password" bind:value={music.ytmusic_token} placeholder="token (if auth is on)" />{/if}</div>
+	<div class="row"><input class="txt sm" bind:value={music.mpd} placeholder="MPD 127.0.0.1:6600 (optional)" />
+		<button class="primary" onclick={saveMusic}>Save</button>
+		{#if ints.music}<button onclick={() => saveInt('music', null)}>Turn off</button>{/if}</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Twitch</h2><span class="grow"></span><span class="badge" class:off={!ints.twitch}>{ints.twitch ? fstat('twitch') || 'on' : 'off'}</span></div>
+	<p class="muted">Chat needs no account. Live status and viewers need a free app from dev.twitch.tv/console (client id + secret). A toast when a channel goes live.</p>
+	<div class="row"><input class="txt" bind:value={tw.channels} placeholder="channels, comma separated" />
+		<input class="txt sm" bind:value={tw.chat} placeholder="chat channel (default: first)" /></div>
+	<div class="row"><input class="txt sm" bind:value={tw.client_id} placeholder="client id (optional)" />
+		<input class="txt sm" type="password" bind:value={tw.client_secret} placeholder="client secret" />
+		<button class="primary" disabled={!tw.channels.trim()} onclick={() => saveInt('twitch', { channels: lines(tw.channels), chat: tw.chat.trim(), client_id: tw.client_id.trim(), client_secret: tw.client_secret.trim() })}>Save</button>
+		{#if ints.twitch}<button onclick={() => saveInt('twitch', null)}>Turn off</button>{/if}</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>YouTube</h2><span class="grow"></span><span class="badge" class:off={!ints.youtube}>{ints.youtube ? fstat('youtube') || 'on' : 'off'}</span></div>
+	<p class="muted">Latest uploads from channels' public feeds (no key). Add a free YouTube Data API key for live status and viewer counts. Channel ids start with UC (channel page → Share → Copy channel ID).</p>
+	<div class="row"><textarea class="txt" rows="2" bind:value={yt.channels} placeholder="UC… one per line"></textarea>
+		<input class="txt sm" type="password" bind:value={yt.api_key} placeholder="API key (optional)" />
+		<button class="primary" disabled={!yt.channels.trim()} onclick={() => saveInt('youtube', { channels: lines(yt.channels), api_key: yt.api_key.trim() })}>Save</button>
+		{#if ints.youtube}<button onclick={() => saveInt('youtube', null)}>Turn off</button>{/if}</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>MQTT</h2><span class="grow"></span><span class="badge" class:off={!feedStatus?.mqtt_connected}>{ints.mqtt ? (feedStatus?.mqtt_connected ? 'connected' : 'not reachable') : 'off'}</span></div>
+	<p class="muted">Buttons and rules can publish (action “MQTT publish”); bind a tile to <code>mqtt:&lt;topic&gt;</code> to show its value (ON/OFF lights toggles, numbers fill sliders); rules can trigger on topics (<code>+</code>/<code>#</code> wildcards).</p>
+	<div class="row"><input class="txt sm" bind:value={mq.host} placeholder="broker host" />
+		<input class="txt xs" type="number" bind:value={mq.port} />
+		<input class="txt sm" bind:value={mq.username} placeholder="user (optional)" />
+		<input class="txt sm" type="password" bind:value={mq.password} placeholder="password" />
+		<button class="primary" disabled={!mq.host.trim()} onclick={() => saveInt('mqtt', { ...$state.snapshot(mq), host: mq.host.trim() })}>Save</button>
+		{#if ints.mqtt}<button onclick={() => saveInt('mqtt', null)}>Remove</button>{/if}</div>
 </section>
 
 <section class="card plugins">
@@ -281,7 +410,7 @@
 			</div>
 		{/each}
 	</section>
-	<section class="card">
+	<section class="card" class:hidden={planned.length === 0}>
 		<h2>Coming</h2>
 		{#each planned as [name, desc, when] (name)}
 			<div class="item">
@@ -294,6 +423,9 @@
 
 <style>
 	.plugins { margin-bottom: 16px; }
+	.hidden { display: none; }
+	.btn { padding: 6px 12px; border-radius: 8px; background: var(--accent, #9b8cff); color: #000; text-decoration: none; font-weight: 600; }
+	textarea.txt { resize: vertical; }
 	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
 	.inline { flex-direction: row; align-items: center; gap: 4px; }
 	.sm { min-width: 160px; }

@@ -31,10 +31,13 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut cards_rx = hub.plugin_cards.subscribe();
     let mut hooks_rx = hub.hooks.subscribe();
     let mut weather_rx = hub.weather.subscribe();
+    let mut feeds_rx = hub.feeds.subscribe();
+    let mut sent_feeds: HashMap<String, mira_proto::Feed> = HashMap::new();
     let mut notify_rx = hub.notify_tx.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
     let mut ha_rx = hub.ha.entities.subscribe();
+    let mut mqtt_rx = hub.mqtt.values.subscribe();
     let mut radio_rx = hub.radio.playing.subscribe();
     let mut hub_events = hub.events.subscribe();
     let mut device_name = String::from("phone");
@@ -68,6 +71,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Audio(hub.audio_state())).await;
     let w = weather_rx.borrow_and_update().clone();
     send(ServerMsg::Weather(w)).await;
+    let feeds = feeds_rx.borrow_and_update().clone();
+    push_feeds(&send, feeds, &mut sent_feeds).await;
     let notes = hub.config.borrow().notes.clone();
     send(ServerMsg::Notes(notes)).await;
     let recent: Vec<_> = hub.notifications.lock().unwrap().iter().cloned().collect();
@@ -153,6 +158,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 radio_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
             }
+            Ok(()) = mqtt_rx.changed() => {
+                mqtt_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
             Ok(()) = ha_rx.changed() => {
                 ha_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
@@ -163,6 +172,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(n) = notify_rx.recv() => {
                 send(ServerMsg::Notification(n)).await;
+            }
+            Ok(()) = feeds_rx.changed() => {
+                let feeds = feeds_rx.borrow_and_update().clone();
+                push_feeds(&send, feeds, &mut sent_feeds).await;
             }
             Ok(()) = weather_rx.changed() => {
                 let w = weather_rx.borrow_and_update().clone();
@@ -293,6 +306,7 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::Input(ev) => hub.input_event(ev),
+        ClientMsg::FeedTap { feed, tap } => hub.feed_tap(&feed, &tap).await,
         ClientMsg::RegisterDevice { pubkey, name } => {
             // Only USB (loopback) sessions may vouch for a key.
             match (peer, <[u8; 32]>::try_from(pubkey.as_slice())) {
@@ -428,4 +442,25 @@ fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<Strin
 
 fn catalog_for(hub: &Hub) -> Vec<mira_proto::CatalogEntry> {
     crate::catalog::entries(hub)
+}
+
+/// Sends only the feeds that changed since the last push.
+async fn push_feeds<F, Fut>(
+    send: &F,
+    feeds: std::collections::BTreeMap<String, mira_proto::Feed>,
+    sent: &mut HashMap<String, mira_proto::Feed>,
+) where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for (id, feed) in feeds {
+        if sent.get(&id) != Some(&feed) {
+            send(ServerMsg::Feed {
+                id: id.clone(),
+                feed: feed.clone(),
+            })
+            .await;
+            sent.insert(id, feed);
+        }
+    }
 }

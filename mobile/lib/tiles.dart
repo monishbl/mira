@@ -76,6 +76,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'AiSessions' => Icons.auto_awesome_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
+        'Feed' => Icons.view_list_rounded,
         _ => Icons.circle_outlined,
       };
 
@@ -97,6 +98,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
+  'Feed' => FeedTile(tile: t, state: s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 
@@ -1246,6 +1248,127 @@ class _ClockTileState extends State<ClockTile> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---- feeds (calendar, GitHub, play queue, streams) ---------------------------
+
+IconData feedIcon(String id) => switch (id.split(':').first) {
+  'calendar' => Icons.event_rounded,
+  'github' => Icons.merge_type_rounded,
+  'queue' => Icons.queue_music_rounded,
+  'twitch' => Icons.live_tv_rounded,
+  'youtube' => Icons.smart_display_rounded,
+  'mqtt' => Icons.sensors_rounded,
+  _ => Icons.view_list_rounded,
+};
+
+Color accentColor(String a) => switch (a) {
+  'red' => kRed,
+  'orange' => kOrange,
+  'green' => kGreen,
+  'blue' => const Color(0xFF64D2FF),
+  'purple' => kAccent,
+  _ => kMuted,
+};
+
+class FeedTile extends StatelessWidget {
+  const FeedTile({super.key, required this.tile, required this.state});
+  final TileDef tile;
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final id = tile.metric ?? '';
+    final f = state.feeds[id];
+    final items = ((f?['items'] as List?) ?? const []).cast<Map>();
+    final title = (f?['title'] as String?) ?? (tile.label.isNotEmpty ? tile.label : id);
+    return Module(
+      circle: false,
+      padding: 14,
+      child: LayoutBuilder(builder: (context, c) {
+        final compact = c.maxHeight < 90;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Icon(feedIcon(id), color: kAccent, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
+              ),
+              if ((f?['status'] as String? ?? '').isNotEmpty)
+                Flexible(
+                  child: Text(f!['status'],
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: kMuted, fontSize: 12)),
+                ),
+            ]),
+            if (!compact) const SizedBox(height: 8),
+            Expanded(
+              child: f == null
+                  ? const Center(child: Text('Not set up — see Integrations', style: TextStyle(color: kMuted)))
+                  : items.isEmpty
+                      ? const Center(child: Text('Nothing here', style: TextStyle(color: kMuted)))
+                      : ListView.separated(
+                          padding: EdgeInsets.zero,
+                          itemCount: items.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 6),
+                          itemBuilder: (context, i) => _FeedRow(
+                            item: items[i],
+                            onTap: items[i]['tap'] == null ? null : () => state.feedTap(id, items[i]['tap']),
+                          ),
+                        ),
+            ),
+          ],
+        );
+      }),
+    );
+  }
+}
+
+class _FeedRow extends StatelessWidget {
+  const _FeedRow({required this.item, this.onTap});
+  final Map item;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final sub = item['sub'] as String? ?? '';
+    final trailing = item['trailing'] as String? ?? '';
+    return Material(
+      color: kTileHi,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(children: [
+            Container(
+              width: 8, height: 8,
+              decoration: BoxDecoration(color: accentColor(item['accent'] as String? ?? ''), shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text(item['title'] as String? ?? '',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: kText, fontSize: 14, fontWeight: FontWeight.w600)),
+                if (sub.isNotEmpty)
+                  Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
+              ]),
+            ),
+            if (trailing.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Text(trailing, style: const TextStyle(color: kMuted, fontSize: 12, fontFeatures: [FontFeature.tabularFigures()])),
+            ],
+          ]),
         ),
       ),
     );

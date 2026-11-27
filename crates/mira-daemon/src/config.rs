@@ -64,6 +64,22 @@ pub struct Integrations {
     /// Internet radio stations (played on the PC with mpv).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub radio: Vec<Station>,
+    /// Calendars (private iCal links).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calendars: Vec<crate::feeds::calendar::CalendarCfg>,
+    /// Music services for the play queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<crate::feeds::music::MusicCfg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twitch: Option<crate::feeds::streams::TwitchCfg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube: Option<crate::feeds::streams::YoutubeCfg>,
+    /// MQTT broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mqtt: Option<crate::feeds::mqtt::MqttCfg>,
+    /// GitHub PRs and checks (present = on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<crate::feeds::github::GithubCfg>,
     /// Mirror PC notifications to phones (on unless set to false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
@@ -199,6 +215,12 @@ pub enum Trigger {
     ObsStreaming {
         on: bool,
     },
+    /// An MQTT message (`+`/`#` wildcards); `payload` must match exactly if set.
+    Mqtt {
+        topic: String,
+        #[serde(default)]
+        payload: Option<String>,
+    },
 }
 
 /// Everything a tile can do. JSON: `{"type": "hotkey", "keys": "ctrl+shift+t"}`.
@@ -251,6 +273,14 @@ pub enum Action {
         data: serde_json::Value,
     },
     /// Home Assistant service call, e.g. service "light.toggle".
+    /// Publish an MQTT message.
+    Mqtt {
+        topic: String,
+        #[serde(default)]
+        payload: String,
+        #[serde(default)]
+        retain: bool,
+    },
     HomeAssistant {
         service: String,
         #[serde(default)]
@@ -326,7 +356,14 @@ impl Config {
     pub fn load_or_init(path: &Path) -> anyhow::Result<Self> {
         if path.exists() {
             let text = std::fs::read_to_string(path)?;
-            let cfg = match serde_json::from_str::<AnyConfig>(&text)? {
+            let any = serde_json::from_str::<AnyConfig>(&text).map_err(|e| {
+                // The untagged enum hides the real problem; report the v2 error.
+                match serde_json::from_str::<Config>(&text) {
+                    Err(v2) if text.contains("\"layouts\"") => anyhow::anyhow!("{v2}"),
+                    _ => e.into(),
+                }
+            })?;
+            let cfg = match any {
                 AnyConfig::V2(c) => *c,
                 AnyConfig::V1 { cols, rows, pages } => {
                     let backup = path.with_extension("v1.json");

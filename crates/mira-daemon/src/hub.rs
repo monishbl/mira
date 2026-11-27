@@ -16,6 +16,8 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+pub type FeedTapFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
+
 pub struct Hub {
     pub config: watch::Sender<Arc<Config>>,
     pub config_path: PathBuf,
@@ -41,6 +43,12 @@ pub struct Hub {
     /// tiles as `hook:<name>`.
     pub hooks: watch::Sender<HashMap<String, TileState>>,
     pub weather: watch::Sender<Option<mira_proto::WeatherInfo>>,
+    /// List feeds (calendar, GitHub, queue, streams…) by id.
+    pub feeds: watch::Sender<std::collections::BTreeMap<String, mira_proto::Feed>>,
+    /// Feed tap handlers by feed id prefix ("queue", "twitch"…).
+    pub feed_taps: std::sync::Mutex<Vec<(String, FeedTapFn)>>,
+    pub spotify: crate::feeds::music::Spotify,
+    pub mqtt: crate::feeds::mqtt::Mqtt,
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
@@ -59,6 +67,8 @@ pub enum HubEvent {
     PhoneConnected(String),
     PhoneDisconnected(String),
     Hook(String),
+    /// An MQTT message (topic, payload).
+    Mqtt(String, String),
     /// Switch every phone to this screen (id or name).
     ShowPage(String),
 }
@@ -125,6 +135,10 @@ impl Hub {
             security,
             hooks: watch::Sender::new(HashMap::new()),
             weather: watch::Sender::new(None),
+            feeds: watch::Sender::new(Default::default()),
+            feed_taps: Default::default(),
+            spotify: crate::feeds::music::Spotify::new(),
+            mqtt: Default::default(),
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
@@ -182,6 +196,44 @@ impl Hub {
             }
             Err(e) => Some(format!("{e:#}")),
         }
+    }
+
+    /// Publishes a feed (only if it changed).
+    pub fn set_feed(&self, id: &str, feed: mira_proto::Feed) {
+        self.feeds.send_if_modified(|m| {
+            if m.get(id) == Some(&feed) {
+                return false;
+            }
+            m.insert(id.to_string(), feed);
+            true
+        });
+    }
+
+    pub fn on_feed_tap(&self, prefix: &str, f: FeedTapFn) {
+        self.feed_taps.lock().unwrap().push((prefix.to_string(), f));
+    }
+
+    /// Runs a tapped feed item: `open:<url>` opens it on the PC; anything
+    /// else goes to the handler registered for that feed.
+    pub async fn feed_tap(self: &Arc<Self>, feed: &str, tap: &str) {
+        if let Some(url) = tap.strip_prefix("open:") {
+            if (url.starts_with("https://") || url.starts_with("http://"))
+                && let Err(e) = mira_platform::launch::launch(url, &[]) {
+                    warn!(%e, "open failed");
+                }
+            return;
+        }
+        let handler = self
+            .feed_taps
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(p, _)| feed.starts_with(p.as_str()))
+            .map(|(_, f)| f.clone());
+        if let Some(f) = handler
+            && let Err(e) = f(tap.to_string()).await {
+                self.toast(format!("{e:#}"));
+            }
     }
 
     pub fn toast(&self, text: impl Into<String>) {
@@ -528,6 +580,11 @@ impl Hub {
                 Action::Obs { request, data } => {
                     hub.obs.request(&request, data).await?;
                 }
+                Action::Mqtt {
+                    topic,
+                    payload,
+                    retain,
+                } => hub.mqtt.publish(&topic, &payload, retain).await?,
                 Action::HomeAssistant {
                     service,
                     entity,
@@ -681,6 +738,15 @@ impl Hub {
                 (_, Some(b)) if b.starts_with("radio:") => Some(TileState::On(
                     self.radio.playing.borrow().as_deref() == Some(&b[6..]),
                 )),
+                (kind, Some(b)) if b.starts_with("mqtt:") => {
+                    self.mqtt.value(&b[5..]).map(|p| match kind {
+                        TileKind::Slider => TileState::Value(p.trim().parse().unwrap_or(0.0)),
+                        TileKind::Toggle | TileKind::Button => {
+                            TileState::On(crate::feeds::mqtt::truthy(&p).unwrap_or(false))
+                        }
+                        _ => TileState::Text(p),
+                    })
+                }
                 (_, Some(b)) if b.starts_with("ha:") => self
                     .ha
                     .entities

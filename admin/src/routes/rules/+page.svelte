@@ -21,7 +21,8 @@
 		webhook: 'A webhook is received',
 		notification: 'A desktop notification arrives',
 		obs_recording: 'OBS recording starts/stops',
-		obs_streaming: 'OBS stream starts/stops'
+		obs_streaming: 'OBS stream starts/stops',
+		mqtt: 'An MQTT message arrives'
 	};
 	const DEFAULT_T: Record<string, Trigger> = {
 		app_focused: { type: 'app_focused', app: '' },
@@ -32,7 +33,8 @@
 		webhook: { type: 'webhook', name: '' },
 		notification: { type: 'notification', app: '', contains: '' },
 		obs_recording: { type: 'obs_recording', on: true },
-		obs_streaming: { type: 'obs_streaming', on: true }
+		obs_streaming: { type: 'obs_streaming', on: true },
+		mqtt: { type: 'mqtt', topic: '', payload: null }
 	};
 	const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -118,6 +120,10 @@
 			{:else if r.trigger.type === 'notification'}
 				<input type="text" placeholder="from app (optional)" bind:value={r.trigger.app} />
 				<input type="text" placeholder="containing (optional)" bind:value={r.trigger.contains} />
+			{:else if r.trigger.type === 'mqtt'}
+				<input type="text" placeholder="topic (+ and # allowed)" bind:value={r.trigger.topic} />
+				<input type="text" placeholder="payload equals (optional)" value={(r.trigger.payload as string) ?? ''}
+					oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; r.trigger.payload = v === '' ? null : v; dirty = true; }} />
 			{:else if r.trigger.type === 'obs_recording' || r.trigger.type === 'obs_streaming'}
 				<select bind:value={r.trigger.on}><option value={true}>starts</option><option value={false}>stops</option></select>
 			{/if}

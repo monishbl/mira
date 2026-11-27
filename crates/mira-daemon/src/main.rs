@@ -4,6 +4,7 @@ mod ai;
 mod autostart;
 mod catalog;
 mod config;
+mod feeds;
 mod hub;
 mod integrations;
 mod media;
@@ -113,6 +114,11 @@ async fn main() -> anyhow::Result<()> {
     hub.obs.clone().spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
+    feeds::calendar::spawn(hub.clone());
+    feeds::github::spawn(hub.clone());
+    feeds::music::spawn(hub.clone());
+    feeds::mqtt::spawn(hub.clone());
+    feeds::streams::spawn(hub.clone());
     {
         // Check for updates now and every 6 hours.
         let hub = hub.clone();

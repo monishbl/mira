@@ -430,6 +430,39 @@ pub fn items() -> Vec<Item> {
 pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
     let notes = hub.config.borrow().notes.clone();
     let mut v = with_extras(&hub.plugins(), &notes);
+    // List feeds for the integrations that are set up.
+    {
+        let cfg = hub.config.borrow();
+        let i = &cfg.integrations;
+        let mut feeds: Vec<(&str, &str, &str, u8, u8)> = Vec::new();
+        if !i.calendars.is_empty() {
+            feeds.push(("calendar", "Calendar", "Info", 4, 4));
+            feeds.push(("calendar", "Calendar (wide)", "Info", 8, 2));
+        }
+        if i.github.is_some() {
+            feeds.push(("github", "GitHub PRs & checks", "Dev", 4, 4));
+        }
+        if i.music.is_some() {
+            feeds.push(("queue", "Up next (play queue)", "Media", 4, 4));
+        }
+        if i.twitch.is_some() {
+            feeds.push(("twitch", "Twitch channels", "Streams", 4, 2));
+            feeds.push(("twitch:chat", "Twitch chat", "Streams", 4, 4));
+        }
+        if i.youtube.is_some() {
+            feeds.push(("youtube", "YouTube", "Streams", 4, 4));
+        }
+        for (feed, name, cat, w, h) in feeds {
+            v.push(Item {
+                id: format!("feed:{feed}:{w}x{h}"),
+                name: name.into(),
+                category: cat.into(),
+                w,
+                h,
+                tile: tile(name, None, TileKind::Feed { feed: feed.into() }),
+            });
+        }
+    }
     let obs = hub.obs.state.borrow().clone();
     if obs.connected {
         let obs_btn = |id: String,

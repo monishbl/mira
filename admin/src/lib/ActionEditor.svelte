@@ -30,6 +30,7 @@
 		show_page: 'Show screen on phones',
 		toast: 'Message on phones',
 		home_assistant: 'Home Assistant',
+		mqtt: 'MQTT publish',
 		plugin: 'Plugin action'
 	};
 	const DEFAULTS: Record<string, Action> = {
@@ -47,6 +48,7 @@
 		show_page: { type: 'show_page', page: '' },
 		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
+		mqtt: { type: 'mqtt', topic: '', payload: '', retain: false },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
 
@@ -205,6 +207,12 @@
 		<div class="row">
 			<input type="text" placeholder="service, e.g. light.toggle" bind:value={action.service} />
 			<input type="text" placeholder="entity, e.g. light.desk" bind:value={action.entity} />
+		</div>
+	{:else if action.type === 'mqtt'}
+		<div class="row">
+			<input type="text" placeholder="topic, e.g. home/desk/light/set" bind:value={action.topic} />
+			<input type="text" placeholder="payload, e.g. ON" bind:value={action.payload} />
+			<label class="inline"><input type="checkbox" bind:checked={action.retain as boolean} /> retain</label>
 		</div>
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}

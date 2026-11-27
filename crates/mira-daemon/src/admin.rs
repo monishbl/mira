@@ -50,6 +50,9 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/radio", get(radio_stations).put(put_radio))
         .route("/api/rules", get(get_rules).put(put_rules))
         .route("/api/update", get(update_status).put(set_update_url))
+        .route("/api/feeds", get(feeds_status))
+        .route("/api/spotify/login", get(spotify_login))
+        .route("/api/spotify/callback", get(spotify_callback))
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/update/phones", post(update_phones))
@@ -692,4 +695,78 @@ async fn update_phones(State(st): St) -> Response {
         Ok(r) => Json(json!({ "ok": true, "results": r })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
+}
+
+/// Starts Spotify sign-in (PKCE) with the client id saved in the config.
+async fn spotify_login(State(st): St) -> Response {
+    let id = st
+        .hub
+        .config
+        .borrow()
+        .integrations
+        .music
+        .as_ref()
+        .map(|m| m.spotify_client_id.clone())
+        .unwrap_or_default();
+    if id.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "save your Spotify client id first");
+    }
+    axum::response::Redirect::to(&st.hub.spotify.login_url(&id)).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct SpotifyCb {
+    code: Option<String>,
+    error: Option<String>,
+}
+
+async fn spotify_callback(
+    State(st): St,
+    axum::extract::Query(q): axum::extract::Query<SpotifyCb>,
+) -> Response {
+    let page = |msg: &str| {
+        Html(format!("<!doctype html><meta charset=utf-8><body style='font:16px system-ui;background:#000;color:#fff;padding:40px'><h2>{msg}</h2><a style='color:#9b8cff' href='/integrations'>Back to Mira</a>")).into_response()
+    };
+    let Some(code) = q.code else {
+        return page(&format!(
+            "Spotify sign-in cancelled ({})",
+            q.error.unwrap_or_default()
+        ));
+    };
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    let Some(m) = cfg.integrations.music.as_mut() else {
+        return page("Save your Spotify client id first.");
+    };
+    match st
+        .hub
+        .spotify
+        .finish_login(&st.hub.http, &m.spotify_client_id.clone(), &code)
+        .await
+    {
+        Ok(refresh) => {
+            m.spotify_refresh_token = refresh;
+            match st.hub.replace_config(cfg) {
+                Ok(()) => page("Spotify connected ✓"),
+                Err(e) => page(&format!("Couldn't save: {e:#}")),
+            }
+        }
+        Err(e) => page(&format!("Spotify sign-in failed: {e:#}")),
+    }
+}
+
+/// Feed titles/status (for the Integrations page) and MQTT connectivity.
+async fn feeds_status(State(st): St) -> Json<serde_json::Value> {
+    let feeds: serde_json::Map<String, serde_json::Value> = st
+        .hub
+        .feeds
+        .borrow()
+        .iter()
+        .map(|(k, f)| {
+            (
+                k.clone(),
+                json!({ "title": f.title, "status": f.status, "items": f.items.len() }),
+            )
+        })
+        .collect();
+    Json(json!({ "feeds": feeds, "mqtt_connected": *st.hub.mqtt.connected.borrow() }))
 }

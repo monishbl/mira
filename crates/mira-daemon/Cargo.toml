@@ -21,6 +21,10 @@ tokio.workspace = true
 bytes.workspace = true
 sha2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rrule = "0.14"
+rand.workspace = true
+rumqttc = { version = "0.25", default-features = false }
+chrono-tz = "0.10"
 base64 = "0.22"
 tokio-tungstenite.workspace = true
 axum.workspace = true
@@ -33,7 +37,7 @@ clap.workspace = true
 mira-platform = { path = "../mira-platform" }
 directories = "6"
 futures.workspace = true
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset", "system-proxy", "query", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset", "system-proxy", "query", "json", "form"] }
 rust-embed = { version = "8", features = ["mime-guess"] }
 extism = { version = "1", optional = true, default-features = false, features = ["http", "register-http", "register-filesystem"] }
 open = "5"

@@ -65,6 +65,11 @@ pub enum ClientMsg {
         pubkey: Vec<u8>,
         name: String,
     },
+    /// A feed item was tapped (its `tap` string).
+    FeedTap {
+        feed: String,
+        tap: String,
+    },
 }
 
 /// Datagram stream ids.
@@ -244,11 +249,38 @@ pub enum ServerMsg {
     Notes(Vec<Note>),
     /// Latest weather (None = no location set yet).
     Weather(Option<WeatherInfo>),
+    /// One list feed (calendar, GitHub, play queue, streams…), sent on
+    /// connect and whenever it changes.
+    Feed {
+        id: String,
+        feed: Feed,
+    },
     /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
     Art {
         key: String,
         bytes: Vec<u8>,
     },
+}
+
+/// A list shown by `TileKind::Feed` tiles.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Feed {
+    pub title: String,
+    /// Shown in the header, e.g. "3 open" or an error.
+    pub status: String,
+    pub items: Vec<FeedItem>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct FeedItem {
+    pub title: String,
+    pub sub: String,
+    /// Right-hand text (time, count…).
+    pub trailing: String,
+    /// "red" | "orange" | "green" | "blue" | "" (dot colour).
+    pub accent: String,
+    /// What a tap does (interpreted by the daemon), e.g. "open:https://…".
+    pub tap: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -393,6 +425,10 @@ pub enum TileKind {
         metric: String,
     },
     Clock,
+    /// A list from a feed: "calendar", "github", "queue", "twitch", …
+    Feed {
+        feed: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
