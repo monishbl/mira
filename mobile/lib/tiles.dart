@@ -85,7 +85,12 @@ IconData kindIcon(String kind, String? icon) => icon != null
         _ => Icons.circle_outlined,
       };
 
-Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
+/// Marks tiles in the hit path (a long press on a tile never opens the menu).
+const kTileTag = 'mira-tile';
+
+Widget buildTile(TileDef t, DeckState s) => MetaData(metaData: kTileTag, behavior: HitTestBehavior.translucent, child: _tileOf(t, s));
+
+Widget _tileOf(TileDef t, DeckState s) => switch (t.kind) {
   'Button' => PressTile(tile: t, state: s),
   'Toggle' => PressTile(tile: t, state: s, toggle: true),
   'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),

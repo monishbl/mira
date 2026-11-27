@@ -323,7 +323,13 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           child: SizedBox(
             width: panelW,
             height: widget.framed ? panelH : c.maxHeight,
-            child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [for (final i in order) _card(covers[i], i, g, pos)]),
+            child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
+              for (final i in order) ...[
+                // The glow sits under the front cover and over the rest.
+                if (widget.framed && i == order.last) _glow(covers, pos, g),
+                _card(covers[i], i, g, pos),
+              ],
+            ]),
           ),
         );
         if (!widget.framed) return stage;
@@ -386,6 +392,80 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           ),
         );
       },
+    );
+  }
+
+  /// Average colour per cover (tiny decode), for the glow.
+  static final _colors = <String, Color>{};
+  final _asked = <String>{};
+
+  Color? _colorOf(Cover c) {
+    final known = _colors[c.key];
+    if (known != null || c.image == null || !_asked.add(c.key)) return known;
+    final stream = ResizeImage(c.image!, width: 3, height: 3).resolve(ImageConfiguration.empty);
+    late final ImageStreamListener l;
+    l = ImageStreamListener((info, _) async {
+      stream.removeListener(l);
+      final data = await info.image.toByteData();
+      if (data == null) return;
+      var r = 0, gg = 0, b = 0, n = 0;
+      for (var o = 0; o + 3 < data.lengthInBytes; o += 4) {
+        r += data.getUint8(o);
+        gg += data.getUint8(o + 1);
+        b += data.getUint8(o + 2);
+        n++;
+      }
+      if (n == 0) return;
+      // Richer and brighter than the plain average, so it reads as light.
+      final hsl = HSLColor.fromColor(Color.fromARGB(255, r ~/ n, gg ~/ n, b ~/ n));
+      _colors[c.key] = hsl.withSaturation((hsl.saturation * 1.35).clamp(0.0, 1.0)).withLightness(hsl.lightness.clamp(0.45, 0.62)).toColor();
+      if (mounted) setState(() {});
+    }, onError: (_, _) => stream.removeListener(l));
+    stream.addListener(l);
+    return null;
+  }
+
+  /// Soft light in the front cover's colours (while music plays), under it
+  /// and over the side covers. Full while a cover rests in the middle; shrinks as the strip
+  /// moves (swipes, song changes) and blooms back as it settles.
+  Widget _glow(List<Cover> covers, double pos, _Geometry g) {
+    final front = covers[pos.round().clamp(0, covers.length - 1)];
+    final color = _colorOf(front) ?? const Color(0xFFC79A74);
+    final settle = Curves.easeOut.transform((1 - (pos - pos.round()).abs() * 2).clamp(0.0, 1.0));
+    final playing = widget.debugCovers != null || (widget.state.nowPlaying?.playing ?? false);
+    return IgnorePointer(
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: playing ? 1.0 : 0.0),
+        duration: const Duration(milliseconds: 700),
+        curve: Curves.easeInOut,
+        builder: (context, on, _) => TweenAnimationBuilder<Color?>(
+          tween: ColorTween(end: color),
+          duration: const Duration(milliseconds: 500),
+          builder: (context, c, _) {
+            final k = on * settle;
+            if (k < 0.01) return const SizedBox.shrink();
+            final col = c ?? color;
+            return Transform.translate(
+              offset: Offset(0, g.side * 0.12),
+              child: Transform.scale(
+                scale: 0.45 + 0.55 * k,
+                child: SizedBox(
+                  width: g.side * 2.9,
+                  height: g.side * 1.6,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        colors: [col.withValues(alpha: 0.85 * k), col.withValues(alpha: 0.5 * k), col.withValues(alpha: 0.16 * k), col.withValues(alpha: 0)],
+                        stops: const [0, 0.32, 0.62, 1],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 

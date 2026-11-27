@@ -237,6 +237,21 @@ void main() {
     expect(pressed, isEmpty);
     expect(find.text('Midnight City'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
+    // Swipe right past Home: the menu follows the finger in.
+    final g = await tester.startGesture(const Offset(40, 380));
+    for (var k = 0; k < 12; k++) {
+      await g.moveBy(const Offset(30, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await settle();
+    expect(find.text('SCREENS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-menu.png'));
+    // Tap outside closes it.
+    await tester.tapAt(const Offset(800, 200));
+    await settle();
+    expect(find.text('SCREENS'), findsNothing);
   });
 
   testWidgets('glance tile', (tester) async {

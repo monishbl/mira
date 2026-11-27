@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderMetaData;
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -10,8 +11,8 @@ import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
 import 'home.dart';
+import 'side_menu.dart';
 import 'tiles.dart';
-import 'touchpad.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -74,7 +75,7 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-class _DeckScreenState extends State<DeckScreen> {
+class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateMixin {
   late final DeckState state = widget.state ?? DeckState();
   late final pager = PageController(initialPage: widget.startPage);
   late int page = widget.startPage;
@@ -83,6 +84,62 @@ class _DeckScreenState extends State<DeckScreen> {
   int _showSeen = 0;
   int _toastSeen = 0;
   int _bannerSeen = 0;
+
+  // The left menu (0 closed .. 1 open); follows the finger.
+  late final AnimationController _menu = AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
+  Size _deckSize = const Size(800, 300);
+  double _menuW = 400;
+  bool _pulling = false; // swiping right past Home drives the menu
+
+  void _openMenu() {
+    if (state.editing || _dim) return;
+    HapticFeedback.mediumImpact();
+    _menu.animateTo(1, curve: Curves.easeOutCubic);
+  }
+
+  void _closeMenu() => _menu.animateBack(0, curve: Curves.easeOutCubic);
+
+  void _settleMenu([double velocity = 0]) {
+    final open = velocity > 300 || (velocity > -300 && _menu.value > 0.35);
+    open ? _menu.animateTo(1, curve: Curves.easeOutCubic) : _closeMenu();
+  }
+
+  // Two-finger tap.
+  final Map<int, Offset> _down = {};
+  DateTime? _twoAt;
+  bool _twoMoved = false;
+
+  void _pointerDown(PointerDownEvent e) {
+    _down[e.pointer] = e.position;
+    if (_down.length == 2) {
+      _twoAt = DateTime.now();
+      _twoMoved = false;
+    } else if (_down.length > 2) {
+      _twoAt = null;
+    }
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    final o = _down[e.pointer];
+    if (o != null && (e.position - o).distance > 24) _twoMoved = true;
+  }
+
+  void _pointerUp(PointerEvent e) {
+    _down.remove(e.pointer);
+    final at = _twoAt;
+    if (_down.isEmpty && at != null) {
+      _twoAt = null;
+      if (!_twoMoved && DateTime.now().difference(at) < const Duration(milliseconds: 400)) _openMenu();
+    }
+  }
+
+  /// Long press on empty space (not on a tile).
+  void _longPress(LongPressStartDetails d) {
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(hit, d.globalPosition, View.of(context).viewId);
+    final onTile = hit.path.any((e) => e.target is RenderMetaData && (e.target as RenderMetaData).metaData == kTileTag);
+    if (!onTile) _openMenu();
+  }
 
   // Idle: glide home to the music and dim (same screen; a touch wakes it).
   final _home = GlobalKey<HomeScreenState>();
@@ -99,6 +156,7 @@ class _DeckScreenState extends State<DeckScreen> {
       final route = ModalRoute.of(context);
       final onTop = route?.isCurrent ?? true; // no sheet or page open
       if (!mounted || !onTop || state.editing || dragging) return;
+      if (_menu.value > 0) _closeMenu();
       if (pager.hasClients && page != 0) pager.animateToPage(0, duration: const Duration(milliseconds: 700), curve: Curves.easeInOutCubic);
       _home.currentState?.showMusic();
       setState(() => _dim = true);
@@ -143,6 +201,7 @@ class _DeckScreenState extends State<DeckScreen> {
   void dispose() {
     _idle?.cancel();
     _shiftTimer?.cancel();
+    _menu.dispose();
     state.removeListener(_onState);
     super.dispose();
   }
@@ -219,7 +278,13 @@ class _DeckScreenState extends State<DeckScreen> {
     _idle ?? _touched();
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => _touched(),
+      onPointerDown: (e) {
+        _touched();
+        _pointerDown(e);
+      },
+      onPointerMove: _pointerMove,
+      onPointerUp: _pointerUp,
+      onPointerCancel: _pointerUp,
       child: Stack(
         children: [
           TweenAnimationBuilder<Offset>(
@@ -227,7 +292,79 @@ class _DeckScreenState extends State<DeckScreen> {
             duration: const Duration(seconds: 3),
             curve: Curves.easeInOut,
             builder: (context, o, child) => Transform.translate(offset: o, child: child),
-            child: _scaffold(context),
+            child: GestureDetector(behavior: HitTestBehavior.translucent, onLongPressStart: state.editing ? null : _longPress, child: _scaffold(context)),
+          ),
+          // The left menu: half the screen, over the deck.
+          AnimatedBuilder(
+            animation: _menu,
+            builder: (context, _) {
+              final v = _menu.value;
+              if (v == 0) return const SizedBox.shrink();
+              final layout = state.layout;
+              final deck = DeckLayout(layout?.form ?? '', layout?.cols ?? 1, layout?.rows ?? 1, _deckPages);
+              return Positioned.fill(
+                child: LayoutBuilder(
+                  builder: (context, c) {
+                    _menuW = c.maxWidth / 2;
+                    void drag(DragUpdateDetails d) => _menu.value = (_menu.value + d.delta.dx / _menuW).clamp(0.0, 1.0);
+                    void end(DragEndDetails d) => _settleMenu(d.primaryVelocity ?? 0);
+                    return Stack(
+                      children: [
+                        // Scrim: tap or swipe it to close.
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _closeMenu,
+                          onHorizontalDragUpdate: drag,
+                          onHorizontalDragEnd: end,
+                          child: ColoredBox(
+                            color: Colors.black.withValues(alpha: 0.5 * v),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                        Positioned(
+                          left: -_menuW * (1 - v),
+                          top: 0,
+                          bottom: 0,
+                          width: _menuW,
+                          child: GestureDetector(
+                            onHorizontalDragUpdate: drag,
+                            onHorizontalDragEnd: end,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.6 * v), blurRadius: 30)],
+                              ),
+                              child: ListenableBuilder(
+                                listenable: state,
+                                builder: (context, _) => SideMenu(
+                                  state: state,
+                                  deck: deck,
+                                  page: page,
+                                  deckSize: _deckSize,
+                                  onClose: _closeMenu,
+                                  onPage: (i) {
+                                    _closeMenu();
+                                    pager.animateToPage(i, duration: const Duration(milliseconds: 420), curve: Curves.easeInOutCubic);
+                                  },
+                                  onEdit: () {
+                                    _closeMenu();
+                                    HapticFeedback.mediumImpact();
+                                    state.setEditing(true);
+                                  },
+                                  onSettings: () {
+                                    _closeMenu();
+                                    _settings(context);
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              );
+            },
           ),
           // Dim: same screen, darker; the first touch only wakes it.
           Positioned.fill(
@@ -261,32 +398,55 @@ class _DeckScreenState extends State<DeckScreen> {
             final layout = state.layout;
             final deck = DeckLayout(layout?.form ?? '', layout?.cols ?? 1, layout?.rows ?? 1, _deckPages);
             return Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
               child: Column(
                 children: [
-                  AnimatedOpacity(
-                    opacity: _dim ? 0 : 1,
-                    duration: const Duration(milliseconds: 500),
-                    child: _TopStrip(state: state, onAdd: () => _gallery(context), onScreens: () => _screens(context), onSettings: () => _settings(context)),
+                  // Only while editing; otherwise everything lives in the left menu.
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 260),
+                    curve: Curves.easeOutCubic,
+                    child: state.editing
+                        ? Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: _TopStrip(
+                              state: state,
+                              onAdd: () => _gallery(context),
+                              onScreens: () => _screens(context),
+                              onSettings: () => _settings(context),
+                            ),
+                          )
+                        : const SizedBox(width: double.infinity),
                   ),
-                  const SizedBox(height: 6),
                   Expanded(
                     child: layout == null
                         ? _Waiting(state: state)
-                        : PageView.builder(
-                            controller: pager,
-                            physics: dragging || _dim ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
-                            itemCount: 1 + deck.pages.length,
-                            onPageChanged: (i) => setState(() => page = i),
-                            itemBuilder: (context, i) => i == 0
-                                ? HomeScreen(key: _home, state: state, dimmed: _dim)
-                                : DeckGrid(
-                                    layout: deck,
-                                    page: deck.pages[i - 1],
-                                    state: state,
-                                    onDragging: (d) => setState(() => dragging = d),
-                                    onMoveTo: (i) => pager.animateToPage(i + 1, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                        : LayoutBuilder(
+                            builder: (context, c) {
+                              _deckSize = c.biggest;
+                              return NotificationListener<ScrollNotification>(
+                                onNotification: _pagerScroll,
+                                child: ScrollConfiguration(
+                                  behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
+                                  child: PageView.builder(
+                                    controller: pager,
+                                    physics: dragging || _dim ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+                                    itemCount: 1 + deck.pages.length,
+                                    onPageChanged: (i) => setState(() => page = i),
+                                    itemBuilder: (context, i) => i == 0
+                                        ? HomeScreen(key: _home, state: state, dimmed: _dim)
+                                        : DeckGrid(
+                                            layout: deck,
+                                            page: deck.pages[i - 1],
+                                            state: state,
+                                            onDragging: (d) => setState(() => dragging = d),
+                                            onMoveTo: (i) =>
+                                                pager.animateToPage(i + 1, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                                            onEmptyLongPress: _openMenu,
+                                          ),
                                   ),
+                                ),
+                              );
+                            },
                           ),
                   ),
                   if (layout != null && deck.pages.isNotEmpty)
@@ -306,6 +466,22 @@ class _DeckScreenState extends State<DeckScreen> {
         ),
       ),
     );
+  }
+
+  /// Swiping right past Home pulls the menu in with the finger.
+  bool _pagerScroll(ScrollNotification n) {
+    if (n.depth != 0 || n.metrics.axis != Axis.horizontal) return false;
+    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0 && !state.editing && !_dim) {
+      _pulling = true;
+      _menu.value = (_menu.value - n.overscroll / _menuW).clamp(0.0, 1.0);
+    } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null && _menu.value > 0) {
+      // Dragging back left while pulling: close it first.
+      _menu.value = (_menu.value - (n.scrollDelta ?? 0) / _menuW).clamp(0.0, 1.0);
+    } else if (n is ScrollEndNotification && _pulling) {
+      _pulling = false;
+      _settleMenu(n.dragDetails?.primaryVelocity ?? 0);
+    }
+    return false;
   }
 
   void _gallery(BuildContext context) {
@@ -387,50 +563,8 @@ class _TopStrip extends StatelessWidget {
         ),
       );
     }
-    final (icon, color) = switch (state.path) {
-      LinkPath.usb => (Icons.usb_rounded, kGreen),
-      LinkPath.wifi => (Icons.wifi_rounded, const Color(0xFF64D2FF)),
-      LinkPath.remote => (Icons.public_rounded, kOrange),
-      LinkPath.offline => (Icons.link_off_rounded, kRed),
-    };
-    return SizedBox(
-      height: 32,
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: color),
-          if (state.path == LinkPath.usb && state.wifiUp) ...[
-            const SizedBox(width: 4),
-            Icon(Icons.wifi_rounded, size: 13, color: color.withValues(alpha: 0.5)),
-          ],
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              state.host ?? (state.path == LinkPath.offline ? 'Offline' : ''),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: kMuted, fontSize: 12.5, fontWeight: FontWeight.w600),
-            ),
-          ),
-          _iconBtn(Icons.mouse_rounded, 'Touchpad & keyboard', () {
-            Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
-          }),
-          _iconBtn(Icons.edit_rounded, 'Edit screens', () {
-            HapticFeedback.mediumImpact();
-            state.setEditing(true);
-          }),
-          _iconBtn(Icons.tune_rounded, 'Settings', onSettings),
-        ],
-      ),
-    );
+    return const SizedBox.shrink(); // shown only while editing
   }
-
-  Widget _iconBtn(IconData i, String tip, VoidCallback onTap) => IconButton(
-    tooltip: tip,
-    onPressed: onTap,
-    visualDensity: VisualDensity.compact,
-    iconSize: 20,
-    icon: Icon(i, color: kMuted),
-  );
 }
 
 class _Dots extends StatelessWidget {
@@ -439,7 +573,7 @@ class _Dots extends StatelessWidget {
   final ValueChanged<int> onTap;
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: 22,
+    height: 16,
     child: Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
@@ -448,11 +582,11 @@ class _Dots extends StatelessWidget {
             onTap: () => onTap(i),
             behavior: HitTestBehavior.opaque,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                width: i == index ? 18 : 7,
-                height: 7,
+                width: i == index ? 16 : 6,
+                height: 6,
                 decoration: BoxDecoration(color: i == index ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(4)),
               ),
             ),
@@ -465,7 +599,15 @@ class _Dots extends StatelessWidget {
 // ---- grid with iOS-style edit mode ---------------------------------------------------
 
 class DeckGrid extends StatefulWidget {
-  const DeckGrid({super.key, required this.layout, required this.page, required this.state, required this.onDragging, required this.onMoveTo});
+  const DeckGrid({
+    super.key,
+    required this.layout,
+    required this.page,
+    required this.state,
+    required this.onDragging,
+    required this.onMoveTo,
+    this.onEmptyLongPress,
+  });
   final DeckLayout layout;
   final PageDef page;
   final DeckState state;
@@ -473,6 +615,9 @@ class DeckGrid extends StatefulWidget {
 
   /// Show screen [index] (a tile was carried there).
   final ValueChanged<int> onMoveTo;
+
+  /// Long press on empty space (opens the menu).
+  final VoidCallback? onEmptyLongPress;
   @override
   State<DeckGrid> createState() => _DeckGridState();
 }
@@ -701,18 +846,10 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       return Stack(
         clipBehavior: Clip.none,
         children: [
-          // Long-press on empty space enters edit mode. It sits behind the
-          // tiles, so holding a control (push to talk, a slider) never does.
+          // Long-press on empty space opens the menu (edit is in there). It
+          // sits behind the tiles, so holding a control never does.
           Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onLongPress: portrait || editing
-                  ? null
-                  : () {
-                      HapticFeedback.mediumImpact();
-                      widget.state.setEditing(true);
-                    },
-            ),
+            child: GestureDetector(behavior: HitTestBehavior.opaque, onLongPress: editing ? null : widget.onEmptyLongPress),
           ),
           if (canEdit)
             for (var y = 0; y < rows; y++)

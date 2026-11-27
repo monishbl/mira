@@ -164,7 +164,7 @@ void main() {
     expect(sent.last, '{"Add":{"page":"one","catalog":"mute","at":null}}');
   });
 
-  testWidgets('holding a button does not enter edit mode; empty space does', (tester) async {
+  testWidgets('holding a button does nothing extra; empty space opens the menu', (tester) async {
     final sent = <String>[];
     final presses = <String>[];
     final s = _deck(sent)
@@ -176,12 +176,14 @@ void main() {
     await g.up();
     await _frames(tester, 100);
     expect(s.editing, isFalse, reason: 'holding a control must not open edit mode');
+    expect(find.text('SCREENS'), findsNothing, reason: 'nor the menu');
     expect(presses, ['press:a', 'release:a'], reason: 'held for the whole time, released once');
     // Empty cell: the right half of the first row.
     final box = tester.getRect(find.byType(DeckGrid));
     await tester.longPressAt(Offset(box.right - 30, box.top + 30));
-    await _frames(tester, 100);
-    expect(s.editing, isTrue);
+    await _frames(tester, 500);
+    expect(find.text('SCREENS'), findsOneWidget);
+    expect(s.editing, isFalse, reason: 'edit is in the menu now');
   });
 
   testWidgets('toasts go away on their own, even with Undo', (tester) async {
@@ -430,5 +432,25 @@ void main() {
     await _frames(tester, 1200);
     expect(CoverFlowStage.debugFrontKey, 'song 11', reason: 'glides to the new song');
     expect(find.byIcon(Icons.chevron_left_rounded), findsNothing);
+  });
+
+  testWidgets('menu: two-finger tap opens; long press on a tile does not', (tester) async {
+    final s = _deck([])..pressSink = (_) {};
+    await _pump(tester, s);
+    s.setEditing(false);
+    await _frames(tester, 300);
+    // Long press on a tile: no menu.
+    await tester.longPress(find.byKey(const ValueKey('a')));
+    await _frames(tester, 400);
+    expect(find.text('SCREENS'), findsNothing);
+    // Two-finger tap: menu.
+    final a = await tester.startGesture(const Offset(300, 200), pointer: 7);
+    final b = await tester.startGesture(const Offset(400, 220), pointer: 8);
+    await tester.pump(const Duration(milliseconds: 60));
+    await a.up();
+    await b.up();
+    await _frames(tester, 500);
+    expect(find.text('SCREENS'), findsOneWidget);
+    expect(s.editing, isFalse);
   });
 }
