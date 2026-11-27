@@ -32,19 +32,24 @@ class MiraApp extends StatelessWidget {
 }
 
 class DeckScreen extends StatefulWidget {
-  const DeckScreen({super.key});
+  /// [state] and [autoStart] exist for tests/previews that render the deck
+  /// without a live link.
+  const DeckScreen({super.key, this.state, this.autoStart = true});
+  final DeckState? state;
+  final bool autoStart;
   @override
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
 class _DeckScreenState extends State<DeckScreen> {
-  final state = DeckState();
+  late final DeckState state = widget.state ?? DeckState();
   final pager = PageController();
   int page = 0;
 
   @override
   void initState() {
     super.initState();
+    if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final v = View.of(context);
       state.start(screenW: v.physicalSize.width.round(), screenH: v.physicalSize.height.round());

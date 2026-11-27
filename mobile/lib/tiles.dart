@@ -16,6 +16,9 @@ const kAccent = Color(0xFF8B8BF5);
 const kAccent2 = Color(0xFFC084FC);
 const kRadius = 20.0;
 
+/// Time source for clocks; tests pin it for stable screenshots.
+DateTime Function() clockNow = DateTime.now;
+
 const kGradient = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [kAccent, kAccent2]);
 
 IconData iconFor(String? name) => switch (name) {
@@ -131,7 +134,9 @@ class _PressTileState extends State<PressTile> {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: on ? Colors.white : kMuted, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    style: TextStyle(
+                    color: on ? Colors.white : kMuted,
+                    fontSize: (big * 0.085).clamp(12.0, 17.0), fontWeight: FontWeight.w600),
                   ),
                 ],
               ],
@@ -529,7 +534,7 @@ class StatTile extends StatelessWidget {
     return _Frame(
       child: Stack(
         children: [
-          if (hist.length > 1) Positioned.fill(top: 30, child: CustomPaint(painter: _Spark(hist, max))),
+          if (hist.length > 1) Positioned.fill(top: 30, bottom: 46, child: CustomPaint(painter: _Spark(hist, max))),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -611,7 +616,7 @@ class _ClockTileState extends State<ClockTile> {
 
   @override
   Widget build(BuildContext context) {
-    final n = DateTime.now();
+    final n = clockNow();
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return _Frame(

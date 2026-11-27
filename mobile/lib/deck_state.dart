@@ -164,6 +164,13 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Applies a daemon message (as JSON). Used by tests and previews.
+  @visibleForTesting
+  void applyMessage(Map<String, dynamic> m) {
+    _onMessage(m);
+    notifyListeners();
+  }
+
   void _onMessage(Map<String, dynamic> m) {
     final type = m.keys.first;
     final body = m[type];
