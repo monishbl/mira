@@ -11,6 +11,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'fullscreen.dart' show kSpring;
 import 'tiles.dart';
 
 /// One card in the cover-flow.
@@ -600,7 +601,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     );
   }
 
-  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', child: child) : child;
+  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', curve: kSpring, reverseCurve: kSpring.flipped, child: child) : child;
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
     final d = i - pos;
@@ -641,6 +642,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         child: widget.heroFront && cv.current
             ? Hero(
                 tag: 'np-art',
+                curve: kSpring,
+                reverseCurve: kSpring.flipped,
                 child: _CoverCard(
                   cover: cv,
                   side: g.side,

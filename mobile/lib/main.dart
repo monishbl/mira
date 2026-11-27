@@ -10,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'fullscreen.dart' show fullOpen, saverOn, saverRequest;
+import 'fullscreen.dart' show fullOpen, homeRecede, saverOn, saverRequest;
 import 'home.dart';
 import 'side_menu.dart';
 import 'tiles.dart';
@@ -282,7 +282,16 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
       onPointerCancel: _pointerUp,
       child: Stack(
         children: [
-          GestureDetector(behavior: HitTestBehavior.translucent, onLongPressStart: state.editing ? null : _longPress, child: _scaffold(context)),
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onLongPressStart: state.editing ? null : _longPress,
+            // A fullscreen view opening: Home recedes a little behind it (iOS-like).
+            child: AnimatedBuilder(
+              animation: homeRecede,
+              builder: (context, child) => Transform.scale(scale: 1 - 0.06 * homeRecede.value, child: child),
+              child: _scaffold(context),
+            ),
+          ),
           // The left menu: half the screen, over the deck.
           AnimatedBuilder(
             animation: _menu,

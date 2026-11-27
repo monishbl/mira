@@ -292,6 +292,7 @@ class DeckState extends ChangeNotifier {
     homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
     homeLayout = _prefs!.getString('home_layout') ?? 'a';
+    if (homeLayout == 'c') homeLayout = 'a'; // the hub layout was removed
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
   }
 

@@ -19,7 +19,7 @@ import 'deck_state.dart';
 import 'fullscreen.dart';
 import 'tiles.dart';
 
-const homeLayouts = {'a': 'Two cards', 'b': 'Widget grid', 'c': 'Hub', 'd': 'Pebbles'};
+const homeLayouts = {'a': 'Two cards', 'b': 'Widget grid', 'd': 'Pebbles'};
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
@@ -48,14 +48,16 @@ class HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) => AnimatedSwitcher(
     duration: const Duration(milliseconds: 450),
     switchInCurve: Curves.easeOutCubic,
-    transitionBuilder: (c, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.97, end: 1.0).animate(a), child: c)),
+    transitionBuilder: (c, a) => FadeTransition(
+      opacity: a,
+      child: ScaleTransition(scale: Tween(begin: 0.97, end: 1.0).animate(a), child: c),
+    ),
     child: KeyedSubtree(
       key: ValueKey(s.homeLayout),
       child: Padding(
         padding: const EdgeInsets.only(top: 6, bottom: 2),
         child: switch (s.homeLayout) {
           'b' => _gridLayout(),
-          'c' => _hubLayout(),
           'd' => _pebbles(),
           _ => _twoCards(),
         },
@@ -68,23 +70,12 @@ class HomeScreenState extends State<HomeScreen> {
   Widget _twoCards() => Row(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Expanded(child: CardStack(state: s, kinds: s.homeCards, home: this)),
+      Expanded(
+        child: CardStack(state: s, kinds: s.homeCards, home: this),
+      ),
       const SizedBox(width: 14),
       Expanded(
-        child: _Panel(
-          padding: const EdgeInsets.fromLTRB(22, 18, 18, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: ClockText(state: s, home: this, line: false)),
-              const SizedBox(height: 8),
-              Chips(state: s),
-              const SizedBox(height: 12),
-              // Buttons over a full-width slider, both the same height.
-              SizedBox(height: 118, child: ControlsBlock(state: s)),
-            ],
-          ),
-        ),
+        child: _CalmClock(state: s, home: this),
       ),
     ],
   );
@@ -94,7 +85,10 @@ class HomeScreenState extends State<HomeScreen> {
   Widget _gridLayout() => Row(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Expanded(flex: 34, child: CardStack(state: s, kinds: s.homeCards, home: this)),
+      Expanded(
+        flex: 34,
+        child: CardStack(state: s, kinds: s.homeCards, home: this),
+      ),
       const SizedBox(width: 12),
       Expanded(
         flex: 66,
@@ -106,7 +100,10 @@ class HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 14, 16, 14),
                 child: Row(
                   children: [
-                    Expanded(flex: 11, child: ClockText(state: s, home: this)),
+                    Expanded(
+                      flex: 11,
+                      child: ClockText(state: s, home: this),
+                    ),
                     const SizedBox(width: 14),
                     Expanded(flex: 9, child: _Glance(state: s)),
                   ],
@@ -124,11 +121,20 @@ class HomeScreenState extends State<HomeScreen> {
                       kind: 'weather',
                       state: s,
                       anchor: s.homeCards.contains('weather') ? null : anchor('weather'),
-                      child: _Panel(gradient: _skyGradient(s), padding: const EdgeInsets.fromLTRB(16, 12, 16, 12), child: CardBody(kind: 'weather', state: s, compact: true)),
+                      child: _Panel(
+                        gradient: _skyGradient(s),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: CardBody(kind: 'weather', state: s, compact: true),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 12),
-                  Expanded(child: _Panel(padding: const EdgeInsets.all(12), child: ControlsBlock(state: s))),
+                  Expanded(
+                    child: _Panel(
+                      padding: const EdgeInsets.all(12),
+                      child: ControlsBlock(state: s),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -136,79 +142,6 @@ class HomeScreenState extends State<HomeScreen> {
         ),
       ),
     ],
-  );
-
-  // ---- C · hub: clock header and a shelf ---------------------------------------------------------
-
-  Widget _hubLayout() => LayoutBuilder(
-    builder: (context, c) {
-      final shelfH = c.maxHeight * 0.56;
-      return Stack(
-        children: [
-          Column(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      SizedBox(width: c.maxWidth * 0.42, child: ClockText(state: s, home: this, line: false)),
-                      const Spacer(),
-                      Flexible(
-                        child: Padding(padding: const EdgeInsets.only(bottom: 10), child: Chips(state: s, align: WrapAlignment.end)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: shelfH,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.only(right: 220),
-                  children: [
-                    for (final k in s.homeCards) ...[
-                      SizedBox(
-                        width: k == 'music' ? shelfH * 1.9 : shelfH * 1.05,
-                        child: Openable(
-                          kind: k,
-                          state: s,
-                          anchor: anchor(k),
-                          child: k == 'music'
-                              ? ClipRRect(borderRadius: BorderRadius.circular(26), child: MusicCard(state: s))
-                              : _Panel(
-                                  gradient: k == 'weather' ? _skyGradient(s) : null,
-                                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                                  child: CardBody(kind: k, state: s, compact: true),
-                                ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
-          // Controls float in a small pill.
-          Positioned(
-            right: 4,
-            bottom: 8,
-            child: Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: const Color(0xF01D1D20),
-                borderRadius: BorderRadius.circular(40),
-                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-              ),
-              child: SizedBox(height: 48, width: 48 * 4 + 6 * 4 + 150, child: ControlsBlock(state: s, row: true, gap: 6, slider: 150)),
-            ),
-          ),
-        ],
-      );
-    },
   );
 
   // ---- D · pebbles -------------------------------------------------------------------------------
@@ -244,7 +177,13 @@ class HomeScreenState extends State<HomeScreen> {
                       children: [
                         _Pebble(
                           size: d,
-                          child: Openable(kind: 'clock', state: s, anchor: anchor('clock'), tapOpens: true, child: _AnalogCircle(size: d)),
+                          child: Openable(
+                            kind: 'clock',
+                            state: s,
+                            anchor: anchor('clock'),
+                            tapOpens: true,
+                            child: _AnalogCircle(size: d),
+                          ),
                         ),
                         const SizedBox(height: g),
                         _Pebble(
@@ -260,25 +199,57 @@ class HomeScreenState extends State<HomeScreen> {
                       ],
                     ),
                     const SizedBox(width: g),
-                    SizedBox(width: d, height: 2 * d + g, child: Openable(kind: 'music', state: s, anchor: anchor('music'), tapOpens: true, child: _MusicPill(state: s))),
+                    SizedBox(
+                      width: d,
+                      height: 2 * d + g,
+                      child: Openable(
+                        kind: 'music',
+                        state: s,
+                        anchor: anchor('music'),
+                        tapOpens: true,
+                        child: _MusicPill(state: s),
+                      ),
+                    ),
                     const SizedBox(width: g),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        SizedBox(width: w1 + g + d, height: d, child: Row(children: [
-                          SizedBox(width: w1, child: _WidePill(state: s)),
-                          const SizedBox(width: g),
-                          _Pebble(
-                            size: d,
-                            gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFFE3B47C), Color(0xFF8C5A2E)]),
-                            child: Openable(kind: 'weather', state: s, anchor: anchor('weather'), tapOpens: true, child: _WeatherCircle(state: s)),
+                        SizedBox(
+                          width: w1 + g + d,
+                          height: d,
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: w1,
+                                child: _WidePill(state: s),
+                              ),
+                              const SizedBox(width: g),
+                              _Pebble(
+                                size: d,
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [Color(0xFFE3B47C), Color(0xFF8C5A2E)],
+                                ),
+                                child: Openable(
+                                  kind: 'weather',
+                                  state: s,
+                                  anchor: anchor('weather'),
+                                  tapOpens: true,
+                                  child: _WeatherCircle(state: s),
+                                ),
+                              ),
+                            ],
                           ),
-                        ])),
+                        ),
                         const SizedBox(height: g),
                         Row(
                           children: [
                             for (final id in s.homeControls.take(2)) ...[
-                              SizedBox.square(dimension: d, child: RoundControl(state: s, id: id, iconSize: d * 0.26)),
+                              SizedBox.square(
+                                dimension: d,
+                                child: RoundControl(state: s, id: id, iconSize: d * 0.26),
+                              ),
                               const SizedBox(width: g),
                             ],
                             _GlowPill(width: w2, height: d, state: s),
@@ -294,6 +265,88 @@ class HomeScreenState extends State<HomeScreen> {
         ],
       );
     },
+  );
+}
+
+/// A's right card: date, big clock and one rotating line at rest; a
+/// touch brings the controls up (they stay while a finger is down and
+/// fade 4 s after the last one lifts).
+class _CalmClock extends StatefulWidget {
+  const _CalmClock({required this.state, required this.home});
+  final DeckState state;
+  final HomeScreenState home;
+  @override
+  State<_CalmClock> createState() => _CalmClockState();
+}
+
+class _CalmClockState extends State<_CalmClock> {
+  bool _ctl = false;
+  Timer? _hide;
+
+  void _hold() {
+    _hide?.cancel();
+    if (!_ctl) setState(() => _ctl = true);
+  }
+
+  void _release() {
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _ctl = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _hide?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerDown: (_) => _hold(),
+    onPointerUp: (_) => _release(),
+    onPointerCancel: (_) => _release(),
+    child: _Panel(
+      padding: const EdgeInsets.fromLTRB(22, 18, 18, 16),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          const ctlH = 118.0;
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 300),
+                curve: kSpring,
+                left: 0,
+                right: 0,
+                top: 0,
+                bottom: _ctl ? ctlH + 10 : 0,
+                child: ClockText(state: widget.state, home: widget.home),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: ctlH,
+                child: IgnorePointer(
+                  ignoring: !_ctl,
+                  child: AnimatedSlide(
+                    duration: const Duration(milliseconds: 300),
+                    curve: kSpring,
+                    offset: _ctl ? Offset.zero : const Offset(0, 0.2),
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 200),
+                      opacity: _ctl ? 1 : 0,
+                      child: ControlsBlock(state: widget.state),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
   );
 }
 
@@ -333,7 +386,7 @@ class Openable extends StatelessWidget {
     key: anchor,
     child: Builder(
       builder: (context) {
-        void open() => openFull(context, state, kind, from: rectOf(context));
+        void open() => openFull(context, state, kind, from: rectOf(context), preview: child);
         return GestureDetector(onTap: tapOpens ? open : null, onLongPress: open, child: child);
       },
     ),
@@ -386,7 +439,13 @@ class _ClockTextState extends State<ClockText> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          morph('clock-date', Text(dateLine(_now), style: const TextStyle(color: kRed, fontSize: 17, fontWeight: FontWeight.w600))),
+          morph(
+            'clock-date',
+            Text(
+              dateLine(_now),
+              style: const TextStyle(color: kRed, fontSize: 17, fontWeight: FontWeight.w600),
+            ),
+          ),
           Flexible(
             child: morph(
               'clock-time',
@@ -395,7 +454,14 @@ class _ClockTextState extends State<ClockText> {
                 alignment: Alignment.centerLeft,
                 child: Text(
                   hhmm(_now),
-                  style: const TextStyle(color: kText, fontSize: 150, fontWeight: FontWeight.w200, height: 1, letterSpacing: -5, fontFeatures: [FontFeature.tabularFigures()]),
+                  style: const TextStyle(
+                    color: kText,
+                    fontSize: 150,
+                    fontWeight: FontWeight.w200,
+                    height: 1,
+                    letterSpacing: -5,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ),
@@ -407,9 +473,18 @@ class _ClockTextState extends State<ClockText> {
                 duration: const Duration(milliseconds: 600),
                 transitionBuilder: (w, a) => FadeTransition(
                   opacity: a,
-                  child: SlideTransition(position: Tween(begin: const Offset(0, 0.4), end: Offset.zero).animate(a), child: w),
+                  child: SlideTransition(
+                    position: Tween(begin: const Offset(0, 0.4), end: Offset.zero).animate(a),
+                    child: w,
+                  ),
                 ),
-                child: Text(line, key: ValueKey(line), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white54, fontSize: 14)),
+                child: Text(
+                  line,
+                  key: ValueKey(line),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white54, fontSize: 14),
+                ),
               ),
             ),
         ],
@@ -464,7 +539,10 @@ class Chips extends StatelessWidget {
             tapOpens: true,
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(color: c.$3 ? kOrange.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(20)),
+              decoration: BoxDecoration(
+                color: c.$3 ? kOrange.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -503,8 +581,18 @@ class _Glance extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: hot ? kOrange : kText, fontWeight: FontWeight.w600, fontSize: 13.5)),
-            Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: hot ? kOrange : kText, fontWeight: FontWeight.w600, fontSize: 13.5),
+            ),
+            Text(
+              sub,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: kMuted, fontSize: 12),
+            ),
           ],
         ),
       ),
@@ -512,10 +600,14 @@ class _Glance extends StatelessWidget {
     final items = <Widget>[
       if (cal.isNotEmpty) box('calendar', cal.first['title'] ?? '', '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}', bar: kGreen),
       if (waiting.isNotEmpty) box('ai', 'Claude needs you', waiting.first['title'] ?? '', hot: true),
-      if (state.notifications.isNotEmpty) box('notifs', '${state.notifications.length} notifications', '${state.notifications.first['app']} · ${state.notifications.first['title']}'),
+      if (state.notifications.isNotEmpty)
+        box('notifs', '${state.notifications.length} notifications', '${state.notifications.first['app']} · ${state.notifications.first['title']}'),
     ];
     if (items.isEmpty) return const SizedBox.shrink();
-    return Column(mainAxisAlignment: MainAxisAlignment.center, children: [for (final w in items.take(3)) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: w)]);
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [for (final w in items.take(3)) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: w)],
+    );
   }
 }
 
@@ -565,7 +657,9 @@ class _CardStackState extends State<CardStack> {
             child: _Wash(key: ValueKey(cur == 'music' ? 'music:${s.nowPlaying?.artKey}' : '$cur'), kind: cur, state: s),
           ),
           if (cards.isEmpty)
-            const Center(child: Text('No cards: Menu → Edit Home', style: TextStyle(color: kMuted)))
+            const Center(
+              child: Text('No cards: Menu → Edit Home', style: TextStyle(color: kMuted)),
+            )
           else
             PageView.builder(
               controller: _cards,
@@ -599,7 +693,10 @@ class _CardStackState extends State<CardStack> {
                               fit: StackFit.expand,
                               children: [
                                 cardPanel(cards[i]),
-                                Padding(padding: const EdgeInsets.fromLTRB(20, 18, 26, 18), child: CardBody(kind: cards[i], state: s)),
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(20, 18, 26, 18),
+                                  child: CardBody(kind: cards[i], state: s),
+                                ),
                               ],
                             ),
                     ),
@@ -664,7 +761,11 @@ class _Wash extends StatelessWidget {
       'notifs' => const [Color(0xFF1C2430), Color(0xFF141A22)],
       _ => const [Color(0xFF202024), Color(0xFF151517)],
     };
-    return DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors)));
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+      ),
+    );
   }
 }
 
@@ -683,7 +784,10 @@ class CardBody extends StatelessWidget {
     switch (kind) {
       case 'weather':
         final w = state.weather;
-        if (w == null) return const Center(child: Text('Set a city in the admin panel', style: TextStyle(color: kMuted)));
+        if (w == null)
+          return const Center(
+            child: Text('Set a city in the admin panel', style: TextStyle(color: kMuted)),
+          );
         final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
         String t(num v) => '${v.round()}$unit';
         final (icon, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
@@ -702,16 +806,26 @@ class CardBody extends StatelessWidget {
                         'wx-deg',
                         FittedBox(
                           fit: BoxFit.scaleDown,
-                          child: Text(t(w['temp'] as num), style: const TextStyle(color: Colors.white, fontSize: 110, fontWeight: FontWeight.w200, height: 1)),
+                          child: Text(
+                            t(w['temp'] as num),
+                            style: const TextStyle(color: Colors.white, fontSize: 110, fontWeight: FontWeight.w200, height: 1),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                  morph('wx-icon', Icon(icon, color: Colors.white, size: compact ? 30 : 40), align: Alignment.center),
+                  morph(
+                    'wx-icon',
+                    Icon(icon, color: Colors.white, size: compact ? 30 : 40),
+                    align: Alignment.center,
+                  ),
                 ],
               ),
             ),
-            morph('wx-desc', Text(compact ? desc : '$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}', maxLines: 1, style: const TextStyle(color: Colors.white70))),
+            morph(
+              'wx-desc',
+              Text(compact ? desc : '$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}', maxLines: 1, style: const TextStyle(color: Colors.white70)),
+            ),
             if (hourly.isNotEmpty) ...[
               const SizedBox(height: 10),
               Row(
@@ -723,7 +837,10 @@ class CardBody extends StatelessWidget {
                       Column(
                         children: [
                           Text('${(h[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white54, fontSize: 11)),
-                          Text(t(h[1] as num), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                          Text(
+                            t(h[1] as num),
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                          ),
                         ],
                       ),
                       align: Alignment.center,
@@ -741,7 +858,14 @@ class CardBody extends StatelessWidget {
             const SizedBox(height: 10),
             Expanded(
               child: Center(
-                child: AspectRatio(aspectRatio: 1, child: morph('core-grid', CoreGrid(state: state, edit: corePage(state) == null), fit: BoxFit.fill)),
+                child: AspectRatio(
+                  aspectRatio: 1,
+                  child: morph(
+                    'core-grid',
+                    CoreGrid(state: state, edit: corePage(state) == null),
+                    fit: BoxFit.fill,
+                  ),
+                ),
               ),
             ),
           ],
@@ -754,11 +878,24 @@ class CardBody extends StatelessWidget {
           ],
           'ai' => [
             for (final a in ((state.ai?['sessions'] as List?) ?? const []).cast<Map>().take(3))
-              (a['title'] as String? ?? '', switch (a['status']) { 'waiting' => 'Needs you', 'working' => 'Working', 'your-turn' => 'Your turn', _ => 'Idle' }, a['status'] == 'waiting'),
+              (
+                a['title'] as String? ?? '',
+                switch (a['status']) {
+                  'waiting' => 'Needs you',
+                  'working' => 'Working',
+                  'your-turn' => 'Your turn',
+                  _ => 'Idle',
+                },
+                a['status'] == 'waiting',
+              ),
           ],
           _ => [for (final n in state.notifications.take(3)) ('${n['app']} · ${n['title']}', '${n['body'] ?? ''}', false)],
         };
-        final title = switch (kind) { 'calendar' => 'TODAY', 'ai' => 'AI SESSIONS', _ => 'NOTIFICATIONS' };
+        final title = switch (kind) {
+          'calendar' => 'TODAY',
+          'ai' => 'AI SESSIONS',
+          _ => 'NOTIFICATIONS',
+        };
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -766,7 +903,13 @@ class CardBody extends StatelessWidget {
             const SizedBox(height: 10),
             if (rows.isEmpty)
               Expanded(
-                child: Center(child: Text(switch (kind) { 'calendar' => 'Nothing on today', 'ai' => 'No sessions', _ => 'All caught up' }, style: const TextStyle(color: kMuted))),
+                child: Center(
+                  child: Text(switch (kind) {
+                    'calendar' => 'Nothing on today',
+                    'ai' => 'No sessions',
+                    _ => 'All caught up',
+                  }, style: const TextStyle(color: kMuted)),
+                ),
               )
             else
               for (final (i, r) in rows.take(compact ? 2 : 3).indexed)
@@ -785,8 +928,18 @@ class CardBody extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(r.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
-                          Text(r.$2, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: r.$3 ? kOrange : Colors.white60, fontSize: 12.5)),
+                          Text(
+                            r.$1,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            r.$2,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: r.$3 ? kOrange : Colors.white60, fontSize: 12.5),
+                          ),
                         ],
                       ),
                     ),
@@ -844,7 +997,10 @@ class _SmallClockState extends State<_SmallClock> {
   Widget build(BuildContext context) {
     final n = clockNow();
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return Text('${months[n.month - 1]} ${n.day},  ${hhmm(n)}', style: const TextStyle(color: Colors.white60, fontSize: 14, fontFeatures: [FontFeature.tabularFigures()]));
+    return Text(
+      '${months[n.month - 1]} ${n.day},  ${hhmm(n)}',
+      style: const TextStyle(color: Colors.white60, fontSize: 14, fontFeatures: [FontFeature.tabularFigures()]),
+    );
   }
 }
 
@@ -885,10 +1041,14 @@ class _Hands extends CustomPainter {
     final r = size.shortestSide / 2;
     void hand(double turns, double len, double w, Color col) {
       final a = turns * 2 * math.pi;
-      canvas.drawLine(c, c + Offset(math.sin(a), -math.cos(a)) * r * len, Paint()
-        ..strokeWidth = w
-        ..strokeCap = StrokeCap.round
-        ..color = col);
+      canvas.drawLine(
+        c,
+        c + Offset(math.sin(a), -math.cos(a)) * r * len,
+        Paint()
+          ..strokeWidth = w
+          ..strokeCap = StrokeCap.round
+          ..color = col,
+      );
     }
 
     hand((now.hour % 12 + now.minute / 60) / 12, 0.42, 3, Colors.white);
@@ -916,14 +1076,25 @@ class _MusicPill extends StatelessWidget {
           children: [
             Hero(
               tag: 'np-art',
+              curve: kSpring,
+              reverseCurve: kSpring.flipped,
               child: bytes != null
                   ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
                   : const DecoratedBox(
-                      decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF8C5A44), Color(0xFF3A2A22)])),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF8C5A44), Color(0xFF3A2A22)]),
+                      ),
                     ),
             ),
             const DecoratedBox(
-              decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, stops: [0.45, 1], colors: [Color(0x00000000), Color(0xA6000000)])),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0.45, 1],
+                  colors: [Color(0x00000000), Color(0xA6000000)],
+                ),
+              ),
             ),
             Positioned(
               left: c.maxWidth * 0.14,
@@ -932,8 +1103,19 @@ class _MusicPill extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(np?.artist ?? 'Nothing playing', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15)),
-                  if (np != null) Text(np.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                  Text(
+                    np?.artist ?? 'Nothing playing',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
+                  ),
+                  if (np != null)
+                    Text(
+                      np.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
                 ],
               ),
             ),
@@ -959,11 +1141,32 @@ class _WidePill extends StatelessWidget {
     final next = cur >= 0 && cur + 1 < queue.length ? queue[cur + 1] : null;
     final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
     final (kind, eyebrow, title, sub, image, colors) = waiting.isNotEmpty
-        ? ('ai', 'CLAUDE NEEDS YOU', waiting.first['title'] as String? ?? '', waiting.first['detail'] as String? ?? '', null, const [Color(0xFF6B3B0E), Color(0xFF2A1606)])
+        ? (
+            'ai',
+            'CLAUDE NEEDS YOU',
+            waiting.first['title'] as String? ?? '',
+            waiting.first['detail'] as String? ?? '',
+            null,
+            const [Color(0xFF6B3B0E), Color(0xFF2A1606)],
+          )
         : next != null
-        ? ('music', 'UP NEXT', next['title'] as String? ?? '', (next['sub'] as String? ?? ''), next['image'] as String?, const [Color(0xFF3A2F5B), Color(0xFF16141C)])
+        ? (
+            'music',
+            'UP NEXT',
+            next['title'] as String? ?? '',
+            (next['sub'] as String? ?? ''),
+            next['image'] as String?,
+            const [Color(0xFF3A2F5B), Color(0xFF16141C)],
+          )
         : cal.isNotEmpty
-        ? ('calendar', 'NEXT', cal.first['title'] as String? ?? '', '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}', null, const [Color(0xFF1F3A4A), Color(0xFF11202A)])
+        ? (
+            'calendar',
+            'NEXT',
+            cal.first['title'] as String? ?? '',
+            '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}',
+            null,
+            const [Color(0xFF1F3A4A), Color(0xFF11202A)],
+          )
         : ('notifs', 'ALL CLEAR', 'Nothing needs you', '', null, const [Color(0xFF26262A), Color(0xFF18181B)]);
     return Openable(
       kind: kind,
@@ -975,7 +1178,11 @@ class _WidePill extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: colors))),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: colors),
+                ),
+              ),
               if (image != null)
                 Positioned(
                   right: 0,
@@ -994,10 +1201,24 @@ class _WidePill extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(eyebrow, style: TextStyle(color: kind == 'ai' ? kOrange : Colors.white60, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.3)),
+                    Text(
+                      eyebrow,
+                      style: TextStyle(color: kind == 'ai' ? kOrange : Colors.white60, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.3),
+                    ),
                     const SizedBox(height: 4),
-                    Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15)),
-                    if (sub.isNotEmpty) Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
+                    ),
+                    if (sub.isNotEmpty)
+                      Text(
+                        sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
                   ],
                 ),
               ),
@@ -1023,9 +1244,20 @@ class _WeatherCircle extends StatelessWidget {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        morph('wx-deg', Text('${(w['temp'] as num).round()}$unit', style: const TextStyle(color: Color(0xFF5A3A1C), fontSize: 46, fontWeight: FontWeight.w300, height: 1)), align: Alignment.center),
+        morph(
+          'wx-deg',
+          Text(
+            '${(w['temp'] as num).round()}$unit',
+            style: const TextStyle(color: Color(0xFF5A3A1C), fontSize: 46, fontWeight: FontWeight.w300, height: 1),
+          ),
+          align: Alignment.center,
+        ),
         const SizedBox(height: 4),
-        morph('wx-desc', Text(desc.toUpperCase(), style: const TextStyle(color: Color(0xFF6E4A28), fontSize: 12, letterSpacing: 1.2)), align: Alignment.center),
+        morph(
+          'wx-desc',
+          Text(desc.toUpperCase(), style: const TextStyle(color: Color(0xFF6E4A28), fontSize: 12, letterSpacing: 1.2)),
+          align: Alignment.center,
+        ),
       ],
     );
   }
@@ -1144,7 +1376,7 @@ class _MusicCardState extends State<MusicCard> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Hero(tag: 'np-art', child: art),
+          Hero(tag: 'np-art', curve: kSpring, reverseCurve: kSpring.flipped, child: art),
           // Legibility: soft shade at the top and a deeper one at the bottom.
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -1270,7 +1502,10 @@ class _MusicCardState extends State<MusicCard> {
             children: [
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: Text('SOURCE', style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                child: Text(
+                  'SOURCE',
+                  style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2),
+                ),
               ),
               for (final p in s.players)
                 ListTile(
@@ -1288,10 +1523,16 @@ class _MusicCardState extends State<MusicCard> {
                     s.selectPlayer(p['id'] as String);
                   },
                 ),
-              if (s.players.isEmpty) const ListTile(title: Text('Looking for players…', style: TextStyle(color: kMuted))),
+              if (s.players.isEmpty)
+                const ListTile(
+                  title: Text('Looking for players…', style: TextStyle(color: kMuted)),
+                ),
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
-                child: Text('OUTPUT', style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                child: Text(
+                  'OUTPUT',
+                  style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2),
+                ),
               ),
               for (final o in s.audio.outputs)
                 ListTile(
@@ -1303,7 +1544,10 @@ class _MusicCardState extends State<MusicCard> {
                     s.setDefaultAudio(o.id);
                   },
                 ),
-              if (s.audio.outputs.isEmpty) const ListTile(title: Text('No outputs reported by the PC', style: TextStyle(color: kMuted))),
+              if (s.audio.outputs.isEmpty)
+                const ListTile(
+                  title: Text('No outputs reported by the PC', style: TextStyle(color: kMuted)),
+                ),
             ],
           ),
         ),
@@ -1370,8 +1614,19 @@ class ControlsBlock extends StatelessWidget {
           final d = c.maxHeight;
           return Row(
             children: [
-              for (final id in ids) ...[SizedBox.square(dimension: d, child: RoundControl(state: state, id: id)), SizedBox(width: gap)],
-              if (slider != null) SizedBox(width: slider, height: d, child: volume) else Expanded(child: SizedBox(height: d, child: volume)),
+              for (final id in ids) ...[
+                SizedBox.square(
+                  dimension: d,
+                  child: RoundControl(state: state, id: id),
+                ),
+                SizedBox(width: gap),
+              ],
+              if (slider != null)
+                SizedBox(width: slider, height: d, child: volume)
+              else
+                Expanded(
+                  child: SizedBox(height: d, child: volume),
+                ),
             ],
           );
         }
@@ -1382,7 +1637,13 @@ class ControlsBlock extends StatelessWidget {
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [for (final id in ids) SizedBox.square(dimension: d, child: RoundControl(state: state, id: id))],
+              children: [
+                for (final id in ids)
+                  SizedBox.square(
+                    dimension: d,
+                    child: RoundControl(state: state, id: id),
+                  ),
+              ],
             ),
             SizedBox(height: gap),
             SizedBox(height: d, width: double.infinity, child: volume),
@@ -1476,7 +1737,11 @@ class _RoundControlState extends State<RoundControl> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? Colors.white : const Color(0xFF1E1E21)),
-              child: Icon(icon, color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText, size: widget.iconSize ?? (c.maxWidth * 0.36).clamp(18, 34)),
+              child: Icon(
+                icon,
+                color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText,
+                size: widget.iconSize ?? (c.maxWidth * 0.36).clamp(18, 34),
+              ),
             ),
           ),
         ),
@@ -1507,7 +1772,10 @@ void showEditHome(BuildContext context, DeckState state) => showModalBottomSheet
               style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 14),
-            const Text('LAYOUT', style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1)),
+            const Text(
+              'LAYOUT',
+              style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+            ),
             const SizedBox(height: 8),
             SegmentedButton<String>(
               showSelectedIcon: false,

@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
@@ -18,6 +19,26 @@ import 'deck_state.dart';
 import 'glance.dart';
 import 'main.dart' show DeckGrid, showControlGallery;
 import 'tiles.dart';
+
+/// iOS-like motion: a nearly critically damped spring, as a curve, so the
+/// window, the content and every flying piece move as one.
+class SpringCurve extends Curve {
+  const SpringCurve();
+  static final _sim = SpringSimulation(const SpringDescription(mass: 1, stiffness: 320, damping: 36), 0, 1, 0);
+  static const _settle = 0.42; // seconds of spring time mapped onto 0..1
+  static final _end = _sim.x(_settle);
+
+  @override
+  double transformInternal(double t) => t >= 1 ? 1 : (_sim.x(t * _settle) / _end).clamp(0.0, 1.0);
+}
+
+const kSpring = SpringCurve();
+
+/// 0..1 while a fullscreen view opens: Home recedes behind it.
+final homeRecede = ValueNotifier<double>(0);
+
+double _springOf(Animation<double> a) =>
+    (a.status == AnimationStatus.reverse || a.status == AnimationStatus.dismissed) ? kSpring.flipped.transform(a.value) : kSpring.transform(a.value);
 
 /// Names of the fullscreen views.
 const fullNames = {
@@ -36,11 +57,17 @@ const fullNames = {
 /// box, so nothing re-lays out, clips or jumps.
 Widget morph(String tag, Widget child, {BoxFit fit = BoxFit.contain, Alignment align = Alignment.centerLeft}) => Hero(
   tag: tag,
+  curve: kSpring,
+  reverseCurve: kSpring.flipped,
   flightShuttleBuilder: (context, anim, dir, from, to) {
     Widget shot(BuildContext c) {
       final box = c.findRenderObject() as RenderBox?;
       final size = box != null && box.hasSize ? box.size : Size.zero;
-      return FittedBox(fit: fit, alignment: align, child: SizedBox.fromSize(size: size, child: (c.widget as Hero).child));
+      return FittedBox(
+        fit: fit,
+        alignment: align,
+        child: SizedBox.fromSize(size: size, child: (c.widget as Hero).child),
+      );
     }
 
     final a = shot(from), b = shot(to);
@@ -48,13 +75,16 @@ Widget morph(String tag, Widget child, {BoxFit fit = BoxFit.contain, Alignment a
       animation: anim,
       builder: (context, _) {
         // 0→1 opening, 1→0 closing; t = how far from where this flight began.
-        final t = Curves.easeInOut.transform(dir == HeroFlightDirection.push ? anim.value : 1 - anim.value);
+        final t = dir == HeroFlightDirection.push ? anim.value : 1 - anim.value;
         // Short hand-over: the old piece is gone by 55%, the new one
         // arrives from 35%, so the two barely overlap.
-        return Stack(fit: StackFit.expand, children: [
-          Opacity(opacity: 1 - const Interval(0, 0.55).transform(t), child: a),
-          Opacity(opacity: const Interval(0.35, 1).transform(t), child: b),
-        ]);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Opacity(opacity: 1 - const Interval(0, 0.55).transform(t), child: a),
+            Opacity(opacity: const Interval(0.35, 1).transform(t), child: b),
+          ],
+        );
       },
     );
   },
@@ -97,54 +127,78 @@ final saverRequest = ValueNotifier<String?>(null);
 /// open view (if any), else the clock.
 String saverKind(DeckState s, {String? open}) => (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
 
-/// Opens [kind] fullscreen, growing out of [from] (the card's rect): the
-/// card becomes the window, the content scales inside it, and the shared
-/// pieces fly to their new places.
-Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false, Rect? from}) {
+/// Opens [kind] fullscreen, growing out of [from] (the card's rect), like
+/// an iOS app or widget opening: the card ([preview]) grows into the
+/// window and cross-fades into the view, Home recedes, and the shared
+/// pieces fly to their places, all on one spring.
+Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false, Rect? from, Widget? preview}) {
   if (!saver) HapticFeedback.mediumImpact();
   _liveRect.value = null;
-  return Navigator.of(context).push(
-    PageRouteBuilder<void>(
-      opaque: false,
-      transitionDuration: Duration(milliseconds: saver ? 900 : 560),
-      reverseTransitionDuration: const Duration(milliseconds: 480),
-      pageBuilder: (context, a, s) => FullShell(state: state, kind: kind, saver: saver),
-      transitionsBuilder: (context, a, s, child) {
-        final size = MediaQuery.sizeOf(context);
-        final full = Offset.zero & size;
-        final start = from ?? Rect.fromCenter(center: full.center, width: size.width * 0.86, height: size.height * 0.86);
-        return AnimatedBuilder(
-          animation: Listenable.merge([a, _liveRect]),
-          builder: (context, _) {
-            final t = Curves.fastOutSlowIn.transform(a.value);
-            final live = _liveRect.value;
-            final r = Rect.lerp(start, live ?? full, t)!;
-            return Stack(children: [
-              // Home dims back behind the window.
-              Positioned.fill(child: IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: 0.75 * t)))),
+  final route = PageRouteBuilder<void>(
+    opaque: false,
+    transitionDuration: Duration(milliseconds: saver ? 600 : 370),
+    reverseTransitionDuration: const Duration(milliseconds: 320),
+    pageBuilder: (context, a, s) => FullShell(state: state, kind: kind, saver: saver),
+    transitionsBuilder: (context, a, s, child) {
+      final size = MediaQuery.sizeOf(context);
+      final full = Offset.zero & size;
+      final start = from ?? Rect.fromCenter(center: full.center, width: size.width * 0.86, height: size.height * 0.86);
+      return AnimatedBuilder(
+        animation: Listenable.merge([a, _liveRect]),
+        builder: (context, _) {
+          final t = _springOf(a);
+          final live = _liveRect.value;
+          final r = Rect.lerp(start, live ?? full, t)!;
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ColoredBox(color: Colors.black.withValues(alpha: 0.5 * a.value)),
+                ),
+              ),
               Positioned.fromRect(
                 rect: r,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(26 * (1 - t) + (live == null ? 0 : 28 * t)),
-                  child: ColoredBox(
-                    color: Color.lerp(_cardColor, Colors.black, const Interval(0, 0.3).transform(t))!,
-                    // Laid out at full size, scaled into the window.
-                    child: FittedBox(
-                      fit: BoxFit.cover,
-                      child: SizedBox.fromSize(
-                        size: size,
-                        child: Opacity(opacity: const Interval(0.15, 0.75).transform(a.value), child: child),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(color: Color.lerp(_cardColor, Colors.black, const Interval(0, 0.3).transform(a.value))!),
+                      // The view, laid out full size and scaled into the window.
+                      Opacity(
+                        opacity: const Interval(0.2, 0.75).transform(a.value),
+                        child: FittedBox(
+                          fit: BoxFit.cover,
+                          child: SizedBox.fromSize(size: size, child: child),
+                        ),
                       ),
-                    ),
+                      // The card itself, grown with the window, fading out.
+                      if (preview != null && from != null)
+                        IgnorePointer(
+                          child: Opacity(
+                            opacity: 1 - const Interval(0, 0.5).transform(a.value),
+                            child: FittedBox(
+                              fit: BoxFit.cover,
+                              child: SizedBox.fromSize(
+                                size: from.size,
+                                child: HeroMode(enabled: false, child: preview),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
-            ]);
-          },
-        );
-      },
-    ),
+            ],
+          );
+        },
+      );
+    },
   );
+  final done = Navigator.of(context).push(route);
+  route.animation?.addListener(() => homeRecede.value = _springOf(route.animation!));
+  return done;
 }
 
 class FullShell extends StatefulWidget {
@@ -278,7 +332,11 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
     final night = _night;
     // A tap that nothing on screen handles (empty space, text,
     // backgrounds) goes back; buttons and items win their own taps.
-    final body = GestureDetector(behavior: HitTestBehavior.opaque, onTap: _saver ? null : _close, child: SafeArea(child: content));
+    final body = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _saver ? null : _close,
+      child: SafeArea(child: content),
+    );
     return Material(
       color: Colors.transparent,
       child: Stack(
@@ -465,7 +523,10 @@ class _ClockFacesState extends State<ClockFaces> {
         children: [
           morph(
             'clock-date',
-            Text(dateLine(_now), style: const TextStyle(color: kRed, fontSize: 18, fontWeight: FontWeight.w500)),
+            Text(
+              dateLine(_now),
+              style: const TextStyle(color: kRed, fontSize: 18, fontWeight: FontWeight.w500),
+            ),
             align: Alignment.center,
           ),
           SizedBox(
@@ -965,7 +1026,10 @@ class _WeatherFull extends StatelessWidget {
                             Flexible(
                               child: morph(
                                 'wx-desc',
-                                Text(desc, style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w500)),
+                                Text(
+                                  desc,
+                                  style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w500),
+                                ),
                               ),
                             ),
                           ],
@@ -991,21 +1055,24 @@ class _WeatherFull extends StatelessWidget {
                 children: [
                   for (final (i, hh) in hourly.indexed)
                     Expanded(
-                      child: _maybeMorph(i < 5 ? 'wx-h$i' : null, Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14)),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text('${(hh[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
-                            Icon(wmo((hh[2] as num).toInt(), true).$1, color: Colors.white, size: 18),
-                            Text(
-                              t(hh[1] as num),
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                            ),
-                          ],
+                      child: _maybeMorph(
+                        i < 5 ? 'wx-h$i' : null,
+                        Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14)),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text('${(hh[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+                              Icon(wmo((hh[2] as num).toInt(), true).$1, color: Colors.white, size: 18),
+                              Text(
+                                t(hh[1] as num),
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ),
                         ),
-                      )),
+                      ),
                     ),
                 ],
               ),
@@ -1095,7 +1162,8 @@ class _TwoPaneState extends State<_TwoPane> {
               padding: EdgeInsets.zero,
               itemCount: rows.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) => _maybeMorph(i < 3 ? '${widget.kind}-row-$i' : null, _item(rows[i], i == sel, () => setState(() => _sel = i)), fit: BoxFit.fill),
+              itemBuilder: (context, i) =>
+                  _maybeMorph(i < 3 ? '${widget.kind}-row-$i' : null, _item(rows[i], i == sel, () => setState(() => _sel = i)), fit: BoxFit.fill),
             ),
           ),
           const SizedBox(width: 18),
@@ -1328,7 +1396,11 @@ class _GridFullState extends State<_GridFull> {
         const Spacer(),
         AspectRatio(
           aspectRatio: 1,
-          child: morph('core-grid', CoreGrid(state: widget.state, edit: _edit || corePage(widget.state) == null), fit: BoxFit.fill),
+          child: morph(
+            'core-grid',
+            CoreGrid(state: widget.state, edit: _edit || corePage(widget.state) == null),
+            fit: BoxFit.fill,
+          ),
         ),
         Expanded(
           child: Align(

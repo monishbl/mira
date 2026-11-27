@@ -215,7 +215,7 @@ void main() {
     expect(find.text('Midnight City'), findsOneWidget);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
     // Every layout renders cleanly.
-    for (final l in ['b', 'c', 'd', 'a']) {
+    for (final l in ['b', 'd', 'a']) {
       await s.setHomeLayout(l);
       await settle();
       expect(tester.takeException(), isNull, reason: 'layout $l');
