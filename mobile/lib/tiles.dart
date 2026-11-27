@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'ai_screen.dart';
 import 'deck_state.dart';
+import 'glance.dart';
 import 'timers.dart';
 import 'touchpad.dart';
 
@@ -76,6 +77,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Notes' => Icons.checklist_rounded,
         'Notifications' => Icons.notifications_rounded,
         'AiSessions' => Icons.auto_awesome_rounded,
+        'Glance' => Icons.view_day_rounded,
         'AiUsage' => Icons.data_usage_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
@@ -98,6 +100,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Notes' => NotesTile(tile: t, state: s),
   'Notifications' => NotificationsTile(state: s),
   'AiSessions' => AiSessionsTile(state: s),
+  'Glance' => GlanceTile(state: s),
   'AiUsage' => AiUsageTile(state: s),
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),

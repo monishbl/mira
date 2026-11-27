@@ -401,7 +401,9 @@ impl Hub {
                         let p = &layout.pages[i];
                         let free = x + w <= layout.cols
                             && y + h <= layout.rows
-                            && !p.tiles.iter().any(|o| o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h);
+                            && !p.tiles.iter().any(|o| {
+                                o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h
+                            });
                         if !free {
                             anyhow::bail!("no room for a {w}x{h} control there");
                         }

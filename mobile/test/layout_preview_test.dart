@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
+import 'package:mira/glance.dart';
 import 'package:mira/tiles.dart';
 
 Future<void> _loadFonts() async {
@@ -181,6 +182,46 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  // Cover-flow screensaver: asleep, then woken by a tap.
+  testWidgets('screensaver', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    for (final (t, a) in [('Wait', 'M83'), ('Outro', 'M83'), ('Reunion', 'M83')]) {
+      s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': t, 'artist': a, 'album': '', 'playing': true, 'position_ms': 0, 'length_ms': 1, 'can_seek': false, 'art_key': null}});
+    }
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
+      {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
+      {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:0', 'image': null},
+      {'title': 'Steve McQueen', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:1', 'image': null},
+    ]}}});
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Roboto'),
+      home: Screensaver(state: s, onExit: () {}),
+    ));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(Screensaver), matchesGoldenFile('goldens/screensaver.png'));
+    await tester.tapAt(const Offset(60, 200));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(Screensaver), matchesGoldenFile('goldens/screensaver-awake.png'));
+    // Glance page: the same music view on top, everything else below.
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+      home: Scaffold(body: Padding(padding: const EdgeInsets.all(14), child: GlanceTile(state: s))),
+    ));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(GlanceTile), matchesGoldenFile('goldens/glance.png'));
+  });
 
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),

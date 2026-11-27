@@ -130,6 +130,9 @@ class DeckState extends ChangeNotifier {
   DeckLayout? layout;
   final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
+
+  /// Tracks played before the current one (newest last), for the Glance carousel.
+  final List<NowPlaying> history = [];
   Map<String, dynamic>? weather;
 
   /// Session details by id (AI screen; requested while a detail page is open).
@@ -196,6 +199,15 @@ class DeckState extends ChangeNotifier {
   /// Allow portrait (the deck is designed landscape-first, like StandBy).
   bool allowPortrait = false;
 
+  /// Cover-flow screensaver after this many idle seconds (0 = off).
+  int screensaverAfter = 60;
+
+  Future<void> setScreensaver(int seconds) async {
+    screensaverAfter = seconds;
+    await _prefs?.setInt('screensaver_after', seconds);
+    notifyListeners();
+  }
+
   /// Keep the link alive with the screen off (Android foreground service).
   bool stayConnected = true;
   String _notified = '';
@@ -210,6 +222,7 @@ class DeckState extends ChangeNotifier {
   Future<void> loadPrefs() async {
     _prefs ??= await SharedPreferences.getInstance();
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
+    screensaverAfter = _prefs!.getInt('screensaver_after') ?? 60;
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -442,7 +455,14 @@ class DeckState extends ChangeNotifier {
           _ => v.toString(),
         };
       case 'NowPlaying':
-        nowPlaying = body == null ? null : NowPlaying(body);
+        final next = body == null ? null : NowPlaying(body);
+        final prev = nowPlaying;
+        if (prev != null && prev.title.isNotEmpty && (next == null || next.title != prev.title || next.artist != prev.artist)) {
+          history.removeWhere((h) => h.title == prev.title && h.artist == prev.artist);
+          history.add(prev);
+          if (history.length > 12) history.removeAt(0);
+        }
+        nowPlaying = next;
       case 'Audio':
         audio = Audio.fromJson(body);
       case 'Stats':

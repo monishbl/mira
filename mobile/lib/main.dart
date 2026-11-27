@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
+import 'glance.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
 
@@ -79,6 +80,21 @@ class _DeckScreenState extends State<DeckScreen> {
   int _toastSeen = 0;
   int _bannerSeen = 0;
 
+  // Screensaver: cover-flow after a while without touches, while music plays.
+  bool _saver = false;
+  Timer? _idle;
+
+  void _touched() {
+    _idle?.cancel();
+    final secs = state.screensaverAfter;
+    if (secs <= 0) return;
+    _idle = Timer(Duration(seconds: secs), () {
+      final route = ModalRoute.of(context);
+      final onTop = route?.isCurrent ?? true; // no sheet or page open
+      if (mounted && onTop && !state.editing && state.nowPlaying != null) setState(() => _saver = true);
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -100,6 +116,7 @@ class _DeckScreenState extends State<DeckScreen> {
 
   @override
   void dispose() {
+    _idle?.cancel();
     state.removeListener(_onState);
     super.dispose();
   }
@@ -161,6 +178,27 @@ class _DeckScreenState extends State<DeckScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _idle ?? _touched();
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _touched(),
+      child: Stack(children: [
+        _scaffold(context),
+        if (_saver)
+          Positioned.fill(
+            child: Screensaver(
+              state: state,
+              onExit: () {
+                setState(() => _saver = false);
+                _touched();
+              },
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
     return Scaffold(
       body: SafeArea(
         child: ListenableBuilder(
@@ -1423,6 +1461,28 @@ class _SettingsState extends State<_Settings> {
                   'Shows a quiet notification while Mira runs in the background.',
                   style: TextStyle(color: kMuted),
                 ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  const Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Screensaver', style: TextStyle(color: kText, fontSize: 16)),
+                      Text('Cover-flow of your music when idle; tap for controls', style: TextStyle(color: kMuted)),
+                    ]),
+                  ),
+                  SegmentedButton<int>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: 0, label: Text('Off')),
+                      ButtonSegment(value: 30, label: Text('30s')),
+                      ButtonSegment(value: 60, label: Text('1 min')),
+                      ButtonSegment(value: 300, label: Text('5 min')),
+                    ],
+                    selected: {s.screensaverAfter},
+                    onSelectionChanged: (v) => s.setScreensaver(v.first),
+                  ),
+                ]),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,

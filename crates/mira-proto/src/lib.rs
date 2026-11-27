@@ -568,6 +568,8 @@ pub enum TileKind {
     AiSessions,
     /// AI usage, cost estimates and subscription limits.
     AiUsage,
+    /// One scrolling page with everything: music, alerts, notifications…
+    Glance,
     /// Phone-local time tools.
     Timer,
     Pomodoro,

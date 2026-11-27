@@ -6,6 +6,21 @@
       "rows": 4,
       "pages": [
         {
+          "id": "glance",
+          "name": "Glance",
+          "tiles": [
+            {
+              "id": "glance",
+              "x": 0,
+              "y": 0,
+              "w": 8,
+              "h": 4,
+              "label": "Glance",
+              "kind": "Glance"
+            }
+          ]
+        },
+        {
           "id": "home",
           "name": "Home",
           "tiles": [
