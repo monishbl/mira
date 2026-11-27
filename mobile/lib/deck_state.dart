@@ -222,6 +222,15 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Home layout: a two cards · b widget grid · c hub · d pebbles.
+  String homeLayout = 'a';
+
+  Future<void> setHomeLayout(String id) async {
+    homeLayout = id;
+    await _prefs?.setString('home_layout', id);
+    notifyListeners();
+  }
+
   /// Home: the four controls on the right.
   List<String> homeControls = ['mic', 'mute', 'ptt', 'pcaudio'];
 
@@ -282,6 +291,7 @@ class DeckState extends ChangeNotifier {
     if (order != null) homeOrder = [...order, ...homeCardIds.where((k) => !order.contains(k))];
     homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
+    homeLayout = _prefs!.getString('home_layout') ?? 'a';
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
   }
 

@@ -334,13 +334,16 @@ class QuickHorizontalDrag extends HorizontalDragGestureRecognizer {
 }
 
 class SliderTile extends StatefulWidget {
-  const SliderTile({super.key, required this.tile, required this.state, this.value, this.onSet});
+  const SliderTile({super.key, required this.tile, required this.state, this.value, this.onSet, this.pill = false});
   final TileDef tile;
   final DeckState state;
 
   /// Outside a tile (Home's volume): the value to show and where to send it.
   final double? value;
   final ValueChanged<double>? onSet;
+
+  /// Fully round ends (the pebbles layout).
+  final bool pill;
   @override
   State<SliderTile> createState() => _SliderTileState();
 }
@@ -378,7 +381,7 @@ class _SliderTileState extends State<SliderTile> {
         final vertical = c.maxHeight > c.maxWidth;
         double frac(Offset p) => vertical ? 1 - p.dy / c.maxHeight : p.dx / c.maxWidth;
         final thick = vertical ? c.maxWidth : c.maxHeight;
-        final radius = math.min(thick / 2, 34.0);
+        final radius = widget.pill ? thick / 2 : math.min(thick / 2, 34.0);
         // Icon sits at the start; it turns dark once the white fill covers it.
         final covered = v > (thick * 0.6) / (vertical ? c.maxHeight : c.maxWidth);
         final iconName = widget.tile.icon ?? 'volume_up';

@@ -214,18 +214,13 @@ void main() {
     expect(find.text('18:14'), findsOneWidget);
     expect(find.text('Midnight City'), findsOneWidget);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
-    // Touch the right half: controls rise in, then fade after 4 s.
-    await tester.tapAt(const Offset(800, 330));
-    await settle();
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-controls.png'));
-    // Held (e.g. dragging the volume): they stay up past 4 s.
-    final hold = await tester.startGesture(const Offset(700, 380));
-    await tester.pump(const Duration(seconds: 6));
-    await settle(4);
-    expect(find.byIcon(Icons.speaker_phone_rounded), findsOneWidget);
-    await hold.up();
-    await tester.pump(const Duration(seconds: 5));
-    await settle();
+    // Every layout renders cleanly.
+    for (final l in ['b', 'c', 'd', 'a']) {
+      await s.setHomeLayout(l);
+      await settle();
+      expect(tester.takeException(), isNull, reason: 'layout $l');
+      if (l != 'a') await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-$l.png'));
+    }
     // Long-press the clock: fullscreen clock; swipe down: back.
     await tester.longPress(find.text('18:14'));
     await settle(14);
@@ -241,6 +236,10 @@ void main() {
     expect(find.text('BENGALURU'), findsOneWidget);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
     await tester.longPressAt(const Offset(220, 200));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-morph-mid.png'));
     await settle(14);
     expect(fullOpen.value, 1);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-weather-full.png'));

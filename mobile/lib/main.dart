@@ -1650,6 +1650,22 @@ class _SettingsState extends State<_Settings> {
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Home layout', style: TextStyle(color: kText, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    SegmentedButton<String>(
+                      showSelectedIcon: false,
+                      segments: [for (final e in homeLayouts.entries) ButtonSegment(value: e.key, label: Text('${e.key.toUpperCase()} · ${e.value}'))],
+                      selected: {s.homeLayout},
+                      onSelectionChanged: (v) => s.setHomeLayout(v.first),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
                   children: [
                     const Expanded(

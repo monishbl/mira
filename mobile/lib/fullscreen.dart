@@ -19,7 +19,7 @@ import 'glance.dart';
 import 'main.dart' show DeckGrid, showControlGallery;
 import 'tiles.dart';
 
-/// Names shown on the "Use as screensaver" chip.
+/// Names of the fullscreen views.
 const fullNames = {
   'clock': 'Clock',
   'music': 'Cover-flow',
@@ -30,32 +30,59 @@ const fullNames = {
   'grid': 'Core grid',
 };
 
-/// A hero whose text scales as one picture mid-flight (no re-layout, no
-/// clipping), for the clock and the temperature.
-Widget textHero(String tag, Widget child) => Hero(
+/// A piece that moves between a card and its fullscreen view (time,
+/// temperature, a list row…). Mid-flight it cross-morphs: the card's
+/// version fades into the fullscreen one while both scale to the moving
+/// box, so nothing re-lays out, clips or jumps.
+Widget morph(String tag, Widget child, {BoxFit fit = BoxFit.contain, Alignment align = Alignment.centerLeft}) => Hero(
   tag: tag,
-  flightShuttleBuilder: (context, anim, dir, from, to) => Material(
-    type: MaterialType.transparency,
-    child: FittedBox(fit: BoxFit.contain, child: (to.widget as Hero).child),
-  ),
+  flightShuttleBuilder: (context, anim, dir, from, to) {
+    Widget shot(BuildContext c) {
+      final box = c.findRenderObject() as RenderBox?;
+      final size = box != null && box.hasSize ? box.size : Size.zero;
+      return FittedBox(fit: fit, alignment: align, child: SizedBox.fromSize(size: size, child: (c.widget as Hero).child));
+    }
+
+    final a = shot(from), b = shot(to);
+    return AnimatedBuilder(
+      animation: anim,
+      builder: (context, _) {
+        // 0→1 opening, 1→0 closing; t = how far from where this flight began.
+        final t = Curves.easeInOut.transform(dir == HeroFlightDirection.push ? anim.value : 1 - anim.value);
+        // Short hand-over: the old piece is gone by 55%, the new one
+        // arrives from 35%, so the two barely overlap.
+        return Stack(fit: StackFit.expand, children: [
+          Opacity(opacity: 1 - const Interval(0, 0.55).transform(t), child: a),
+          Opacity(opacity: const Interval(0.35, 1).transform(t), child: b),
+        ]);
+      },
+    );
+  },
   child: Material(type: MaterialType.transparency, child: child),
 );
 
-/// The card's panel: on Home a soft translucent rounded card; fullscreen,
-/// the whole screen. The flight blends colour and corner radius.
+/// [morph] when there's a tag (only the first few rows/hours fly).
+Widget _maybeMorph(String? tag, Widget child, {BoxFit fit = BoxFit.contain}) => tag == null ? child : morph(tag, child, fit: fit);
+
+/// Old name, kept for the clock and temperature.
+Widget textHero(String tag, Widget child) => morph(tag, child);
+
+/// The card's panel on Home (the fullscreen window grows out of it).
 const _cardColor = Color(0x47000000);
-Widget cardPanel(String kind, {bool full = false}) => Hero(
-  tag: 'card-$kind',
-  flightShuttleBuilder: (context, anim, dir, from, to) => AnimatedBuilder(
-    animation: anim,
-    builder: (context, _) => DecoratedBox(
-      decoration: BoxDecoration(color: Color.lerp(_cardColor, Colors.black, anim.value), borderRadius: BorderRadius.circular(26 * (1 - anim.value))),
-    ),
-  ),
-  child: DecoratedBox(
-    decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 26)),
-  ),
+Widget cardPanel(String kind, {bool full = false}) => DecoratedBox(
+  decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 26)),
 );
+
+/// Where the fullscreen window is while you drag or pinch it (null = the
+/// whole screen); closing shrinks from there into the card.
+final _liveRect = ValueNotifier<Rect?>(null);
+
+/// A widget's rect on screen, for the window to grow out of.
+Rect? rectOf(BuildContext context) {
+  final box = context.findRenderObject() as RenderBox?;
+  if (box == null || !box.hasSize || !box.attached) return null;
+  return box.localToGlobal(Offset.zero) & box.size;
+}
 
 /// How many fullscreen views are open, and whether one is the screensaver.
 final fullOpen = ValueNotifier<int>(0);
@@ -70,22 +97,52 @@ final saverRequest = ValueNotifier<String?>(null);
 /// open view (if any), else the clock.
 String saverKind(DeckState s, {String? open}) => (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
 
-Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false}) {
+/// Opens [kind] fullscreen, growing out of [from] (the card's rect): the
+/// card becomes the window, the content scales inside it, and the shared
+/// pieces fly to their new places.
+Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false, Rect? from}) {
   if (!saver) HapticFeedback.mediumImpact();
+  _liveRect.value = null;
   return Navigator.of(context).push(
     PageRouteBuilder<void>(
       opaque: false,
-      transitionDuration: Duration(milliseconds: saver ? 900 : 520),
-      reverseTransitionDuration: const Duration(milliseconds: 460),
+      transitionDuration: Duration(milliseconds: saver ? 900 : 560),
+      reverseTransitionDuration: const Duration(milliseconds: 480),
       pageBuilder: (context, a, s) => FullShell(state: state, kind: kind, saver: saver),
-      transitionsBuilder: (context, a, s, child) => FadeTransition(
-        opacity: CurvedAnimation(
-          parent: a,
-          curve: const Interval(0.35, 1, curve: Curves.easeOut),
-          reverseCurve: const Interval(0.25, 1, curve: Curves.easeIn),
-        ),
-        child: child,
-      ),
+      transitionsBuilder: (context, a, s, child) {
+        final size = MediaQuery.sizeOf(context);
+        final full = Offset.zero & size;
+        final start = from ?? Rect.fromCenter(center: full.center, width: size.width * 0.86, height: size.height * 0.86);
+        return AnimatedBuilder(
+          animation: Listenable.merge([a, _liveRect]),
+          builder: (context, _) {
+            final t = Curves.fastOutSlowIn.transform(a.value);
+            final live = _liveRect.value;
+            final r = Rect.lerp(start, live ?? full, t)!;
+            return Stack(children: [
+              // Home dims back behind the window.
+              Positioned.fill(child: IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: 0.75 * t)))),
+              Positioned.fromRect(
+                rect: r,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(26 * (1 - t) + (live == null ? 0 : 28 * t)),
+                  child: ColoredBox(
+                    color: Color.lerp(_cardColor, Colors.black, const Interval(0, 0.3).transform(t))!,
+                    // Laid out at full size, scaled into the window.
+                    child: FittedBox(
+                      fit: BoxFit.cover,
+                      child: SizedBox.fromSize(
+                        size: size,
+                        child: Opacity(opacity: const Interval(0.15, 0.75).transform(a.value), child: child),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ]);
+          },
+        );
+      },
     ),
   );
 }
@@ -122,17 +179,13 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
     fullOpen.value++;
     saverRequest.addListener(_onSaverRequest);
     if (_saver) _startSaver();
-    _back.addListener(
-      () => setState(() {
-        _dy *= 1 - _back.value;
-        _pinch += (1 - _pinch) * _back.value;
-      }),
-    );
+    _back.addListener(() => _setDrag(_dy * (1 - _back.value), _pinch + (1 - _pinch) * _back.value));
   }
 
   @override
   void dispose() {
     fullOpen.value--;
+    _liveRect.value = null;
     saverRequest.removeListener(_onSaverRequest);
     if (_saver) saverOn = false;
     _drift?.cancel();
@@ -186,6 +239,18 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
 
   void _springBack() => _back.forward(from: 0);
 
+  /// Swipe/pinch: shrink and move the window itself.
+  void _setDrag(double dy, double pinch) {
+    _dy = dy;
+    _pinch = pinch;
+    final size = MediaQuery.sizeOf(context);
+    final p = (_dy / (size.height * 0.6)).clamp(0.0, 1.0);
+    final s = (1 - p * 0.25) * _pinch;
+    _liveRect.value = (s >= 0.999 && _dy < 0.5)
+        ? null
+        : Rect.fromCenter(center: Offset(size.width / 2, size.height / 2 + _dy * 0.6), width: size.width * s, height: size.height * s);
+  }
+
   bool get _night {
     final h = clockNow().hour;
     return h >= 22 || h < 7;
@@ -194,8 +259,6 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
   @override
   Widget build(BuildContext context) {
     final h = MediaQuery.sizeOf(context).height;
-    final p = (_dy / (h * 0.6)).clamp(0.0, 1.0);
-    final scale = (1 - p * 0.25) * _pinch;
     // Changing view in place (to or from the screensaver): cross-fade with a
     // slight zoom, so it reads as one surface turning into another.
     final content = AnimatedSwitcher(
@@ -213,28 +276,9 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
       ),
     );
     final night = _night;
-    final body = Transform.translate(
-      offset: Offset(0, _dy * 0.6),
-      child: Transform.scale(
-        scale: scale,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(p * 28 + (1 - _pinch) * 60),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              cardPanel(_kind, full: true),
-              // A tap that nothing on screen handles (empty space, text,
-              // backgrounds) goes back; buttons and items win their own taps.
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _saver ? null : _close,
-                child: SafeArea(child: content),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    // A tap that nothing on screen handles (empty space, text,
+    // backgrounds) goes back; buttons and items win their own taps.
+    final body = GestureDetector(behavior: HitTestBehavior.opaque, onTap: _saver ? null : _close, child: SafeArea(child: content));
     return Material(
       color: Colors.transparent,
       child: Stack(
@@ -252,7 +296,7 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
               final p0 = _pinch0;
               if (_pts.length == 2 && p0 != null && p0 > 0) {
                 final s = ((_pts.values.first - _pts.values.last).distance / p0).clamp(0.4, 1.0);
-                setState(() => _pinch = 0.6 + 0.4 * s);
+                _setDrag(_dy, 0.6 + 0.4 * s);
                 if (s < 0.72) {
                   _pinch0 = null;
                   _close();
@@ -273,7 +317,7 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
                   ? null
                   : (d) {
                       if (_pts.length > 1) return;
-                      setState(() => _dy = math.max(0, _dy + d.delta.dy));
+                      _setDrag(math.max(0, _dy + d.delta.dy), _pinch);
                     },
               onVerticalDragEnd: _saver
                   ? null
@@ -419,9 +463,10 @@ class _ClockFacesState extends State<ClockFaces> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            dateLine(_now),
-            style: const TextStyle(color: kRed, fontSize: 18, fontWeight: FontWeight.w500),
+          morph(
+            'clock-date',
+            Text(dateLine(_now), style: const TextStyle(color: kRed, fontSize: 18, fontWeight: FontWeight.w500)),
+            align: Alignment.center,
           ),
           SizedBox(
             height: c.maxHeight * 0.62,
@@ -915,12 +960,12 @@ class _WeatherFull extends StatelessWidget {
                       children: [
                         Row(
                           children: [
-                            Icon(icon, color: Colors.white, size: 34),
+                            morph('wx-icon', Icon(icon, color: Colors.white, size: 34), align: Alignment.center),
                             const SizedBox(width: 10),
                             Flexible(
-                              child: Text(
-                                desc,
-                                style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w500),
+                              child: morph(
+                                'wx-desc',
+                                Text(desc, style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w500)),
                               ),
                             ),
                           ],
@@ -944,9 +989,9 @@ class _WeatherFull extends StatelessWidget {
               height: 86,
               child: Row(
                 children: [
-                  for (final hh in hourly)
+                  for (final (i, hh) in hourly.indexed)
                     Expanded(
-                      child: Container(
+                      child: _maybeMorph(i < 5 ? 'wx-h$i' : null, Container(
                         margin: const EdgeInsets.symmetric(horizontal: 3),
                         decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14)),
                         child: Column(
@@ -960,7 +1005,7 @@ class _WeatherFull extends StatelessWidget {
                             ),
                           ],
                         ),
-                      ),
+                      )),
                     ),
                 ],
               ),
@@ -1050,7 +1095,7 @@ class _TwoPaneState extends State<_TwoPane> {
               padding: EdgeInsets.zero,
               itemCount: rows.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) => _item(rows[i], i == sel, () => setState(() => _sel = i)),
+              itemBuilder: (context, i) => _maybeMorph(i < 3 ? '${widget.kind}-row-$i' : null, _item(rows[i], i == sel, () => setState(() => _sel = i)), fit: BoxFit.fill),
             ),
           ),
           const SizedBox(width: 18),
@@ -1283,7 +1328,7 @@ class _GridFullState extends State<_GridFull> {
         const Spacer(),
         AspectRatio(
           aspectRatio: 1,
-          child: CoreGrid(state: widget.state, edit: _edit || corePage(widget.state) == null),
+          child: morph('core-grid', CoreGrid(state: widget.state, edit: _edit || corePage(widget.state) == null), fit: BoxFit.fill),
         ),
         Expanded(
           child: Align(
