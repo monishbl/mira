@@ -663,7 +663,23 @@ fn configured(cfg: &MusicCfg) -> Vec<Source> {
 }
 
 /// Jumps to a queued track ("<source>:<index>").
+/// Wakes the queue poller (after a jump, so phones see the new order now).
+fn poke() -> &'static tokio::sync::Notify {
+    static N: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
 async fn jump(hub: Arc<Hub>, spotify_upcoming: usize, tap: String) -> Result<()> {
+    let r = jump_inner(hub, spotify_upcoming, tap).await;
+    // Let the player settle, then re-read the queue right away.
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        poke().notify_one();
+    });
+    r
+}
+
+async fn jump_inner(hub: Arc<Hub>, spotify_upcoming: usize, tap: String) -> Result<()> {
     let (src, idx) = tap.split_once(':').context("bad tap")?;
     let idx: usize = idx.parse()?;
     let cfg = hub
@@ -733,6 +749,7 @@ pub fn spawn(hub: Arc<Hub>) {
         );
     }
     tokio::spawn(async move {
+        let mut np_rx = hub.media.as_ref().map(|m| m.now_playing());
         let mut cfg_rx = hub.config.subscribe();
         let mut failures: std::collections::HashMap<&'static str, String> = Default::default();
         loop {
@@ -799,6 +816,16 @@ pub fn spawn(hub: Arc<Hub>) {
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = poke().notified() => {}
+                // Track changed: the queue moved too.
+                Some(()) = async {
+                    match np_rx.as_mut() {
+                        Some(r) => r.changed().await.ok(),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
                 Ok(()) = cfg_rx.changed() => {}
             }
         }

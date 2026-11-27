@@ -1,6 +1,7 @@
 // Edit mode gestures on the real deck widget: drag, resize, tap-to-edit,
 // remove + undo. Edits are captured instead of sent to a PC.
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -320,12 +321,41 @@ void main() {
     expect(find.text('The Way You Make Me Feel'), findsWidgets);
     // Swipe left once: "Beat It" comes to the front with a play badge.
     final stage = tester.getRect(find.byType(CoverFlowStage));
-    await tester.dragFrom(stage.center, const Offset(-200, 0));
+    final side = math.min(stage.height * 0.84, stage.width * 0.34);
+    // Swipe one card to the left, finger-paced.
+    final g = await tester.startGesture(stage.center);
+    final steps = 16;
+    for (var k = 0; k < steps; k++) {
+      await g.moveBy(Offset(-side * 0.6 / steps, 0));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pump(const Duration(milliseconds: 120)); // hold: no fling
+    await g.up();
     await _frames(tester, 600);
     expect(find.byIcon(Icons.play_arrow_rounded), findsWidgets);
     await tester.tapAt(stage.center);
     await _frames(tester, 100);
     expect(presses, contains('feed:queue:cider:2'));
+    // Seamless start: the player switches first, the queue reorders later;
+    // the card in front never moves.
+    final at = tester.getCenter(find.text('Beat It'));
+    s.applyMessage({'NowPlaying': {'player': 'cider', 'title': 'Beat It', 'artist': 'Michael Jackson', 'album': '',
+      'playing': true, 'position_ms': 0, 'length_ms': 1000, 'can_seek': false, 'art_key': null}});
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getCenter(find.text('Beat It')), at, reason: 'no slide when the song starts');
+    }
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next · Apple Music', 'status': '', 'items': [
+      item('Billie Jean', 'past', 'cider:0'),
+      item('The Way You Make Me Feel', 'past', 'cider:1'),
+      item('Beat It', 'green', null),
+      item('Thriller', '', 'cider:3'),
+    ]}}});
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(tester.getCenter(find.text('Beat It')), at, reason: 'no slide when the queue catches up');
+    }
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing, reason: 'badge gone once it plays');
     // A vertical swipe over the covers scrolls the page down to notifications.
     final before = tester.getTopLeft(find.byType(CoverFlowStage)).dy;
     await tester.dragFrom(stage.center, const Offset(0, -250));

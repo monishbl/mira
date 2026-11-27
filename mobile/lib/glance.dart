@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -19,155 +20,224 @@ class Cover {
   final String title, artist;
   final ImageProvider? image;
 
-  /// Queue jump ("<source>:<index>") for upcoming tracks.
+  /// Queue jump ("<source>:<index>") for played/upcoming tracks.
   final String? tap;
   final bool current;
+
+  /// Identity across queue updates (so the strip doesn't jump). Titles
+  /// only: players and queues format artist lists differently.
+  String get key => title.trim().toLowerCase();
 }
 
-/// History · now playing · queue, oldest first. Returns the list and the
-/// index of the current track.
+String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing · ', '');
+
+/// Played · playing · up next, oldest first, and the index of the playing
+/// track. Uses the player's own queue when there is one; otherwise the
+/// tracks this phone has seen.
 (List<Cover>, int) coversOf(DeckState s) {
   final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
-  final np0 = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
-  final nowBytes = np0?.artKey == null ? null : s.art[np0!.artKey];
+  final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
+  final nowBytes = np?.artKey == null ? null : s.art[np!.artKey];
   ImageProvider? img(Map q) => q['image'] == null ? null : NetworkImage(q['image'] as String);
-  if (queue.any((q) => q['accent'] == 'green')) {
-    // The player's own queue: played (left) · playing · up next (right).
-    final past = queue.where((q) => q['accent'] == 'past').toList();
-    final cur = queue.firstWhere((q) => q['accent'] == 'green');
-    final next = queue.where((q) => q['accent'] != 'past' && q['accent'] != 'green').toList();
+  Cover current(Map? q) => Cover(
+    title: np?.title ?? q?['title'] ?? '',
+    artist: np?.artist ?? (q == null ? '' : _artistOf(q)),
+    // Same picture the card had in the queue (no swap flash when it starts).
+    image: (q == null ? null : img(q)) ?? (nowBytes != null ? MemoryImage(nowBytes) : null),
+    current: true,
+  );
+  if (queue.isNotEmpty && queue.any((q) => q['accent'] == 'green')) {
+    // The player reports a new track before the queue catches up: if the
+    // playing title is already in the list, treat that as current now.
+    var cur = queue.indexWhere((q) => q['accent'] == 'green');
+    if (np != null && queue[cur]['title'] != np.title) {
+      final i = queue.indexWhere((q) => q['title'] == np.title);
+      if (i >= 0) cur = i;
+    }
+    final past = queue.sublist(0, cur);
     final shownPast = past.length > 8 ? past.sublist(past.length - 8) : past;
+    final next = queue.sublist(cur + 1).take(12);
     final out = <Cover>[
-      for (final q in shownPast) Cover(title: q['title'] ?? '', artist: q['sub'] ?? '', image: img(q), tap: q['tap']),
-      Cover(
-        title: np0?.title ?? cur['title'] ?? '',
-        artist: np0?.artist ?? (cur['sub'] as String? ?? '').replaceFirst('Now playing · ', ''),
-        image: nowBytes != null ? MemoryImage(nowBytes) : img(cur),
-        current: true,
-      ),
-      for (final q in next.take(12)) Cover(title: q['title'] ?? '', artist: q['sub'] ?? '', image: img(q), tap: q['tap']),
+      for (final q in shownPast) Cover(title: q['title'] ?? '', artist: _artistOf(q), image: img(q), tap: q['tap']),
+      current(queue[cur]),
+      for (final q in next) Cover(title: q['title'] ?? '', artist: _artistOf(q), image: img(q), tap: q['tap']),
     ];
     return (out, shownPast.length);
   }
-  final out = <Cover>[];
-  for (final h in s.history) {
-    final bytes = h.artKey == null ? null : s.art[h.artKey];
-    out.add(Cover(title: h.title, artist: h.artist, image: bytes == null ? null : MemoryImage(bytes)));
-  }
-  // A player without track info counts as nothing playing.
-  final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
-  final current = out.length;
-  if (np != null) {
-    final bytes = np.artKey == null ? null : s.art[np.artKey];
-    out.add(Cover(title: np.title, artist: np.artist, image: bytes == null ? null : MemoryImage(bytes), current: true));
-  } else {
-    // Keep the stage's shape when nothing plays.
-    out.add(Cover(title: 'Not playing', artist: 'Play something on your PC', current: true));
-  }
-  for (final q in queue) {
-    if ((q['accent'] as String?) == 'green') continue; // that's the current track
-    final url = q['image'] as String?;
-    out.add(Cover(
-      title: q['title'] as String? ?? '',
-      artist: q['sub'] as String? ?? '',
-      image: url == null ? null : NetworkImage(url),
-      tap: q['tap'] as String?,
-    ));
-  }
-  return (out, current);
+  final out = <Cover>[
+    for (final h in s.history.length > 8 ? s.history.sublist(s.history.length - 8) : s.history)
+      Cover(
+        title: h.title,
+        artist: h.artist,
+        image: h.artKey != null && s.art[h.artKey] != null ? MemoryImage(s.art[h.artKey]!) : null,
+      ),
+  ];
+  final at = out.length;
+  out.add(np != null ? current(null) : Cover(title: 'Not playing', artist: 'Play something on your PC', current: true));
+  return (out, at);
 }
 
 class CoverFlowStage extends StatefulWidget {
-  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract});
+  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true});
   final DeckState state;
 
-  /// Tap on the front card (default: play/pause).
+  /// Tap on the front card when it's the playing track (default: play/pause).
   final VoidCallback? onCenterTap;
 
   /// Any touch (for the screensaver's wake).
   final VoidCallback? onInteract;
+
+  /// Draw the rounded black frame from the reference.
+  final bool framed;
 
   @override
   State<CoverFlowStage> createState() => _CoverFlowStageState();
 }
 
 class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProviderStateMixin {
-  double _pos = 0; // fractional index in front
-  late final AnimationController _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
-  Animation<double>? _tween;
-  int _currentSeen = -1;
+  /// Fractional index of the card in front; driven by drag and springs.
+  late final AnimationController _pos = AnimationController.unbounded(vsync: this);
+  List<String> _keys = const [];
+  int _current = -1;
+  String? _pending; // a track we asked to play, until it starts
   double _step = 1;
+
+  static const _spring = SpringDescription(mass: 1, stiffness: 170, damping: 24);
 
   @override
   void initState() {
     super.initState();
-    _anim.addListener(() => setState(() => _pos = _tween!.value));
+    _pos.addListener(() => setState(() {}));
   }
 
   @override
   void dispose() {
-    _anim.dispose();
+    _pos.dispose();
     super.dispose();
   }
 
-  void _animateTo(double target) {
-    _tween = Tween(begin: _pos, end: target).animate(CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic));
-    _anim.forward(from: 0);
+  /// Glide to [target] carrying the current velocity (cards per second).
+  void _springTo(double target, [double velocity = 0]) {
+    _pos.animateWith(SpringSimulation(_spring, _pos.value, target, velocity));
+  }
+
+  /// Keep the same card in front when the list changes (no jumps), then
+  /// glide to the playing track if it moved.
+  void _sync(List<Cover> covers, int current) {
+    final keys = [for (final c in covers) c.key];
+    if (_keys.isEmpty) {
+      _keys = keys;
+      _current = current;
+      _pos.value = current.toDouble();
+      return;
+    }
+    if (!_listEq(keys, _keys)) {
+      final front = _pos.value.round().clamp(0, _keys.length - 1);
+      final frac = _pos.value - front;
+      final moved = keys.indexOf(_keys[front]);
+      if (moved >= 0 && moved != front) _pos.value = moved + frac;
+      _keys = keys;
+    }
+    if (current != _current) {
+      _current = current;
+      _pending = null;
+      if (!_pos.isAnimating || (_pos.value - current).abs() > 0.01) _springTo(current.toDouble());
+    }
+  }
+
+  static bool _listEq(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
   Widget build(BuildContext context) {
     final (covers, current) = coversOf(widget.state);
-    // Follow the playing track when it changes.
-    if (current != _currentSeen) {
-      _currentSeen = current;
-      if (_anim.isAnimating || _pos == 0 && current != 0) {
-        _pos = current.toDouble();
-      } else {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _animateTo(current.toDouble());
-        });
-      }
-    }
-    if (covers.isEmpty) {
-      return const Center(child: Text('Play something on your PC', style: TextStyle(color: kMuted, fontSize: 16)));
-    }
+    _sync(covers, current);
     return LayoutBuilder(builder: (context, c) {
-      final side = math.min(c.maxHeight * 0.86, c.maxWidth * 0.36);
-      _step = side * 0.62;
-      final order = List.generate(covers.length, (i) => i)..sort((a, b) => (b - _pos).abs().compareTo((a - _pos).abs()));
-      // Standard slop: a tap stays a tap and vertical swipes still scroll.
-      return GestureDetector(
+      final side = math.min(c.maxHeight * 0.84, c.maxWidth * 0.34);
+      _step = side * 0.6; // the spacing between the front card and its neighbours
+      final pos = _pos.value;
+      // Draw far cards first so the front one sits on top.
+      final order = List.generate(covers.length, (i) => i)..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
+      // Warm the neighbours' images so they don't pop in.
+      for (var d = -3; d <= 3; d++) {
+        final i = pos.round() + d;
+        final im = (i >= 0 && i < covers.length) ? covers[i].image : null;
+        if (im != null) precacheImage(im, context, onError: (_, _) {});
+      }
+      final stage = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onHorizontalDragStart: (_) {
-          _anim.stop();
+          _pos.stop();
           widget.onInteract?.call();
         },
-        onHorizontalDragUpdate: (d) => setState(() => _pos = (_pos - d.delta.dx / _step).clamp(-0.4, covers.length - 0.6)),
-        onHorizontalDragEnd: (d) {
-          final fling = -(d.primaryVelocity ?? 0) / _step / 6;
-          _animateTo((_pos + fling).roundToDouble().clamp(0, covers.length - 1.0));
+        onHorizontalDragUpdate: (d) {
+          // 1:1 with the finger; a little resistance past the ends.
+          var next = _pos.value - d.delta.dx / _step;
+          if (next < 0 || next > covers.length - 1) next = _pos.value - d.delta.dx / _step / 3;
+          _pos.value = next;
         },
-        child: Stack(alignment: Alignment.center, children: [
-          for (final i in order) _card(covers[i], i, side, c.maxWidth),
-        ]),
+        onHorizontalDragEnd: (d) {
+          final v = -(d.primaryVelocity ?? 0) / _step; // cards per second
+          // Project where a free glide would stop, then snap there.
+          final target = (_pos.value + v * 0.22).roundToDouble().clamp(0.0, covers.length - 1.0);
+          _springTo(target, v);
+        },
+        // Fill the whole area: side cards and drags reach the edges.
+        child: SizedBox(
+          width: c.maxWidth,
+          height: c.maxHeight,
+          child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
+            for (final i in order) _card(covers[i], i, side, pos),
+          ]),
+        ),
+      );
+      if (!widget.framed) return stage;
+      // The rounded black frame with a faint warm sheen, fading at the ends.
+      return Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(math.min(44, c.maxHeight * 0.12)),
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF1C140F), Color(0xFF050505), Colors.black],
+            stops: [0, 0.45, 1],
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ShaderMask(
+          blendMode: BlendMode.dstIn,
+          shaderCallback: (r) => const LinearGradient(
+            colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
+            stops: [0, 0.14, 0.86, 1],
+          ).createShader(r),
+          child: stage,
+        ),
       );
     });
   }
 
-  Widget _card(Cover cv, int i, double side, double width) {
-    final d = i - _pos;
+  Widget _card(Cover cv, int i, double side, double pos) {
+    final d = i - pos;
     final ad = d.abs();
-    if (ad > 4.5) return const SizedBox.shrink();
-    final sign = d.sign;
-    // Neighbours swing back like the reference: big turn, small step.
-    final x = ad <= 1 ? d * side * 0.62 : sign * (side * 0.62 + (ad - 1) * side * 0.2);
-    final turn = -d.clamp(-1.0, 1.0) * 0.98;
-    final scale = ad <= 1 ? 1 - 0.16 * ad : 0.84 - 0.03 * (ad - 1);
+    if (ad > 6) return const SizedBox.shrink();
+    final sign = d.isNegative ? -1.0 : 1.0;
+    // Front card flat; neighbours turn ~65° and pack tightly behind it,
+    // each a thinner slice than the last (like the reference).
+    final t = ad.clamp(0.0, 1.0);
+    final x = ad <= 1
+        ? d * side * 0.6
+        : sign * (side * 0.6 + (ad - 1) * side * 0.16 * math.pow(0.92, ad - 1));
+    final turn = -sign * t * 1.13;
+    final scale = 1 - 0.1 * t - 0.02 * math.max(0, ad - 1);
     final front = ad < 0.5;
     final m = Matrix4.identity()
-      ..setEntry(3, 2, 0.0016)
-      ..translateByDouble(x, 0, 0, 1)
+      ..setEntry(3, 2, 0.0011)
+      ..translateByDouble(x, 0, -t * side * 0.25, 1)
       ..rotateY(turn)
       ..scaleByDouble(scale, scale, 1, 1);
     return Transform(
@@ -177,11 +247,12 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
         onTap: () {
           widget.onInteract?.call();
           if (!front) {
-            _animateTo(i.toDouble());
+            _springTo(i.toDouble());
             return;
           }
-          if (cv.tap != null) {
+          if (!cv.current && cv.tap != null) {
             HapticFeedback.lightImpact();
+            setState(() => _pending = cv.key);
             widget.state.feedTap('queue', cv.tap!);
           } else if (widget.onCenterTap != null) {
             widget.onCenterTap!();
@@ -190,83 +261,103 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
             widget.state.media('PlayPause');
           }
         },
-        child: Opacity(
-          opacity: (1.15 - ad * 0.18).clamp(0.0, 1.0),
-          child: _CoverCard(cover: cv, side: side, showText: ad < 0.6, dim: (ad * 0.35).clamp(0.0, 0.6), playBadge: front && !cv.current && cv.tap != null),
+        child: _CoverCard(
+          cover: cv,
+          side: side,
+          // Title cross-fades as cards pass the front.
+          textOpacity: (1 - ad * 2.2).clamp(0.0, 1.0),
+          // Side cards darken with distance; ends fade via the frame mask.
+          shade: (t * 0.28 + math.max(0, ad - 1) * 0.08).clamp(0.0, 0.6),
+          badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
         ),
       ),
     );
   }
 }
 
+enum _Badge { none, play, loading }
+
 class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.cover, required this.side, required this.showText, required this.dim, this.playBadge = false});
+  const _CoverCard({required this.cover, required this.side, required this.textOpacity, required this.shade, this.badge = _Badge.none});
   final Cover cover;
   final double side;
-  final bool showText;
-  final double dim;
-
-  /// "Tap to play" on a queued/played track brought to the front.
-  final bool playBadge;
+  final double textOpacity;
+  final double shade;
+  final _Badge badge;
 
   @override
   Widget build(BuildContext context) {
-    final r = side * 0.06;
+    final r = side * 0.055;
     final placeholder = DecoratedBox(
       decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF3A2F6B), Color(0xFF1C1C1E)],
-        ),
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF2A2633), Color(0xFF141416)]),
       ),
-      child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: side * 0.3)),
+      child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: side * 0.28)),
     );
-    return Container(
-      width: side,
-      height: side,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(r),
-        boxShadow: const [BoxShadow(color: Colors.black87, blurRadius: 30, offset: Offset(0, 14))],
-      ),
+    return SizedBox.square(
+      dimension: side,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(r),
         child: Stack(fit: StackFit.expand, children: [
-          cover.image == null
-              ? placeholder
-              : Image(image: cover.image!, fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => placeholder),
-          if (dim > 0) ColoredBox(color: Colors.black.withValues(alpha: dim)),
-          if (playBadge)
-            Center(
-              child: Container(
-                width: side * 0.26,
-                height: side * 0.26,
-                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.9), shape: BoxShape.circle,
-                    boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 16)]),
-                child: Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.16),
+          placeholder,
+          if (cover.image != null)
+            Image(
+              image: cover.image!,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              // Covers fade in instead of popping.
+              frameBuilder: (context, child, frame, sync) => sync
+                  ? child
+                  : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
+            ),
+          if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade)),
+          if (textOpacity > 0)
+            Opacity(
+              opacity: textOpacity,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.fromLTRB(side * 0.07, side * 0.22, side * 0.07, side * 0.065),
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Color(0x66000000)]),
+                  ),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Text(cover.title.isEmpty ? 'Unknown' : cover.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white, fontSize: (side * 0.072).clamp(13, 26), fontWeight: FontWeight.w500, letterSpacing: -0.2)),
+                    const SizedBox(height: 2),
+                    Text(cover.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: (side * 0.05).clamp(11, 17))),
+                  ]),
+                ),
               ),
             ),
-          if (showText)
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: Container(
-                width: double.infinity,
-                padding: EdgeInsets.fromLTRB(side * 0.06, side * 0.18, side * 0.06, side * 0.06),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Colors.black54]),
+          Center(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                transitionBuilder: (child, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child)),
+                child: badge == _Badge.none ? const SizedBox.shrink(key: ValueKey('none')) : Container(
+                  key: ValueKey(badge),
+                  width: side * 0.22,
+                  height: side * 0.22,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.88),
+                    shape: BoxShape.circle,
+                    boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 18)],
+                  ),
+                  child: badge == _Badge.loading
+                      ? Padding(padding: EdgeInsets.all(side * 0.06), child: const CircularProgressIndicator(strokeWidth: 2.4, color: Colors.black))
+                      : Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.14),
                 ),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(cover.title.isEmpty ? 'Unknown' : cover.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white, fontSize: (side * 0.075).clamp(13, 26), fontWeight: FontWeight.w500, shadows: const [Shadow(blurRadius: 8)])),
-                  Text(cover.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white70, fontSize: (side * 0.05).clamp(11, 17), shadows: const [Shadow(blurRadius: 8)])),
-                ]),
               ),
             ),
         ]),
