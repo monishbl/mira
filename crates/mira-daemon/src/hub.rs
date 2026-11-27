@@ -40,6 +40,7 @@ pub struct Hub {
     /// Values pushed by incoming webhooks (`POST /hooks/<name>`), bound by
     /// tiles as `hook:<name>`.
     pub hooks: watch::Sender<HashMap<String, TileState>>,
+    pub weather: watch::Sender<Option<mira_proto::WeatherInfo>>,
 }
 
 impl Hub {
@@ -103,6 +104,7 @@ impl Hub {
             toasts: tokio::sync::broadcast::channel(16).0,
             security,
             hooks: watch::Sender::new(HashMap::new()),
+            weather: watch::Sender::new(None),
         }))
     }
 
@@ -393,7 +395,12 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
-                Action::Http { method, url, headers, body } => {
+                Action::Http {
+                    method,
+                    url,
+                    headers,
+                    body,
+                } => {
                     if !(url.starts_with("http://") || url.starts_with("https://")) {
                         anyhow::bail!("only http(s) URLs");
                     }

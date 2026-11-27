@@ -68,6 +68,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Slider' => Icons.linear_scale_rounded,
         'Touchpad' => Icons.touch_app_rounded,
         'Plugin' => Icons.extension_rounded,
+        'Weather' => Icons.wb_sunny_rounded,
         _ => Icons.circle_outlined,
       };
 
@@ -82,6 +83,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Stat' => StatTile(tile: t, state: s),
   'Clock' => const ClockTile(),
   'Plugin' || 'Display' => CardTile(tile: t, state: s),
+  'Weather' => WeatherTile(state: s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 
@@ -751,6 +753,108 @@ class _Spark extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _Spark old) => true;
+}
+
+// ---- weather (WMO codes from Open-Meteo) ----------------------------------------------
+
+(IconData, String) wmo(int code, bool day) => switch (code) {
+  0 => (day ? Icons.wb_sunny_rounded : Icons.nightlight_round, 'Clear'),
+  1 || 2 => (day ? Icons.wb_cloudy_rounded : Icons.nights_stay_rounded, code == 1 ? 'Mostly clear' : 'Partly cloudy'),
+  3 => (Icons.cloud_rounded, 'Overcast'),
+  45 || 48 => (Icons.foggy, 'Fog'),
+  51 || 53 || 55 || 56 || 57 => (Icons.grain_rounded, 'Drizzle'),
+  61 || 63 || 65 || 66 || 67 || 80 || 81 || 82 => (Icons.water_drop_rounded, code >= 80 ? 'Showers' : 'Rain'),
+  71 || 73 || 75 || 77 || 85 || 86 => (Icons.ac_unit_rounded, 'Snow'),
+  95 || 96 || 99 => (Icons.thunderstorm_rounded, 'Thunderstorm'),
+  _ => (Icons.cloud_queue_rounded, '—'),
+};
+
+Color wmoColor(int code, bool day) => switch (code) {
+  0 || 1 => day ? const Color(0xFFFFD60A) : const Color(0xFFBF9BFF),
+  95 || 96 || 99 => kOrange,
+  >= 51 && <= 82 => const Color(0xFF64D2FF),
+  _ => const Color(0xFFD1D1D6),
+};
+
+class WeatherTile extends StatelessWidget {
+  const WeatherTile({super.key, required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final w = state.weather;
+    if (w == null) {
+      return const Module(
+        circle: false,
+        child: Center(
+          child: Text('Set a city in the admin panel\n(Integrations → Weather)',
+              textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
+        ),
+      );
+    }
+    final day = w['is_day'] == true;
+    final code = (w['code'] as num).toInt();
+    final (icon, desc) = wmo(code, day);
+    final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
+    String t(num v) => '${v.round()}$unit';
+    final hourly = (w['hourly'] as List).cast<List>();
+    return Module(
+      circle: false,
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final tall = c.maxHeight > 150;
+          final big = (c.maxHeight * (tall ? 0.26 : 0.42)).clamp(28.0, 84.0);
+          final head = Row(
+            children: [
+              Icon(icon, size: big * 0.85, color: wmoColor(code, day)),
+              SizedBox(width: big * 0.25),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(t(w['temp'] as num),
+                          style: TextStyle(color: kText, fontSize: big, fontWeight: FontWeight.w700, height: 1)),
+                    ),
+                    Text('$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}',
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
+                  ],
+                ),
+              ),
+            ],
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text((w['place'] as String).split(',').first,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kMuted, fontSize: 13, fontWeight: FontWeight.w600)),
+              Expanded(child: Center(child: head)),
+              if (tall)
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    for (final h in hourly.take(6))
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('${h[0]}', style: const TextStyle(color: kMuted, fontSize: 12)),
+                          const SizedBox(height: 4),
+                          Icon(wmo((h[2] as num).toInt(), true).$1, size: 20, color: wmoColor((h[2] as num).toInt(), true)),
+                          const SizedBox(height: 4),
+                          Text(t(h[1] as num), style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                  ],
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 // ---- plugin widget card ------------------------------------------------------------

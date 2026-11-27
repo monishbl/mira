@@ -17,6 +17,9 @@ pub struct Config {
     pub version: u32,
     /// Keyed by form factor: "phone", "tablet".
     pub layouts: BTreeMap<String, LayoutCfg>,
+    /// Built-in integrations (weather, OBS, Home Assistant, ...).
+    #[serde(default)]
+    pub integrations: Integrations,
     /// Per-plugin settings (plugin id -> key -> value).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
@@ -39,6 +42,22 @@ pub struct PageCfg {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
     pub tiles: Vec<TileCfg>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Integrations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<WeatherCfg>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WeatherCfg {
+    pub place: String,
+    pub lat: f64,
+    pub lon: f64,
+    /// Fahrenheit instead of Celsius.
+    #[serde(default)]
+    pub fahrenheit: bool,
 }
 
 /// Config files written before per-device layouts existed.
@@ -184,6 +203,7 @@ impl Config {
                             LayoutCfg { cols, rows, pages },
                         )]),
                         plugin_settings: BTreeMap::new(),
+                        integrations: Integrations::default(),
                     };
                     cfg.save(path)?;
                     cfg

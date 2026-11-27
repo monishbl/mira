@@ -210,11 +210,31 @@ pub enum ServerMsg {
     EditRejected {
         reason: String,
     },
+    /// Latest weather (None = no location set yet).
+    Weather(Option<WeatherInfo>),
     /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
     Art {
         key: String,
         bytes: Vec<u8>,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct WeatherInfo {
+    pub place: String,
+    /// "°C" or "°F".
+    pub unit: String,
+    pub temp: f32,
+    pub feels: f32,
+    /// WMO weather code.
+    pub code: u8,
+    pub is_day: bool,
+    pub humidity: u8,
+    pub wind_kmh: f32,
+    pub high: f32,
+    pub low: f32,
+    /// Next hours: (local hour 0-23, temp, WMO code).
+    pub hourly: Vec<(u8, f32, u8)>,
 }
 
 /// The focused window on the PC.
@@ -278,6 +298,8 @@ pub enum TileKind {
     Touchpad,
     /// Shows a bound value (webhook text, number, card).
     Display,
+    /// Current weather + next hours (Open-Meteo).
+    Weather,
     /// Phone-side media toggles: stream the phone's mic / camera to the PC,
     /// or play the PC's audio on the phone.
     PhoneMic,

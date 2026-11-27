@@ -30,6 +30,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
     let mut hooks_rx = hub.hooks.subscribe();
+    let mut weather_rx = hub.weather.subscribe();
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -58,6 +59,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         session: session.clone(),
     };
     send(ServerMsg::Audio(hub.audio_state())).await;
+    let w = weather_rx.borrow_and_update().clone();
+    send(ServerMsg::Weather(w)).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
@@ -108,6 +111,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = weather_rx.changed() => {
+                let w = weather_rx.borrow_and_update().clone();
+                send(ServerMsg::Weather(w)).await;
             }
             Ok(()) = hooks_rx.changed() => {
                 hooks_rx.borrow_and_update();

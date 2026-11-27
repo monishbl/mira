@@ -32,6 +32,10 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
         .route("/hooks/{name}", post(incoming_hook))
+        .route(
+            "/api/integrations/weather",
+            post(set_weather).delete(clear_weather),
+        )
         .route("/api/devices", get(devices))
         .route(
             "/api/devices/{key}",
@@ -156,6 +160,7 @@ async fn live_state(State(st): St) -> Json<serde_json::Value> {
         "stats": *st.hub.stats.borrow(),
         "tiles": tiles,
         "focus": *st.hub.focus.borrow(),
+        "weather": *st.hub.weather.borrow(),
     }))
 }
 
@@ -342,7 +347,11 @@ async fn incoming_hook(
     Json(h): Json<Hook>,
 ) -> Response {
     let state = if let Some(c) = h.card {
-        Some(mira_proto::TileState::Card { title: c.title, value: c.value, sub: c.sub })
+        Some(mira_proto::TileState::Card {
+            title: c.title,
+            value: c.value,
+            sub: c.sub,
+        })
     } else if let Some(on) = h.on {
         Some(mira_proto::TileState::On(on))
     } else if let Some(v) = h.value {
@@ -359,4 +368,39 @@ async fn incoming_hook(
         st.hub.toast(n);
     }
     Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct WeatherReq {
+    place: String,
+    #[serde(default)]
+    fahrenheit: bool,
+}
+
+/// Looks the place up (Open-Meteo geocoding) and saves it.
+async fn set_weather(State(st): St, Json(r): Json<WeatherReq>) -> Response {
+    let (label, lat, lon) = match crate::weather::geocode(&st.hub.http, r.place.trim()).await {
+        Ok(x) => x,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    };
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.integrations.weather = Some(crate::config::WeatherCfg {
+        place: label.clone(),
+        lat,
+        lon,
+        fahrenheit: r.fahrenheit,
+    });
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true, "place": label })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn clear_weather(State(st): St) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.integrations.weather = None;
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
 }

@@ -22,6 +22,31 @@
 		msg = `Reloaded: ${r.loaded} plugin(s).`;
 		loadPlugins();
 	}
+	let weatherPlace = $state('');
+	let weatherF = $state(false);
+	let weatherNow = $state<string | null>(null);
+	async function loadWeather() {
+		const c = await api.config().catch(() => null);
+		const w = (c as unknown as { integrations?: { weather?: { place: string; fahrenheit: boolean } } })?.integrations?.weather;
+		weatherNow = w?.place ?? null;
+		weatherF = w?.fahrenheit ?? false;
+	}
+	onMount(loadWeather);
+	async function setWeather() {
+		const r = await fetch('/api/integrations/weather', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ place: weatherPlace, fahrenheit: weatherF })
+		}).then((r) => r.json());
+		msg = r.error ? r.error : `Weather set to ${r.place}.`;
+		loadWeather();
+	}
+	async function clearWeather() {
+		await fetch('/api/integrations/weather', { method: 'DELETE' });
+		msg = 'Weather turned off.';
+		loadWeather();
+	}
+
 	async function saveSettings(p: PluginEntry) {
 		await api.pluginSettings(p.status.manifest.id, $state.snapshot(p.values) ?? {});
 		msg = `Saved settings for ${p.status.manifest.name}.`;
@@ -36,7 +61,6 @@
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);
 	const planned = [
-		['Weather', 'Open-Meteo, no API key', 'M7'],
 		['AI sessions gallery', 'Claude Code, Codex, OpenCode: activity, waits, usage', 'M7'],
 		['OBS', 'scenes, record, stream (obs-websocket)', 'M7'],
 		['Home Assistant', 'entities, scenes, automations', 'M7'],
@@ -49,6 +73,17 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
+	<p class="muted">Open-Meteo, free and keyless. Only the place you set is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>
+	<div class="row">
+		<input class="txt" type="text" placeholder="City, e.g. Bengaluru" bind:value={weatherPlace} />
+		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
+		<button class="primary" onclick={setWeather} disabled={!weatherPlace.trim()}>Set</button>
+		{#if weatherNow}<button onclick={clearWeather}>Turn off</button>{/if}
+	</div>
+</section>
+
 <section class="card plugins">
 	<div class="row">
 		<h2>Plugins</h2>
@@ -109,6 +144,8 @@
 
 <style>
 	.plugins { margin-bottom: 16px; }
+	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
+	.inline { flex-direction: row; align-items: center; gap: 4px; }
 	.row { display: flex; align-items: center; gap: 8px; }
 	.grow { flex: 1; }
 	.plugin { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }

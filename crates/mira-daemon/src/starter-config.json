@@ -61,7 +61,7 @@
               "off_press": { "type": "volume", "target": "out:default", "set": 0.5 } },
             { "id": "sig", "x": 2, "y": 1, "w": 2, "label": "Signature", "icon": "edit", "kind": "Button",
               "on_press": { "type": "type", "text": "Sent from Mira" } },
-            { "id": "clock2", "x": 4, "y": 1, "w": 4, "h": 3, "kind": "Clock" },
+            { "id": "weather", "x": 4, "y": 1, "w": 4, "h": 3, "label": "Weather", "kind": "Weather" },
             { "id": "cpu2", "x": 0, "y": 2, "w": 4, "h": 2, "label": "CPU", "kind": { "Stat": { "metric": "cpu" } } }
           ]
         }

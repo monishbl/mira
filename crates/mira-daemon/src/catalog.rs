@@ -334,7 +334,10 @@ pub fn items() -> Vec<Item> {
             "Custom",
             2,
             1,
-            TileCfg { bind: Some("hook:status".into()), ..tile("Status", None, TileKind::Display) },
+            TileCfg {
+                bind: Some("hook:status".into()),
+                ..tile("Status", None, TileKind::Display)
+            },
         ),
     ]
 }

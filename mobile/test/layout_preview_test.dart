@@ -78,6 +78,13 @@ DeckState _sample({bool editing = false, int page = 0}) {
       }
     });
   }
+  s.applyMessage({
+    'Weather': {
+      'place': 'Bengaluru, Karnataka, IN', 'unit': '°C', 'temp': 22.9, 'feels': 23.4, 'code': 2, 'is_day': true,
+      'humidity': 80, 'wind_kmh': 9.0, 'high': 28.5, 'low': 20.2,
+      'hourly': [[20, 22.7, 3], [21, 21.5, 3], [22, 20.9, 61], [23, 20.6, 61], [0, 20.4, 3], [1, 20.3, 2]],
+    }
+  });
   s.editing = editing;
   s.path = LinkPath.usb;
   s.wifiUp = true;

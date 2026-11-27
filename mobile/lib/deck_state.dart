@@ -116,6 +116,7 @@ class DeckState extends ChangeNotifier {
   DeckLayout? layout;
   final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
+  Map<String, dynamic>? weather;
   Audio audio = Audio.empty();
   Map<String, dynamic>? stats;
   final List<double> cpuHistory = [];
@@ -363,6 +364,8 @@ class DeckState extends ChangeNotifier {
         phoneMedia.onStatus(body['stream'], body['ok'], body['detail']);
       case 'PcAudioFormat':
         phoneMedia.onPcAudioFormat(body['rate'], body['channels']);
+      case 'Weather':
+        weather = body == null ? null : Map<String, dynamic>.from(body);
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
       case 'EditRejected':
