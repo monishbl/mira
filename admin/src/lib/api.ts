@@ -1,0 +1,54 @@
+export type Stream = { id: string; label: string; volume: number; mute: boolean; is_default: boolean };
+export type Audio = { outputs: Stream[]; inputs: Stream[]; apps: Stream[] };
+export type NowPlaying = {
+	player: string; title: string; artist: string; album: string; playing: boolean;
+	position_ms: number | null; length_ms: number | null; can_seek: boolean; art_key: string | null;
+};
+export type Stats = {
+	cpu_pct: number; per_core_pct: number[]; mem_used: number; mem_total: number;
+	swap_used: number; swap_total: number; cpu_temp_c: number | null;
+	net_rx_bps: number; net_tx_bps: number; disks: { mount: string; used: number; total: number }[];
+	uptime_s: number;
+};
+export type LiveState = { audio: Audio; now_playing: NowPlaying | null; stats: Stats; tiles: Record<string, unknown> };
+export type PathInfo = { kind: string; up: boolean; active: boolean; rtt_ms: number | null };
+export type Status = {
+	version: string; host: string; os: string; config_path: string;
+	features: Record<string, boolean>;
+	sessions: { id: string; active: string | null; paths: PathInfo[]; unacked: number }[];
+};
+export type Action = Record<string, unknown> & { type: string };
+export type TileCfg = {
+	id: string; x: number; y: number; w?: number; h?: number; label?: string; icon?: string | null;
+	kind: string | Record<string, unknown>; bind?: string;
+	on_press?: Action; on_release?: Action; off_press?: Action;
+};
+export type Config = { cols: number; rows: number; pages: { id: string; name: string; tiles: TileCfg[] }[] };
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+	const r = await fetch(path, {
+		method,
+		headers: body === undefined ? {} : { 'content-type': 'application/json' },
+		body: body === undefined ? undefined : JSON.stringify(body)
+	});
+	const data = await r.json().catch(() => ({}));
+	if (!r.ok) throw new Error(data.error ?? `${r.status} ${r.statusText}`);
+	return data as T;
+}
+
+export const api = {
+	status: () => req<Status>('GET', '/api/status'),
+	state: () => req<LiveState>('GET', '/api/state'),
+	config: () => req<Config>('GET', '/api/config'),
+	saveConfig: (c: Config) => req<{ ok: true }>('PUT', '/api/config', c),
+	run: (a: Action) => req<{ ok: true }>('POST', '/api/run', a)
+};
+
+export const fmtBytes = (n: number) => {
+	const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+	let i = 0;
+	while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+	return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${u[i]}`;
+};
+
+export const kindName = (k: TileCfg['kind']) => (typeof k === 'string' ? k : Object.keys(k)[0]);

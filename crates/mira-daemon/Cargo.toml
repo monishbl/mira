@@ -24,3 +24,4 @@ mira-platform = { path = "../mira-platform" }
 directories = "6"
 futures.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset", "system-proxy"] }
+rust-embed = { version = "8", features = ["mime-guess"] }

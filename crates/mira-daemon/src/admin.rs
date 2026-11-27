@@ -24,11 +24,11 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         format!("[::1]:{}", addr.port()),
     ]);
     Router::new()
-        .route("/", get(index))
         .route("/api/status", get(status))
         .route("/api/state", get(live_state))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/run", post(run_action))
+        .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
             async move {
@@ -50,6 +50,30 @@ type St = State<Arc<AppState>>;
 
 fn err(code: StatusCode, e: impl std::fmt::Display) -> Response {
     (code, Json(json!({ "error": e.to_string() }))).into_response()
+}
+
+/// The Svelte panel, built into the binary (`cd admin && pnpm build`).
+#[derive(rust_embed::Embed)]
+#[folder = "../../admin/build"]
+#[allow_missing = true]
+struct Panel;
+
+async fn static_file(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let file = Panel::get(if path.is_empty() { "index.html" } else { path })
+        .or_else(|| Panel::get("index.html")); // SPA routes
+    match file {
+        Some(f) => {
+            let mime = f.metadata.mimetype().to_string();
+            let cache = if path.starts_with("_app/immutable/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache"
+            };
+            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache.to_string())], f.data).into_response()
+        }
+        None => index().await.into_response(),
+    }
 }
 
 async fn index() -> Html<&'static str> {

@@ -3,3 +3,4 @@
 /admin/build
 /mobile/build
 .DS_Store
+/admin/.svelte-kit

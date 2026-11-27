@@ -21,12 +21,15 @@ system stats and integrations. Runs locally, free and open source.
   controls for any player (MPRIS / Windows media session), system stats.
 - Config with pages, tiles and actions at `~/.config/mira/config.json`;
   phones get layout and live state (tile states, mixer, now playing, art, stats).
-- Admin API on `127.0.0.1:7700`: `GET /api/status`, `GET /api/state`,
+- Admin panel at <http://127.0.0.1:7700>: overview (devices, stats, now
+  playing, mixer), layout (grid preview, per-tile JSON editor, test actions),
+  integrations. API: `GET /api/status`, `GET /api/state`,
   `GET|PUT /api/config`, `POST /api/run` (test an action).
 
 ## Try it
 
 ```sh
+(cd admin && pnpm install && pnpm build)        # admin panel, embedded into mirad
 cargo run -p mira-daemon --bin mirad            # add --lan to allow Wi-Fi (no pairing yet!)
 cargo run -p mira-sim -- --usb ws://127.0.0.1:7701/link --lan ws://127.0.0.1:7701/link
 # then type: unplug usb | plug usb | hang usb | unhang usb | stats | quit
