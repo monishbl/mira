@@ -11,6 +11,8 @@ pub enum ClientMsg {
         platform: String,
         app_version: String,
         screen: (u32, u32),
+        /// "phone" or "tablet": picks which layout the daemon sends.
+        form: String,
     },
     /// Round-trip test; the daemon echoes it back unchanged.
     Echo {
@@ -42,6 +44,52 @@ pub enum ClientMsg {
     },
     /// Touchpad / keyboard mode.
     Input(InputMsg),
+    /// Edit this device's layout (iOS-style edit mode on the phone).
+    Edit(LayoutEdit),
+}
+
+/// Layout edits from the phone. The daemon applies them, saves the config
+/// and sends the new layout to every device using it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum LayoutEdit {
+    /// New positions/sizes for tiles on a page (after a drag or resize).
+    Place {
+        page: String,
+        tiles: Vec<TilePlace>,
+    },
+    /// Add a control from the catalog; `at` = top-left cell, or first free spot.
+    Add {
+        page: String,
+        catalog: String,
+        at: Option<(u8, u8)>,
+    },
+    Remove {
+        tile: String,
+    },
+    AddPage {
+        name: String,
+    },
+    RemovePage {
+        page: String,
+    },
+    RenamePage {
+        page: String,
+        name: String,
+    },
+    /// Move a page to a new index.
+    MovePage {
+        page: String,
+        index: u8,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TilePlace {
+    pub tile: String,
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
 }
 
 /// Remote mouse and keyboard. Applied on the PC in the order sent.
@@ -100,6 +148,12 @@ pub enum ServerMsg {
     NowPlaying(Option<NowPlaying>),
     Audio(AudioState),
     Stats(SysStats),
+    /// Controls the phone can add in edit mode.
+    Catalog(Vec<CatalogEntry>),
+    /// An edit was refused (e.g. no room); the layout is unchanged.
+    EditRejected {
+        reason: String,
+    },
     /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
     Art {
         key: String,
@@ -107,8 +161,22 @@ pub enum ServerMsg {
     },
 }
 
+/// A ready-made control for the "add control" gallery.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub icon: Option<String>,
+    pub kind: TileKind,
+    pub w: u8,
+    pub h: u8,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Layout {
+    /// Which layout this is ("phone", "tablet").
+    pub form: String,
     pub cols: u8,
     pub rows: u8,
     pub pages: Vec<Page>,
@@ -140,7 +208,11 @@ pub enum TileKind {
     Slider,
     NowPlaying,
     Mixer,
-    Stat { metric: String },
+    /// Opens the touchpad & keyboard screen on the phone.
+    Touchpad,
+    Stat {
+        metric: String,
+    },
     Clock,
 }
 

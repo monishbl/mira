@@ -38,6 +38,8 @@ pub struct ClientConfig {
     pub app_version: String,
     pub screen_w: u32,
     pub screen_h: u32,
+    /// "phone" or "tablet".
+    pub form: String,
 }
 
 struct Running {
@@ -140,6 +142,19 @@ pub fn media(cmd: String) {
         },
     };
     send(ClientMsg::Media(cmd));
+}
+
+/// A layout edit as JSON (`mira_proto::LayoutEdit`), e.g.
+/// `{"Remove":{"tile":"mic"}}`. Returns false if it doesn't parse.
+#[flutter_rust_bridge::frb(sync)]
+pub fn edit(json: String) -> bool {
+    match serde_json::from_str::<mira_proto::LayoutEdit>(&json) {
+        Ok(e) => {
+            send(ClientMsg::Edit(e));
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 // ---- touchpad & keyboard ----------------------------------------------------
@@ -266,6 +281,7 @@ async fn run(
                 platform: cfg.platform.clone(),
                 app_version: cfg.app_version.clone(),
                 screen: (cfg.screen_w, cfg.screen_h),
+                form: cfg.form.clone(),
             }))
             .await;
 

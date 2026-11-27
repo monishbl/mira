@@ -1,6 +1,7 @@
 mod adb;
 mod admin;
 mod autostart;
+mod catalog;
 mod config;
 mod hub;
 mod session;

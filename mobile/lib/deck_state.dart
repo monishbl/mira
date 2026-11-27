@@ -12,7 +12,7 @@ import 'src/rust/api/client.dart' as link;
 class TileDef {
   TileDef(this.id, this.x, this.y, this.w, this.h, this.label, this.icon, this.kind, this.metric);
   final String id;
-  final int x, y, w, h;
+  int x, y, w, h; // mutable during edit-mode drags
   final String label;
   final String? icon;
   final String kind; // Button, Toggle, Slider, NowPlaying, Mixer, Stat, Clock
@@ -24,6 +24,22 @@ class TileDef {
     final metric = k is Map ? (k.values.first as Map)['metric'] as String? : null;
     return TileDef(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], kind, metric);
   }
+
+  TileDef copy() => TileDef(id, x, y, w, h, label, icon, kind, metric);
+
+  bool overlaps(int ox, int oy, int ow, int oh) => x < ox + ow && ox < x + w && y < oy + oh && oy < y + h;
+}
+
+/// A control the user can add from the gallery.
+class CatalogEntry {
+  CatalogEntry(this.id, this.name, this.category, this.icon, this.kind, this.w, this.h);
+  final String id, name, category, kind;
+  final String? icon;
+  final int w, h;
+  factory CatalogEntry.fromJson(Map<String, dynamic> j) {
+    final k = j['kind'];
+    return CatalogEntry(j['id'], j['name'], j['category'], j['icon'], k is String ? k : (k as Map).keys.first, j['w'], j['h']);
+  }
 }
 
 class PageDef {
@@ -33,11 +49,12 @@ class PageDef {
 }
 
 class DeckLayout {
-  DeckLayout(this.cols, this.rows, this.pages);
+  DeckLayout(this.form, this.cols, this.rows, this.pages);
+  final String form;
   final int cols, rows;
   final List<PageDef> pages;
 
-  factory DeckLayout.fromJson(Map<String, dynamic> j) => DeckLayout(j['cols'], j['rows'], [
+  factory DeckLayout.fromJson(Map<String, dynamic> j) => DeckLayout(j['form'] ?? 'phone', j['cols'], j['rows'], [
     for (final p in j['pages'] as List)
       PageDef(p['id'], p['name'], [for (final t in p['tiles'] as List) TileDef.fromJson(t)]),
   ]);
@@ -104,6 +121,21 @@ class DeckState extends ChangeNotifier {
   List<String> lanUrls = [];
   String deviceName = 'Phone';
 
+  List<CatalogEntry> catalog = [];
+
+  /// iOS-style edit mode (jiggle, drag, resize, add/remove).
+  bool editing = false;
+
+  /// Last refused edit, shown as a snackbar; [errorSeq] bumps on each one.
+  String? lastError;
+  int errorSeq = 0;
+
+  /// "phone" or "tablet" (shortest side >= 600 dp).
+  String form = 'phone';
+
+  /// Allow portrait (the deck is designed landscape-first, like StandBy).
+  bool allowPortrait = false;
+
   /// Keep the link alive with the screen off (Android foreground service).
   bool stayConnected = true;
   String _notified = '';
@@ -111,7 +143,19 @@ class DeckState extends ChangeNotifier {
   StreamSubscription<link.LinkEvent>? _sub;
   SharedPreferences? _prefs;
 
-  Future<void> start({required int screenW, required int screenH}) async {
+  Future<void> loadPrefs() async {
+    _prefs ??= await SharedPreferences.getInstance();
+    allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
+  }
+
+  Future<void> setAllowPortrait(bool on) async {
+    allowPortrait = on;
+    await _prefs?.setBool('allow_portrait', on);
+    notifyListeners();
+  }
+
+  Future<void> start({required int screenW, required int screenH, required String form}) async {
+    this.form = form;
     _prefs ??= await SharedPreferences.getInstance();
     lanUrls = _prefs!.getStringList('lan_urls') ?? [];
     deviceName = _prefs!.getString('device_name') ?? deviceName;
@@ -128,6 +172,7 @@ class DeckState extends ChangeNotifier {
             appVersion: '0.1.0',
             screenW: screenW,
             screenH: screenH,
+            form: form,
           ),
         )
         .listen(_onEvent);
@@ -225,6 +270,11 @@ class DeckState extends ChangeNotifier {
         stats = body;
         _push(cpuHistory, (body['cpu_pct'] as num).toDouble());
         _push(netHistory, ((body['net_rx_bps'] as num) + (body['net_tx_bps'] as num)).toDouble());
+      case 'Catalog':
+        catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
+      case 'EditRejected':
+        lastError = body['reason'];
+        errorSeq++;
       case 'Toast':
         break;
     }
@@ -246,6 +296,39 @@ class DeckState extends ChangeNotifier {
   }
 
   void media(String cmd) => link.media(cmd: cmd);
+
+  // ---- editing (daemon applies, saves and echoes the new layout) -------------
+
+  void setEditing(bool on) {
+    editing = on;
+    notifyListeners();
+  }
+
+  void _edit(Map<String, dynamic> op) => link.edit(json: jsonEncode(op));
+
+  /// Commits new positions for tiles on [page] (already applied locally).
+  void place(String page, List<TileDef> tiles) {
+    _edit({
+      'Place': {
+        'page': page,
+        'tiles': [for (final t in tiles) {'tile': t.id, 'x': t.x, 'y': t.y, 'w': t.w, 'h': t.h}],
+      },
+    });
+    notifyListeners();
+  }
+
+  void addControl(String page, String catalogId) => _edit({'Add': {'page': page, 'catalog': catalogId, 'at': null}});
+
+  void removeTile(String page, String tile) {
+    layout?.pages.where((p) => p.id == page).forEach((p) => p.tiles.removeWhere((t) => t.id == tile));
+    _edit({'Remove': {'tile': tile}});
+    notifyListeners();
+  }
+
+  void addPage(String name) => _edit({'AddPage': {'name': name}});
+  void removePage(String page) => _edit({'RemovePage': {'page': page}});
+  void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
+  void movePage(String page, int index) => _edit({'MovePage': {'page': page, 'index': index}});
   void setVolume(String target, double v) => link.setVolume(target: target, volume: v);
   void setMute(String target, bool mute) => link.setMute(target: target, mute: mute);
 }

@@ -38,9 +38,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         async move { s.send(encode(&msg)).await.is_ok() }
     };
 
-    // Initial snapshot.
-    let layout = hub.config.borrow().layout();
-    send(ServerMsg::Layout(layout)).await;
+    // Initial snapshot. The layout follows the device's Hello (it depends
+    // on whether it's a phone or a tablet).
+    let mut form: Option<String> = None;
     send(ServerMsg::Audio(hub.audio_state())).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
@@ -54,7 +54,14 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 let Some(ev) = ev else { break };
                 match ev {
                     Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
-                        Ok(msg) => handle(&hub, &send, msg).await,
+                        Ok(msg) => {
+                            let had_form = form.is_some();
+                            handle(&hub, &send, msg, &mut form).await;
+                            if !had_form && form.is_some() {
+                                sent_states.clear();
+                                push_states(&hub, &send, &mut sent_states).await;
+                            }
+                        }
                         Err(e) => warn!(session = %id, %e, "undecodable message"),
                     },
                     Event::ActivePath(k) => info!(session = %id, active = ?k, "active path"),
@@ -66,8 +73,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
             }
             Ok(()) = cfg_rx.changed() => {
-                let layout = cfg_rx.borrow_and_update().layout();
-                send(ServerMsg::Layout(layout)).await;
+                let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
+                if let Some(layout) = layout {
+                    send(ServerMsg::Layout(layout)).await;
+                }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
             }
@@ -90,7 +99,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     }
 }
 
-async fn handle<F, Fut>(hub: &Arc<Hub>, send: &F, msg: ClientMsg)
+async fn handle<F, Fut>(hub: &Arc<Hub>, send: &F, msg: ClientMsg, form: &mut Option<String>)
 where
     F: Fn(ServerMsg) -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -100,9 +109,13 @@ where
             device_name,
             platform,
             app_version,
+            form: device_form,
             ..
         } => {
-            info!(device_name, platform, app_version, "device hello");
+            info!(
+                device_name,
+                platform, app_version, device_form, "device hello"
+            );
             send(ServerMsg::Welcome {
                 daemon_version: env!("CARGO_PKG_VERSION").into(),
                 host: crate::hostname(),
@@ -110,13 +123,27 @@ where
                 lan_urls: hub.lan_urls.clone(),
             })
             .await;
+            let layout = hub.config.borrow().layout(&device_form);
+            send(ServerMsg::Layout(layout)).await;
+            send(ServerMsg::Catalog(crate::catalog::entries())).await;
+            *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {
             send(ServerMsg::Echo { n, sent_us }).await;
         }
-        ClientMsg::Press { tile } => hub.press(&tile).await,
-        ClientMsg::Release { tile } => hub.release(&tile).await,
-        ClientMsg::Slider { tile, value } => hub.slider(&tile, value).await,
+        ClientMsg::Press { tile } => hub.press(form_of(form), &tile).await,
+        ClientMsg::Release { tile } => hub.release(form_of(form), &tile).await,
+        ClientMsg::Slider { tile, value } => hub.slider(form_of(form), &tile, value).await,
+        ClientMsg::Edit(edit) => {
+            info!(?edit, "layout edit");
+            if let Err(e) = hub.apply_edit(form_of(form), edit) {
+                warn!("layout edit refused: {e:#}");
+                send(ServerMsg::EditRejected {
+                    reason: format!("{e:#}"),
+                })
+                .await;
+            }
+        }
         ClientMsg::Media(cmd) => {
             if let Some(m) = &hub.media
                 && let Err(e) = m.control(cmd).await
@@ -185,4 +212,8 @@ async fn changed<T: Clone>(rx: &mut Option<watch::Receiver<T>>) -> Option<T> {
         },
         None => std::future::pending().await,
     }
+}
+
+fn form_of(form: &Option<String>) -> &str {
+    form.as_deref().unwrap_or("phone")
 }

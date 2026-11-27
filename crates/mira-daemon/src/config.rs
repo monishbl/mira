@@ -1,15 +1,28 @@
-//! On-disk configuration: pages, tiles and what each tile does.
-//! Lives at ~/.config/mira/config.json (Windows: %APPDATA%\mira\config.json).
+//! On-disk configuration: per-device layouts, pages, tiles and what each
+//! tile does. Lives at ~/.config/mira/config.json
+//! (Windows: %APPDATA%\mira\config.json).
 
 use mira_proto::{Layout, MediaCmd, Page, Tile, TileKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Device form factors with their own layout. Unknown forms (and tablets
+/// without a layout yet) fall back to `phone`.
+pub const FORMS: &[&str] = &["phone", "tablet"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
-    #[serde(default = "default_cols")]
+    #[serde(default = "v2")]
+    pub version: u32,
+    /// Keyed by form factor: "phone", "tablet".
+    pub layouts: BTreeMap<String, LayoutCfg>,
+}
+
+/// A landscape grid that fills the screen (portrait shows it transposed).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LayoutCfg {
     pub cols: u8,
-    #[serde(default = "default_rows")]
     pub rows: u8,
     pub pages: Vec<PageCfg>,
 }
@@ -19,6 +32,20 @@ pub struct PageCfg {
     pub id: String,
     pub name: String,
     pub tiles: Vec<TileCfg>,
+}
+
+/// Config files written before per-device layouts existed.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AnyConfig {
+    V2(Config),
+    V1 {
+        #[serde(default = "default_cols")]
+        cols: u8,
+        #[serde(default = "default_rows")]
+        rows: u8,
+        pages: Vec<PageCfg>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -95,6 +122,9 @@ pub enum Action {
 fn one() -> u8 {
     1
 }
+fn v2() -> u32 {
+    2
+}
 fn default_cols() -> u8 {
     5
 }
@@ -109,11 +139,28 @@ impl Config {
             .unwrap_or_else(|| PathBuf::from("mira-config.json"))
     }
 
-    /// Loads the config, writing the starter config on first run.
+    /// Loads the config (migrating old formats), writing the starter
+    /// config on first run.
     pub fn load_or_init(path: &Path) -> anyhow::Result<Self> {
         if path.exists() {
             let text = std::fs::read_to_string(path)?;
-            let cfg: Config = serde_json::from_str(&text)?;
+            let cfg = match serde_json::from_str::<AnyConfig>(&text)? {
+                AnyConfig::V2(c) => c,
+                AnyConfig::V1 { cols, rows, pages } => {
+                    let backup = path.with_extension("v1.json");
+                    std::fs::write(&backup, &text)?;
+                    tracing::info!(backup = %backup.display(), "migrated config to per-device layouts");
+                    let cfg = Config {
+                        version: 2,
+                        layouts: BTreeMap::from([(
+                            "phone".into(),
+                            LayoutCfg { cols, rows, pages },
+                        )]),
+                    };
+                    cfg.save(path)?;
+                    cfg
+                }
+            };
             cfg.validate().map_err(anyhow::Error::msg)?;
             return Ok(cfg);
         }
@@ -133,46 +180,40 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        let mut ids = std::collections::HashSet::new();
-        for p in &self.pages {
-            for t in &p.tiles {
-                if !ids.insert(&t.id) {
-                    return Err(format!("duplicate tile id `{}`", t.id));
-                }
-                if t.w == 0 || t.h == 0 || t.x + t.w > self.cols || t.y + t.h > self.rows {
-                    return Err(format!(
-                        "tile `{}` is outside the {}x{} grid",
-                        t.id, self.cols, self.rows
-                    ));
-                }
-                for a in [&t.on_press, &t.on_release, &t.off_press]
-                    .into_iter()
-                    .flatten()
-                {
-                    validate_action(a).map_err(|e| format!("tile `{}`: {e}", t.id))?;
-                }
-            }
+        if !self.layouts.contains_key("phone") {
+            return Err("a `phone` layout is required (others fall back to it)".into());
+        }
+        for (form, l) in &self.layouts {
+            l.validate().map_err(|e| format!("{form} layout: {e}"))?;
         }
         Ok(())
     }
 
-    pub fn tile(&self, id: &str) -> Option<&TileCfg> {
-        self.pages
-            .iter()
-            .flat_map(|p| &p.tiles)
-            .find(|t| t.id == id)
+    /// The layout a device of `form` uses.
+    pub fn layout_for(&self, form: &str) -> (&str, &LayoutCfg) {
+        match self.layouts.get_key_value(form) {
+            Some((k, l)) => (k.as_str(), l),
+            None => ("phone", &self.layouts["phone"]),
+        }
     }
 
+    pub fn tile(&self, form: &str, id: &str) -> Option<&TileCfg> {
+        self.layout_for(form).1.tiles().find(|t| t.id == id)
+    }
+
+    /// Every tile of every layout (for state computation).
     pub fn tiles(&self) -> impl Iterator<Item = &TileCfg> {
-        self.pages.iter().flat_map(|p| &p.tiles)
+        self.layouts.values().flat_map(|l| l.tiles())
     }
 
-    /// What the phone gets: layout only, no actions.
-    pub fn layout(&self) -> Layout {
+    /// What a device gets: its layout, without actions.
+    pub fn layout(&self, form: &str) -> Layout {
+        let (key, l) = self.layout_for(form);
         Layout {
-            cols: self.cols,
-            rows: self.rows,
-            pages: self
+            form: key.to_string(),
+            cols: l.cols,
+            rows: l.rows,
+            pages: l
                 .pages
                 .iter()
                 .map(|p| Page {
@@ -197,8 +238,75 @@ impl Config {
         }
     }
 
-    fn starter() -> Self {
+    pub(crate) fn starter() -> Self {
         serde_json::from_str(include_str!("starter-config.json")).expect("starter config is valid")
+    }
+}
+
+impl LayoutCfg {
+    pub fn tiles(&self) -> impl Iterator<Item = &TileCfg> {
+        self.pages.iter().flat_map(|p| &p.tiles)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.cols == 0 || self.rows == 0 || self.cols > 24 || self.rows > 24 {
+            return Err(format!("grid {}x{} out of range", self.cols, self.rows));
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut page_ids = std::collections::HashSet::new();
+        for p in &self.pages {
+            if !page_ids.insert(&p.id) {
+                return Err(format!("duplicate page id `{}`", p.id));
+            }
+            let mut used = vec![false; self.cols as usize * self.rows as usize];
+            for t in &p.tiles {
+                if !ids.insert(&t.id) {
+                    return Err(format!("duplicate tile id `{}`", t.id));
+                }
+                if t.w == 0 || t.h == 0 || t.x + t.w > self.cols || t.y + t.h > self.rows {
+                    return Err(format!(
+                        "tile `{}` is outside the {}x{} grid",
+                        t.id, self.cols, self.rows
+                    ));
+                }
+                for y in t.y..t.y + t.h {
+                    for x in t.x..t.x + t.w {
+                        let cell = &mut used[y as usize * self.cols as usize + x as usize];
+                        if *cell {
+                            return Err(format!(
+                                "tile `{}` overlaps another tile on page `{}`",
+                                t.id, p.name
+                            ));
+                        }
+                        *cell = true;
+                    }
+                }
+                for a in [&t.on_press, &t.on_release, &t.off_press]
+                    .into_iter()
+                    .flatten()
+                {
+                    validate_action(a).map_err(|e| format!("tile `{}`: {e}", t.id))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// First free top-left position for a `w`x`h` tile on `page`.
+    pub fn free_spot(&self, page: &PageCfg, w: u8, h: u8) -> Option<(u8, u8)> {
+        let fits = |x: u8, y: u8| {
+            page.tiles
+                .iter()
+                .all(|t| x + w <= t.x || t.x + t.w <= x || y + h <= t.y || t.y + t.h <= y)
+        };
+        for y in 0..=self.rows.checked_sub(h)? {
+            for x in 0..=self.cols.checked_sub(w)? {
+                if fits(x, y) {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -218,18 +326,61 @@ mod tests {
     fn starter_is_valid() {
         let c = Config::starter();
         c.validate().unwrap();
-        assert!(!c.layout().pages.is_empty());
+        assert!(!c.layout("phone").pages.is_empty());
+        assert_eq!(c.layout("tablet").form, "phone"); // falls back
     }
 
     #[test]
-    fn rejects_bad_hotkey_and_overlap_bounds() {
+    fn rejects_bad_hotkey_bounds_and_overlap() {
         let mut c = Config::starter();
-        c.pages[0].tiles[0].on_press = Some(Action::Hotkey {
+        let l = c.layouts.get_mut("phone").unwrap();
+        l.pages[0].tiles[0].on_press = Some(Action::Hotkey {
             keys: "ctrl+bogus".into(),
         });
         assert!(c.validate().is_err());
+
         let mut c = Config::starter();
-        c.pages[0].tiles[0].x = 200;
+        c.layouts.get_mut("phone").unwrap().pages[0].tiles[0].x = 200;
         assert!(c.validate().is_err());
+
+        let mut c = Config::starter();
+        let p = &mut c.layouts.get_mut("phone").unwrap().pages[0];
+        let (x, y) = (p.tiles[0].x, p.tiles[0].y);
+        p.tiles[1].x = x;
+        p.tiles[1].y = y;
+        assert!(c.validate().unwrap_err().contains("overlaps"));
+    }
+
+    #[test]
+    fn migrates_v1() {
+        let dir = std::env::temp_dir().join(format!("mira-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"cols":5,"rows":3,"pages":[{"id":"p","name":"P","tiles":[{"id":"a","x":0,"y":0,"kind":"Button"}]}]}"#,
+        )
+        .unwrap();
+        let c = Config::load_or_init(&path).unwrap();
+        assert_eq!(c.layouts["phone"].cols, 5);
+        assert!(path.with_extension("v1.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn free_spot_skips_used_cells() {
+        let l = LayoutCfg {
+            cols: 2,
+            rows: 1,
+            pages: vec![PageCfg {
+                id: "p".into(),
+                name: "P".into(),
+                tiles: vec![
+                    serde_json::from_str(r#"{"id":"a","x":0,"y":0,"kind":"Button"}"#).unwrap(),
+                ],
+            }],
+        };
+        assert_eq!(l.free_spot(&l.pages[0], 1, 1), Some((1, 0)));
+        assert_eq!(l.free_spot(&l.pages[0], 2, 1), None);
     }
 }

@@ -98,11 +98,99 @@ impl Hub {
         Ok(())
     }
 
+    /// Applies a layout edit from a device and broadcasts the result.
+    pub fn apply_edit(&self, form: &str, edit: mira_proto::LayoutEdit) -> anyhow::Result<()> {
+        use mira_proto::LayoutEdit as E;
+        let mut cfg = (**self.config.borrow()).clone();
+        // Editing a fallback layout gives this form its own copy.
+        let key = cfg.layout_for(form).0.to_string();
+        let mut layout = cfg.layouts[&key].clone();
+        let key = if crate::config::FORMS.contains(&form) {
+            form.to_string()
+        } else {
+            key
+        };
+        let page_mut = |l: &mut crate::config::LayoutCfg, id: &str| -> anyhow::Result<usize> {
+            l.pages
+                .iter()
+                .position(|p| p.id == id)
+                .ok_or_else(|| anyhow!("no page `{id}`"))
+        };
+        match edit {
+            E::Place { page, tiles } => {
+                let i = page_mut(&mut layout, &page)?;
+                for p in tiles {
+                    let t = layout.pages[i]
+                        .tiles
+                        .iter_mut()
+                        .find(|t| t.id == p.tile)
+                        .ok_or_else(|| anyhow!("no tile `{}` on that page", p.tile))?;
+                    (t.x, t.y, t.w, t.h) = (p.x, p.y, p.w, p.h);
+                }
+            }
+            E::Add { page, catalog, at } => {
+                let i = page_mut(&mut layout, &page)?;
+                let item = crate::catalog::items()
+                    .into_iter()
+                    .find(|c| c.id == catalog)
+                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+                let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
+                let (x, y) = match at {
+                    Some(at) => at,
+                    None => layout
+                        .free_spot(&layout.pages[i], w, h)
+                        .ok_or_else(|| anyhow!("no room for a {w}x{h} control on this screen"))?,
+                };
+                let mut tile = item.tile;
+                tile.id = unique_id(&layout, &catalog);
+                (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
+                layout.pages[i].tiles.push(tile);
+            }
+            E::Remove { tile } => {
+                let before: usize = layout.pages.iter().map(|p| p.tiles.len()).sum();
+                for p in &mut layout.pages {
+                    p.tiles.retain(|t| t.id != tile);
+                }
+                if layout.pages.iter().map(|p| p.tiles.len()).sum::<usize>() == before {
+                    anyhow::bail!("no tile `{tile}`");
+                }
+            }
+            E::AddPage { name } => {
+                let id = unique_id(&layout, "page");
+                layout.pages.push(crate::config::PageCfg {
+                    id,
+                    name,
+                    tiles: vec![],
+                });
+            }
+            E::RemovePage { page } => {
+                if layout.pages.len() <= 1 {
+                    anyhow::bail!("can't remove the last screen");
+                }
+                let i = page_mut(&mut layout, &page)?;
+                layout.pages.remove(i);
+            }
+            E::RenamePage { page, name } => {
+                let i = page_mut(&mut layout, &page)?;
+                layout.pages[i].name = name;
+            }
+            E::MovePage { page, index } => {
+                let i = page_mut(&mut layout, &page)?;
+                let p = layout.pages.remove(i);
+                layout
+                    .pages
+                    .insert((index as usize).min(layout.pages.len()), p);
+            }
+        }
+        cfg.layouts.insert(key, layout);
+        self.replace_config(cfg)
+    }
+
     // ---- tile events -----------------------------------------------------
 
-    pub async fn press(self: &Arc<Self>, tile_id: &str) {
+    pub async fn press(self: &Arc<Self>, form: &str, tile_id: &str) {
         let cfg = self.config.borrow().clone();
-        let Some(tile) = cfg.tile(tile_id) else {
+        let Some(tile) = cfg.tile(form, tile_id) else {
             warn!(tile_id, "press on unknown tile");
             return;
         };
@@ -126,16 +214,16 @@ impl Hub {
         }
     }
 
-    pub async fn release(self: &Arc<Self>, tile_id: &str) {
+    pub async fn release(self: &Arc<Self>, form: &str, tile_id: &str) {
         let cfg = self.config.borrow().clone();
-        if let Some(a) = cfg.tile(tile_id).and_then(|t| t.on_release.clone()) {
+        if let Some(a) = cfg.tile(form, tile_id).and_then(|t| t.on_release.clone()) {
             self.spawn_action(tile_id.to_string(), a);
         }
     }
 
-    pub async fn slider(self: &Arc<Self>, tile_id: &str, value: f32) {
+    pub async fn slider(self: &Arc<Self>, form: &str, tile_id: &str, value: f32) {
         let cfg = self.config.borrow().clone();
-        let Some(bind) = cfg.tile(tile_id).and_then(|t| t.bind.clone()) else {
+        let Some(bind) = cfg.tile(form, tile_id).and_then(|t| t.bind.clone()) else {
             return;
         };
         if let Some(target) = bind.strip_prefix("volume:") {
@@ -349,4 +437,17 @@ fn spawn_input_thread() -> std::sync::mpsc::Sender<InputJob> {
         })
         .expect("spawn input thread");
     tx
+}
+
+/// `<prefix>-<n>` not used by any tile or page in the layout.
+fn unique_id(layout: &crate::config::LayoutCfg, prefix: &str) -> String {
+    let taken: std::collections::HashSet<&str> = layout
+        .pages
+        .iter()
+        .flat_map(|p| std::iter::once(p.id.as_str()).chain(p.tiles.iter().map(|t| t.id.as_str())))
+        .collect();
+    (1..)
+        .map(|n| format!("{prefix}-{n}"))
+        .find(|id| !taken.contains(id.as_str()))
+        .unwrap()
 }

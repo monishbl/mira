@@ -1,5 +1,6 @@
 // Renders the deck with sample data at phone and tablet sizes and writes
 // PNGs to test/goldens/. Run: flutter test --update-goldens
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,34 +25,45 @@ Future<void> _loadFonts() async {
   await load('MaterialIcons', ['MaterialIcons-Regular.otf']);
 }
 
-DeckState _sample() {
-  final s = DeckState();
-  final layout = {
-    'cols': 5,
-    'rows': 3,
+/// The daemon's real starter config, so previews can't drift from it.
+Map<String, dynamic> _starterLayout() {
+  final cfg = jsonDecode(File('../crates/mira-daemon/src/starter-config.json').readAsStringSync());
+  final phone = cfg['layouts']['phone'] as Map<String, dynamic>;
+  return {
+    'form': 'phone',
+    'cols': phone['cols'],
+    'rows': phone['rows'],
     'pages': [
-      {
-        'id': 'home',
-        'name': 'Home',
-        'tiles': [
-          {'id': 'np', 'x': 0, 'y': 0, 'w': 2, 'h': 2, 'label': '', 'icon': null, 'kind': 'NowPlaying'},
-          {'id': 'prev', 'x': 2, 'y': 0, 'w': 1, 'h': 1, 'label': 'Prev', 'icon': 'skip_previous', 'kind': 'Button'},
-          {'id': 'play', 'x': 3, 'y': 0, 'w': 1, 'h': 1, 'label': 'Play/Pause', 'icon': 'play_pause', 'kind': 'Button'},
-          {'id': 'next', 'x': 4, 'y': 0, 'w': 1, 'h': 1, 'label': 'Next', 'icon': 'skip_next', 'kind': 'Button'},
-          {'id': 'mic', 'x': 2, 'y': 1, 'w': 1, 'h': 1, 'label': 'Mic', 'icon': 'mic_off', 'kind': 'Toggle'},
-          {'id': 'ptt', 'x': 3, 'y': 1, 'w': 1, 'h': 1, 'label': 'Push to talk', 'icon': 'mic', 'kind': 'Button'},
-          {'id': 'spk', 'x': 4, 'y': 1, 'w': 1, 'h': 1, 'label': 'Speakers', 'icon': 'volume_off', 'kind': 'Toggle'},
-          {'id': 'vol', 'x': 0, 'y': 2, 'w': 3, 'h': 1, 'label': 'Volume', 'icon': null, 'kind': 'Slider'},
-          {'id': 'cpu', 'x': 3, 'y': 2, 'w': 1, 'h': 1, 'label': 'CPU', 'icon': null, 'kind': {'Stat': {'metric': 'cpu'}}},
-          {'id': 'clock', 'x': 4, 'y': 2, 'w': 1, 'h': 1, 'label': '', 'icon': null, 'kind': 'Clock'},
-        ],
-      },
+      for (final p in phone['pages'] as List)
+        {
+          'id': p['id'],
+          'name': p['name'],
+          'tiles': [
+            for (final t in p['tiles'] as List)
+              {
+                'id': t['id'], 'x': t['x'], 'y': t['y'], 'w': t['w'] ?? 1, 'h': t['h'] ?? 1,
+                'label': t['label'] ?? '', 'icon': t['icon'], 'kind': t['kind'],
+              }
+          ],
+        }
     ],
   };
+}
+
+DeckState _sample({bool editing = false, int page = 0}) {
+  final s = DeckState();
+  final layout = _starterLayout();
+  if (page != 0) {
+    final pages = layout['pages'] as List;
+    pages.insert(0, pages.removeAt(page));
+  }
   s.applyMessage({'Welcome': {'daemon_version': '0.1.0', 'host': 'system1', 'os': 'linux', 'lan_urls': []}});
   s.applyMessage({'Layout': layout});
   s.applyMessage({'TileState': {'tile': 'vol', 'state': {'Value': 0.62}}});
   s.applyMessage({'TileState': {'tile': 'mic', 'state': {'On': true}}});
+  s.applyMessage({'TileState': {'tile': 'vol2', 'state': {'Value': 0.62}}});
+  s.applyMessage({'TileState': {'tile': 'micvol', 'state': {'Value': 0.8}}});
+  s.applyMessage({'Audio': {'outputs': [{'id': 'out:spk', 'label': 'Speakers', 'volume': 0.62, 'mute': false, 'is_default': true}], 'inputs': [{'id': 'in:mic', 'label': 'Microphone', 'volume': 0.8, 'mute': true, 'is_default': true}], 'apps': [{'id': 'app:Spotify', 'label': 'Spotify', 'volume': 0.9, 'mute': false, 'is_default': false}, {'id': 'app:Firefox', 'label': 'Firefox', 'volume': 0.4, 'mute': false, 'is_default': false}]}});
   s.applyMessage({
     'NowPlaying': {
       'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': "Hurry Up, We're Dreaming",
@@ -66,6 +78,7 @@ DeckState _sample() {
       }
     });
   }
+  s.editing = editing;
   s.path = LinkPath.usb;
   s.wifiUp = true;
   return s;
@@ -77,14 +90,16 @@ void main() {
     await _loadFonts();
   });
 
-  const sizes = {
-    'phone-portrait': Size(412, 915),
-    'phone-landscape': Size(915, 412),
-    'tablet-landscape': Size(1280, 800),
-    'tablet-portrait': Size(800, 1280),
+  const cases = <String, (Size, bool, int)>{
+    'phone-landscape': (Size(915, 412), false, 0),
+    'phone-landscape-controls': (Size(915, 412), false, 1),
+    'phone-landscape-shortcuts': (Size(915, 412), false, 2),
+    'phone-landscape-edit': (Size(915, 412), true, 0),
+    'tablet-landscape': (Size(1280, 800), false, 0),
+    'phone-portrait': (Size(412, 915), false, 0),
   };
 
-  for (final MapEntry(key: name, value: size) in sizes.entries) {
+  for (final MapEntry(key: name, value: (size, editing, page)) in cases.entries) {
     testWidgets('deck $name', (tester) async {
       tester.view.physicalSize = size * 2.5;
       tester.view.devicePixelRatio = 2.5;
@@ -92,7 +107,7 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
-        home: DeckScreen(state: _sample(), autoStart: false),
+        home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false),
       ));
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull); // no overflow errors

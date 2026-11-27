@@ -134,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
             platform: "sim".into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             screen: (1080, 2400),
+            form: "phone".into(),
         }))
         .await?;
 

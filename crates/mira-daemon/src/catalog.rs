@@ -1,0 +1,321 @@
+//! Ready-made controls for the phone's "add control" gallery. Each entry is
+//! a tile template including its action; adding one copies it into the
+//! layout under a fresh id. Custom actions are set up in the admin panel.
+
+use crate::config::{Action, TileCfg};
+use mira_proto::{CatalogEntry, MediaCmd, TileKind};
+
+pub struct Item {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: &'static str,
+    pub w: u8,
+    pub h: u8,
+    pub tile: TileCfg,
+}
+
+fn tile(label: &str, icon: Option<&str>, kind: TileKind) -> TileCfg {
+    TileCfg {
+        id: String::new(),
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+        label: label.into(),
+        icon: icon.map(Into::into),
+        kind,
+        bind: None,
+        on_press: None,
+        on_release: None,
+        off_press: None,
+    }
+}
+
+fn button(label: &str, icon: &str, action: Action) -> TileCfg {
+    TileCfg {
+        on_press: Some(action),
+        ..tile(label, Some(icon), TileKind::Button)
+    }
+}
+
+fn hotkey(keys: &str) -> Action {
+    Action::Hotkey { keys: keys.into() }
+}
+
+fn media(cmd: MediaCmd) -> Action {
+    Action::Media { cmd }
+}
+
+pub fn items() -> Vec<Item> {
+    let mute = |t: &str| Action::Mute {
+        target: t.into(),
+        mute: None,
+    };
+    let item = |id, name, category, w, h, tile| Item {
+        id,
+        name,
+        category,
+        w,
+        h,
+        tile,
+    };
+    vec![
+        // Media
+        item(
+            "now_playing",
+            "Now Playing",
+            "Media",
+            4,
+            4,
+            tile("", None, TileKind::NowPlaying),
+        ),
+        item(
+            "now_playing_small",
+            "Now Playing (small)",
+            "Media",
+            4,
+            2,
+            tile("", None, TileKind::NowPlaying),
+        ),
+        item(
+            "play_pause",
+            "Play / Pause",
+            "Media",
+            1,
+            1,
+            button("Play/Pause", "play_pause", media(MediaCmd::PlayPause)),
+        ),
+        item(
+            "next",
+            "Next track",
+            "Media",
+            1,
+            1,
+            button("Next", "skip_next", media(MediaCmd::Next)),
+        ),
+        item(
+            "previous",
+            "Previous track",
+            "Media",
+            1,
+            1,
+            button("Previous", "skip_previous", media(MediaCmd::Previous)),
+        ),
+        // Audio
+        item(
+            "volume",
+            "Volume slider",
+            "Audio",
+            1,
+            3,
+            TileCfg {
+                bind: Some("volume:out:default".into()),
+                ..tile("Volume", Some("volume_up"), TileKind::Slider)
+            },
+        ),
+        item(
+            "volume_wide",
+            "Volume bar",
+            "Audio",
+            4,
+            1,
+            TileCfg {
+                bind: Some("volume:out:default".into()),
+                ..tile("Volume", Some("volume_up"), TileKind::Slider)
+            },
+        ),
+        item(
+            "mic_volume",
+            "Mic level",
+            "Audio",
+            1,
+            3,
+            TileCfg {
+                bind: Some("volume:in:default".into()),
+                ..tile("Mic", Some("mic"), TileKind::Slider)
+            },
+        ),
+        item(
+            "mic_mute",
+            "Mic mute",
+            "Audio",
+            1,
+            1,
+            TileCfg {
+                bind: Some("mute:in:default".into()),
+                on_press: Some(mute("in:default")),
+                ..tile("Mic", Some("mic_off"), TileKind::Toggle)
+            },
+        ),
+        item(
+            "speaker_mute",
+            "Speaker mute",
+            "Audio",
+            1,
+            1,
+            TileCfg {
+                bind: Some("mute:out:default".into()),
+                on_press: Some(mute("out:default")),
+                ..tile("Speakers", Some("volume_off"), TileKind::Toggle)
+            },
+        ),
+        item(
+            "push_to_talk",
+            "Push to talk",
+            "Audio",
+            1,
+            1,
+            TileCfg {
+                on_press: Some(Action::Mute {
+                    target: "in:default".into(),
+                    mute: Some(false),
+                }),
+                on_release: Some(Action::Mute {
+                    target: "in:default".into(),
+                    mute: Some(true),
+                }),
+                ..tile("Push to talk", Some("mic"), TileKind::Button)
+            },
+        ),
+        item(
+            "mixer",
+            "Mixer",
+            "Audio",
+            4,
+            4,
+            tile("Mixer", None, TileKind::Mixer),
+        ),
+        // System
+        item(
+            "clock",
+            "Clock",
+            "System",
+            4,
+            2,
+            tile("", None, TileKind::Clock),
+        ),
+        item(
+            "clock_big",
+            "Clock (large)",
+            "System",
+            4,
+            4,
+            tile("", None, TileKind::Clock),
+        ),
+        item(
+            "cpu",
+            "CPU",
+            "System",
+            2,
+            2,
+            tile(
+                "CPU",
+                None,
+                TileKind::Stat {
+                    metric: "cpu".into(),
+                },
+            ),
+        ),
+        item(
+            "memory",
+            "Memory",
+            "System",
+            2,
+            1,
+            tile(
+                "Memory",
+                None,
+                TileKind::Stat {
+                    metric: "mem".into(),
+                },
+            ),
+        ),
+        item(
+            "network",
+            "Network",
+            "System",
+            2,
+            1,
+            tile(
+                "Network",
+                None,
+                TileKind::Stat {
+                    metric: "net".into(),
+                },
+            ),
+        ),
+        // Input
+        item(
+            "touchpad",
+            "Touchpad & keyboard",
+            "Input",
+            1,
+            1,
+            tile("Touchpad", Some("touchpad"), TileKind::Touchpad),
+        ),
+        item(
+            "copy",
+            "Copy",
+            "Input",
+            1,
+            1,
+            button("Copy", "copy", hotkey("ctrl+c")),
+        ),
+        item(
+            "paste",
+            "Paste",
+            "Input",
+            1,
+            1,
+            button("Paste", "paste", hotkey("ctrl+v")),
+        ),
+        item(
+            "undo",
+            "Undo",
+            "Input",
+            1,
+            1,
+            button("Undo", "undo", hotkey("ctrl+z")),
+        ),
+        item(
+            "screenshot",
+            "Screenshot",
+            "Input",
+            1,
+            1,
+            button("Screenshot", "screenshot", hotkey("printscreen")),
+        ),
+        // Custom
+        item(
+            "custom",
+            "Custom button",
+            "Custom",
+            1,
+            1,
+            tile("Custom", Some("bolt"), TileKind::Button),
+        ),
+        item(
+            "custom_wide",
+            "Custom button (wide)",
+            "Custom",
+            2,
+            1,
+            tile("Custom", Some("bolt"), TileKind::Button),
+        ),
+    ]
+}
+
+pub fn entries() -> Vec<CatalogEntry> {
+    items()
+        .into_iter()
+        .map(|i| CatalogEntry {
+            id: i.id.into(),
+            name: i.name.into(),
+            category: i.category.into(),
+            icon: i.tile.icon.clone(),
+            kind: i.tile.kind.clone(),
+            w: i.w,
+            h: i.h,
+        })
+        .collect()
+}

@@ -3,7 +3,9 @@
 	import { onMount } from 'svelte';
 
 	let cfg = $state<Config | null>(null);
+	let form = $state('phone');
 	let pageIdx = $state(0);
+	const lay = $derived(cfg?.layouts[form] ?? cfg?.layouts['phone'] ?? null);
 	let selected = $state<string | null>(null);
 	let tileJson = $state('');
 	let rawJson = $state('');
@@ -11,7 +13,19 @@
 	let msg = $state('');
 	let err = $state('');
 
-	onMount(load);
+	// Phones edit the same config: pick up their changes live unless you're mid-edit here.
+	onMount(() => {
+		load();
+		const t = setInterval(async () => {
+			if (showRaw || selected) return;
+			const fresh = await api.config().catch(() => null);
+			if (fresh && JSON.stringify(fresh) !== JSON.stringify($state.snapshot(cfg))) {
+				cfg = fresh;
+				rawJson = JSON.stringify(fresh, null, 2);
+			}
+		}, 2000);
+		return () => clearInterval(t);
+	});
 
 	async function load() {
 		try {
@@ -22,7 +36,14 @@
 		}
 	}
 
-	const tile = $derived(cfg?.pages[pageIdx]?.tiles.find((t) => t.id === selected) ?? null);
+	const tile = $derived(lay?.pages[pageIdx]?.tiles.find((t) => t.id === selected) ?? null);
+
+	function createTabletLayout() {
+		if (!cfg) return;
+		const next: Config = structuredClone($state.snapshot(cfg));
+		next.layouts['tablet'] = structuredClone(next.layouts['phone']);
+		save(next);
+	}
 
 	function select(t: TileCfg) {
 		selected = t.id;
@@ -47,7 +68,8 @@
 		try {
 			const edited = JSON.parse(tileJson) as TileCfg;
 			const next: Config = structuredClone($state.snapshot(cfg));
-			const tiles = next.pages[pageIdx].tiles;
+			const key = next.layouts[form] ? form : 'phone';
+			const tiles = next.layouts[key].pages[pageIdx].tiles;
 			tiles[tiles.findIndex((t) => t.id === tile.id)] = edited;
 			selected = edited.id;
 			save(next);
@@ -78,13 +100,27 @@
 </script>
 
 <h1>Layout</h1>
-<p class="muted">Drag-and-drop editing arrives in M4. For now: click a tile to edit its JSON and test its action.</p>
+<p class="muted">
+	Arrange controls on the phone (long-press or ✎ → drag, resize, add). Here you can set up what each control
+	does: click a tile to edit its JSON and test its action. Changes sync both ways.
+</p>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
 
-{#if cfg}
+{#if cfg && lay}
 	<div class="row tabs">
-		{#each cfg.pages as p, i (p.id)}
+		{#each ['phone', 'tablet'] as f (f)}
+			<button class:primary={f === form} onclick={() => { form = f; pageIdx = 0; selected = null; }}>
+				{f === 'phone' ? '📱 Phone' : '💻 Tablet'}
+			</button>
+		{/each}
+		{#if form === 'tablet' && !cfg.layouts['tablet']}
+			<span class="muted">Tablets use the phone layout.</span>
+			<button onclick={createTabletLayout}>Give tablets their own layout</button>
+		{/if}
+	</div>
+	<div class="row tabs">
+		{#each lay.pages as p, i (p.id)}
 			<button class:primary={i === pageIdx} onclick={() => { pageIdx = i; selected = null; }}>{p.name}</button>
 		{/each}
 		<span style="flex:1"></span>
@@ -92,8 +128,8 @@
 	</div>
 
 	<div class="split">
-		<div class="phone card" style="--cols:{cfg.cols};--rows:{cfg.rows}">
-			{#each cfg.pages[pageIdx].tiles as t (t.id)}
+		<div class="phone card" style="--cols:{lay.cols};--rows:{lay.rows}">
+			{#each lay.pages[pageIdx]?.tiles ?? [] as t (t.id)}
 				<button class="tile" class:sel={t.id === selected}
 					style="grid-column:{t.x + 1}/span {t.w ?? 1};grid-row:{t.y + 1}/span {t.h ?? 1}"
 					onclick={() => select(t)}>
@@ -146,9 +182,9 @@ bind:    mute:&lt;target&gt;, volume:&lt;target&gt;</pre>
 <style>
 	.tabs { margin-bottom: 16px; }
 	.split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
-	.phone { display: grid; gap: 10px; aspect-ratio: calc(var(--cols) * 1.15) / var(--rows);
-		grid-template-columns: repeat(var(--cols), 1fr); grid-template-rows: repeat(var(--rows), 1fr); }
-	.tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between;
+	.phone { display: grid; gap: 10px; aspect-ratio: calc(var(--cols) * 1.25) / var(--rows);
+		grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(0, 1fr)); }
+	.tile { overflow: hidden; display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between;
 		text-align: left; padding: 12px; border-radius: 14px; background: var(--bg); min-height: 0; }
 	.tile.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 	.tlabel { font-weight: 650; }

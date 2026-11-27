@@ -23,7 +23,10 @@ export type TileCfg = {
 	kind: string | Record<string, unknown>; bind?: string;
 	on_press?: Action; on_release?: Action; off_press?: Action;
 };
-export type Config = { cols: number; rows: number; pages: { id: string; name: string; tiles: TileCfg[] }[] };
+export type PageCfg = { id: string; name: string; tiles: TileCfg[] };
+export type LayoutCfg = { cols: number; rows: number; pages: PageCfg[] };
+/** v2: one landscape grid per device form ("phone", "tablet"); tablets fall back to phone. */
+export type Config = { version: number; layouts: Record<string, LayoutCfg> };
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
 	const r = await fetch(path, {

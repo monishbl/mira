@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -744998798;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -805742442;
 
 // Section: executor
 
@@ -74,6 +74,36 @@ fn wire__crate__api__client__add_lan_url_impl(
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::add_lan_url(api_url);
                 })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__edit_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "edit",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::edit(api_json))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -623,6 +653,7 @@ impl SseDecode for crate::api::client::ClientConfig {
         let mut var_appVersion = <String>::sse_decode(deserializer);
         let mut var_screenW = <u32>::sse_decode(deserializer);
         let mut var_screenH = <u32>::sse_decode(deserializer);
+        let mut var_form = <String>::sse_decode(deserializer);
         return crate::api::client::ClientConfig {
             usb_url: var_usbUrl,
             lan_urls: var_lanUrls,
@@ -631,6 +662,7 @@ impl SseDecode for crate::api::client::ClientConfig {
             app_version: var_appVersion,
             screen_w: var_screenW,
             screen_h: var_screenH,
+            form: var_form,
         };
     }
 }
@@ -751,9 +783,9 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        2 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -767,18 +799,19 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         1 => wire__crate__api__client__add_lan_url_impl(ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__client__key_impl(ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__client__key_combo_impl(ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__client__media_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__client__pointer_button_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__client__pointer_move_impl(ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__client__pointer_scroll_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__client__edit_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__client__key_impl(ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__client__key_combo_impl(ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__client__media_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__client__pointer_button_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__client__pointer_move_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__client__pointer_scroll_impl(ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -796,6 +829,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::ClientConfig {
             self.app_version.into_into_dart().into_dart(),
             self.screen_w.into_into_dart().into_dart(),
             self.screen_h.into_into_dart().into_dart(),
+            self.form.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -893,6 +927,7 @@ impl SseEncode for crate::api::client::ClientConfig {
         <String>::sse_encode(self.app_version, serializer);
         <u32>::sse_encode(self.screen_w, serializer);
         <u32>::sse_encode(self.screen_h, serializer);
+        <String>::sse_encode(self.form, serializer);
     }
 }
 

@@ -171,7 +171,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                     duration: const Duration(milliseconds: 150),
                     decoration: BoxDecoration(
                       color: _dragging ? kTileHi : kTile,
-                      borderRadius: BorderRadius.circular(kRadius),
+                      borderRadius: BorderRadius.circular(28),
                       border: Border.all(color: _dragging ? kAccent : kLine, width: _dragging ? 2 : 1),
                     ),
                     child: Center(
