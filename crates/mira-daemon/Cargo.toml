@@ -19,6 +19,9 @@ mira-link = { workspace = true, features = ["ws-axum"] }
 mira-proto.workspace = true
 tokio.workspace = true
 bytes.workspace = true
+sha2 = "0.10"
+base64 = "0.22"
+tokio-tungstenite.workspace = true
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true

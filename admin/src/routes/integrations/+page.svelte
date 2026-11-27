@@ -58,6 +58,33 @@
 		hooksInstalled = !r.error;
 	}
 
+	// OBS & Home Assistant
+	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; host?: string; port?: number } | null>(null);
+	let obsForm = $state({ host: '127.0.0.1', port: 4455, password: '' });
+	let ha = $state<{ configured: boolean; url?: string; entities: number } | null>(null);
+	let haForm = $state({ url: 'http://homeassistant.local:8123', token: '' });
+	async function loadInt() {
+		obs = await fetch('/api/integrations/obs').then((r) => r.json()).catch(() => null);
+		ha = await fetch('/api/integrations/home-assistant').then((r) => r.json()).catch(() => null);
+		if (obs?.host) obsForm.host = obs.host;
+		if (obs?.port) obsForm.port = obs.port;
+		if (ha?.url) haForm.url = ha.url;
+	}
+	onMount(() => {
+		loadInt();
+		const t = setInterval(loadInt, 3000);
+		return () => clearInterval(t);
+	});
+	async function post(path: string, body?: unknown, method = 'POST') {
+		const r = await fetch(path, {
+			method,
+			headers: body ? { 'content-type': 'application/json' } : {},
+			body: body ? JSON.stringify(body) : undefined
+		}).then((r) => r.json());
+		msg = r.error ? r.error : 'Saved.';
+		loadInt();
+	}
+
 	let notifyOn = $state(true);
 	onMount(async () => {
 		const c = (await api.config().catch(() => null)) as unknown as { integrations?: { notifications?: boolean } } | null;
@@ -85,10 +112,7 @@
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);
 	const planned = [
-		['OBS', 'scenes, record, stream (obs-websocket)', 'M7'],
-		['Home Assistant', 'entities, scenes, automations', 'M7'],
 		['Discord', 'mute / deafen', 'M7'],
-		['Webhooks', 'in and out', 'M7'],
 		['Spotify', 'playlists, queue (works on free)', 'later'],
 		['Cider', 'Apple Music queue via local RPC', 'later'],
 		['YouTube Music', 'th-ch desktop app API', 'later'],
@@ -96,6 +120,36 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>OBS Studio</h2><span class="grow"></span>
+		<span class="badge" class:off={!obs?.connected}>{obs?.connected ? 'connected' : obs?.configured ? 'not reachable' : 'off'}</span>
+	</div>
+	<p class="muted">OBS → Tools → WebSocket Server Settings: enable it, copy the password. Scenes, Record, Go live and mic mutes then appear in the control gallery.</p>
+	{#if obs?.connected}
+		<p class="small">Scene <b>{obs.scene}</b> · {obs.scenes.length} scenes · {obs.recording ? '● recording' : 'not recording'} · {obs.streaming ? '● live' : 'offline'}</p>
+	{/if}
+	<div class="row">
+		<input class="txt sm" bind:value={obsForm.host} placeholder="host" />
+		<input class="txt xs" type="number" bind:value={obsForm.port} />
+		<input class="txt sm" type="password" bind:value={obsForm.password} placeholder="password" />
+		<button class="primary" onclick={() => post('/api/integrations/obs', $state.snapshot(obsForm))}>Save</button>
+		{#if obs?.configured}<button onclick={() => post('/api/integrations/obs', undefined, 'DELETE')}>Remove</button>{/if}
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Home Assistant</h2><span class="grow"></span>
+		<span class="badge" class:off={!ha?.configured}>{ha?.configured ? `${ha.entities} entities` : 'off'}</span>
+	</div>
+	<p class="muted">Profile → Security → Long-lived access tokens. Lights, switches, scenes and scripts then appear in the control gallery and show their state.</p>
+	<div class="row">
+		<input class="txt" bind:value={haForm.url} placeholder="http://homeassistant.local:8123" />
+		<input class="txt sm" type="password" bind:value={haForm.token} placeholder="token" />
+		<button class="primary" onclick={() => post('/api/integrations/home-assistant', $state.snapshot(haForm))}>Connect</button>
+		{#if ha?.configured}<button onclick={() => post('/api/integrations/home-assistant', undefined, 'DELETE')}>Remove</button>{/if}
+	</div>
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>AI sessions (Claude Code)</h2><span class="grow"></span><span class="badge">on</span></div>
 	<p class="muted">
@@ -189,6 +243,8 @@
 	.plugins { margin-bottom: 16px; }
 	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
 	.inline { flex-direction: row; align-items: center; gap: 4px; }
+	.sm { min-width: 160px; }
+	.xs { min-width: 80px; width: 90px; }
 	.row { display: flex; align-items: center; gap: 8px; }
 	.grow { flex: 1; }
 	.plugin { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }

@@ -5,6 +5,7 @@ mod autostart;
 mod catalog;
 mod config;
 mod hub;
+mod integrations;
 mod media;
 mod plugins;
 mod security;
@@ -106,6 +107,8 @@ async fn main() -> anyhow::Result<()> {
     weather::spawn(hub.clone());
     hub.spawn_notifications();
     hub.ai.clone().spawn();
+    hub.obs.clone().spawn(hub.clone());
+    hub.ha.clone().spawn(hub.clone());
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,

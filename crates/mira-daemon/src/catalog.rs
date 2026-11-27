@@ -407,6 +407,113 @@ pub fn items() -> Vec<Item> {
     ]
 }
 
+/// Everything the gallery offers right now: built-ins, checklists,
+/// plugin controls, OBS scenes/outputs/inputs, Home Assistant entities.
+pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
+    let notes = hub.config.borrow().notes.clone();
+    let mut v = with_extras(&hub.plugins(), &notes);
+    let obs = hub.obs.state.borrow().clone();
+    if obs.connected {
+        let obs_btn = |id: String,
+                       name: String,
+                       icon: &str,
+                       req: &str,
+                       data: serde_json::Value,
+                       bind: String| Item {
+            id,
+            name: name.clone(),
+            category: "OBS".into(),
+            w: 1,
+            h: 1,
+            tile: TileCfg {
+                bind: Some(bind),
+                on_press: Some(Action::Obs {
+                    request: req.into(),
+                    data,
+                }),
+                ..tile(&name, Some(icon), TileKind::Toggle)
+            },
+        };
+        v.push(obs_btn(
+            "obs:record".into(),
+            "Record".into(),
+            "videocam",
+            "ToggleRecord",
+            serde_json::Value::Null,
+            "obs:recording".into(),
+        ));
+        v.push(obs_btn(
+            "obs:stream".into(),
+            "Go live".into(),
+            "public",
+            "ToggleStream",
+            serde_json::Value::Null,
+            "obs:streaming".into(),
+        ));
+        for s in &obs.scenes {
+            v.push(obs_btn(
+                format!("obs:scene:{s}"),
+                s.clone(),
+                "home",
+                "SetCurrentProgramScene",
+                serde_json::json!({ "sceneName": s }),
+                format!("obs:scene:{s}"),
+            ));
+        }
+        for i in obs.inputs.keys() {
+            v.push(obs_btn(
+                format!("obs:mute:{i}"),
+                format!("Mute {i}"),
+                "mic_off",
+                "ToggleInputMute",
+                serde_json::json!({ "inputName": i }),
+                format!("obs:mute:{i}"),
+            ));
+        }
+    }
+    for (id, e) in hub.ha.entities.borrow().iter() {
+        let domain = id.split('.').next().unwrap_or_default();
+        let (service, toggle) = match domain {
+            "light" | "switch" | "fan" | "input_boolean" | "cover" | "media_player" | "climate" => {
+                (format!("{domain}.toggle"), true)
+            }
+            "scene" | "script" => (format!("{domain}.turn_on"), false),
+            _ => continue,
+        };
+        let icon = match domain {
+            "light" => "light",
+            "scene" | "script" => "bolt",
+            "media_player" => "music",
+            _ => "power",
+        };
+        v.push(Item {
+            id: format!("ha:{id}"),
+            name: e.name.clone(),
+            category: "Home Assistant".into(),
+            w: 1,
+            h: 1,
+            tile: TileCfg {
+                bind: toggle.then(|| format!("ha:{id}")),
+                on_press: Some(Action::HomeAssistant {
+                    service,
+                    entity: Some(id.clone()),
+                    data: serde_json::Value::Null,
+                }),
+                ..tile(
+                    &e.name,
+                    Some(icon),
+                    if toggle {
+                        TileKind::Toggle
+                    } else {
+                        TileKind::Button
+                    },
+                )
+            },
+        });
+    }
+    v
+}
+
 /// Built-ins, plugin controls and one entry per checklist.
 pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) -> Vec<Item> {
     let mut v = items();
@@ -462,8 +569,8 @@ pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]
     v
 }
 
-pub fn entries(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) -> Vec<CatalogEntry> {
-    with_extras(host, notes)
+pub fn entries(hub: &crate::hub::Hub) -> Vec<CatalogEntry> {
+    all(hub)
         .into_iter()
         .map(|i| CatalogEntry {
             id: i.id,
@@ -490,11 +597,33 @@ mod tests {
         }
         let kinds: std::collections::HashSet<String> = items
             .iter()
-            .map(|i| format!("{:?}", i.tile.kind).split([' ', '{', '(']).next().unwrap().to_string())
+            .map(|i| {
+                format!("{:?}", i.tile.kind)
+                    .split([' ', '{', '('])
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         for k in [
-            "Button", "Toggle", "Slider", "NowPlaying", "Mixer", "Touchpad", "Stat", "Clock", "Display", "Weather",
-            "Notifications", "AiSessions", "Timer", "Pomodoro", "Stopwatch", "PhoneMic", "PhoneCamera", "PcAudioHere",
+            "Button",
+            "Toggle",
+            "Slider",
+            "NowPlaying",
+            "Mixer",
+            "Touchpad",
+            "Stat",
+            "Clock",
+            "Display",
+            "Weather",
+            "Notifications",
+            "AiSessions",
+            "Timer",
+            "Pomodoro",
+            "Stopwatch",
+            "PhoneMic",
+            "PhoneCamera",
+            "PcAudioHere",
         ] {
             assert!(kinds.contains(k), "gallery has no {k}");
         }

@@ -45,6 +45,8 @@ pub struct Hub {
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
     pub ai: Arc<crate::ai::Ai>,
+    pub obs: Arc<crate::integrations::Obs>,
+    pub ha: Arc<crate::integrations::HomeAssistant>,
 }
 
 impl Hub {
@@ -112,6 +114,8 @@ impl Hub {
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
+            obs: Arc::new(crate::integrations::Obs::new()),
+            ha: Arc::new(crate::integrations::HomeAssistant::new()),
         }))
     }
 
@@ -468,6 +472,20 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
+                Action::Obs { request, data } => {
+                    hub.obs.request(&request, data).await?;
+                }
+                Action::HomeAssistant {
+                    service,
+                    entity,
+                    data,
+                } => {
+                    let cfg = hub.config.borrow().integrations.home_assistant.clone();
+                    let cfg = cfg.ok_or_else(|| anyhow!("Home Assistant isn't set up"))?;
+                    hub.ha
+                        .call(&hub.http, &cfg, &service, entity.as_deref(), &data)
+                        .await?;
+                }
                 Action::Http {
                     method,
                     url,
@@ -606,6 +624,13 @@ impl Hub {
                 }
                 (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
                 (_, Some(b)) if b.starts_with("hook:") => self.hooks.borrow().get(&b[5..]).cloned(),
+                (_, Some(b)) if b.starts_with("obs:") => self.obs.bound(&b[4..]).map(TileState::On),
+                (_, Some(b)) if b.starts_with("ha:") => self
+                    .ha
+                    .entities
+                    .borrow()
+                    .get(&b[3..])
+                    .map(|e| TileState::On(crate::integrations::ha_on(&e.state))),
                 (TileKind::Toggle, None) => {
                     Some(TileState::On(toggles.get(&t.id).copied().unwrap_or(false)))
                 }

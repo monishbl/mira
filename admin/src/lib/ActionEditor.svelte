@@ -25,6 +25,8 @@
 		multi: 'Several steps',
 		delay: 'Wait',
 		http: 'HTTP request',
+		obs: 'OBS',
+		home_assistant: 'Home Assistant',
 		plugin: 'Plugin action'
 	};
 	const DEFAULTS: Record<string, Action> = {
@@ -37,6 +39,8 @@
 		multi: { type: 'multi', actions: [] },
 		delay: { type: 'delay', ms: 100 },
 		http: { type: 'http', method: 'POST', url: '', headers: {}, body: '' },
+		obs: { type: 'obs', request: 'ToggleRecord', data: null },
+		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
 
@@ -174,6 +178,22 @@
 				))}
 		/>
 		<textarea rows="3" placeholder="body (optional)" bind:value={action.body}></textarea>
+	{:else if action.type === 'obs'}
+		<select bind:value={action.request}>
+			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'SaveReplayBuffer', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}
+		</select>
+		{#if action.request === 'SetCurrentProgramScene'}
+			<input type="text" placeholder="scene name" value={(action.data as Record<string, string>)?.sceneName ?? ''}
+				onchange={(e) => (action.data = { sceneName: (e.currentTarget as HTMLInputElement).value })} />
+		{:else if action.request === 'ToggleInputMute'}
+			<input type="text" placeholder="input name (e.g. Mic/Aux)" value={(action.data as Record<string, string>)?.inputName ?? ''}
+				onchange={(e) => (action.data = { inputName: (e.currentTarget as HTMLInputElement).value })} />
+		{/if}
+	{:else if action.type === 'home_assistant'}
+		<div class="row">
+			<input type="text" placeholder="service, e.g. light.toggle" bind:value={action.service} />
+			<input type="text" placeholder="entity, e.g. light.desk" bind:value={action.entity} />
+		</div>
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}
 			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>

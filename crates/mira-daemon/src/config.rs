@@ -51,9 +51,38 @@ pub struct PageCfg {
 pub struct Integrations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherCfg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs: Option<ObsCfg>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_assistant: Option<HaCfg>,
     /// Mirror PC notifications to phones (on unless set to false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ObsCfg {
+    #[serde(default = "localhost")]
+    pub host: String,
+    #[serde(default = "obs_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub password: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HaCfg {
+    /// e.g. http://homeassistant.local:8123
+    pub url: String,
+    /// Long-lived access token (Profile -> Security in Home Assistant).
+    pub token: String,
+}
+
+fn localhost() -> String {
+    "127.0.0.1".into()
+}
+fn obs_port() -> u16 {
+    4455
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -148,6 +177,21 @@ pub enum Action {
     },
     Media {
         cmd: MediaCmd,
+    },
+    /// OBS request (obs-websocket v5), e.g. {"request":"ToggleRecord"} or
+    /// {"request":"SetCurrentProgramScene","data":{"sceneName":"Live"}}.
+    Obs {
+        request: String,
+        #[serde(default)]
+        data: serde_json::Value,
+    },
+    /// Home Assistant service call, e.g. service "light.toggle".
+    HomeAssistant {
+        service: String,
+        #[serde(default)]
+        entity: Option<String>,
+        #[serde(default)]
+        data: serde_json::Value,
     },
     /// HTTP request (webhooks out, local APIs). Body is sent as-is.
     Http {

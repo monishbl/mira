@@ -33,6 +33,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut weather_rx = hub.weather.subscribe();
     let mut notify_rx = hub.notify_tx.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
+    let mut obs_rx = hub.obs.state.subscribe();
+    let mut ha_rx = hub.ha.entities.subscribe();
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -121,6 +123,16 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Catalog(catalog)).await;
                 }
                 sent_states.clear();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = obs_rx.changed() => {
+                obs_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+                let catalog = catalog_for(&hub);
+                send(ServerMsg::Catalog(catalog)).await; // scenes may have changed
+            }
+            Ok(()) = ha_rx.changed() => {
+                ha_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = ai_rx.changed() => {
@@ -393,6 +405,5 @@ fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<Strin
 }
 
 fn catalog_for(hub: &Hub) -> Vec<mira_proto::CatalogEntry> {
-    let notes = hub.config.borrow().notes.clone();
-    crate::catalog::entries(&hub.plugins(), &notes)
+    crate::catalog::entries(hub)
 }

@@ -43,6 +43,14 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             "/api/integrations/weather",
             post(set_weather).delete(clear_weather),
         )
+        .route(
+            "/api/integrations/obs",
+            get(obs_status).post(set_obs).delete(clear_obs),
+        )
+        .route(
+            "/api/integrations/home-assistant",
+            get(ha_status).post(set_ha).delete(clear_ha),
+        )
         .route("/api/devices", get(devices))
         .route(
             "/api/devices/{key}",
@@ -191,7 +199,7 @@ async fn run_action(State(st): St, Json(action): Json<Action>) -> Response {
 }
 
 async fn catalog(State(st): St) -> Json<serde_json::Value> {
-    let items: Vec<_> = crate::catalog::with_extras(&st.hub.plugins(), &st.hub.config.borrow().notes.clone())
+    let items: Vec<_> = crate::catalog::all(&st.hub)
         .into_iter()
         .map(|i| json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
         .collect();
@@ -514,4 +522,68 @@ async fn install_claude_hooks() -> Response {
         Ok(()) => Json(json!({ "ok": true, "path": path.display().to_string() })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
+}
+
+async fn save_integration(
+    st: &AppState,
+    f: impl FnOnce(&mut crate::config::Integrations),
+) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    f(&mut cfg.integrations);
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn obs_status(State(st): St) -> Json<serde_json::Value> {
+    let s = st.hub.obs.state.borrow().clone();
+    let cfg = st.hub.config.borrow().integrations.obs.clone();
+    Json(json!({
+        "configured": cfg.is_some(),
+        "host": cfg.as_ref().map(|c| c.host.clone()),
+        "port": cfg.as_ref().map(|c| c.port),
+        "connected": s.connected, "scene": s.scene, "scenes": s.scenes,
+        "recording": s.recording, "streaming": s.streaming,
+    }))
+}
+
+async fn set_obs(State(st): St, Json(c): Json<crate::config::ObsCfg>) -> Response {
+    save_integration(&st, |i| i.obs = Some(c)).await
+}
+
+async fn clear_obs(State(st): St) -> Response {
+    save_integration(&st, |i| i.obs = None).await
+}
+
+async fn ha_status(State(st): St) -> Json<serde_json::Value> {
+    let cfg = st.hub.config.borrow().integrations.home_assistant.clone();
+    let n = st.hub.ha.entities.borrow().len();
+    Json(json!({ "configured": cfg.is_some(), "url": cfg.map(|c| c.url), "entities": n }))
+}
+
+async fn set_ha(State(st): St, Json(c): Json<crate::config::HaCfg>) -> Response {
+    // Check the URL and token before saving.
+    let probe = st
+        .hub
+        .http
+        .get(format!("{}/api/", c.url.trim_end_matches('/')))
+        .bearer_auth(&c.token)
+        .send()
+        .await;
+    match probe.map(|r| r.status()) {
+        Ok(s) if s.is_success() => save_integration(&st, |i| i.home_assistant = Some(c)).await,
+        Ok(s) => err(
+            StatusCode::BAD_REQUEST,
+            format!("Home Assistant answered {s} (check the token)"),
+        ),
+        Err(e) => err(
+            StatusCode::BAD_REQUEST,
+            format!("can't reach Home Assistant: {e}"),
+        ),
+    }
+}
+
+async fn clear_ha(State(st): St) -> Response {
+    save_integration(&st, |i| i.home_assistant = None).await
 }
