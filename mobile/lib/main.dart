@@ -882,6 +882,29 @@ class _SettingsState extends State<_Settings> {
               ),
               _kv('Layout', s.layout == null ? '—' : '${s.layout!.form} · ${s.layout!.cols}×${s.layout!.rows}'),
               const SizedBox(height: 12),
+              const Text('PCs', style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
+              for (final pc in s.pcs)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  leading: Icon(
+                    pc.key == s.activePc ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                    color: pc.key == s.activePc ? kGreen : kMuted,
+                  ),
+                  title: Text(pc.name, style: const TextStyle(color: kText)),
+                  subtitle: Text(pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', ''),
+                      style: const TextStyle(color: kMuted)),
+                  onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
+                  trailing: IconButton(
+                    tooltip: 'Forget',
+                    icon: const Icon(Icons.close_rounded, color: kMuted),
+                    onPressed: () => s.forgetPc(pc.key),
+                  ),
+                ),
+              if (s.pcs.length > 1)
+                const Text('Tap a PC to switch. Plugging in USB switches to that PC automatically.',
+                    style: TextStyle(color: kMuted, fontSize: 12)),
+              const SizedBox(height: 8),
               const Text('Known PC addresses', style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
               for (final u in s.lanUrls)
                 Text(u, style: const TextStyle(color: kText, fontFamily: 'monospace', fontSize: 12.5)),

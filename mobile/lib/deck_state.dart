@@ -113,6 +113,17 @@ class Audio {
 
 enum LinkPath { offline, usb, wifi, remote }
 
+/// A PC this phone has paired with (F5: one phone, several PCs).
+class PcEntry {
+  PcEntry(this.key, this.name, this.urls);
+  final String key; // base64 public key
+  String name;
+  List<String> urls;
+  Map<String, dynamic> toJson() => {'key': key, 'name': name, 'urls': urls};
+  factory PcEntry.fromJson(Map<String, dynamic> j) =>
+      PcEntry(j['key'], j['name'] ?? 'PC', [for (final u in (j['urls'] as List? ?? const [])) u as String]);
+}
+
 // ---- state ------------------------------------------------------------------
 
 class DeckState extends ChangeNotifier {
@@ -140,6 +151,10 @@ class DeckState extends ChangeNotifier {
   bool usbUp = false, wifiUp = false;
   String? host;
   List<String> lanUrls = [];
+
+  /// Known PCs and the one we connect to.
+  List<PcEntry> pcs = [];
+  String? activePc;
   String deviceName = 'Phone';
 
   List<CatalogEntry> catalog = [];
@@ -209,7 +224,7 @@ class DeckState extends ChangeNotifier {
     };
     phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
-    lanUrls = _prefs!.getStringList('lan_urls') ?? [];
+    _loadPcs();
     deviceName = _prefs!.getString('device_name') ?? deviceName;
     stayConnected = _prefs!.getBool('stay_connected') ?? true;
     // Device identity: generated once, kept in app-private storage.
@@ -224,8 +239,9 @@ class DeckState extends ChangeNotifier {
       _devPriv = base64Decode(p);
       _devPub = base64Decode(q);
     }
-    final k = _prefs!.getString('pc_key');
-    pcKey = k == null ? null : base64Decode(k);
+    final active = pcs.where((p) => p.key == activePc).firstOrNull;
+    pcKey = active == null ? null : base64Decode(active.key);
+    lanUrls = active?.urls ?? (_prefs!.getStringList('lan_urls') ?? []);
     if (stayConnected) unawaited(Background.start(statusText));
     await _sub?.cancel();
     _sub = link
@@ -247,10 +263,56 @@ class DeckState extends ChangeNotifier {
         .listen(_onEvent);
   }
 
+  void _loadPcs() {
+    final raw = _prefs!.getString('pcs');
+    pcs = raw == null ? [] : [for (final p in jsonDecode(raw) as List) PcEntry.fromJson(p)];
+    activePc = _prefs!.getString('active_pc');
+    // Migrate the single-PC settings of older versions.
+    final legacy = _prefs!.getString('pc_key');
+    if (pcs.isEmpty && legacy != null) {
+      pcs = [PcEntry(legacy, 'PC', _prefs!.getStringList('lan_urls') ?? [])];
+      activePc = legacy;
+    }
+    activePc ??= pcs.firstOrNull?.key;
+  }
+
+  void _savePcs() {
+    _prefs?.setString('pcs', jsonEncode([for (final p in pcs) p.toJson()]));
+    if (activePc != null) _prefs?.setString('active_pc', activePc!);
+    _prefs?.setStringList('lan_urls', lanUrls);
+  }
+
+  PcEntry _pcFor(String key) {
+    final e = pcs.where((p) => p.key == key).firstOrNull;
+    if (e != null) return e;
+    final n = PcEntry(key, host ?? 'PC', []);
+    pcs.add(n);
+    return n;
+  }
+
+  /// Connect to another known PC.
+  Future<void> switchPc(String key) async {
+    activePc = key;
+    final e = _pcFor(key);
+    pcKey = base64Decode(key);
+    lanUrls = e.urls;
+    _savePcs();
+    host = e.name;
+    await start(screenW: _screenW, screenH: _screenH, form: form);
+  }
+
+  void forgetPc(String key) {
+    pcs.removeWhere((p) => p.key == key);
+    if (activePc == key) activePc = pcs.firstOrNull?.key;
+    _savePcs();
+    notifyListeners();
+  }
+
   Future<void> addPcAddress(String address) async {
     final url = address.contains('://') ? address : 'ws://$address:7701/link';
     lanUrls = [url, ...lanUrls.where((u) => u != url)];
-    await _prefs?.setStringList('lan_urls', lanUrls);
+    if (activePc != null) _pcFor(activePc!).urls = lanUrls;
+    _savePcs();
     link.addLanUrl(url: url);
     notifyListeners();
   }
@@ -279,7 +341,8 @@ class DeckState extends ChangeNotifier {
         devicePublic: _devPub!,
       );
       pcKey = Uint8List.fromList(key);
-      await _prefs?.setString('pc_key', base64Encode(key));
+      activePc = base64Encode(key);
+      _pcFor(activePc!).name = address;
       await addPcAddress(address);
       await start(screenW: _screenW, screenH: _screenH, form: form); // reconnect, encrypted
       return null;
@@ -324,10 +387,15 @@ class DeckState extends ChangeNotifier {
         nowPlaying = null;
         phoneMedia.onReset();
       case link.LinkEvent_PcKey(:final key):
-        if (pcKey == null || base64Encode(pcKey!) != base64Encode(key)) {
-          pcKey = key;
-          _prefs?.setString('pc_key', base64Encode(key));
+        // Whichever PC we reached (e.g. the one the USB cable is in) becomes active.
+        final k64 = base64Encode(key);
+        pcKey = key;
+        if (activePc != k64) {
+          activePc = k64;
+          lanUrls = _pcFor(k64).urls;
         }
+        _pcFor(k64);
+        _savePcs();
       case link.LinkEvent_Media(:final stream, :final bytes):
         phoneMedia.onDatagram(stream, bytes);
         return; // high rate; no rebuild needed
@@ -349,10 +417,13 @@ class DeckState extends ChangeNotifier {
       case 'Welcome':
         host = body['host'];
         final urls = [for (final u in body['lan_urls'] as List) u as String];
-        if (urls.isNotEmpty) {
-          lanUrls = [...urls, ...lanUrls.where((u) => !urls.contains(u))];
-          _prefs?.setStringList('lan_urls', lanUrls);
+        if (urls.isNotEmpty) lanUrls = [...urls, ...lanUrls.where((u) => !urls.contains(u))];
+        if (activePc != null) {
+          final e = _pcFor(activePc!);
+          e.name = host ?? e.name;
+          e.urls = lanUrls;
         }
+        _savePcs();
       case 'Layout':
         layout = DeckLayout.fromJson(body);
       case 'TileState':
