@@ -43,6 +43,16 @@ impl Audio {
         self.imp.set_volume(target, volume.clamp(0.0, 1.5)).await
     }
 
+    /// Make `out:…` / `in:…` the default device.
+    pub async fn set_default(&self, target: &str) -> Result<()> {
+        #[cfg(any(target_os = "linux", windows))]
+        return self.imp.set_default(target).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
+        Err(crate::PlatformError::Other(format!(
+            "can't switch to `{target}` here"
+        )))
+    }
+
     /// `None` toggles.
     pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
         self.imp.set_mute(target, mute).await

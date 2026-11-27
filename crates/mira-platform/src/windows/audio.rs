@@ -56,6 +56,12 @@ impl Wasapi {
             .map_err(|_| PlatformError::Other("audio thread died".into()))?
     }
 
+    pub async fn set_default(&self, _target: &str) -> Result<()> {
+        Err(PlatformError::Other(
+            "switching the default device isn't supported on Windows yet".into(),
+        ))
+    }
+
     pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmd.send(Cmd::Mute(target.into(), mute, tx));

@@ -41,6 +41,22 @@ impl Media {
         self.imp.control(cmd).await
     }
 
+    /// Open players, and the id of the one being controlled.
+    pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
+        #[cfg(any(target_os = "linux", windows))]
+        return self.imp.players();
+        #[cfg(not(any(target_os = "linux", windows)))]
+        (Vec::new(), String::new())
+    }
+
+    /// Control this player from now on (until it closes).
+    pub fn select(&self, id: &str) {
+        #[cfg(any(target_os = "linux", windows))]
+        self.imp.select(id);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = id;
+    }
+
     /// Cover bytes for a `NowPlaying::art_key`, if available locally.
     /// Remote (`https://`) keys return `None`; the daemon fetches those itself.
     pub fn art(&self, key: &str) -> Option<Vec<u8>> {

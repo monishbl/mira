@@ -67,6 +67,15 @@ impl Pactl {
         Ok(())
     }
 
+    /// Make `out:<sink>` / `in:<source>` the default device.
+    pub async fn set_default(&self, target: &str) -> Result<()> {
+        match target.split_once(':') {
+            Some(("out", name)) => pactl(&["set-default-sink", name]).await.map(|_| ()),
+            Some(("in", name)) => pactl(&["set-default-source", name]).await.map(|_| ()),
+            _ => Err(PlatformError::Other(format!("not a device: `{target}`"))),
+        }
+    }
+
     pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
         let arg = match mute {
             Some(true) => "1".to_string(),

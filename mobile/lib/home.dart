@@ -7,6 +7,7 @@
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,11 +62,17 @@ class HomeScreenState extends State<HomeScreen> {
   /// Idle: the pinned view, else the cover-flow while music plays, else the clock.
   void startSaver() {
     if (!mounted || saverOn) return;
-    final kind = s.saverPin ?? ((s.nowPlaying?.playing ?? false) ? 'music' : 'clock');
+    final kind = saverKind(s);
     // Bring that card into view first so the saver grows out of it.
     final i = s.homeCards.indexOf(kind);
     if (i >= 0 && _cards.hasClients && i != _cur) _cards.jumpToPage(i);
     openFull(context, s, kind, saver: true);
+  }
+
+  /// A finger is on the controls (dragging the volume…): keep them up.
+  void _holdRight() {
+    _hideCtl?.cancel();
+    if (!_ctl) setState(() => _ctl = true);
   }
 
   void _touchRight() {
@@ -197,9 +204,13 @@ class HomeScreenState extends State<HomeScreen> {
   Widget _right() {
     final lines = _quietLines();
     final line = lines.isEmpty ? '' : lines[_quiet % lines.length];
-    return GestureDetector(
+    return Listener(
+      // Up while a finger is anywhere on this half (taps, volume drags);
+      // they fade 4 s after the last finger lifts.
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => _touchRight(),
+      onPointerDown: (_) => _holdRight(),
+      onPointerUp: (_) => _touchRight(),
+      onPointerCancel: (_) => _touchRight(),
       child: LayoutBuilder(
         builder: (context, c) {
           final timeH = math.min(c.maxHeight * 0.44, c.maxWidth * 0.36);
@@ -286,7 +297,7 @@ class HomeScreenState extends State<HomeScreen> {
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 360),
                       opacity: _ctl ? 1 : 0,
-                      child: _Controls(state: s, onUse: _touchRight),
+                      child: MetaData(metaData: kTileTag, behavior: HitTestBehavior.translucent, child: _Controls(state: s, onUse: _touchRight)),
                     ),
                   ),
                 ),
@@ -344,14 +355,15 @@ class _HomeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 12, 20, 12),
+    // Cards fill the column; a hairline gap between them while scrolling.
+    padding: const EdgeInsets.symmetric(vertical: 3),
     child: GestureDetector(
       onLongPress: () => openFull(context, state, kind),
       child: Stack(
         fit: StackFit.expand,
         children: [
           cardPanel(kind),
-          Padding(padding: const EdgeInsets.all(18), child: _content(context)),
+          if (kind == 'music') _MusicCard(state: state) else Padding(padding: const EdgeInsets.fromLTRB(20, 18, 26, 18), child: _content(context)),
         ],
       ),
     ),
@@ -499,86 +511,284 @@ class _HomeCard extends StatelessWidget {
   }
 }
 
-class _MusicCard extends StatelessWidget {
+/// Now playing, collapsed: the art fills the card; a frosted pill with the
+/// song, round buttons for output / player / queue, and the transport at
+/// the bottom.
+class _MusicCard extends StatefulWidget {
   const _MusicCard({required this.state});
   final DeckState state;
+  @override
+  State<_MusicCard> createState() => _MusicCardState();
+}
+
+class _MusicCardState extends State<_MusicCard> {
+  Timer? _tick;
+  DeckState get s => widget.state;
+
+  @override
+  void initState() {
+    super.initState();
+    // Times advance between updates from the PC.
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && (s.nowPlaying?.playing ?? false)) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  static String _t(int ms) {
+    final sec = ms ~/ 1000;
+    return '${sec ~/ 60}:${(sec % 60).toString().padLeft(2, '0')}';
+  }
+
+  Widget _round(IconData icon, VoidCallback onTap, {double size = 42, double icon_ = 20, String? tip}) => Tooltip(
+    message: tip ?? '',
+    child: GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onTap();
+      },
+      child: ClipOval(
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          child: Container(
+            width: size,
+            height: size,
+            color: Colors.black.withValues(alpha: 0.28),
+            child: Icon(icon, color: Colors.white, size: icon_),
+          ),
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
-    final bytes = np?.artKey == null ? null : state.art[np!.artKey];
+    final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
+    final bytes = np?.artKey == null ? null : s.art[np!.artKey];
     final pos = np?.positionMs, len = np?.lengthMs;
-    Widget btn(IconData i, String cmd, {double size = 30}) => IconButton(
-      onPressed: () {
-        HapticFeedback.selectionClick();
-        state.media(cmd);
-      },
-      iconSize: size,
-      color: Colors.white,
-      icon: Icon(i),
-    );
-    return LayoutBuilder(builder: (context, c) => Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        SizedBox.square(
-          // At most ~45% of the width, so the controls always fit.
-          dimension: math.min(c.maxHeight, c.maxWidth * 0.45),
-          child: Hero(
-            tag: 'np-art',
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: bytes != null
-                  ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                  : const ColoredBox(
-                      color: Color(0xFF2A2633),
-                      child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 48),
-                    ),
+    final art = bytes != null
+        ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
+        : const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF3A2F5B), Color(0xFF16141C)]),
+            ),
+            child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 64)),
+          );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(26),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Hero(tag: 'np-art', child: art),
+          // Legibility: soft shade at the top and a deeper one at the bottom.
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [0, 0.3, 0.55, 1],
+                colors: [Color(0x59000000), Color(0x00000000), Color(0x14000000), Color(0xC7000000)],
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 18),
-        Expanded(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                np?.title ?? 'Not playing',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: kText, fontSize: 22, fontWeight: FontWeight.w700),
-              ),
-              Text(
-                np?.artist ?? 'Play something on your PC',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white70, fontSize: 15),
-              ),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: pos != null && len != null && len > 0 ? pos / len : 0,
-                  minHeight: 3,
-                  color: Colors.white,
-                  backgroundColor: Colors.white24,
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    // The song, in a frosted pill.
+                    Flexible(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(24),
+                        child: BackdropFilter(
+                          filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(5, 5, 14, 5),
+                            color: Colors.black.withValues(alpha: 0.28),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(19),
+                                  child: SizedBox.square(dimension: 36, child: art),
+                                ),
+                                const SizedBox(width: 9),
+                                Flexible(
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        np?.title ?? 'Not playing',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700),
+                                      ),
+                                      Text(
+                                        np?.artist ?? 'Play something on your PC',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _round(Icons.speaker_rounded, () => _outputs(context), tip: 'Output'),
+                    const SizedBox(width: 8),
+                    _round(Icons.swap_horiz_rounded, () => _players(context), tip: 'Player'),
+                    const SizedBox(width: 8),
+                    _round(Icons.queue_music_rounded, () => openFull(context, s, 'music'), tip: 'Queue'),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  btn(Icons.fast_rewind_rounded, 'Previous'),
-                  btn(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, 'PlayPause', size: 38),
-                  btn(Icons.fast_forward_rounded, 'Next'),
+                const Spacer(),
+                if (pos != null && len != null && len > 0) ...[
+                  Row(
+                    children: [
+                      Text(
+                        _t(pos),
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '-${_t(math.max(0, len - pos))}',
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(value: pos / len, minHeight: 3, color: Colors.white, backgroundColor: Colors.white30),
+                  ),
+                  const SizedBox(height: 12),
                 ],
-              ),
-            ],
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _round(Icons.skip_previous_rounded, () => s.media('Previous'), size: 48, icon_: 26),
+                    const SizedBox(width: 18),
+                    _round(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, () => s.media('PlayPause'), size: 56, icon_: 32),
+                    const SizedBox(width: 18),
+                    _round(Icons.skip_next_rounded, () => s.media('Next'), size: 48, icon_: 26),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
-    ));
+        ],
+      ),
+    );
   }
+
+  /// Where the PC plays sound.
+  void _outputs(BuildContext context) => showModalBottomSheet(
+    context: context,
+    backgroundColor: kTile,
+    showDragHandle: true,
+    builder: (_) => ListenableBuilder(
+      listenable: s,
+      builder: (context, _) => ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Text(
+              'Play sound on',
+              style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          for (final o in s.audio.outputs)
+            ListTile(
+              leading: Icon(o.label.toLowerCase().contains('head') ? Icons.headphones_rounded : Icons.speaker_rounded, color: kText),
+              title: Text(o.label, style: const TextStyle(color: kText)),
+              trailing: o.isDefault ? const Icon(Icons.check_rounded, color: kGreen) : null,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                s.setDefaultAudio(o.id);
+                Navigator.pop(context);
+              },
+            ),
+          if (s.audio.outputs.isEmpty)
+            const ListTile(
+              title: Text('No outputs reported by the PC', style: TextStyle(color: kMuted)),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  /// Which open player the deck controls.
+  void _players(BuildContext context) {
+    s.requestPlayers();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kTile,
+      showDragHandle: true,
+      builder: (_) => ListenableBuilder(
+        listenable: s,
+        builder: (context, _) => ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                'Control',
+                style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final p in s.players)
+              ListTile(
+                leading: Icon(p['playing'] == true ? Icons.graphic_eq_rounded : Icons.music_note_rounded, color: p['playing'] == true ? kGreen : kMuted),
+                title: Text(_playerName(p['id'] as String), style: const TextStyle(color: kText)),
+                subtitle: Text(
+                  [p['title'], p['artist']].where((x) => (x as String).isNotEmpty).join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kMuted),
+                ),
+                trailing: p['id'] == s.currentPlayer ? const Icon(Icons.check_rounded, color: kGreen) : null,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  s.selectPlayer(p['id'] as String);
+                  Navigator.pop(context);
+                },
+              ),
+            if (s.players.isEmpty)
+              const ListTile(
+                title: Text('Looking for players…', style: TextStyle(color: kMuted)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _playerName(String id) => switch (id.toLowerCase()) {
+    'cider' => 'Cider (Apple Music)',
+    'spotify' => 'Spotify',
+    'firefox' => 'Firefox',
+    'chromium' || 'chrome' => 'Chrome',
+    'zen' => 'Zen',
+    'brave' => 'Brave',
+    'vlc' => 'VLC',
+    'mpv' => 'mpv',
+    _ => id.isEmpty ? 'Player' : id[0].toUpperCase() + id.substring(1),
+  };
 }
 
 // ---- controls ---------------------------------------------------------------------------------
@@ -808,17 +1018,10 @@ void showEditHome(BuildContext context, DeckState state) => showModalBottomSheet
               ],
             ),
             const SizedBox(height: 16),
-            Text(
-              state.saverPin == null
-                  ? 'Screensaver: cover-flow while music plays, otherwise the clock.'
-                  : 'Screensaver: ${fullNames[state.saverPin]} (set from its fullscreen view).',
-              style: const TextStyle(color: kMuted),
+            const Text(
+              'Screensaver: the cover-flow while music plays; otherwise the view you have open dims; otherwise the clock.',
+              style: TextStyle(color: kMuted),
             ),
-            if (state.saverPin != null)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(onPressed: () => state.setSaverPin(null), child: const Text('Use the automatic screensaver')),
-              ),
           ],
         ),
       );

@@ -294,6 +294,24 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::System { cmd } => crate::system::run(cmd),
+        ClientMsg::Players => {
+            if let Some(m) = &hub.media {
+                let (list, current) = m.players();
+                send(ServerMsg::Players { list, current }).await;
+            }
+        }
+        ClientMsg::MediaSelect { player } => {
+            if let Some(m) = &hub.media {
+                m.select(&player);
+            }
+        }
+        ClientMsg::SetDefaultAudio { target } => {
+            if let Some(a) = &hub.audio
+                && let Err(e) = a.set_default(&target).await
+            {
+                warn!(%e, "set default device failed");
+            }
+        }
         ClientMsg::Media(cmd) => {
             if let Some(m) = &hub.media
                 && let Err(e) = m.control(cmd).await

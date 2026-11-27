@@ -231,15 +231,6 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Screensaver set with "Use as screensaver" (null = smart: music or clock).
-  String? saverPin;
-
-  Future<void> setSaverPin(String? kind) async {
-    saverPin = kind;
-    kind == null ? await _prefs?.remove('saver_pin') : await _prefs?.setString('saver_pin', kind);
-    notifyListeners();
-  }
-
   /// World clock cities (IANA names, e.g. "America/New_York").
   List<String> worldCities = [];
 
@@ -291,7 +282,6 @@ class DeckState extends ChangeNotifier {
     if (order != null) homeOrder = [...order, ...homeCardIds.where((k) => !order.contains(k))];
     homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
-    saverPin = _prefs!.getString('saver_pin');
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
   }
 
@@ -524,6 +514,9 @@ class DeckState extends ChangeNotifier {
           'Card' => Map<String, dynamic>.from(v as Map),
           _ => v.toString(),
         };
+      case 'Players':
+        players = [for (final p in (body['list'] as List)) Map<String, dynamic>.from(p)];
+        currentPlayer = body['current'] as String? ?? '';
       case 'NowPlaying':
         final next = body == null ? null : NowPlaying(body);
         final prev = nowPlaying;
@@ -592,6 +585,20 @@ class DeckState extends ChangeNotifier {
     pressSink != null ? pressSink!('slider:$tile') : link.slider(tile: tile, value: v);
     notifyListeners();
   }
+
+  /// Open media players on the PC (ask with [requestPlayers]).
+  List<Map<String, dynamic>> players = [];
+  String currentPlayer = '';
+  void _sendMsg(Object msg) => pressSink != null ? pressSink!('msg:${jsonEncode(msg)}') : link.sendMessage(json: jsonEncode(msg));
+  void requestPlayers() => _sendMsg('Players');
+  void selectPlayer(String id) {
+    currentPlayer = id;
+    notifyListeners();
+    _sendMsg({'MediaSelect': {'player': id}});
+  }
+
+  /// Make an output (`out:…`) or input (`in:…`) the PC's default.
+  void setDefaultAudio(String target) => _sendMsg({'SetDefaultAudio': {'target': target}});
 
   void media(String cmd) => pressSink != null ? pressSink!('media:$cmd') : link.media(cmd: cmd);
 

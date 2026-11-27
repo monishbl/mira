@@ -51,6 +51,13 @@ impl Gsmtc {
             .map_err(|_| PlatformError::Other("media thread died".into()))?
     }
 
+    /// Player switching isn't wired on Windows yet: the system picks.
+    pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
+        (Vec::new(), String::new())
+    }
+
+    pub fn select(&self, _id: &str) {}
+
     pub fn art(&self, key: &str) -> Option<Vec<u8>> {
         self.art.lock().unwrap().get(key).cloned()
     }

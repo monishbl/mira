@@ -10,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'fullscreen.dart' show fullOpen, saverOn;
+import 'fullscreen.dart' show fullOpen, saverOn, saverRequest;
 import 'home.dart';
 import 'side_menu.dart';
 import 'tiles.dart';
@@ -155,13 +155,14 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
       if (!mounted || state.editing || dragging || saverOn) return;
       final onTop = ModalRoute.of(context)?.isCurrent ?? true;
       if (!onTop && fullOpen.value == 0) return; // a sheet or another page is open
-      // Close any fullscreen view you left open, and the menu.
-      if (fullOpen.value > 0) Navigator.of(context).popUntil((r) => r.isFirst);
+      // A fullscreen view is open: it becomes the screensaver in place.
+      if (fullOpen.value > 0) {
+        saverRequest.value = 'auto';
+        return;
+      }
       if (_menu.value > 0) _closeMenu();
       if (pager.hasClients && page != 0) {
         await pager.animateToPage(0, duration: const Duration(milliseconds: 600), curve: Curves.easeInOutCubic);
-      } else if (fullOpen.value > 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
       }
       if (mounted && !saverOn) _home.currentState?.startSaver();
     });

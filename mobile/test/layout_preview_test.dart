@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/fullscreen.dart' show saverOn;
+import 'package:mira/fullscreen.dart' show fullOpen, saverOn;
 import 'package:mira/glance.dart';
 import 'package:mira/tiles.dart';
 
@@ -218,17 +218,23 @@ void main() {
     await tester.tapAt(const Offset(800, 330));
     await settle();
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-controls.png'));
+    // Held (e.g. dragging the volume): they stay up past 4 s.
+    final hold = await tester.startGesture(const Offset(700, 380));
+    await tester.pump(const Duration(seconds: 6));
+    await settle(4);
+    expect(find.byIcon(Icons.speaker_phone_rounded), findsOneWidget);
+    await hold.up();
     await tester.pump(const Duration(seconds: 5));
     await settle();
     // Long-press the clock: fullscreen clock; swipe down: back.
     await tester.longPress(find.text('18:14'));
     await settle(14);
-    expect(find.text('Use as screensaver'), findsOneWidget);
+    expect(fullOpen.value, 1);
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-clock.png'));
     await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
     await settle(14);
-    expect(find.text('Use as screensaver'), findsNothing);
+    expect(fullOpen.value, 0);
     // Next card (weather), then its fullscreen; tap empty space to go back.
     await tester.flingFrom(const Offset(220, 300), const Offset(0, -200), 1500);
     await settle();
@@ -236,11 +242,23 @@ void main() {
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
     await tester.longPressAt(const Offset(220, 200));
     await settle(14);
-    expect(find.text('Use as screensaver'), findsOneWidget);
+    expect(fullOpen.value, 1);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-weather-full.png'));
+    // Idle with weather open: it becomes the saver in place (music is
+    // playing, so the cover-flow) without closing; a touch brings weather back.
+    await tester.pump(const Duration(seconds: 31));
+    await settle(20);
+    expect(saverOn, isTrue);
+    expect(fullOpen.value, 1, reason: 'never closed and reopened');
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver-inplace.png'));
+    await tester.tapAt(const Offset(457, 200));
+    await settle(20);
+    expect(saverOn, isFalse);
+    expect(fullOpen.value, 1);
+    expect(find.textContaining('Partly cloudy'), findsWidgets, reason: 'back on weather');
     await tester.tapAt(const Offset(880, 380));
     await settle(14);
-    expect(find.text('Use as screensaver'), findsNothing);
+    expect(fullOpen.value, 0);
     // Idle: the saver (music is playing: cover-flow) over Home; a touch wakes it.
     await tester.pump(const Duration(seconds: 31));
     await settle(30);

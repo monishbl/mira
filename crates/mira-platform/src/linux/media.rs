@@ -2,7 +2,7 @@
 
 use crate::{PlatformError, Result};
 use futures::StreamExt;
-use mira_proto::{MediaCmd, NowPlaying};
+use mira_proto::{MediaCmd, NowPlaying, PlayerInfo};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +21,9 @@ pub struct Mpris {
     state: watch::Receiver<Option<NowPlaying>>,
     current: Arc<Mutex<Option<String>>>,
     refresh: Arc<Notify>,
+    /// Chosen on the phone; wins over "whichever is playing" while it exists.
+    pinned: Arc<Mutex<Option<String>>>,
+    seen: Arc<Mutex<Vec<PlayerInfo>>>,
 }
 
 impl Mpris {
@@ -29,6 +32,8 @@ impl Mpris {
         let (tx, rx) = watch::channel(None);
         let current = Arc::new(Mutex::new(None));
         let refresh = Arc::new(Notify::new());
+        let pinned = Arc::new(Mutex::new(None));
+        let seen = Arc::new(Mutex::new(Vec::new()));
 
         // Any MPRIS property change -> refresh now instead of waiting for the poll.
         let rule = MatchRule::builder()
@@ -51,9 +56,10 @@ impl Mpris {
         });
 
         let (c, cur, r) = (conn.clone(), current.clone(), refresh.clone());
+        let (pin, sn) = (pinned.clone(), seen.clone());
         tokio::spawn(async move {
             loop {
-                match snapshot(&c, &cur).await {
+                match snapshot(&c, &cur, &pin, &sn).await {
                     Ok(np) => {
                         tx.send_if_modified(|old| {
                             let changed = *old != np;
@@ -77,7 +83,21 @@ impl Mpris {
             state: rx,
             current,
             refresh,
+            pinned,
+            seen,
         })
+    }
+
+    /// Open players, and the id of the one being controlled.
+    pub fn players(&self) -> (Vec<PlayerInfo>, String) {
+        let cur = self.current.lock().unwrap().clone().unwrap_or_default();
+        (self.seen.lock().unwrap().clone(), player_id(&cur))
+    }
+
+    /// Control this player from now on (until it closes).
+    pub fn select(&self, id: &str) {
+        *self.pinned.lock().unwrap() = Some(id.to_string());
+        self.refresh.notify_one();
     }
 
     pub fn now_playing(&self) -> watch::Receiver<Option<NowPlaying>> {
@@ -133,9 +153,16 @@ struct Seen {
     np: NowPlaying,
 }
 
+fn player_id(bus: &str) -> String {
+    let id = bus.trim_start_matches(PREFIX);
+    id.split(".instance").next().unwrap_or(id).to_string()
+}
+
 async fn snapshot(
     conn: &Connection,
     current: &Mutex<Option<String>>,
+    pinned: &Mutex<Option<String>>,
+    seen: &Mutex<Vec<PlayerInfo>>,
 ) -> Result<Option<NowPlaying>> {
     let names = zbus::fdo::DBusProxy::new(conn)
         .await
@@ -158,6 +185,24 @@ async fn snapshot(
         }
     }
 
+    *seen.lock().unwrap() = players
+        .iter()
+        .map(|p| PlayerInfo {
+            id: p.np.player.clone(),
+            title: p.np.title.clone(),
+            artist: p.np.artist.clone(),
+            playing: p.np.playing,
+        })
+        .collect();
+    // A player chosen on the phone wins while it's open.
+    let pin = pinned.lock().unwrap().clone();
+    if let Some(p) = pin
+        .as_ref()
+        .and_then(|id| players.iter().find(|p| &p.np.player == id))
+    {
+        *current.lock().unwrap() = Some(p.bus.clone());
+        return Ok(Some(p.np.clone()));
+    }
     // Keep the current player while it plays; otherwise prefer one that plays.
     let mut cur = current.lock().unwrap();
     let cur_entry = cur
@@ -202,10 +247,8 @@ async fn read_player(conn: &Connection, bus: &str) -> Result<NowPlaying> {
     });
     let art = s("mpris:artUrl");
 
-    let id = bus.trim_start_matches(PREFIX);
-    let id = id.split(".instance").next().unwrap_or(id).to_string();
     Ok(NowPlaying {
-        player: id,
+        player: player_id(bus),
         title: s("xesam:title"),
         artist,
         album: s("xesam:album"),

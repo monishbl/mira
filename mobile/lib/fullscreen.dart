@@ -49,11 +49,11 @@ Widget cardPanel(String kind, {bool full = false}) => Hero(
   flightShuttleBuilder: (context, anim, dir, from, to) => AnimatedBuilder(
     animation: anim,
     builder: (context, _) => DecoratedBox(
-      decoration: BoxDecoration(color: Color.lerp(_cardColor, Colors.black, anim.value), borderRadius: BorderRadius.circular(22 * (1 - anim.value))),
+      decoration: BoxDecoration(color: Color.lerp(_cardColor, Colors.black, anim.value), borderRadius: BorderRadius.circular(26 * (1 - anim.value))),
     ),
   ),
   child: DecoratedBox(
-    decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 22)),
+    decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 26)),
   ),
 );
 
@@ -61,12 +61,21 @@ Widget cardPanel(String kind, {bool full = false}) => Hero(
 final fullOpen = ValueNotifier<int>(0);
 bool saverOn = false;
 
+/// Idle while a fullscreen view is open: it becomes the screensaver in
+/// place (dims, or morphs into the cover-flow when music plays) instead of
+/// closing and reopening. Set by the deck; the open view answers it.
+final saverRequest = ValueNotifier<String?>(null);
+
+/// What the screensaver shows: the cover-flow while music plays, else the
+/// open view (if any), else the clock.
+String saverKind(DeckState s, {String? open}) => (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
+
 Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false}) {
-  HapticFeedback.mediumImpact();
+  if (!saver) HapticFeedback.mediumImpact();
   return Navigator.of(context).push(
     PageRouteBuilder<void>(
       opaque: false,
-      transitionDuration: const Duration(milliseconds: 520),
+      transitionDuration: Duration(milliseconds: saver ? 900 : 520),
       reverseTransitionDuration: const Duration(milliseconds: 460),
       pageBuilder: (context, a, s) => FullShell(state: state, kind: kind, saver: saver),
       transitionsBuilder: (context, a, s, child) => FadeTransition(
@@ -98,6 +107,10 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
   double? _pinch0;
   bool _closing = false;
 
+  late String _kind = widget.kind;
+  late bool _saver = widget.saver;
+  String? _before; // the view you had open before it became the screensaver
+
   // Screensaver: drift a few px now and then (burn-in), dim by time of day.
   Timer? _drift;
   int _shift = 0;
@@ -107,10 +120,8 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
   void initState() {
     super.initState();
     fullOpen.value++;
-    if (widget.saver) {
-      saverOn = true;
-      _drift = Timer.periodic(const Duration(seconds: 40), (_) => setState(() => _shift = (_shift + 1) % _shifts.length));
-    }
+    saverRequest.addListener(_onSaverRequest);
+    if (_saver) _startSaver();
     _back.addListener(
       () => setState(() {
         _dy *= 1 - _back.value;
@@ -122,10 +133,48 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
   @override
   void dispose() {
     fullOpen.value--;
-    if (widget.saver) saverOn = false;
+    saverRequest.removeListener(_onSaverRequest);
+    if (_saver) saverOn = false;
     _drift?.cancel();
     _back.dispose();
     super.dispose();
+  }
+
+  void _startSaver() {
+    saverOn = true;
+    _drift?.cancel();
+    _drift = Timer.periodic(const Duration(seconds: 40), (_) => setState(() => _shift = (_shift + 1) % _shifts.length));
+  }
+
+  void _onSaverRequest() {
+    final req = saverRequest.value;
+    if (req == null || _saver || _closing || !mounted) return;
+    final k = req == 'auto' ? saverKind(widget.state, open: _kind) : req;
+    scheduleMicrotask(() => saverRequest.value = null);
+    setState(() {
+      _before = _kind;
+      _kind = k;
+      _saver = true;
+      _dy = 0;
+      _pinch = 1;
+    });
+    _startSaver();
+  }
+
+  /// One touch: back to the view you had open, or out to Home.
+  void _wake() {
+    if (_before != null) {
+      _drift?.cancel();
+      saverOn = false;
+      setState(() {
+        _kind = _before!;
+        _before = null;
+        _saver = false;
+        _shift = 0;
+      });
+    } else {
+      _close();
+    }
   }
 
   void _close() {
@@ -147,7 +196,23 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
     final h = MediaQuery.sizeOf(context).height;
     final p = (_dy / (h * 0.6)).clamp(0.0, 1.0);
     final scale = (1 - p * 0.25) * _pinch;
-    final content = ListenableBuilder(listenable: widget.state, builder: (context, _) => _content());
+    // Changing view in place (to or from the screensaver): cross-fade with a
+    // slight zoom, so it reads as one surface turning into another.
+    final content = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 700),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (c, a) => FadeTransition(
+        opacity: a,
+        child: ScaleTransition(scale: Tween(begin: 0.96, end: 1.0).animate(a), child: c),
+      ),
+      layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
+      child: KeyedSubtree(
+        key: ValueKey('$_kind$_saver'),
+        child: ListenableBuilder(listenable: widget.state, builder: (context, _) => _content()),
+      ),
+    );
+    final night = _night;
     final body = Transform.translate(
       offset: Offset(0, _dy * 0.6),
       child: Transform.scale(
@@ -157,143 +222,102 @@ class _FullShellState extends State<FullShell> with SingleTickerProviderStateMix
           child: Stack(
             fit: StackFit.expand,
             children: [
-              cardPanel(widget.kind, full: true),
+              cardPanel(_kind, full: true),
               // A tap that nothing on screen handles (empty space, text,
               // backgrounds) goes back; buttons and items win their own taps.
-              GestureDetector(behavior: HitTestBehavior.opaque, onTap: widget.saver ? null : _close, child: SafeArea(child: content)),
-              if (!widget.saver) _chip(),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _saver ? null : _close,
+                child: SafeArea(child: content),
+              ),
             ],
           ),
         ),
       ),
     );
-    if (widget.saver) {
-      final night = _night;
-      return Material(
-        color: Colors.transparent,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            TweenAnimationBuilder<Offset>(
-              tween: Tween(end: _shifts[_shift]),
-              duration: const Duration(seconds: 3),
-              curve: Curves.easeInOut,
-              builder: (context, o, child) => Transform.translate(offset: o, child: child),
-              child: body,
-            ),
-            // Dim by time of day; one touch wakes (and does nothing else).
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => _close(),
-              onVerticalDragStart: (_) => _close(),
-              onHorizontalDragStart: (_) => _close(),
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: night ? 0.75 : 0.4),
-                duration: const Duration(milliseconds: 1400),
-                curve: Curves.easeInOut,
-                builder: (context, v, _) => ColoredBox(color: (night ? const Color(0xFF120800) : Colors.black).withValues(alpha: v)),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
     return Material(
       color: Colors.transparent,
-      child: Listener(
-        // Pinch in to go back.
-        onPointerDown: (e) {
-          _pts[e.pointer] = e.position;
-          if (_pts.length == 2) _pinch0 = (_pts.values.first - _pts.values.last).distance;
-        },
-        onPointerMove: (e) {
-          if (!_pts.containsKey(e.pointer)) return;
-          _pts[e.pointer] = e.position;
-          final p0 = _pinch0;
-          if (_pts.length == 2 && p0 != null && p0 > 0) {
-            final s = ((_pts.values.first - _pts.values.last).distance / p0).clamp(0.4, 1.0);
-            setState(() => _pinch = 0.6 + 0.4 * s);
-            if (s < 0.72) {
-              _pinch0 = null;
-              _close();
-            }
-          }
-        },
-        onPointerUp: (e) {
-          _pts.remove(e.pointer);
-          if (_pts.length < 2 && _pinch0 != null && !_closing) {
-            _pinch0 = null;
-            _springBack();
-          }
-        },
-        onPointerCancel: (e) => _pts.remove(e.pointer),
-        // Swipe down: shrinks with the finger; let go past a third to leave.
-        child: GestureDetector(
-          onVerticalDragUpdate: (d) {
-            if (_pts.length > 1) return;
-            setState(() => _dy = math.max(0, _dy + d.delta.dy));
-          },
-          onVerticalDragEnd: (d) {
-            if (_dy > h * 0.18 || (d.primaryVelocity ?? 0) > 900) {
-              _close();
-            } else {
-              _springBack();
-            }
-          },
-          child: body,
-        ),
-      ),
-    );
-  }
-
-  Widget _chip() {
-    final pinned = widget.state.saverPin == widget.kind;
-    return Positioned(
-      top: 10,
-      left: 0,
-      right: 0,
-      child: SafeArea(
-        bottom: false,
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(22)),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(fullNames[widget.kind] ?? widget.kind, style: const TextStyle(color: kText, fontSize: 13)),
-                const SizedBox(width: 10),
-                ListenableBuilder(
-                  listenable: widget.state,
-                  builder: (context, _) {
-                    final on = widget.state.saverPin == widget.kind;
-                    return FilledButton(
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        widget.state.setSaverPin(on ? null : widget.kind);
-                      },
-                      style: FilledButton.styleFrom(
-                        backgroundColor: on ? kGreen : Colors.white,
-                        foregroundColor: Colors.black,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                      ),
-                      child: Text(on ? '✓ Screensaver' : 'Use as screensaver', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
-                    );
-                  },
-                ),
-                if (pinned) const SizedBox.shrink(),
-              ],
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Listener(
+            // Pinch in to go back.
+            onPointerDown: (e) {
+              _pts[e.pointer] = e.position;
+              if (_pts.length == 2) _pinch0 = (_pts.values.first - _pts.values.last).distance;
+            },
+            onPointerMove: (e) {
+              if (!_pts.containsKey(e.pointer) || _saver) return;
+              _pts[e.pointer] = e.position;
+              final p0 = _pinch0;
+              if (_pts.length == 2 && p0 != null && p0 > 0) {
+                final s = ((_pts.values.first - _pts.values.last).distance / p0).clamp(0.4, 1.0);
+                setState(() => _pinch = 0.6 + 0.4 * s);
+                if (s < 0.72) {
+                  _pinch0 = null;
+                  _close();
+                }
+              }
+            },
+            onPointerUp: (e) {
+              _pts.remove(e.pointer);
+              if (_pts.length < 2 && _pinch0 != null && !_closing) {
+                _pinch0 = null;
+                _springBack();
+              }
+            },
+            onPointerCancel: (e) => _pts.remove(e.pointer),
+            // Swipe down: shrinks with the finger; let go past a third to leave.
+            child: GestureDetector(
+              onVerticalDragUpdate: _saver
+                  ? null
+                  : (d) {
+                      if (_pts.length > 1) return;
+                      setState(() => _dy = math.max(0, _dy + d.delta.dy));
+                    },
+              onVerticalDragEnd: _saver
+                  ? null
+                  : (d) {
+                      if (_dy > h * 0.18 || (d.primaryVelocity ?? 0) > 900) {
+                        _close();
+                      } else {
+                        _springBack();
+                      }
+                    },
+              child: TweenAnimationBuilder<Offset>(
+                tween: Tween(end: _saver ? _shifts[_shift] : Offset.zero),
+                duration: const Duration(seconds: 3),
+                curve: Curves.easeInOut,
+                builder: (context, o, child) => Transform.translate(offset: o, child: child),
+                child: body,
+              ),
             ),
           ),
-        ),
+          // Screensaver dim, by time of day; one touch wakes (nothing else).
+          IgnorePointer(
+            ignoring: !_saver,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (_) => _wake(),
+              onVerticalDragStart: (_) => _wake(),
+              onHorizontalDragStart: (_) => _wake(),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: _saver ? (night ? 0.75 : 0.4) : 0),
+                duration: Duration(milliseconds: _saver ? 1400 : 350),
+                curve: Curves.easeInOut,
+                builder: (context, v, _) =>
+                    v < 0.005 ? const SizedBox.expand() : ColoredBox(color: (night ? const Color(0xFF120800) : Colors.black).withValues(alpha: v)),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _content() => switch (widget.kind) {
+  Widget _content() => switch (_kind) {
     'clock' => ClockFaces(state: widget.state),
-    'music' => _MusicFull(state: widget.state, saver: widget.saver),
+    'music' => _MusicFull(state: widget.state, saver: _saver),
     'weather' => _WeatherFull(state: widget.state),
     'calendar' => _TwoPane(state: widget.state, kind: 'calendar'),
     'ai' => _TwoPane(state: widget.state, kind: 'ai'),
@@ -750,7 +774,17 @@ class _MusicFull extends StatefulWidget {
 
 class _MusicFullState extends State<_MusicFull> {
   bool _bar = false;
-  Timer? _hide;
+  Timer? _hide, _tick;
+  DateTime _now = clockNow();
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
+      final n = clockNow();
+      if (n.minute != _now.minute && mounted) setState(() => _now = n);
+    });
+  }
 
   void _touch() {
     if (widget.saver) return;
@@ -764,6 +798,7 @@ class _MusicFullState extends State<_MusicFull> {
   @override
   void dispose() {
     _hide?.cancel();
+    _tick?.cancel();
     super.dispose();
   }
 
@@ -775,8 +810,31 @@ class _MusicFullState extends State<_MusicFull> {
       children: [
         Positioned.fill(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 52, 16, 16),
+            padding: const EdgeInsets.fromLTRB(16, 20, 16, 44),
             child: CoverFlowStage(state: widget.state, heroFront: true),
+          ),
+        ),
+        // A tiny clock at the bottom; the bar takes its place on touch.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 14,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _bar ? 0 : 1,
+              duration: const Duration(milliseconds: 300),
+              child: Text(
+                hhmm(_now),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w300,
+                  letterSpacing: 1,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
           ),
         ),
         // The bar rises in on touch and fades after 4 s.
@@ -868,7 +926,10 @@ class _WeatherFull extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        Text('${'${w['place']}'.split(',').first} · H ${t(w['high'] as num)}  L ${t(w['low'] as num)}', style: const TextStyle(color: Colors.white70, fontSize: 16)),
+                        Text(
+                          '${'${w['place']}'.split(',').first} · H ${t(w['high'] as num)}  L ${t(w['low'] as num)}',
+                          style: const TextStyle(color: Colors.white70, fontSize: 16),
+                        ),
                         Text(
                           'Feels ${t(w['feels'] as num)} · Humidity ${w['humidity']}% · Wind ${(w['wind_kmh'] as num).round()} km/h',
                           style: const TextStyle(color: Colors.white70, fontSize: 16),

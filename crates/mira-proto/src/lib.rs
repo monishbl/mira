@@ -56,6 +56,16 @@ pub enum ClientMsg {
     MediaClose {
         stream: u8,
     },
+    /// Which media players are open (answered with [`ServerMsg::Players`]).
+    Players,
+    /// Control this player (its id from [`PlayerInfo`]) from now on.
+    MediaSelect {
+        player: String,
+    },
+    /// Make an output/input (`out:…` / `in:…`) the PC's default.
+    SetDefaultAudio {
+        target: String,
+    },
     /// Ask for (or stop) the PC's audio output on stream [`STREAM_PC_AUDIO`].
     PcAudio {
         on: bool,
@@ -240,6 +250,11 @@ pub enum ServerMsg {
         state: TileState,
     },
     NowPlaying(Option<NowPlaying>),
+    Players {
+        list: Vec<PlayerInfo>,
+        /// Id of the one being controlled.
+        current: String,
+    },
     Audio(AudioState),
     Stats(SysStats),
     /// The app focused on the PC changed.
@@ -632,6 +647,15 @@ pub struct NowPlaying {
     /// Cover art id. The image itself arrives once as [`ServerMsg::Art`];
     /// the phone caches it by this key.
     pub art_key: Option<String>,
+}
+
+/// An open media player (for the phone's player switcher).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PlayerInfo {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
