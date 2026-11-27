@@ -1,9 +1,31 @@
 <script lang="ts">
-	import { api, type Status } from '#lib/api.js';
+	import { api, type PluginEntry, type Status } from '#lib/api.js';
 	import { onMount } from 'svelte';
 
 	let status = $state<Status | null>(null);
-	onMount(async () => (status = await api.status().catch(() => null)));
+	let plugins = $state<PluginEntry[]>([]);
+	let pluginDir = $state('');
+	let msg = $state('');
+	async function loadPlugins() {
+		const r = await api.plugins().catch(() => null);
+		if (r) {
+			plugins = r.plugins;
+			pluginDir = r.dir;
+		}
+	}
+	onMount(async () => {
+		status = await api.status().catch(() => null);
+		loadPlugins();
+	});
+	async function reload() {
+		const r = await api.reloadPlugins();
+		msg = `Reloaded: ${r.loaded} plugin(s).`;
+		loadPlugins();
+	}
+	async function saveSettings(p: PluginEntry) {
+		await api.pluginSettings(p.status.manifest.id, $state.snapshot(p.values) ?? {});
+		msg = `Saved settings for ${p.status.manifest.name}.`;
+	}
 
 	const os = $derived(status?.os ?? '');
 	const builtin = $derived([
@@ -23,11 +45,47 @@
 		['Spotify', 'playlists, queue (works on free)', 'later'],
 		['Cider', 'Apple Music queue via local RPC', 'later'],
 		['YouTube Music', 'th-ch desktop app API', 'later'],
-		['WASM plugins', 'third-party integrations', 'M4']
 	];
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row">
+		<h2>Plugins</h2>
+		<span class="grow"></span>
+		<button onclick={reload}>↻ Reload plugins</button>
+	</div>
+	{#if msg}<p class="ok">{msg}</p>{/if}
+	<p class="muted">
+		Sandboxed WASM plugins (Extism). Drop a folder with <code>mira-plugin.json</code> + <code>plugin.wasm</code> into
+		<code>{pluginDir}</code> and reload. Their widgets and actions appear in the control gallery. Example:
+		<code>plugins/github-repo</code> in the repo.
+	</p>
+	{#if plugins.length === 0}<p class="muted">No plugins installed.</p>{/if}
+	{#each plugins as p (p.status.manifest.id)}
+		{@const m = p.status.manifest}
+		<div class="plugin">
+			<div class="row">
+				<b>{m.name}</b><span class="muted">{m.version}</span>
+				<span class="grow"></span>
+				<span class="badge" class:off={!!p.status.error}>{p.status.error ? 'failed' : 'loaded'}</span>
+			</div>
+			{#if p.status.error}<p class="error">{p.status.error}</p>{/if}
+			{#if m.description}<p class="muted">{m.description}</p>{/if}
+			<p class="muted small">
+				Network: {m.hosts.length ? m.hosts.join(', ') : 'none'} ·
+				{m.widgets.length} widget(s) · {m.actions.length} action(s)
+			</p>
+			{#if p.values && m.settings.length}
+				{#each m.settings as st (st.key)}
+					<label>{st.label}<input type="text" bind:value={p.values[st.key]} placeholder={st.default} /></label>
+				{/each}
+				<button class="primary" onclick={() => saveSettings(p)}>Save settings</button>
+			{/if}
+		</div>
+	{/each}
+</section>
+
 <div class="grid">
 	<section class="card">
 		<h2>Built in</h2>
@@ -50,6 +108,14 @@
 </div>
 
 <style>
+	.plugins { margin-bottom: 16px; }
+	.row { display: flex; align-items: center; gap: 8px; }
+	.grow { flex: 1; }
+	.plugin { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
+	.small { font-size: 12px; }
+	.ok { color: var(--ok); }
+	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); max-width: 420px; }
+	label input { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 	.item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0;
 		border-bottom: 1px solid var(--line); }
 	.item:last-child { border-bottom: 0; }

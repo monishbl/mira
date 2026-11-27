@@ -31,6 +31,11 @@ pub struct Hub {
     pub lan_urls: Vec<String>,
     /// The app focused on the PC (for screens that follow it).
     pub focus: watch::Receiver<Option<mira_proto::FocusInfo>>,
+    plugins: std::sync::RwLock<Arc<crate::plugins::PluginHost>>,
+    /// Latest plugin widget cards; survives plugin reloads.
+    pub plugin_cards: watch::Sender<HashMap<(String, String), crate::plugins::Card>>,
+    /// Short messages for every phone (plugin results, errors).
+    pub toasts: tokio::sync::broadcast::Sender<String>,
 }
 
 impl Hub {
@@ -69,6 +74,7 @@ impl Hub {
             }
         });
 
+        let plugin_cards = watch::Sender::new(HashMap::new());
         Ok(Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
             config_path,
@@ -82,7 +88,82 @@ impl Hub {
                 .build()?,
             lan_urls,
             focus: mira_platform::focus::watch(),
+            plugins: std::sync::RwLock::new(Arc::new(crate::plugins::PluginHost::load(
+                &crate::plugins::PluginHost::default_dir(),
+                plugin_cards.clone(),
+            ))),
+            plugin_cards,
+            toasts: tokio::sync::broadcast::channel(16).0,
         }))
+    }
+
+    pub fn plugins(&self) -> Arc<crate::plugins::PluginHost> {
+        self.plugins.read().unwrap().clone()
+    }
+
+    /// Re-scans the plugins folder (new or updated plugins).
+    pub fn reload_plugins(&self) {
+        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone());
+        *self.plugins.write().unwrap() = Arc::new(host);
+        self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
+    }
+
+    pub fn toast(&self, text: impl Into<String>) {
+        let _ = self.toasts.send(text.into());
+    }
+
+    /// Keeps plugin widgets that are placed on a screen up to date.
+    pub fn spawn_plugin_refresh(self: &Arc<Self>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut last: HashMap<(String, String), std::time::Instant> = HashMap::new();
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let cfg = hub.config.borrow().clone();
+                let host = hub.plugins();
+                let mut used: Vec<(String, String)> = cfg
+                    .tiles()
+                    .filter_map(|t| match &t.kind {
+                        TileKind::Plugin { plugin, widget } => {
+                            Some((plugin.clone(), widget.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                used.sort();
+                used.dedup();
+                for key in used {
+                    let Some(p) = host.get(&key.0) else { continue };
+                    let Some(def) = p.manifest.widgets.iter().find(|w| w.id == key.1).cloned()
+                    else {
+                        continue;
+                    };
+                    let due = last
+                        .get(&key)
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(def.refresh_s.max(5)));
+                    if !due {
+                        continue;
+                    }
+                    last.insert(key.clone(), std::time::Instant::now());
+                    let settings = p.settings(cfg.plugin_settings.get(&key.0));
+                    let cards = hub.plugin_cards.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let card =
+                            p.widget(&key.1, &settings)
+                                .unwrap_or_else(|e| crate::plugins::Card {
+                                    title: def.name.clone(),
+                                    value: "—".into(),
+                                    sub: format!("{e:#}").chars().take(80).collect(),
+                                });
+                        cards.send_if_modified(|m| {
+                            let changed = m.get(&key) != Some(&card);
+                            m.insert(key, card);
+                            changed
+                        });
+                    });
+                }
+            }
+        });
     }
 
     pub fn audio_state(&self) -> AudioState {
@@ -133,7 +214,7 @@ impl Hub {
             }
             E::Add { page, catalog, at } => {
                 let i = page_mut(&mut layout, &page)?;
-                let item = crate::catalog::items()
+                let item = crate::catalog::with_plugins(&self.plugins())
                     .into_iter()
                     .find(|c| c.id == catalog)
                     .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
@@ -303,6 +384,31 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
+                Action::Plugin {
+                    plugin,
+                    action,
+                    args,
+                } => {
+                    let p = hub
+                        .plugins()
+                        .get(&plugin)
+                        .ok_or_else(|| anyhow!("plugin `{plugin}` isn't loaded"))?;
+                    let settings = p.settings(hub.config.borrow().plugin_settings.get(&plugin));
+                    let res =
+                        tokio::task::spawn_blocking(move || p.action(&action, &args, &settings))
+                            .await??;
+                    if let Some(m) = res.message {
+                        hub.toast(m);
+                    }
+                    if let Some(url) = res.open {
+                        // Plugins may only open web links.
+                        if url.starts_with("https://") || url.starts_with("http://") {
+                            open::that_detached(&url)?;
+                        } else {
+                            anyhow::bail!("plugin asked to open a non-web URL; refused");
+                        }
+                    }
+                }
             }
             Ok(())
         })
@@ -392,6 +498,7 @@ impl Hub {
                 (_, Some(b)) if b.starts_with("volume:") => {
                     find(&b[7..]).map(|s| TileState::Value(s.volume))
                 }
+                (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
                 (TileKind::Toggle, None) => {
                     Some(TileState::On(toggles.get(&t.id).copied().unwrap_or(false)))
                 }

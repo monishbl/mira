@@ -23,6 +23,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut np_rx = hub.media.as_ref().map(|m| m.now_playing());
     let mut stats_rx = hub.stats.clone();
     let mut focus_rx = hub.focus.clone();
+    let mut cards_rx = hub.plugin_cards.subscribe();
+    let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
     // Start from "seen": the snapshot below covers the current values.
@@ -86,9 +88,17 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
                 if let Some(layout) = layout {
                     send(ServerMsg::Layout(layout)).await;
+                    send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = cards_rx.changed() => {
+                cards_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(text) = toasts_rx.recv() => {
+                send(ServerMsg::Toast { text }).await;
             }
             Ok(()) = toggles_rx.changed() => {
                 toggles_rx.borrow_and_update();
@@ -149,7 +159,7 @@ where
             .await;
             let layout = hub.config.borrow().layout(&device_form);
             send(ServerMsg::Layout(layout)).await;
-            send(ServerMsg::Catalog(crate::catalog::entries())).await;
+            send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
             *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {

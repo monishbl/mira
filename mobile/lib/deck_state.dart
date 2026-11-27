@@ -113,7 +113,7 @@ enum LinkPath { offline, usb, wifi, remote }
 
 class DeckState extends ChangeNotifier {
   DeckLayout? layout;
-  final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text)
+  final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
   Audio audio = Audio.empty();
   Map<String, dynamic>? stats;
@@ -130,6 +130,10 @@ class DeckState extends ChangeNotifier {
 
   /// iOS-style edit mode (jiggle, drag, resize, add/remove).
   bool editing = false;
+
+  /// Message from the PC (e.g. a plugin result), shown as a snackbar.
+  String? lastToast;
+  int toastSeq = 0;
 
   /// Last refused edit, shown as a snackbar; [errorSeq] bumps on each one.
   String? lastError;
@@ -272,6 +276,7 @@ class DeckState extends ChangeNotifier {
         tileStates[body['tile']] = switch (s.keys.first) {
           'On' => v as bool,
           'Value' => (v as num).toDouble(),
+          'Card' => Map<String, dynamic>.from(v as Map),
           _ => v.toString(),
         };
       case 'NowPlaying':
@@ -293,7 +298,8 @@ class DeckState extends ChangeNotifier {
         lastError = body['reason'];
         errorSeq++;
       case 'Toast':
-        break;
+        lastToast = body['text'];
+        toastSeq++;
     }
   }
 

@@ -231,6 +231,11 @@ pub enum TileKind {
     Mixer,
     /// Opens the touchpad & keyboard screen on the phone.
     Touchpad,
+    /// A widget provided by a WASM plugin; state arrives as `TileState::Card`.
+    Plugin {
+        plugin: String,
+        widget: String,
+    },
     Stat {
         metric: String,
     },
@@ -242,6 +247,12 @@ pub enum TileState {
     On(bool),
     Value(f32),
     Text(String),
+    /// Title, big value, subtitle (plugin widgets).
+    Card {
+        title: String,
+        value: String,
+        sub: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

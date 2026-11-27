@@ -53,7 +53,26 @@ export const api = {
 	run: (a: Action) => req<{ ok: true }>('POST', '/api/run', a),
 	catalog: () => req<CatalogItem[]>('GET', '/api/catalog'),
 	edit: (form: string, edit: Record<string, unknown>) => req<{ ok: true }>('POST', '/api/edit', { form, edit }),
-	putTile: (form: string, tile: TileCfg) => req<{ ok: true }>('PUT', '/api/tile', { form, tile })
+	putTile: (form: string, tile: TileCfg) => req<{ ok: true }>('PUT', '/api/tile', { form, tile }),
+	plugins: () => req<{ dir: string; plugins: PluginEntry[] }>('GET', '/api/plugins'),
+	reloadPlugins: () => req<{ ok: true; loaded: number }>('POST', '/api/plugins/reload'),
+	pluginSettings: (id: string, values: Record<string, string>) =>
+		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values)
+};
+
+export type PluginManifest = {
+	id: string;
+	name: string;
+	version: string;
+	description: string;
+	hosts: string[];
+	actions: { id: string; name: string; icon?: string }[];
+	widgets: { id: string; name: string; w: number; h: number; refresh_s: number }[];
+	settings: { key: string; label: string; default: string }[];
+};
+export type PluginEntry = {
+	status: { manifest: PluginManifest; dir: string; error: string | null };
+	values: Record<string, string> | null;
 };
 
 export type CatalogItem = { id: string; name: string; category: string; w: number; h: number; tile: TileCfg };

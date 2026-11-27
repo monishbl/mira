@@ -55,6 +55,7 @@ class _DeckScreenState extends State<DeckScreen> {
   bool dragging = false; // a tile is being moved/resized: freeze paging
   int _errorSeen = 0;
   int _showSeen = 0;
+  int _toastSeen = 0;
 
   @override
   void initState() {
@@ -87,6 +88,16 @@ class _DeckScreenState extends State<DeckScreen> {
       HapticFeedback.heavyImpact();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(state.lastError ?? 'Edit failed'), behavior: SnackBarBehavior.floating),
+      );
+    }
+    if (state.toastSeq != _toastSeen && mounted) {
+      _toastSeen = state.toastSeq;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(state.lastToast ?? ''),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
       );
     }
     final pages = state.layout?.pages.length ?? 0;

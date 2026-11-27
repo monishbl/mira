@@ -66,6 +66,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Mixer' => Icons.tune_rounded,
         'Slider' => Icons.linear_scale_rounded,
         'Touchpad' => Icons.touch_app_rounded,
+        'Plugin' => Icons.extension_rounded,
         _ => Icons.circle_outlined,
       };
 
@@ -78,6 +79,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Mixer' => MixerTile(state: s),
   'Stat' => StatTile(tile: t, state: s),
   'Clock' => const ClockTile(),
+  'Plugin' => CardTile(tile: t, state: s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 
@@ -728,6 +730,55 @@ class _Spark extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _Spark old) => true;
+}
+
+// ---- plugin widget card ------------------------------------------------------------
+
+class CardTile extends StatelessWidget {
+  const CardTile({super.key, required this.tile, required this.state});
+  final TileDef tile;
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = state.tileStates[tile.id];
+    final card = c is Map ? c : const {};
+    final title = (card['title'] as String?)?.isNotEmpty == true ? card['title'] as String : tile.label;
+    final value = (card['value'] as String?) ?? '…';
+    final sub = (card['sub'] as String?) ?? '';
+    return Module(
+      circle: false,
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final short = c.maxHeight < 64;
+          final titleW = Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: kMuted, fontSize: 13, fontWeight: FontWeight.w600),
+          );
+          final valueW = FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(value, style: const TextStyle(color: kText, fontSize: 30, fontWeight: FontWeight.w700)),
+          );
+          if (short) {
+            return Row(children: [Expanded(child: titleW), const SizedBox(width: 8), Flexible(child: valueW)]);
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              titleW,
+              const Spacer(),
+              valueW,
+              if (sub.isNotEmpty)
+                Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 // ---- clock (StandBy style) ----------------------------------------------------------

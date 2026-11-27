@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1 + M2 done. M3 (phone app) in progress. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1–M4 done (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
@@ -39,7 +39,7 @@ curl -XPOST -H 'content-type: application/json' 127.0.0.1:7700/api/run \
      -d '{"type":"hotkey","keys":"ctrl+shift+t"}'  # try an action
 
 # Windows type-check from Linux (rustup toolchain in ~/.cargo/bin):
-~/.cargo/bin/cargo clippy --target x86_64-pc-windows-msvc -p mira-daemon
+~/.cargo/bin/cargo clippy --target x86_64-pc-windows-msvc -p mira-daemon --no-default-features
 ```
 
 ## License

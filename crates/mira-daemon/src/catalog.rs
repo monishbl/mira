@@ -6,9 +6,9 @@ use crate::config::{Action, TileCfg};
 use mira_proto::{CatalogEntry, MediaCmd, TileKind};
 
 pub struct Item {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub category: &'static str,
+    pub id: String,
+    pub name: String,
+    pub category: String,
     pub w: u8,
     pub h: u8,
     pub tile: TileCfg,
@@ -46,15 +46,16 @@ fn media(cmd: MediaCmd) -> Action {
     Action::Media { cmd }
 }
 
+/// Built-in controls (plugins add theirs in [`with_plugins`]).
 pub fn items() -> Vec<Item> {
     let mute = |t: &str| Action::Mute {
         target: t.into(),
         mute: None,
     };
-    let item = |id, name, category, w, h, tile| Item {
-        id,
-        name,
-        category,
+    let item = |id: &str, name: &str, category: &str, w, h, tile| Item {
+        id: id.into(),
+        name: name.into(),
+        category: category.into(),
         w,
         h,
         tile,
@@ -305,13 +306,58 @@ pub fn items() -> Vec<Item> {
     ]
 }
 
-pub fn entries() -> Vec<CatalogEntry> {
-    items()
+/// Built-ins plus every loaded plugin's widgets and actions.
+pub fn with_plugins(host: &crate::plugins::PluginHost) -> Vec<Item> {
+    let mut v = items();
+    for p in host.all() {
+        let m = &p.manifest;
+
+        for w in &m.widgets {
+            v.push(Item {
+                id: format!("plugin:{}:{}", m.id, w.id),
+                name: w.name.clone(),
+                category: m.name.clone(),
+                w: w.w,
+                h: w.h,
+                tile: tile(
+                    &w.name,
+                    None,
+                    TileKind::Plugin {
+                        plugin: m.id.clone(),
+                        widget: w.id.clone(),
+                    },
+                ),
+            });
+        }
+        for a in &m.actions {
+            v.push(Item {
+                id: format!("plugin:{}:action:{}", m.id, a.id),
+                name: a.name.clone(),
+                category: m.name.clone(),
+                w: 1,
+                h: 1,
+                tile: button(
+                    &a.name,
+                    a.icon.as_deref().unwrap_or("bolt"),
+                    Action::Plugin {
+                        plugin: m.id.clone(),
+                        action: a.id.clone(),
+                        args: serde_json::Value::Null,
+                    },
+                ),
+            });
+        }
+    }
+    v
+}
+
+pub fn entries(host: &crate::plugins::PluginHost) -> Vec<CatalogEntry> {
+    with_plugins(host)
         .into_iter()
         .map(|i| CatalogEntry {
-            id: i.id.into(),
-            name: i.name.into(),
-            category: i.category.into(),
+            id: i.id,
+            name: i.name,
+            category: i.category,
             icon: i.tile.icon.clone(),
             kind: i.tile.kind.clone(),
             w: i.w,

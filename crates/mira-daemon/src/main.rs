@@ -4,6 +4,7 @@ mod autostart;
 mod catalog;
 mod config;
 mod hub;
+mod plugins;
 mod session;
 mod tray;
 
@@ -92,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
         lan_urls.clone(),
     )
     .await?;
+    hub.spawn_plugin_refresh();
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,

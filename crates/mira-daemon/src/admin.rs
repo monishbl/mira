@@ -31,6 +31,12 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/catalog", get(catalog))
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
+        .route("/api/plugins", get(plugins_status))
+        .route("/api/plugins/reload", post(plugins_reload))
+        .route(
+            "/api/plugins/{id}/settings",
+            axum::routing::put(plugin_settings),
+        )
         .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
@@ -165,8 +171,8 @@ async fn run_action(State(st): St, Json(action): Json<Action>) -> Response {
     }
 }
 
-async fn catalog() -> Json<serde_json::Value> {
-    let items: Vec<_> = crate::catalog::items()
+async fn catalog(State(st): St) -> Json<serde_json::Value> {
+    let items: Vec<_> = crate::catalog::with_plugins(&st.hub.plugins())
         .into_iter()
         .map(|i| json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
         .collect();
@@ -212,6 +218,40 @@ async fn put_tile(State(st): St, Json(req): Json<TileReq>) -> Response {
     let (x, y, w, h) = (t.x, t.y, t.w, t.h);
     *t = req.tile;
     (t.x, t.y, t.w, t.h) = (x, y, w, h);
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn plugins_status(State(st): St) -> Json<serde_json::Value> {
+    let host = st.hub.plugins();
+    let cfg = st.hub.config.borrow().clone();
+    let list: Vec<_> = host
+        .status()
+        .into_iter()
+        .map(|s| {
+            let values = host
+                .get(&s.manifest.id)
+                .map(|p| p.settings(cfg.plugin_settings.get(&s.manifest.id)));
+            json!({ "status": s, "values": values })
+        })
+        .collect();
+    Json(json!({ "dir": host.dir.display().to_string(), "plugins": list }))
+}
+
+async fn plugins_reload(State(st): St) -> Json<serde_json::Value> {
+    st.hub.reload_plugins();
+    Json(json!({ "ok": true, "loaded": st.hub.plugins().all().count() }))
+}
+
+async fn plugin_settings(
+    State(st): St,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(values): Json<std::collections::BTreeMap<String, String>>,
+) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.plugin_settings.insert(id, values);
     match st.hub.replace_config(cfg) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),

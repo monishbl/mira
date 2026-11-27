@@ -17,6 +17,9 @@ pub struct Config {
     pub version: u32,
     /// Keyed by form factor: "phone", "tablet".
     pub layouts: BTreeMap<String, LayoutCfg>,
+    /// Per-plugin settings (plugin id -> key -> value).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A landscape grid that fills the screen (portrait shows it transposed).
@@ -121,6 +124,13 @@ pub enum Action {
     Media {
         cmd: MediaCmd,
     },
+    /// Calls a WASM plugin's action.
+    Plugin {
+        plugin: String,
+        action: String,
+        #[serde(default)]
+        args: serde_json::Value,
+    },
 }
 
 fn one() -> u8 {
@@ -160,6 +170,7 @@ impl Config {
                             "phone".into(),
                             LayoutCfg { cols, rows, pages },
                         )]),
+                        plugin_settings: BTreeMap::new(),
                     };
                     cfg.save(path)?;
                     cfg

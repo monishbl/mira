@@ -28,4 +28,4 @@ first (different signature); the app re-learns the PC over USB.
 
 `mirad.exe` is built on Windows (`cargo build --release -p mira-daemon`).
 From Linux we only type-check it:
-`~/.cargo/bin/cargo clippy --target x86_64-pc-windows-msvc -p mira-daemon`.
+`~/.cargo/bin/cargo clippy --target x86_64-pc-windows-msvc -p mira-daemon --no-default-features` (plugins need MSVC to cross-check; they build normally on Windows).

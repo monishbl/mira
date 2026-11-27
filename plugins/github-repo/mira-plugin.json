@@ -1,0 +1,10 @@
+{
+  "id": "github-repo",
+  "name": "GitHub repo",
+  "version": "0.1.0",
+  "description": "Stars, forks and open issues of a GitHub repository, and a button to open it.",
+  "hosts": ["api.github.com"],
+  "settings": [{ "key": "repo", "label": "Repository (owner/name)", "default": "rust-lang/rust" }],
+  "widgets": [{ "id": "stats", "name": "Repo stats", "w": 2, "h": 1, "refresh_s": 600 }],
+  "actions": [{ "id": "open", "name": "Open repo", "icon": "code" }]
+}

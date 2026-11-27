@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "mobile/rust"]
+# Example plugins build to wasm32 on their own.
+exclude = ["plugins"]
 
 [workspace.package]
 version = "0.1.0"

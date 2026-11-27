@@ -1,7 +1,13 @@
 <script lang="ts">
 	import ActionEditor from './ActionEditor.svelte';
 	import { comboFromEvent } from './keys';
-	import type { Action } from './api';
+	import { api, type Action, type PluginManifest } from './api';
+	import { onMount } from 'svelte';
+
+	let plugins = $state<PluginManifest[]>([]);
+	onMount(() => {
+		api.plugins().then((r) => (plugins = r.plugins.filter((p) => !p.status.error).map((p) => p.status.manifest))).catch(() => {});
+	});
 
 	let {
 		action = $bindable(),
@@ -17,7 +23,8 @@
 		volume: 'Volume',
 		mute: 'Mute',
 		multi: 'Several steps',
-		delay: 'Wait'
+		delay: 'Wait',
+		plugin: 'Plugin action'
 	};
 	const DEFAULTS: Record<string, Action> = {
 		hotkey: { type: 'hotkey', keys: '' },
@@ -27,7 +34,8 @@
 		volume: { type: 'volume', target: 'out:default', step: 0.05 },
 		mute: { type: 'mute', target: 'in:default' },
 		multi: { type: 'multi', actions: [] },
-		delay: { type: 'delay', ms: 100 }
+		delay: { type: 'delay', ms: 100 },
+		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
 
 	let recording = $state(false);
@@ -142,6 +150,24 @@
 				<option value="mute">Mute</option>
 				<option value="unmute">Unmute</option>
 			</select>
+		{/if}
+	{:else if action.type === 'plugin'}
+		{#if plugins.length === 0}
+			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>
+		{:else}
+			{@const chosen = plugins.find((p) => p.id === action.plugin)}
+			<div class="row">
+				<select bind:value={action.plugin}>
+					<option value="" disabled>Choose plugin…</option>
+					{#each plugins as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+				</select>
+				{#if chosen}
+					<select bind:value={action.action}>
+						<option value="" disabled>Choose action…</option>
+						{#each chosen.actions as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+					</select>
+				{/if}
+			</div>
 		{/if}
 	{:else if action.type === 'multi'}
 		<div class="steps">
