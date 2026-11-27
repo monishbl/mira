@@ -297,7 +297,11 @@ class HomeScreenState extends State<HomeScreen> {
                     child: AnimatedOpacity(
                       duration: const Duration(milliseconds: 360),
                       opacity: _ctl ? 1 : 0,
-                      child: MetaData(metaData: kTileTag, behavior: HitTestBehavior.translucent, child: _Controls(state: s, onUse: _touchRight)),
+                      child: MetaData(
+                        metaData: kTileTag,
+                        behavior: HitTestBehavior.translucent,
+                        child: _Controls(state: s, onUse: _touchRight),
+                      ),
                     ),
                   ),
                 ),
@@ -864,7 +868,17 @@ class _Controls extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
-        if (out != null) _VolumePill(state: state, value: out.volume, muted: out.mute),
+        if (out != null)
+          // Same slider as the Volume tile on your screens.
+          SizedBox(
+            height: 64,
+            child: SliderTile(
+              tile: TileDef('home-volume', 0, 0, 4, 1, 'Volume', 'volume_up', 'Slider', null),
+              state: state,
+              value: out.mute ? 0 : out.volume,
+              onSet: (v) => state.setVolume('out:default', v),
+            ),
+          ),
       ],
     );
   }
@@ -1028,69 +1042,3 @@ void showEditHome(BuildContext context, DeckState state) => showModalBottomSheet
     },
   ),
 );
-
-/// Wide pill volume slider (drag anywhere along it).
-class _VolumePill extends StatefulWidget {
-  const _VolumePill({required this.state, required this.value, required this.muted});
-  final DeckState state;
-  final double value;
-  final bool muted;
-
-  @override
-  State<_VolumePill> createState() => _VolumePillState();
-}
-
-class _VolumePillState extends State<_VolumePill> {
-  double? _drag; // while dragging, ours wins over PC echoes
-
-  void _set(double dx, double w) {
-    final v = (dx / w).clamp(0.0, 1.0);
-    setState(() => _drag = v);
-    widget.state.setVolume('out:default', v);
-  }
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, c) {
-      final v = _drag ?? widget.value.clamp(0.0, 1.0);
-      return GestureDetector(
-        onHorizontalDragStart: (d) => _set(d.localPosition.dx, c.maxWidth),
-        onHorizontalDragUpdate: (d) => _set(d.localPosition.dx, c.maxWidth),
-        onHorizontalDragEnd: (_) => setState(() => _drag = null),
-        onTapUp: (d) {
-          _set(d.localPosition.dx, c.maxWidth);
-          setState(() => _drag = null);
-        },
-        child: Container(
-          height: 52,
-          width: double.infinity,
-          decoration: BoxDecoration(color: kTile, borderRadius: BorderRadius.circular(26)),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              AnimatedContainer(
-                duration: Duration(milliseconds: _drag == null ? 180 : 0),
-                width: c.maxWidth * v,
-                color: widget.muted ? Colors.white24 : Colors.white,
-              ),
-              Positioned.fill(
-                child: Row(
-                  children: [
-                    const SizedBox(width: 16),
-                    Icon(widget.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: v > 0.12 ? Colors.black : kText, size: 22),
-                    const Spacer(),
-                    Text(
-                      '${(v * 100).round()}%',
-                      style: TextStyle(color: v > 0.9 ? Colors.black : kMuted, fontWeight: FontWeight.w600, fontFeatures: const [FontFeature.tabularFigures()]),
-                    ),
-                    const SizedBox(width: 16),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}

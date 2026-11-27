@@ -334,9 +334,13 @@ class QuickHorizontalDrag extends HorizontalDragGestureRecognizer {
 }
 
 class SliderTile extends StatefulWidget {
-  const SliderTile({super.key, required this.tile, required this.state});
+  const SliderTile({super.key, required this.tile, required this.state, this.value, this.onSet});
   final TileDef tile;
   final DeckState state;
+
+  /// Outside a tile (Home's volume): the value to show and where to send it.
+  final double? value;
+  final ValueChanged<double>? onSet;
   @override
   State<SliderTile> createState() => _SliderTileState();
 }
@@ -354,19 +358,21 @@ class _SliderTileState extends State<SliderTile> {
     final now = DateTime.now();
     if (now.difference(_lastSent).inMilliseconds > 40) {
       _lastSent = now;
-      widget.state.slider(widget.tile.id, v);
+      _send(v);
     }
   }
 
+  void _send(double v) => widget.onSet != null ? widget.onSet!(v) : widget.state.slider(widget.tile.id, v);
+
   void _end() {
-    if (_drag != null) widget.state.slider(widget.tile.id, _drag!);
+    if (_drag != null) _send(_drag!);
     setState(() => _drag = null);
   }
 
   @override
   Widget build(BuildContext context) {
     final remote = widget.state.tileStates[widget.tile.id];
-    final v = _drag ?? (remote is double ? remote : 0.0);
+    final v = _drag ?? widget.value ?? (remote is double ? remote : 0.0);
     return LayoutBuilder(
       builder: (context, c) {
         final vertical = c.maxHeight > c.maxWidth;
