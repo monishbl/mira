@@ -254,6 +254,37 @@ void main() {
     expect(find.text('SCREENS'), findsNothing);
   });
 
+  // No queue (browser/YouTube): just the song, full bleed.
+  testWidgets('home solo', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.feeds.remove('queue');
+    // A 16:9 video thumbnail.
+    final thumb = await tester.runAsync(() async {
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 160, 90),
+          Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(160, 90), [const Color(0xFF6A4BC4), const Color(0xFFF08A5D)]));
+      final img = await rec.endRecording().toImage(160, 90);
+      return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    });
+    s.art['yt'] = thumb!;
+    s.applyMessage({'NowPlaying': {'player': 'firefox', 'title': 'Lo-fi beats to relax to', 'artist': 'Lofi Girl', 'album': '', 'playing': true, 'position_ms': 1000, 'length_ms': 0, 'can_seek': false, 'art_key': 'yt'}});
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    for (var i = 0; i < 16; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CoverFlowStage), findsOneWidget);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-solo.png'));
+  });
+
   testWidgets('glance tile', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;

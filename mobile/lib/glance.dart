@@ -28,6 +28,9 @@ class Cover {
   String get key => title.trim().toLowerCase();
 }
 
+/// The player reports a queue (current marked) we can show as a strip.
+bool hasQueue(DeckState s) => ((s.feeds['queue']?['items'] as List?) ?? const []).any((q) => (q as Map)['accent'] == 'green');
+
 String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing · ', '');
 
 /// Played · playing · up next, oldest first, and the index of the playing
@@ -264,6 +267,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
 
   @override
   Widget build(BuildContext context) {
+    // Apps without a queue (browser, YouTube…): just the song, full bleed.
+    if (widget.framed && widget.debugCovers == null && !hasQueue(widget.state)) return _solo();
     final (covers, current) = widget.debugCovers ?? coversOf(widget.state);
     _sync(covers, current);
     return LayoutBuilder(
@@ -323,13 +328,17 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           child: SizedBox(
             width: panelW,
             height: widget.framed ? panelH : c.maxHeight,
-            child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
-              for (final i in order) ...[
-                // The glow sits under the front cover and over the rest.
-                if (widget.framed && i == order.last) _glow(covers, pos, g),
-                _card(covers[i], i, g, pos),
+            child: Stack(
+              alignment: Alignment.center,
+              clipBehavior: Clip.none,
+              children: [
+                for (final i in order) ...[
+                  // The glow sits under the front cover and over the rest.
+                  if (widget.framed && i == order.last) _glow(covers, pos, g),
+                  _card(covers[i], i, g, pos),
+                ],
               ],
-            ]),
+            ),
           ),
         );
         if (!widget.framed) return stage;
@@ -455,7 +464,12 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: RadialGradient(
-                        colors: [col.withValues(alpha: 0.85 * k), col.withValues(alpha: 0.5 * k), col.withValues(alpha: 0.16 * k), col.withValues(alpha: 0)],
+                        colors: [
+                          col.withValues(alpha: 0.85 * k),
+                          col.withValues(alpha: 0.5 * k),
+                          col.withValues(alpha: 0.16 * k),
+                          col.withValues(alpha: 0),
+                        ],
                         stops: const [0, 0.32, 0.62, 1],
                       ),
                     ),
@@ -464,6 +478,118 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+
+  /// Width / height of a cover's picture (null until decoded).
+  static final _aspects = <String, double>{};
+  final _askedAspect = <String>{};
+
+  double? _aspectOf(String key, ImageProvider image) {
+    final known = _aspects[key];
+    if (known != null || !_askedAspect.add(key)) return known;
+    final stream = image.resolve(ImageConfiguration.empty);
+    late final ImageStreamListener l;
+    l = ImageStreamListener((info, _) {
+      stream.removeListener(l);
+      _aspects[key] = info.image.width / math.max(1, info.image.height);
+      if (mounted) setState(() {});
+    }, onError: (_, _) => stream.removeListener(l));
+    stream.addListener(l);
+    return null;
+  }
+
+  /// Full-bleed now playing: blurred art fills the area, the sharp art in
+  /// the middle (its own shape: video thumbnails stay 16:9) with the glow
+  /// under it. Cross-fades when the song changes.
+  Widget _solo() {
+    final np = (widget.state.nowPlaying?.title.isNotEmpty ?? false) ? widget.state.nowPlaying : null;
+    final bytes = np?.artKey == null ? null : widget.state.art[np!.artKey];
+    final image = bytes == null ? null : MemoryImage(bytes);
+    final cover = Cover(title: np?.title ?? '', artist: np?.artist ?? '', image: image, current: true);
+    final color = _colorOf(cover) ?? const Color(0xFFC79A74);
+    final playing = np?.playing ?? false;
+    final aspect = image == null ? 1.0 : (_aspectOf('${cover.key}|${bytes!.length}', image) ?? 1.0);
+    return LayoutBuilder(
+      builder: (context, c) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          widget.onInteract?.call();
+          if (np == null) return;
+          HapticFeedback.lightImpact();
+          widget.onCenterTap != null ? widget.onCenterTap!() : widget.state.media('PlayPause');
+        },
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(math.min(c.maxHeight, c.maxWidth / 2.2) * 0.1),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 600),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
+            child: Stack(
+              key: ValueKey('${cover.key}|${bytes?.length}'),
+              fit: StackFit.expand,
+              children: [
+                const ColoredBox(color: Colors.black),
+                // Blur: a tiny decode, smoothly upscaled (cheap, no filter).
+                if (image != null)
+                  Image(image: ResizeImage(image, width: 10, height: 10), fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true),
+                const DecoratedBox(
+                  decoration: BoxDecoration(gradient: RadialGradient(radius: 1.1, colors: [Color(0x66000000), Color(0xD9000000)])),
+                ),
+                // Glow under the art while playing.
+                TweenAnimationBuilder<double>(
+                  tween: Tween(end: playing ? 1.0 : 0.0),
+                  duration: const Duration(milliseconds: 700),
+                  curve: Curves.easeInOut,
+                  builder: (context, k, _) => k < 0.01
+                      ? const SizedBox.shrink()
+                      : Transform.scale(
+                          scale: 0.6 + 0.4 * k,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: RadialGradient(
+                                center: const Alignment(0, 0.15),
+                                radius: 0.75,
+                                colors: [
+                                  color.withValues(alpha: 0.7 * k),
+                                  color.withValues(alpha: 0.25 * k),
+                                  color.withValues(alpha: 0),
+                                ],
+                                stops: const [0, 0.45, 1],
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+                Padding(
+                  padding: EdgeInsets.all(c.maxHeight * 0.08),
+                  child: Center(
+                    child: AspectRatio(
+                      aspectRatio: image == null ? 1 : aspect,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
+                          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30, offset: Offset(0, 12))],
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
+                          child: image != null
+                              ? Image(image: image, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.medium)
+                              : ColoredBox(
+                                  color: const Color(0xFF1C1A22),
+                                  child: Icon(Icons.music_note_rounded, color: Colors.white24, size: c.maxHeight * 0.25),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
