@@ -13,3 +13,17 @@ Selected features (IDs from the original catalog). *Later* = after v1.
 | **M7 — Widgets & integrations** ✅ done | Weather (Open-Meteo), timer/pomodoro/stopwatch, checklists, PC notifications (Linux), AI sessions gallery (Claude Code), OBS, Home Assistant, internet radio (mpv), Discord keybinds, webhooks in/out, HTTP action | D1, D2, D5, D6, C3, E1, E2, E3, E6, E7 |
 | **M8 — Automation & polish** ✅ done | Rules engine, auto-update (daemon self-update from a signed-by-checksum manifest, phones via adb), macOS best-effort pass (input, volume, focus, LaunchAgent; type-checked) | G5, G7 |
 | *Later* | Music service adapters with play queue (Spotify, Cider, YouTube Music, Apple Music, MPD), Google/Apple/Microsoft calendars, Twitch/YouTube, GitHub, MQTT, multi-PC/multi-phone | C2, D4, E4, E5, E8, F5 |
+
+## After M8 — the "later" list ✅
+
+| Item | Status |
+|---|---|
+| C2 music services + play queue | ✅ Spotify (free accounts, PKCE), Cider, YouTube Music desktop, MPD |
+| D4 calendars | ✅ private iCal links (Google, Apple, Outlook), recurring events, 5-min reminders |
+| E4 Twitch / YouTube | ✅ anonymous Twitch chat, live status with a free app, YouTube uploads + live with an optional key |
+| E5 GitHub | ✅ review requests, your PRs and CI, toast when checks finish |
+| E8 MQTT | ✅ publish action, topic-bound tiles, MQTT rule trigger |
+| F5 several PCs | ✅ phone remembers PCs, switches in Settings, follows the USB cable |
+| Windows phone mic / PC audio | ☑️ built and type-checked; needs testing on a Windows PC |
+| Windows virtual webcam | — needs a Media Foundation virtual camera (COM media source) |
+| iOS app | — needs a Mac to build |

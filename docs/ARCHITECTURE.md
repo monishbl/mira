@@ -105,11 +105,12 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
 | Now playing + art | ✅ MPRIS | ☑️ GSMTC | — (MediaRemote restricted) |
 | PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — |
-| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | — (needs signed driver) | — |
+| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | — |
 | Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — |
-| PC audio → phone | ✅ parec monitor | — | — |
+| PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
 | Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | — / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
+| Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
 
 ### Windows virtual mic

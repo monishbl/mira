@@ -53,6 +53,16 @@ Map<String, dynamic> _starterLayout() {
 DeckState _sample({bool editing = false, int page = 0}) {
   final s = DeckState();
   final layout = _starterLayout();
+  // A test-only screen with list feeds.
+  (layout['pages'] as List).add({
+    'id': 'feeds', 'name': 'Today',
+    'tiles': [
+      {'id': 'cal', 'x': 0, 'y': 0, 'w': 3, 'h': 4, 'label': 'Calendar', 'icon': null, 'kind': {'Feed': {'feed': 'calendar'}}},
+      {'id': 'gh', 'x': 3, 'y': 0, 'w': 3, 'h': 2, 'label': 'GitHub', 'icon': null, 'kind': {'Feed': {'feed': 'github'}}},
+      {'id': 'tw', 'x': 3, 'y': 2, 'w': 3, 'h': 2, 'label': 'Twitch', 'icon': null, 'kind': {'Feed': {'feed': 'twitch:chat'}}},
+      {'id': 'q', 'x': 6, 'y': 0, 'w': 2, 'h': 4, 'label': 'Up next', 'icon': null, 'kind': {'Feed': {'feed': 'queue'}}},
+    ],
+  });
   if (page != 0) {
     final pages = layout['pages'] as List;
     pages.insert(0, pages.removeAt(page));
@@ -101,6 +111,28 @@ DeckState _sample({bool editing = false, int page = 0}) {
       ],
     }
   });
+  Map<String, dynamic> item(String t, String sub, String trail, String accent) =>
+      {'title': t, 'sub': sub, 'trailing': trail, 'accent': accent, 'tap': 'open:https://example.com'};
+  s.applyMessage({'Feed': {'id': 'calendar', 'feed': {'title': 'Calendar', 'status': '3 today', 'items': [
+    item('Standup', 'Today 18:00–18:15 · Meet', 'now', 'green'),
+    item('Design review', 'Today 18:30–19:30', 'in 16m', 'blue'),
+    item('Dinner with Sam', 'Today 20:00–21:30 · Toit', 'in 1h', 'blue'),
+    item('Christmas', 'Fri 25 · all day', '', 'purple'),
+  ]}}});
+  s.applyMessage({'Feed': {'id': 'github', 'feed': {'title': 'GitHub', 'status': '1 to review', 'items': [
+    item('Fix flaky login test', 'Review requested · acme/webapp#412 · sam', 'review', 'orange'),
+    item('Multi-PC support', 'monishbl/mira#7 · approved', '✓ checks', 'green'),
+  ]}}});
+  s.applyMessage({'Feed': {'id': 'twitch:chat', 'feed': {'title': '#chess chat', 'status': 'live chat', 'items': [
+    item('what an opening', 'knightrider', '', 'purple'),
+    item('gg', 'pawnstar', '', 'purple'),
+  ]}}});
+  s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next · Spotify', 'status': '12 queued', 'items': [
+    item('Midnight City', 'Now playing · M83', '4:03', 'green'),
+    item('Outro', 'M83', '4:07', ''),
+    item('Wait', 'M83', '5:43', ''),
+    item('Reunion', 'M83', '3:59', ''),
+  ]}}});
   s.editing = editing;
   s.path = LinkPath.usb;
   s.wifiUp = true;
@@ -118,6 +150,7 @@ void main() {
     'phone-landscape-controls': (Size(915, 412), false, 1),
     'phone-landscape-shortcuts': (Size(915, 412), false, 2),
     'phone-landscape-ai': (Size(915, 412), false, 3),
+    'phone-landscape-feeds': (Size(915, 412), false, 4),
     'phone-landscape-edit': (Size(915, 412), true, 0),
     'tablet-landscape': (Size(1280, 800), false, 0),
     'phone-portrait': (Size(412, 915), false, 0),

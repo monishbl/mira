@@ -182,6 +182,7 @@
 	let tw = $state({ channels: '', chat: '', client_id: '', client_secret: '' });
 	let yt = $state({ channels: '', api_key: '' });
 	let mq = $state({ host: '', port: 1883, username: '', password: '' });
+	let winMic = $state('');
 	$effect(() => {
 		const m = ints.music ?? {};
 		music = { spotify_client_id: m.spotify_client_id ?? '', cider: m.cider != null, cider_token: m.cider ?? '', ytmusic: m.ytmusic != null, ytmusic_token: m.ytmusic ?? '', mpd: m.mpd ?? '' };
@@ -189,6 +190,7 @@
 		tw = { channels: (t.channels ?? []).join(', '), chat: t.chat ?? '', client_id: t.client_id ?? '', client_secret: t.client_secret ?? '' };
 		const y = ints.youtube ?? {};
 		yt = { channels: (y.channels ?? []).join('\n'), api_key: y.api_key ?? '' };
+		winMic = ints.windows_mic_device ?? '';
 		const q = ints.mqtt ?? {};
 		mq = { host: q.host ?? '', port: q.port ?? 1883, username: q.username ?? '', password: q.password ?? '' };
 	});
@@ -226,6 +228,15 @@
 		</div>
 	{/each}
 </section>
+
+{#if os === 'windows'}
+<section class="card plugins">
+	<div class="row"><h2>Phone mic on Windows</h2></div>
+	<p class="muted">Windows needs a virtual audio driver for the phone mic: install VirtualDrivers/Virtual-Audio-Driver (signed). Mira plays the phone mic into its speaker; apps pick its microphone. Leave empty to use the first device named “Virtual Audio…”.</p>
+	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
+		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
+</section>
+{/if}
 
 <section class="card plugins">
 	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>

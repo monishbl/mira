@@ -2,8 +2,10 @@
 //! → virtual webcam, PC audio → phone.
 //!
 //! Linux: PipeWire (virtual source via pactl + pw-cat), v4l2loopback +
-//! ffmpeg for the camera, parec for the speaker monitor. Windows support
-//! needs a signed virtual audio driver / MF virtual camera (see docs).
+//! ffmpeg for the camera, parec for the speaker monitor.
+//! Windows: WASAPI loopback for PC audio; the phone mic plays into a
+//! virtual audio driver's output (its input is the mic apps pick). The
+//! virtual webcam still needs a Media Foundation camera (not done).
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
@@ -96,9 +98,12 @@ async fn unload_stale_mic() {
 }
 
 /// Phone mic → "Mira Phone Mic" (a PipeWire virtual source any app can use).
-pub async fn open_mic(rate: u32, channels: u8) -> Result<Sink> {
+pub async fn open_mic(rate: u32, channels: u8, windows_device: &str) -> Result<Sink> {
+    if cfg!(windows) {
+        return open_mic_wasapi(rate, channels, windows_device);
+    }
     if !cfg!(target_os = "linux") {
-        bail!("phone mic on this OS needs a virtual audio driver (not set up yet)");
+        bail!("phone mic isn't supported on this OS yet");
     }
     let (rate, channels) = (rate.clamp(8000, 96000), channels.clamp(1, 2));
     unload_stale_mic().await;
@@ -172,6 +177,32 @@ pub async fn open_mic(rate: u32, channels: u8) -> Result<Sink> {
         child: Some(child),
         modules,
         target: "Mira Phone Mic".into(),
+    })
+}
+
+/// Windows: play the phone mic into a virtual audio driver.
+fn open_mic_wasapi(rate: u32, channels: u8, device: &str) -> Result<Sink> {
+    let hint = if device.trim().is_empty() {
+        "Virtual Audio"
+    } else {
+        device
+    };
+    let play =
+        mira_platform::pcm::play_to(hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
+            .map_err(|e| anyhow!("{e}"))?;
+    let (tx, mut rx) = mpsc::channel::<Bytes>(64);
+    let target = format!("{} (virtual mic)", play.device);
+    tokio::spawn(async move {
+        while let Some(b) = rx.recv().await {
+            play.push(b.to_vec());
+        }
+    });
+    info!(%target, "phone mic streaming");
+    Ok(Sink {
+        tx,
+        child: None,
+        modules: vec![],
+        target,
     })
 }
 
@@ -272,14 +303,31 @@ pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
 
 /// PC audio (default output's monitor) → phone, 20 ms datagrams.
 pub struct PcAudio {
-    _child: Child,
-    _task: tokio::task::JoinHandle<()>,
+    _child: Option<Child>,
+    _task: Option<tokio::task::JoinHandle<()>>,
+    _capture: Option<mira_platform::pcm::Capture>,
 }
 
 pub const PC_AUDIO_RATE: u32 = 48_000;
 pub const PC_AUDIO_CHANNELS: u8 = 2;
 
 pub fn start_pc_audio(session: mira_link::SessionHandle) -> Result<PcAudio> {
+    if cfg!(windows) {
+        let capture = mira_platform::pcm::capture_output(
+            PC_AUDIO_RATE,
+            PC_AUDIO_CHANNELS as u16,
+            move |chunk| {
+                session.send_datagram(mira_proto::STREAM_PC_AUDIO, Bytes::copy_from_slice(chunk));
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        info!("streaming PC audio to phone (WASAPI loopback)");
+        return Ok(PcAudio {
+            _child: None,
+            _task: None,
+            _capture: Some(capture),
+        });
+    }
     if !cfg!(target_os = "linux") {
         bail!("PC audio to phone isn't supported on this OS yet");
     }
@@ -309,7 +357,8 @@ pub fn start_pc_audio(session: mira_link::SessionHandle) -> Result<PcAudio> {
     });
     info!("streaming PC audio to phone");
     Ok(PcAudio {
-        _child: child,
-        _task: task,
+        _child: Some(child),
+        _task: Some(task),
+        _capture: None,
     })
 }

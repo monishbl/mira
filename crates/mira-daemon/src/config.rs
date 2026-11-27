@@ -64,6 +64,10 @@ pub struct Integrations {
     /// Internet radio stations (played on the PC with mpv).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub radio: Vec<Station>,
+    /// Windows: output device the phone mic plays into (its input side is
+    /// the virtual mic). Default: the first one named "Virtual Audio…".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub windows_mic_device: String,
     /// Calendars (private iCal links).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calendars: Vec<crate::feeds::calendar::CalendarCfg>,

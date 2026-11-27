@@ -260,7 +260,7 @@ pub(crate) fn process_name(pid: u32) -> Option<String> {
 }
 
 /// Converts a COM-allocated string and frees it.
-fn take_pwstr(p: PWSTR) -> Option<String> {
+pub(crate) fn take_pwstr(p: PWSTR) -> Option<String> {
     if p.is_null() {
         return None;
     }

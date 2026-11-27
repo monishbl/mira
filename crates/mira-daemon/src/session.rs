@@ -321,7 +321,8 @@ async fn handle<F, Fut>(
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {
                 mira_proto::MediaKind::Mic { rate, channels } => {
-                    crate::media::open_mic(rate, channels).await
+                    let device = hub.config.borrow().integrations.windows_mic_device.clone();
+                    crate::media::open_mic(rate, channels, &device).await
                 }
                 mira_proto::MediaKind::Camera { width, height, fps } => {
                     crate::media::open_camera(width, height, fps).await

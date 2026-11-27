@@ -218,9 +218,10 @@ impl Hub {
     pub async fn feed_tap(self: &Arc<Self>, feed: &str, tap: &str) {
         if let Some(url) = tap.strip_prefix("open:") {
             if (url.starts_with("https://") || url.starts_with("http://"))
-                && let Err(e) = mira_platform::launch::launch(url, &[]) {
-                    warn!(%e, "open failed");
-                }
+                && let Err(e) = mira_platform::launch::launch(url, &[])
+            {
+                warn!(%e, "open failed");
+            }
             return;
         }
         let handler = self
@@ -231,9 +232,10 @@ impl Hub {
             .find(|(p, _)| feed.starts_with(p.as_str()))
             .map(|(_, f)| f.clone());
         if let Some(f) = handler
-            && let Err(e) = f(tap.to_string()).await {
-                self.toast(format!("{e:#}"));
-            }
+            && let Err(e) = f(tap.to_string()).await
+        {
+            self.toast(format!("{e:#}"));
+        }
     }
 
     pub fn toast(&self, text: impl Into<String>) {
