@@ -286,6 +286,31 @@ pub fn items() -> Vec<Item> {
             1,
             button("Screenshot", "screenshot", hotkey("printscreen")),
         ),
+        // Phone media (handled on the phone; the PC side appears on demand)
+        item(
+            "phone_mic",
+            "Phone as microphone",
+            "Phone media",
+            1,
+            1,
+            tile("Phone mic", Some("mic"), TileKind::PhoneMic),
+        ),
+        item(
+            "phone_camera",
+            "Phone as webcam",
+            "Phone media",
+            1,
+            1,
+            tile("Phone camera", Some("videocam"), TileKind::PhoneCamera),
+        ),
+        item(
+            "pc_audio_here",
+            "PC audio on phone",
+            "Phone media",
+            1,
+            1,
+            tile("PC audio here", Some("headphones"), TileKind::PcAudioHere),
+        ),
         // Custom
         item(
             "custom",

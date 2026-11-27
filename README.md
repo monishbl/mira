@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1–M4 done (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1–M5 done (M5 on Linux) (link, desktop platform, phone app, editor & plugins). See the roadmap for what is next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
@@ -26,6 +26,19 @@ system stats and integrations. Runs locally, free and open source.
   integrations. Tray icon (open panel, start at login, quit);
   `mirad autostart on|off|status` (systemd user service / Windows Run key). API: `GET /api/status`, `GET /api/state`,
   `GET|PUT /api/config`, `POST /api/run` (test an action).
+
+## Phone as mic / webcam (Linux)
+
+- Mic: tap **Phone mic** on the phone; pick **Mira Phone Mic** in any app.
+- Webcam: needs v4l2loopback once:
+  ```sh
+  sudo pacman -S v4l2loopback-dkms v4l2loopback-utils
+  echo v4l2loopback | sudo tee /etc/modules-load.d/mira.conf
+  echo 'options v4l2loopback exclusive_caps=1 video_nr=42 card_label="Mira Phone Camera"' | sudo tee /etc/modprobe.d/mira-v4l2loopback.conf
+  sudo modprobe v4l2loopback
+  ```
+  then tap **Phone camera** and pick **Mira Phone Camera**.
+- **PC audio here** plays the PC's sound on the phone.
 
 ## Try it
 

@@ -46,6 +46,31 @@ pub enum ClientMsg {
     Input(InputMsg),
     /// Edit this device's layout (iOS-style edit mode on the phone).
     Edit(LayoutEdit),
+    /// The phone starts sending a media stream as datagrams on `stream`.
+    MediaOpen {
+        stream: u8,
+        kind: MediaKind,
+    },
+    MediaClose {
+        stream: u8,
+    },
+    /// Ask for (or stop) the PC's audio output on stream [`STREAM_PC_AUDIO`].
+    PcAudio {
+        on: bool,
+    },
+}
+
+/// Datagram stream ids.
+pub const STREAM_MIC: u8 = 1;
+pub const STREAM_CAMERA: u8 = 2;
+pub const STREAM_PC_AUDIO: u8 = 3;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum MediaKind {
+    /// Signed 16-bit little-endian PCM.
+    Mic { rate: u32, channels: u8 },
+    /// Annex-B H.264 (SPS/PPS repeated before key frames).
+    Camera { width: u32, height: u32, fps: u32 },
 }
 
 /// Layout edits from the phone. The daemon applies them, saves the config
@@ -161,6 +186,18 @@ pub enum ServerMsg {
     },
     /// Controls the phone can add in edit mode.
     Catalog(Vec<CatalogEntry>),
+    /// A media stream started or failed on the PC (`detail` says where it
+    /// went, e.g. "Mira Phone Mic", or why it failed).
+    MediaStatus {
+        stream: u8,
+        ok: bool,
+        detail: String,
+    },
+    /// PC audio follows on [`STREAM_PC_AUDIO`] as s16le PCM in this format.
+    PcAudioFormat {
+        rate: u32,
+        channels: u8,
+    },
     /// An edit was refused (e.g. no room); the layout is unchanged.
     EditRejected {
         reason: String,
@@ -231,6 +268,11 @@ pub enum TileKind {
     Mixer,
     /// Opens the touchpad & keyboard screen on the phone.
     Touchpad,
+    /// Phone-side media toggles: stream the phone's mic / camera to the PC,
+    /// or play the PC's audio on the phone.
+    PhoneMic,
+    PhoneCamera,
+    PcAudioHere,
     /// A widget provided by a WASM plugin; state arrives as `TileState::Card`.
     Plugin {
         plugin: String,

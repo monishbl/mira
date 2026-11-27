@@ -159,6 +159,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Stdin commands.
     let ctl_list = ctls.clone();
+    let mic_stop = Arc::new(AtomicBool::new(true));
     let cmd_session = session.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -203,6 +204,51 @@ async fn main() -> anyhow::Result<()> {
                     }
                     None => println!("no such path"),
                 },
+                ["mic", "on"] => {
+                    let _ = cmd_session
+                        .send(encode(&ClientMsg::MediaOpen {
+                            stream: mira_proto::STREAM_MIC,
+                            kind: mira_proto::MediaKind::Mic {
+                                rate: 48000,
+                                channels: 1,
+                            },
+                        }))
+                        .await;
+                    let s = cmd_session.clone();
+                    let stop = mic_stop.clone();
+                    stop.store(false, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        // 440 Hz sine, 20 ms packets, real time.
+                        let mut phase = 0f32;
+                        let mut tick = tokio::time::interval(Duration::from_millis(20));
+                        while !stop.load(Ordering::SeqCst) {
+                            tick.tick().await;
+                            let mut pkt = Vec::with_capacity(960 * 2);
+                            for _ in 0..960 {
+                                let v = (phase.sin() * 8000.0) as i16;
+                                pkt.extend_from_slice(&v.to_le_bytes());
+                                phase += 2.0 * std::f32::consts::PI * 440.0 / 48000.0;
+                            }
+                            s.send_datagram(mira_proto::STREAM_MIC, pkt);
+                        }
+                    });
+                    println!(">> mic streaming a 440 Hz tone");
+                }
+                ["mic", "off"] => {
+                    mic_stop.store(true, Ordering::SeqCst);
+                    let _ = cmd_session
+                        .send(encode(&ClientMsg::MediaClose {
+                            stream: mira_proto::STREAM_MIC,
+                        }))
+                        .await;
+                    println!(">> mic stopped");
+                }
+                ["pcaudio", on] => {
+                    let _ = cmd_session
+                        .send(encode(&ClientMsg::PcAudio { on: *on == "on" }))
+                        .await;
+                    println!(">> PC audio {on}");
+                }
                 ["stats"] => match cmd_session.stats().await {
                     Ok(s) => println!("{s:#?}"),
                     Err(e) => println!("{e}"),
@@ -222,6 +268,7 @@ async fn main() -> anyhow::Result<()> {
     let (mut errors, mut win_n, mut win_sum, mut win_max) = (0u64, 0u64, 0u64, 0u64);
     let mut report = tokio::time::interval(Duration::from_secs(1));
     let mut active = Some(first_kind);
+    let mut pc_bytes = 0usize;
     loop {
         tokio::select! {
             ev = events.recv() => match ev {
@@ -250,7 +297,11 @@ async fn main() -> anyhow::Result<()> {
                 Some(Event::PathUp(k)) => println!(">> {k} up"),
                 Some(Event::PathDown(k)) => println!(">> {k} down"),
                 Some(Event::Closed(r)) => { println!("session closed: {r:?}"); return Ok(()); }
-                Some(Event::Datagram { .. }) => {}
+                Some(Event::Datagram { stream, payload }) => {
+                    if stream == mira_proto::STREAM_PC_AUDIO {
+                        pc_bytes += payload.len();
+                    }
+                }
                 None => return Ok(()),
             },
             _ = report.tick() => {
@@ -265,6 +316,10 @@ async fn main() -> anyhow::Result<()> {
                     println!("echo ok={expect:<7} errors={errors} (no replies this second)");
                 }
                 (win_n, win_sum, win_max) = (0, 0, 0);
+                if pc_bytes > 0 {
+                    println!("pc audio: {} KB/s", pc_bytes / 1024);
+                    pc_bytes = 0;
+                }
             }
         }
     }

@@ -53,6 +53,7 @@ IconData iconFor(String? name) => switch (name) {
   'paste' => Icons.content_paste_rounded,
   'undo' => Icons.undo_rounded,
   'bolt' => Icons.bolt_rounded,
+  'headphones' => Icons.headphones_rounded,
   _ => Icons.circle_outlined,
 };
 
@@ -74,6 +75,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Button' => PressTile(tile: t, state: s),
   'Toggle' => PressTile(tile: t, state: s, toggle: true),
   'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),
+  'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
   'Slider' => SliderTile(tile: t, state: s),
   'NowPlaying' => NowPlayingTile(state: s),
   'Mixer' => MixerTile(state: s),
@@ -141,13 +143,32 @@ class _PressTileState extends State<PressTile> {
       if (!down) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
       return;
     }
+    // Phone-side media toggles act locally.
+    final m = widget.state.phoneMedia;
+    switch (widget.tile.kind) {
+      case 'PhoneMic':
+        if (!down) m.toggleMic();
+        return;
+      case 'PhoneCamera':
+        if (!down) m.toggleCamera();
+        return;
+      case 'PcAudioHere':
+        if (!down) m.togglePcAudio();
+        return;
+    }
     down ? widget.state.press(widget.tile.id) : widget.state.release(widget.tile.id);
   }
 
   @override
   Widget build(BuildContext context) {
     final t = widget.tile;
-    final on = widget.toggle && widget.state.tileStates[t.id] == true;
+    final m = widget.state.phoneMedia;
+    final on = switch (t.kind) {
+      'PhoneMic' => m.mic,
+      'PhoneCamera' => m.camera,
+      'PcAudioHere' => m.pcAudio,
+      _ => widget.toggle && widget.state.tileStates[t.id] == true,
+    };
     final label = t.label.isEmpty ? t.id : t.label;
     // Mute toggles light up orange/red like iOS when active.
     final onColor = (t.icon ?? '').contains('mic') ? kOrange : ((t.icon ?? '').contains('volume') ? kRed : Colors.black);

@@ -56,14 +56,15 @@ extension LinkEventPatterns on LinkEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that);case LinkEvent_Message() when message != null:
 return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
-return reset(_that);case _:
+return reset(_that);case LinkEvent_Media() when media != null:
+return media(_that);case _:
   return orElse();
 
 }
@@ -81,14 +82,15 @@ return reset(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status():
 return status(_that);case LinkEvent_Message():
 return message(_that);case LinkEvent_Art():
 return art(_that);case LinkEvent_Reset():
-return reset(_that);}
+return reset(_that);case LinkEvent_Media():
+return media(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -102,14 +104,15 @@ return reset(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that);case LinkEvent_Message() when message != null:
 return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
-return reset(_that);case _:
+return reset(_that);case LinkEvent_Media() when media != null:
+return media(_that);case _:
   return null;
 
 }
@@ -126,13 +129,14 @@ return reset(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
-return reset();case _:
+return reset();case LinkEvent_Media() when media != null:
+return media(_that.stream,_that.bytes);case _:
   return orElse();
 
 }
@@ -150,13 +154,14 @@ return reset();case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status():
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message():
 return message(_that.json);case LinkEvent_Art():
 return art(_that.key,_that.bytes);case LinkEvent_Reset():
-return reset();}
+return reset();case LinkEvent_Media():
+return media(_that.stream,_that.bytes);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -170,13 +175,14 @@ return reset();}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
-return reset();case _:
+return reset();case LinkEvent_Media() when media != null:
+return media(_that.stream,_that.bytes);case _:
   return null;
 
 }
@@ -427,5 +433,75 @@ String toString() {
 
 
 
+
+/// @nodoc
+
+
+class LinkEvent_Media extends LinkEvent {
+  const LinkEvent_Media({required this.stream, required this.bytes}): super._();
+  
+
+ final  int stream;
+ final  Uint8List bytes;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_MediaCopyWith<LinkEvent_Media> get copyWith => _$LinkEvent_MediaCopyWithImpl<LinkEvent_Media>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_Media&&(identical(other.stream, stream) || other.stream == stream)&&const DeepCollectionEquality().equals(other.bytes, bytes));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,stream,const DeepCollectionEquality().hash(bytes));
+}
+
+@override
+String toString() {
+    return 'LinkEvent.media(stream: $stream, bytes: $bytes)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_MediaCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_MediaCopyWith(LinkEvent_Media value, $Res Function(LinkEvent_Media) _then) = _$LinkEvent_MediaCopyWithImpl;
+@useResult
+$Res call({
+ int stream, Uint8List bytes
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_MediaCopyWithImpl<$Res>
+    implements $LinkEvent_MediaCopyWith<$Res> {
+  _$LinkEvent_MediaCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_Media _self;
+  final $Res Function(LinkEvent_Media) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? stream = null,Object? bytes = null,}) {
+  return _then(LinkEvent_Media(
+stream: null == stream ? _self.stream : stream // ignore: cast_nullable_to_non_nullable
+as int,bytes: null == bytes ? _self.bytes : bytes // ignore: cast_nullable_to_non_nullable
+as Uint8List,
+  ));
+}
+
+
+}
 
 // dart format on

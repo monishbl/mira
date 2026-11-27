@@ -26,6 +26,8 @@ pub enum LinkEvent {
     Art { key: String, bytes: Vec<u8> },
     /// The old session expired and a new one started: drop cached state.
     Reset,
+    /// A media datagram from the PC (e.g. PC audio on stream 3).
+    Media { stream: u8, bytes: Vec<u8> },
 }
 
 pub struct ClientConfig {
@@ -44,6 +46,8 @@ pub struct ClientConfig {
 
 struct Running {
     tx: mpsc::UnboundedSender<ClientMsg>,
+    /// Current session, for datagrams (they skip the ordered queue).
+    session: Option<SessionHandle>,
     lan: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -76,7 +80,12 @@ pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let lan = Arc::new(Mutex::new(cfg.lan_urls.clone()));
     let task = rt().spawn(run(cfg, sink, rx, lan.clone()));
-    *running().lock().unwrap() = Some(Running { tx, lan, task });
+    *running().lock().unwrap() = Some(Running {
+        tx,
+        session: None,
+        lan,
+        task,
+    });
 }
 
 pub fn stop() {
@@ -157,6 +166,31 @@ pub fn edit(json: String) -> bool {
     }
 }
 
+/// Any `ClientMsg` as JSON (media control etc.). False if it doesn't parse.
+#[flutter_rust_bridge::frb(sync)]
+pub fn send_message(json: String) -> bool {
+    match serde_json::from_str::<ClientMsg>(&json) {
+        Ok(m) => {
+            send(m);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Media datagram to the PC (mic PCM, camera H.264). Best effort.
+#[flutter_rust_bridge::frb(sync)]
+pub fn send_media(stream: u8, data: Vec<u8>) {
+    if let Some(s) = running()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.session.clone())
+    {
+        s.send_datagram(stream, data);
+    }
+}
+
 // ---- touchpad & keyboard ----------------------------------------------------
 
 #[flutter_rust_bridge::frb(sync)]
@@ -221,10 +255,6 @@ async fn run(
     };
     let mut first = true;
     loop {
-        if !first {
-            let _ = sink.add(LinkEvent::Reset);
-        }
-        first = false;
         let _ = sink.add(offline());
 
         // 1. Get a session over whatever works: USB first, then Wi-Fi.
@@ -268,6 +298,9 @@ async fn run(
             move || dial_lan(lan2.clone()),
         );
 
+        if let Some(r) = running().lock().unwrap().as_mut() {
+            r.session = Some(session.clone());
+        }
         // Closes the session and stops the keepers however this scope ends:
         // session expiry, or `stop()` aborting the whole task.
         let _guard = SessionGuard {
@@ -284,6 +317,13 @@ async fn run(
                 form: cfg.form.clone(),
             }))
             .await;
+
+        // A replacement session: tell the app now (not while offline), so
+        // what it re-sends (e.g. reopening media streams) isn't discarded.
+        if !first {
+            let _ = sink.add(LinkEvent::Reset);
+        }
+        first = false;
 
         // 3. Pump events both ways until the session ends.
         let mut host: Option<String> = None;
@@ -336,7 +376,9 @@ async fn run(
                             let _ = sink.add(status(active, usb_up, lan_up, &host));
                         }
                         Event::Closed(_) => break,
-                        Event::Datagram { .. } => {}
+                        Event::Datagram { stream, payload } => {
+                            let _ = sink.add(LinkEvent::Media { stream, bytes: payload.to_vec() });
+                        }
                     }
                 }
                 Some(msg) = rx.recv() => {

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -805742442;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 427156111;
 
 // Section: executor
 
@@ -403,6 +403,69 @@ fn wire__crate__api__client__release_impl(
         },
     )
 }
+fn wire__crate__api__client__send_media_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "send_media",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_stream = <u8>::sse_decode(&mut deserializer);
+            let api_data = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::send_media(api_stream, api_data);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__send_message_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "send_message",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_json = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::send_message(api_json))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__client__set_mute_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -713,6 +776,14 @@ impl SseDecode for crate::api::client::LinkEvent {
             3 => {
                 return crate::api::client::LinkEvent::Reset;
             }
+            4 => {
+                let mut var_stream = <u8>::sse_decode(deserializer);
+                let mut var_bytes = <Vec<u8>>::sse_decode(deserializer);
+                return crate::api::client::LinkEvent::Media {
+                    stream: var_stream,
+                    bytes: var_bytes,
+                };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -784,8 +855,8 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         3 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -808,10 +879,12 @@ fn pde_ffi_dispatcher_sync_impl(
         9 => wire__crate__api__client__pointer_scroll_impl(ptr, rust_vec_len, data_len),
         10 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
         11 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__client__send_media_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__client__send_message_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -872,6 +945,12 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::LinkEvent {
             ]
             .into_dart(),
             crate::api::client::LinkEvent::Reset => [3.into_dart()].into_dart(),
+            crate::api::client::LinkEvent::Media { stream, bytes } => [
+                4.into_dart(),
+                stream.into_into_dart().into_dart(),
+                bytes.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -972,6 +1051,11 @@ impl SseEncode for crate::api::client::LinkEvent {
             }
             crate::api::client::LinkEvent::Reset => {
                 <i32>::sse_encode(3, serializer);
+            }
+            crate::api::client::LinkEvent::Media { stream, bytes } => {
+                <i32>::sse_encode(4, serializer);
+                <u8>::sse_encode(stream, serializer);
+                <Vec<u8>>::sse_encode(bytes, serializer);
             }
             _ => {
                 unimplemented!("");

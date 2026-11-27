@@ -49,6 +49,14 @@ void media({required String cmd}) =>
 bool edit({required String json}) =>
     RustLib.instance.api.crateApiClientEdit(json: json);
 
+/// Any `ClientMsg` as JSON (media control etc.). False if it doesn't parse.
+bool sendMessage({required String json}) =>
+    RustLib.instance.api.crateApiClientSendMessage(json: json);
+
+/// Media datagram to the PC (mic PCM, camera H.264). Best effort.
+void sendMedia({required int stream, required List<int> data}) =>
+    RustLib.instance.api.crateApiClientSendMedia(stream: stream, data: data);
+
 void pointerMove({required int dx, required int dy}) =>
     RustLib.instance.api.crateApiClientPointerMove(dx: dx, dy: dy);
 
@@ -143,4 +151,10 @@ sealed class LinkEvent with _$LinkEvent {
 
   /// The old session expired and a new one started: drop cached state.
   const factory LinkEvent.reset() = LinkEvent_Reset;
+
+  /// A media datagram from the PC (e.g. PC audio on stream 3).
+  const factory LinkEvent.media({
+    required int stream,
+    required Uint8List bytes,
+  }) = LinkEvent_Media;
 }

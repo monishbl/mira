@@ -8,7 +8,7 @@ Selected features (IDs from the original catalog). *Later* = after v1.
 | **M2 — Desktop platform** ✅ done | `mira-platform` for Linux (Hyprland) + Windows: launch, hotkeys/macros, volume, per-app mixer, mic mute/PTT, now playing, sysinfo; Svelte admin skeleton | A2, A3, A4, B1, B2, B3, C1, D3, G1, G6 |
 | **M3 — Phone app** ✅ done | Flutter app (Android, iOS SDK 27.1, tablets), mira-link via flutter_rust_bridge, grid UI, sliders, touchpad/keyboard | A1, A5, A7 |
 | **M4 — Editor & plugins** ✅ done | Screens follow the focused app, admin drag-drop editor + action builder, import/export, sandboxed WASM plugins (Extism) | A6, G2, G3, G4 |
-| **M5 — Media** | Phone camera → virtual webcam, phone mic → virtual mic, PC audio → phone; QUIC media path; keyframe-on-switch | B4, B5, B6 |
+| **M5 — Media** ✅ Linux · Windows pending | Phone mic → "Mira Phone Mic" (PipeWire), phone camera → "Mira Phone Camera" (v4l2loopback, HW H.264), PC audio → phone; media as datagrams over the failover link, key frame on path switch. Windows needs a signed virtual audio driver + MF virtual camera | B4, B5, B6 |
 | **M6 — Security & remote** | Noise pairing (QR + check code), Tailscale/Cloudflare docs + admin login | F4, F6 |
 | **M7 — Widgets & integrations** | Weather (Open-Meteo), clocks/timers/pomodoro, notes/checklists, notification mirroring, internet radio, OBS, Home Assistant, Discord, webhooks, AI sessions gallery (running, activity, questions/waits, usage left) | D1, D2, D5, D6, C3, E1, E2, E3, E6, E7 |
 | **M8 — Automation & polish** | Rules engine, auto-update, macOS best-effort pass | G5, G7 |

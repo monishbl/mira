@@ -18,6 +18,7 @@ path = "src/main.rs"
 mira-link = { workspace = true, features = ["ws-axum"] }
 mira-proto.workspace = true
 tokio.workspace = true
+bytes.workspace = true
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true

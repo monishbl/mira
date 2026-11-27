@@ -4,6 +4,7 @@ mod autostart;
 mod catalog;
 mod config;
 mod hub;
+mod media;
 mod plugins;
 mod session;
 mod tray;

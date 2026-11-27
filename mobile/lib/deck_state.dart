@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
+import 'media.dart';
 import 'src/rust/api/client.dart' as link;
 
 // ---- models (mirror mira-proto, decoded from JSON) --------------------------
@@ -128,6 +129,10 @@ class DeckState extends ChangeNotifier {
 
   List<CatalogEntry> catalog = [];
 
+  /// Phone mic/camera → PC, PC audio → phone.
+  final phoneMedia = MediaController();
+  LinkPath _lastPath = LinkPath.offline;
+
   /// iOS-style edit mode (jiggle, drag, resize, add/remove).
   bool editing = false;
 
@@ -172,6 +177,13 @@ class DeckState extends ChangeNotifier {
 
   Future<void> start({required int screenW, required int screenH, required String form}) async {
     this.form = form;
+    phoneMedia.init();
+    phoneMedia.onError = (m) {
+      lastToast = m;
+      toastSeq++;
+      notifyListeners();
+    };
+    phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
     lanUrls = _prefs!.getStringList('lan_urls') ?? [];
     deviceName = _prefs!.getString('device_name') ?? deviceName;
@@ -234,6 +246,10 @@ class DeckState extends ChangeNotifier {
         usbUp = usb;
         wifiUp = lan;
         host = h ?? host;
+        if (path != _lastPath) {
+          _lastPath = path;
+          if (path != LinkPath.offline) phoneMedia.onPathChanged();
+        }
         if (stayConnected && statusText != _notified) {
           _notified = statusText;
           unawaited(Background.update(statusText));
@@ -246,6 +262,10 @@ class DeckState extends ChangeNotifier {
       case link.LinkEvent_Reset():
         tileStates.clear();
         nowPlaying = null;
+        phoneMedia.onReset();
+      case link.LinkEvent_Media(:final stream, :final bytes):
+        phoneMedia.onDatagram(stream, bytes);
+        return; // high rate; no rebuild needed
     }
     notifyListeners();
   }
@@ -292,6 +312,10 @@ class DeckState extends ChangeNotifier {
       case 'ShowPage':
         showPageId = body['page'];
         showSeq++;
+      case 'MediaStatus':
+        phoneMedia.onStatus(body['stream'], body['ok'], body['detail']);
+      case 'PcAudioFormat':
+        phoneMedia.onPcAudioFormat(body['rate'], body['channels']);
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
       case 'EditRejected':

@@ -46,6 +46,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     // Initial snapshot. The layout follows the device's Hello (it depends
     // on whether it's a phone or a tablet).
     let mut form: Option<String> = None;
+    let mut media = Media {
+        sinks: Default::default(),
+        pc_audio: None,
+        session: session.clone(),
+    };
     send(ServerMsg::Audio(hub.audio_state())).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
@@ -61,7 +66,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
                         Ok(msg) => {
                             let had_form = form.is_some();
-                            handle(&hub, &send, msg, &mut form).await;
+                            handle(&hub, &send, msg, &mut form, &mut media).await;
                             if !had_form && form.is_some() {
                                 sent_states.clear();
                                 push_states(&hub, &send, &mut sent_states).await;
@@ -77,6 +82,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                         Err(e) => warn!(session = %id, %e, "undecodable message"),
                     },
                     Event::ActivePath(k) => info!(session = %id, active = ?k, "active path"),
+                    Event::Datagram { stream, payload } => {
+                        if let Some(sink) = media.sinks.get(&stream) {
+                            sink.push(payload);
+                        }
+                    }
                     Event::Closed(reason) => {
                         info!(session = %id, ?reason, "phone session ended");
                         break;
@@ -133,8 +143,20 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     }
 }
 
-async fn handle<F, Fut>(hub: &Arc<Hub>, send: &F, msg: ClientMsg, form: &mut Option<String>)
-where
+/// Media streams owned by one phone session; dropped with it.
+struct Media {
+    sinks: std::collections::HashMap<u8, crate::media::Sink>,
+    pc_audio: Option<crate::media::PcAudio>,
+    session: mira_link::SessionHandle,
+}
+
+async fn handle<F, Fut>(
+    hub: &Arc<Hub>,
+    send: &F,
+    msg: ClientMsg,
+    form: &mut Option<String>,
+    media: &mut Media,
+) where
     F: Fn(ServerMsg) -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
@@ -191,6 +213,57 @@ where
             }
         }
         ClientMsg::Input(ev) => hub.input_event(ev),
+        ClientMsg::MediaOpen { stream, kind } => {
+            media.sinks.remove(&stream); // replace any previous stream
+            let res = match kind {
+                mira_proto::MediaKind::Mic { rate, channels } => {
+                    crate::media::open_mic(rate, channels).await
+                }
+                mira_proto::MediaKind::Camera { width, height, fps } => {
+                    crate::media::open_camera(width, height, fps).await
+                }
+            };
+            let (ok, detail) = match res {
+                Ok(sink) => {
+                    let t = sink.target.clone();
+                    media.sinks.insert(stream, sink);
+                    (true, t)
+                }
+                Err(e) => {
+                    warn!("media stream {stream} refused: {e:#}");
+                    (false, format!("{e:#}"))
+                }
+            };
+            send(ServerMsg::MediaStatus { stream, ok, detail }).await;
+        }
+        ClientMsg::MediaClose { stream } => {
+            if media.sinks.remove(&stream).is_some() {
+                info!(stream, "media stream closed");
+            }
+        }
+        ClientMsg::PcAudio { on } => {
+            media.pc_audio = None;
+            if on {
+                match crate::media::start_pc_audio(media.session.clone()) {
+                    Ok(a) => {
+                        media.pc_audio = Some(a);
+                        send(ServerMsg::PcAudioFormat {
+                            rate: crate::media::PC_AUDIO_RATE,
+                            channels: crate::media::PC_AUDIO_CHANNELS,
+                        })
+                        .await;
+                    }
+                    Err(e) => {
+                        send(ServerMsg::MediaStatus {
+                            stream: mira_proto::STREAM_PC_AUDIO,
+                            ok: false,
+                            detail: format!("{e:#}"),
+                        })
+                        .await;
+                    }
+                }
+            }
+        }
         ClientMsg::SetMute { target, mute } => {
             if let Some(a) = &hub.audio
                 && let Err(e) = a.set_mute(&target, Some(mute)).await
