@@ -56,6 +56,7 @@ class _DeckScreenState extends State<DeckScreen> {
   int _errorSeen = 0;
   int _showSeen = 0;
   int _toastSeen = 0;
+  int _bannerSeen = 0;
 
   @override
   void initState() {
@@ -99,6 +100,33 @@ class _DeckScreenState extends State<DeckScreen> {
           duration: const Duration(seconds: 3),
         ),
       );
+    }
+    if (state.bannerSeq != _bannerSeen && mounted) {
+      _bannerSeen = state.bannerSeq;
+      final n = state.banner!;
+      final m = ScaffoldMessenger.of(context);
+      m.hideCurrentMaterialBanner();
+      m.showMaterialBanner(
+        MaterialBanner(
+          backgroundColor: kTileHi,
+          leading: const Icon(Icons.notifications_rounded, color: kOrange),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${n['app']} · ${n['title']}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kText, fontWeight: FontWeight.w700)),
+              if ((n['body'] as String).isNotEmpty)
+                Text(n['body'], maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
+            ],
+          ),
+          actions: [TextButton(onPressed: m.hideCurrentMaterialBanner, child: const Text('Dismiss'))],
+        ),
+      );
+      Future.delayed(const Duration(seconds: 5), () {
+        if (mounted && state.bannerSeq == _bannerSeen) m.hideCurrentMaterialBanner();
+      });
     }
     final pages = state.layout?.pages.length ?? 0;
     if (pages > 0 && page >= pages) setState(() => page = pages - 1);

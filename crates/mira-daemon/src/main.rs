@@ -103,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     hub.spawn_plugin_refresh();
     weather::spawn(hub.clone());
+    hub.spawn_notifications();
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,

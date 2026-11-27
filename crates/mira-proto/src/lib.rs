@@ -234,6 +234,10 @@ pub enum ServerMsg {
     EditRejected {
         reason: String,
     },
+    /// A desktop notification on the PC.
+    Notification(PcNotification),
+    /// Recent notifications (on connect).
+    Notifications(Vec<PcNotification>),
     /// All checklists (sent on connect and on every change).
     Notes(Vec<Note>),
     /// Latest weather (None = no location set yet).
@@ -261,6 +265,15 @@ pub struct WeatherInfo {
     pub low: f32,
     /// Next hours: (local hour 0-23, temp, WMO code).
     pub hourly: Vec<(u8, f32, u8)>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PcNotification {
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// Unix seconds.
+    pub time: u64,
 }
 
 /// The focused window on the PC.
@@ -330,6 +343,8 @@ pub enum TileKind {
     Notes {
         note: String,
     },
+    /// Recent PC notifications.
+    Notifications,
     /// Phone-local time tools.
     Timer,
     Pomodoro,

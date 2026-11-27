@@ -7,6 +7,7 @@ pub mod input;
 pub mod keys;
 pub mod launch;
 pub mod media;
+pub mod notify;
 pub mod stats;
 
 #[cfg(target_os = "linux")]

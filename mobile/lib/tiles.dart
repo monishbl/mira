@@ -72,6 +72,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Weather' => Icons.wb_sunny_rounded,
         'Timer' => Icons.timer_rounded,
         'Notes' => Icons.checklist_rounded,
+        'Notifications' => Icons.notifications_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
         _ => Icons.circle_outlined,
@@ -90,6 +91,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Plugin' || 'Display' => CardTile(tile: t, state: s),
   'Weather' => WeatherTile(state: s),
   'Notes' => NotesTile(tile: t, state: s),
+  'Notifications' => NotificationsTile(state: s),
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
@@ -862,6 +864,58 @@ class WeatherTile extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+// ---- PC notifications ---------------------------------------------------------------------
+
+class NotificationsTile extends StatelessWidget {
+  const NotificationsTile({super.key, required this.state});
+  final DeckState state;
+
+  String _ago(int t) {
+    final s = DateTime.now().millisecondsSinceEpoch ~/ 1000 - t;
+    return s < 60 ? 'now' : (s < 3600 ? '${s ~/ 60}m' : '${s ~/ 3600}h');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = state.notifications;
+    return Module(
+      circle: false,
+      padding: 12,
+      child: list.isEmpty
+          ? const Center(child: Text('No notifications', style: TextStyle(color: kMuted)))
+          : ListView.separated(
+              padding: EdgeInsets.zero,
+              itemCount: list.length,
+              separatorBuilder: (_, _) => const Divider(height: 10, color: kLine),
+              itemBuilder: (context, i) {
+                final n = list[i];
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.notifications_rounded, size: 18, color: kMuted),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${n['title']}', maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
+                          if ((n['body'] as String).isNotEmpty)
+                            Text('${n['body']}', maxLines: 2, overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: kMuted, fontSize: 12.5)),
+                        ],
+                      ),
+                    ),
+                    Text('${n['app']} · ${_ago((n['time'] as num).toInt())}',
+                        style: const TextStyle(color: kMuted, fontSize: 11)),
+                  ],
+                );
+              },
+            ),
     );
   }
 }

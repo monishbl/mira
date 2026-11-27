@@ -51,6 +51,9 @@ pub struct PageCfg {
 pub struct Integrations {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherCfg>,
+    /// Mirror PC notifications to phones (on unless set to false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

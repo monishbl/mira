@@ -47,6 +47,19 @@
 		loadWeather();
 	}
 
+	let notifyOn = $state(true);
+	onMount(async () => {
+		const c = (await api.config().catch(() => null)) as unknown as { integrations?: { notifications?: boolean } } | null;
+		notifyOn = c?.integrations?.notifications !== false;
+	});
+	async function setNotify(on: boolean) {
+		const c = (await api.config()) as unknown as Record<string, any>;
+		c.integrations = { ...(c.integrations ?? {}), notifications: on };
+		await api.saveConfig(c as never);
+		notifyOn = on;
+		msg = on ? 'PC notifications will show on phones.' : 'PC notifications stay on the PC.';
+	}
+
 	async function saveSettings(p: PluginEntry) {
 		await api.pluginSettings(p.status.manifest.id, $state.snapshot(p.values) ?? {});
 		msg = `Saved settings for ${p.status.manifest.name}.`;
@@ -73,6 +86,13 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>PC notifications on phones</h2><span class="grow"></span>
+		<label class="inline"><input type="checkbox" checked={notifyOn} onchange={(e) => setNotify((e.currentTarget as HTMLInputElement).checked)} /> Mirror</label>
+	</div>
+	<p class="muted">Desktop notifications (Linux) show as a banner on connected phones and in the Notifications tile.</p>
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
 	<p class="muted">Open-Meteo, free and keyless. Only the place you set is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>

@@ -41,6 +41,9 @@ pub struct Hub {
     /// tiles as `hook:<name>`.
     pub hooks: watch::Sender<HashMap<String, TileState>>,
     pub weather: watch::Sender<Option<mira_proto::WeatherInfo>>,
+    /// Recent PC notifications (newest last) and a live feed.
+    pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
+    pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
 }
 
 impl Hub {
@@ -105,6 +108,8 @@ impl Hub {
             security,
             hooks: watch::Sender::new(HashMap::new()),
             weather: watch::Sender::new(None),
+            notifications: Default::default(),
+            notify_tx: tokio::sync::broadcast::channel(32).0,
         }))
     }
 
@@ -117,6 +122,27 @@ impl Hub {
         let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone());
         *self.plugins.write().unwrap() = Arc::new(host);
         self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
+    }
+
+    /// Forwards PC notifications to phones (unless turned off).
+    pub fn spawn_notifications(self: &Arc<Self>) {
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let mut rx = mira_platform::notify::watch();
+            while let Some(n) = rx.recv().await {
+                if hub.config.borrow().integrations.notifications == Some(false) {
+                    continue;
+                }
+                {
+                    let mut q = hub.notifications.lock().unwrap();
+                    q.push_back(n.clone());
+                    while q.len() > 20 {
+                        q.pop_front();
+                    }
+                }
+                let _ = hub.notify_tx.send(n);
+            }
+        });
     }
 
     pub fn toast(&self, text: impl Into<String>) {
