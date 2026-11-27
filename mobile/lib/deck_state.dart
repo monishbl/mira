@@ -488,8 +488,10 @@ class DeckState extends ChangeNotifier {
 
   // ---- input --------------------------------------------------------------
 
-  void press(String tile) => link.press(tile: tile);
-  void release(String tile) => link.release(tile: tile);
+  /// Tests capture presses here ("press:id" / "release:id").
+  void Function(String)? pressSink;
+  void press(String tile) => pressSink != null ? pressSink!('press:$tile') : link.press(tile: tile);
+  void release(String tile) => pressSink != null ? pressSink!('release:$tile') : link.release(tile: tile);
   void slider(String tile, double v) {
     tileStates[tile] = v; // optimistic
     link.slider(tile: tile, value: v);

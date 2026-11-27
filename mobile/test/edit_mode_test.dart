@@ -161,4 +161,24 @@ void main() {
     await _frames(tester);
     expect(sent.last, '{"Add":{"page":"one","catalog":"mute","at":null}}');
   });
+
+  testWidgets('holding a button does not enter edit mode; empty space does', (tester) async {
+    final sent = <String>[];
+    final presses = <String>[];
+    final s = _deck(sent)
+      ..editing = false
+      ..pressSink = presses.add;
+    await _pump(tester, s);
+    final g = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('a'))));
+    await _frames(tester, 1200); // hold like push to talk
+    await g.up();
+    await _frames(tester, 100);
+    expect(s.editing, isFalse, reason: 'holding a control must not open edit mode');
+    expect(presses, ['press:a', 'release:a'], reason: 'held for the whole time, released once');
+    // Empty cell: the right half of the first row.
+    final box = tester.getRect(find.byType(DeckGrid));
+    await tester.longPressAt(Offset(box.right - 30, box.top + 30));
+    await _frames(tester, 100);
+    expect(s.editing, isTrue);
+  });
 }

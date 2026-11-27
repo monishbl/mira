@@ -636,19 +636,22 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       }
       // Draw the dragged tile last so it floats above the others.
       final ordered = [...tiles.where((t) => t.id != _id), ...tiles.where((t) => t.id == _id)];
-      return GestureDetector(
-        behavior: HitTestBehavior.translucent,
-        onLongPress: portrait || editing
-            ? null
-            : () {
-                HapticFeedback.mediumImpact();
-                widget.state.setEditing(true);
-              },
-        child: Stack(
+      return Stack(
           clipBehavior: Clip.none,
           children: [
-            // Fills the page so long-press works on empty space.
-            const Positioned.fill(child: SizedBox.expand()),
+            // Long-press on empty space enters edit mode. It sits behind the
+            // tiles, so holding a control (push to talk, a slider) never does.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: portrait || editing
+                    ? null
+                    : () {
+                        HapticFeedback.mediumImpact();
+                        widget.state.setEditing(true);
+                      },
+              ),
+            ),
             if (canEdit)
               for (var y = 0; y < rows; y++)
                 for (var x = 0; x < cols; x++)
@@ -694,7 +697,6 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
                 ),
               ),
           ],
-        ),
       );
     },
   );
@@ -835,6 +837,11 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
           ],
         ],
       );
+    }
+    if (!canEdit) {
+      // Tiles always own their touches (nothing falls through to the
+      // long-press-to-edit layer behind them).
+      child = Listener(behavior: HitTestBehavior.opaque, child: child);
     }
     return AnimatedPositioned(
       key: ValueKey(t.id),
