@@ -276,6 +276,8 @@ pub enum TileKind {
     Mixer,
     /// Opens the touchpad & keyboard screen on the phone.
     Touchpad,
+    /// Shows a bound value (webhook text, number, card).
+    Display,
     /// Phone-side media toggles: stream the phone's mic / camera to the PC,
     /// or play the PC's audio on the phone.
     PhoneMic,

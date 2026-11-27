@@ -29,6 +29,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut stats_rx = hub.stats.clone();
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
+    let mut hooks_rx = hub.hooks.subscribe();
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -106,6 +107,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
                 }
                 sent_states.clear();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = hooks_rx.changed() => {
+                hooks_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = cards_rx.changed() => {

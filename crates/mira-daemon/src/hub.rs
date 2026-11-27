@@ -37,6 +37,9 @@ pub struct Hub {
     /// Short messages for every phone (plugin results, errors).
     pub toasts: tokio::sync::broadcast::Sender<String>,
     pub security: Arc<crate::security::Security>,
+    /// Values pushed by incoming webhooks (`POST /hooks/<name>`), bound by
+    /// tiles as `hook:<name>`.
+    pub hooks: watch::Sender<HashMap<String, TileState>>,
 }
 
 impl Hub {
@@ -99,6 +102,7 @@ impl Hub {
             plugin_cards,
             toasts: tokio::sync::broadcast::channel(16).0,
             security,
+            hooks: watch::Sender::new(HashMap::new()),
         }))
     }
 
@@ -389,6 +393,23 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
+                Action::Http { method, url, headers, body } => {
+                    if !(url.starts_with("http://") || url.starts_with("https://")) {
+                        anyhow::bail!("only http(s) URLs");
+                    }
+                    let m = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())?;
+                    let mut req = hub.http.request(m, &url);
+                    for (k, v) in &headers {
+                        req = req.header(k, v);
+                    }
+                    if let Some(b) = body {
+                        req = req.body(b);
+                    }
+                    let res = req.send().await?;
+                    if !res.status().is_success() {
+                        anyhow::bail!("{url} answered {}", res.status());
+                    }
+                }
                 Action::Plugin {
                     plugin,
                     action,
@@ -504,6 +525,7 @@ impl Hub {
                     find(&b[7..]).map(|s| TileState::Value(s.volume))
                 }
                 (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
+                (_, Some(b)) if b.starts_with("hook:") => self.hooks.borrow().get(&b[5..]).cloned(),
                 (TileKind::Toggle, None) => {
                     Some(TileState::On(toggles.get(&t.id).copied().unwrap_or(false)))
                 }

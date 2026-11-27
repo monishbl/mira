@@ -24,6 +24,7 @@
 		mute: 'Mute',
 		multi: 'Several steps',
 		delay: 'Wait',
+		http: 'HTTP request',
 		plugin: 'Plugin action'
 	};
 	const DEFAULTS: Record<string, Action> = {
@@ -35,6 +36,7 @@
 		mute: { type: 'mute', target: 'in:default' },
 		multi: { type: 'multi', actions: [] },
 		delay: { type: 'delay', ms: 100 },
+		http: { type: 'http', method: 'POST', url: '', headers: {}, body: '' },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
 
@@ -151,6 +153,27 @@
 				<option value="unmute">Unmute</option>
 			</select>
 		{/if}
+	{:else if action.type === 'http'}
+		<div class="row">
+			<select bind:value={action.method}>
+				{#each ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as m (m)}<option>{m}</option>{/each}
+			</select>
+			<input type="text" placeholder="https://…" bind:value={action.url} />
+		</div>
+		<input
+			type="text"
+			placeholder="headers: Content-Type: application/json; Authorization: Bearer …"
+			value={Object.entries((action.headers as Record<string, string>) ?? {}).map(([k, v]) => `${k}: ${v}`).join('; ')}
+			onchange={(e) =>
+				(action.headers = Object.fromEntries(
+					(e.currentTarget as HTMLInputElement).value
+						.split(';')
+						.map((h) => h.split(':').map((x) => x.trim()))
+						.filter((p) => p[0])
+						.map((p) => [p[0], p.slice(1).join(':')])
+				))}
+		/>
+		<textarea rows="3" placeholder="body (optional)" bind:value={action.body}></textarea>
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}
 			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>

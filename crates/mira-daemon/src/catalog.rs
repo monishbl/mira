@@ -328,6 +328,14 @@ pub fn items() -> Vec<Item> {
             1,
             tile("Custom", Some("bolt"), TileKind::Button),
         ),
+        item(
+            "display",
+            "Display (webhook value)",
+            "Custom",
+            2,
+            1,
+            TileCfg { bind: Some("hook:status".into()), ..tile("Status", None, TileKind::Display) },
+        ),
     ]
 }
 

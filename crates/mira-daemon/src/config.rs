@@ -124,6 +124,16 @@ pub enum Action {
     Media {
         cmd: MediaCmd,
     },
+    /// HTTP request (webhooks out, local APIs). Body is sent as-is.
+    Http {
+        #[serde(default = "post")]
+        method: String,
+        url: String,
+        #[serde(default)]
+        headers: BTreeMap<String, String>,
+        #[serde(default)]
+        body: Option<String>,
+    },
     /// Calls a WASM plugin's action.
     Plugin {
         plugin: String,
@@ -135,6 +145,9 @@ pub enum Action {
 
 fn one() -> u8 {
     1
+}
+fn post() -> String {
+    "POST".into()
 }
 fn v2() -> u32 {
     2

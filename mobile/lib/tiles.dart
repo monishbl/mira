@@ -81,7 +81,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Mixer' => MixerTile(state: s),
   'Stat' => StatTile(tile: t, state: s),
   'Clock' => const ClockTile(),
-  'Plugin' => CardTile(tile: t, state: s),
+  'Plugin' || 'Display' => CardTile(tile: t, state: s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 
@@ -765,7 +765,14 @@ class CardTile extends StatelessWidget {
     final c = state.tileStates[tile.id];
     final card = c is Map ? c : const {};
     final title = (card['title'] as String?)?.isNotEmpty == true ? card['title'] as String : tile.label;
-    final value = (card['value'] as String?) ?? '…';
+    // Webhook values may also be plain text, numbers or on/off.
+    final value = switch (c) {
+      Map() => (card['value'] as String?) ?? '…',
+      String s => s,
+      double v => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2),
+      bool b => b ? 'On' : 'Off',
+      _ => '…',
+    };
     final sub = (card['sub'] as String?) ?? '';
     return Module(
       circle: false,

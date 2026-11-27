@@ -31,6 +31,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/catalog", get(catalog))
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
+        .route("/hooks/{name}", post(incoming_hook))
         .route("/api/devices", get(devices))
         .route(
             "/api/devices/{key}",
@@ -321,4 +322,41 @@ async fn start_pairing(State(st): St) -> Json<serde_json::Value> {
 async fn stop_pairing(State(st): St) -> Json<serde_json::Value> {
     st.hub.security.stop_pairing();
     Json(json!({ "ok": true }))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct Hook {
+    text: Option<String>,
+    value: Option<f32>,
+    on: Option<bool>,
+    card: Option<crate::plugins::Card>,
+    /// Shows a toast on every phone.
+    notify: Option<String>,
+}
+
+/// Incoming webhook from local scripts/tools:
+/// `curl -XPOST 127.0.0.1:7700/hooks/build -H 'content-type: application/json' -d '{"text":"passing"}'`
+async fn incoming_hook(
+    State(st): St,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Json(h): Json<Hook>,
+) -> Response {
+    let state = if let Some(c) = h.card {
+        Some(mira_proto::TileState::Card { title: c.title, value: c.value, sub: c.sub })
+    } else if let Some(on) = h.on {
+        Some(mira_proto::TileState::On(on))
+    } else if let Some(v) = h.value {
+        Some(mira_proto::TileState::Value(v))
+    } else {
+        h.text.map(mira_proto::TileState::Text)
+    };
+    if let Some(s) = state {
+        st.hub.hooks.send_modify(|m| {
+            m.insert(name.clone(), s);
+        });
+    }
+    if let Some(n) = h.notify {
+        st.hub.toast(n);
+    }
+    Json(json!({ "ok": true })).into_response()
 }
