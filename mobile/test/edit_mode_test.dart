@@ -321,12 +321,11 @@ void main() {
     expect(find.text('The Way You Make Me Feel'), findsWidgets);
     // Swipe left once: "Beat It" comes to the front with a play badge.
     final stage = tester.getRect(find.byType(CoverFlowStage));
-    final side = math.min(stage.height, stage.width / 2.2) * 0.88;
     // Swipe one card to the left, finger-paced.
     final g = await tester.startGesture(stage.center);
     final steps = 16;
     for (var k = 0; k < steps; k++) {
-      await g.moveBy(Offset(-(side * 0.7 - side * 0.45 * math.cos(1.05)) / steps, 0));
+      await g.moveBy(Offset(-CoverFlowStage.debugLastStep / steps, 0));
       await tester.pump(const Duration(milliseconds: 20));
     }
     await tester.pump(const Duration(milliseconds: 120)); // hold: no fling

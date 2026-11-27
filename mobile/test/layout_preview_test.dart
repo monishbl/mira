@@ -257,7 +257,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Roboto'),
-      home: Scaffold(backgroundColor: const Color(0xFFF4F4F4), body: Center(child: SizedBox(width: 860, height: 391, child: CoverFlowStage(state: s, debugCovers: (covers, 3))))),
+      home: Scaffold(backgroundColor: const Color(0xFFF4F4F4), body: Center(child: SizedBox(width: 846, height: 233, child: CoverFlowStage(state: s, debugCovers: (covers, 3))))),
     ));
     await tester.runAsync(() async {
       for (final c in covers) {
@@ -270,6 +270,19 @@ void main() {
     }
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/coverflow-reference.png'));
+    // Mid-swipe frames: the incoming cover tucks out, then slides in.
+    final g = await tester.startGesture(tester.getCenter(find.byType(CoverFlowStage)));
+    for (final (f, name) in [(0.3, 'a'), (0.3, 'b'), (0.3, 'c')]) {
+      await g.moveBy(Offset(-CoverFlowStage.debugLastStep * f, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/coverflow-swipe-$name.png'));
+    }
+    await g.up();
+    for (var k = 0; k < 20; k++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/coverflow-browsing.png'));
+    await tester.pump(const Duration(seconds: 6));
   });
 
   const cases = <String, (Size, bool, int)>{
