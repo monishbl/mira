@@ -1,192 +1,628 @@
-// Home: the built-in first screen (not editable). The music cover-flow in
-// the middle; swipe down for quick PC toggles beside notifications, swipe
-// up for Today (weather, calendar, AI, GitHub). The three loop, so swiping
-// keeps cycling. When idle the whole deck dims onto the music (see
-// DeckScreen) — the same screen, never a separate one.
+// Home: the one built-in first screen (not a tile grid). Left: cards you
+// choose, one per swipe, over a colour wash that follows the card. Right:
+// the date, a big thin clock and one quiet line; touch and the controls
+// rise in, fading after 4 s. Long-press a card or the clock to morph it
+// fullscreen (fullscreen.dart). When idle, the screensaver is one of those
+// views on top of Home, so waking it lands exactly where you were.
+
+import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
-import 'glance.dart';
-import 'main.dart' show showToast;
+import 'fullscreen.dart';
 import 'tiles.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.state, this.dimmed = false});
+  const HomeScreen({super.key, required this.state});
   final DeckState state;
-
-  /// Idle: controls tuck away, only the covers stay (dimmed by the deck).
-  final bool dimmed;
 
   @override
   State<HomeScreen> createState() => HomeScreenState();
 }
 
 class HomeScreenState extends State<HomeScreen> {
-  // Far from 0 so it can loop both ways; multiples of 3 are the music.
-  static const _base = 3000;
-  final _pager = PageController(initialPage: _base);
+  final _cards = PageController();
+  int _cur = 0;
+  bool _ctl = false;
+  Timer? _hideCtl, _tick, _quietTimer;
+  int _quiet = 0;
+  DateTime _now = clockNow();
+
+  DeckState get s => widget.state;
+
+  @override
+  void initState() {
+    super.initState();
+    _cards.addListener(() {
+      final i = (_cards.page ?? 0).round();
+      if (i != _cur) setState(() => _cur = i);
+    });
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      final n = clockNow();
+      if (n.minute != _now.minute && mounted) setState(() => _now = n);
+    });
+    _quietTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (mounted) setState(() => _quiet++);
+    });
+  }
 
   @override
   void dispose() {
-    _pager.dispose();
+    _cards.dispose();
+    _hideCtl?.cancel();
+    _tick?.cancel();
+    _quietTimer?.cancel();
     super.dispose();
   }
 
-  int get _page => _pager.hasClients ? (_pager.page ?? _base.toDouble()).round() : _base;
+  /// Idle: the pinned view, else the cover-flow while music plays, else the clock.
+  void startSaver() {
+    if (!mounted || saverOn) return;
+    final kind = s.saverPin ?? ((s.nowPlaying?.playing ?? false) ? 'music' : 'clock');
+    // Bring that card into view first so the saver grows out of it.
+    final i = s.homeCards.indexOf(kind);
+    if (i >= 0 && _cards.hasClients && i != _cur) _cards.jumpToPage(i);
+    openFull(context, s, kind, saver: true);
+  }
 
-  /// Glide back to the music (nearest copy, so it's at most one screen).
-  void showMusic() {
-    if (!_pager.hasClients) return;
-    final p = _page;
-    final r = p % 3;
-    final target = r == 0 ? p : (r == 1 ? p - 1 : p + 1);
-    if (target != p || (_pager.page! - p).abs() > 0.001) {
-      _pager.animateToPage(target, duration: const Duration(milliseconds: 520), curve: Curves.easeInOutCubic);
-    }
-    coverFlowRecall.fire();
+  void _touchRight() {
+    setState(() => _ctl = true);
+    _hideCtl?.cancel();
+    _hideCtl = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _ctl = false);
+    });
   }
 
   @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      PageView.builder(
-        controller: _pager,
-        scrollDirection: Axis.vertical,
-        physics: widget.dimmed ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
-        onPageChanged: (_) => HapticFeedback.selectionClick(),
-        itemBuilder: (context, i) {
-          final screen = switch (i % 3) {
-            0 => _Music(state: widget.state, dimmed: widget.dimmed),
-            1 => TodayScreen(state: widget.state), // finger up
-            _ => QuickScreen(state: widget.state), // finger down
-          };
-          // Screens ease back and fade a touch as they leave.
-          return AnimatedBuilder(
-            animation: _pager,
-            builder: (context, child) {
-              final d = _pager.hasClients && _pager.position.haveDimensions ? ((_pager.page ?? i.toDouble()) - i).abs().clamp(0.0, 1.0) : 0.0;
-              return Opacity(
-                opacity: 1 - d * 0.55,
-                child: Transform.scale(scale: 1 - d * 0.05, child: child),
-              );
-            },
-            child: RepaintBoundary(child: screen),
-          );
-        },
-      ),
-      // Where you are in the loop.
-      Positioned(
-        right: 0,
-        top: 0,
-        bottom: 0,
-        child: IgnorePointer(
-          child: AnimatedOpacity(
-            opacity: widget.dimmed ? 0 : 1,
-            duration: const Duration(milliseconds: 400),
-            child: Center(
-              child: AnimatedBuilder(
-                animation: _pager,
-                builder: (context, _) {
-                  final cur = _page % 3;
-                  // Top to bottom: quick (above), music, today (below).
-                  const order = [2, 0, 1];
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final k in order)
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          margin: const EdgeInsets.symmetric(vertical: 3),
-                          width: 4,
-                          height: cur == k ? 16 : 5,
-                          decoration: BoxDecoration(color: cur == k ? Colors.white70 : Colors.white24, borderRadius: BorderRadius.circular(3)),
+  Widget build(BuildContext context) {
+    final cards = s.homeCards;
+    final cur = cards.isEmpty ? null : cards[_cur.clamp(0, cards.length - 1)];
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(26),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // The wash follows the card in view.
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 800),
+                    layoutBuilder: (c, prev) => Stack(fit: StackFit.expand, children: [...prev, ?c]),
+                    child: _Wash(key: ValueKey(_washKey(cur)), kind: cur, state: s),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0x66000000)]),
+                    ),
+                  ),
+                  if (cards.isEmpty)
+                    const Center(
+                      child: Text('No cards: Menu → Edit Home', style: TextStyle(color: kMuted)),
+                    )
+                  else
+                    PageView.builder(
+                      controller: _cards,
+                      scrollDirection: Axis.vertical,
+                      itemCount: cards.length,
+                      onPageChanged: (_) => HapticFeedback.selectionClick(),
+                      itemBuilder: (context, i) => LayoutBuilder(
+                        builder: (context, c) => AnimatedBuilder(
+                          animation: _cards,
+                          builder: (context, child) {
+                            // Depth: the leaving card sinks back and dims; the
+                            // next one's content trails a little (parallax).
+                            final p = _cards.hasClients && _cards.position.haveDimensions ? _cards.page! : _cur.toDouble();
+                            final d = p - i;
+                            final leave = d.clamp(0.0, 1.0), enter = (-d).clamp(0.0, 1.0);
+                            return Opacity(
+                              opacity: 1 - leave * 0.7,
+                              child: Transform.scale(
+                                scale: 1 - leave * 0.1,
+                                child: Transform.translate(offset: Offset(0, enter * c.maxHeight * 0.14 - leave * c.maxHeight * 0.04), child: child),
+                              ),
+                            );
+                          },
+                          child: _HomeCard(kind: cards[i], state: s),
                         ),
-                    ],
-                  );
-                },
+                      ),
+                    ),
+                  // Which card.
+                  Positioned(
+                    right: 8,
+                    top: 0,
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (var i = 0; i < cards.length; i++)
+                              AnimatedContainer(
+                                duration: const Duration(milliseconds: 250),
+                                margin: const EdgeInsets.symmetric(vertical: 2.5),
+                                width: 4,
+                                height: i == _cur ? 18 : 6,
+                                decoration: BoxDecoration(color: i == _cur ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
+          const SizedBox(width: 18),
+          Expanded(child: _right()),
+        ],
       ),
-    ],
-  );
+    );
+  }
+
+  String _washKey(String? k) => switch (k) {
+    'music' => 'music:${s.nowPlaying?.artKey}',
+    'weather' => 'weather:${skyFor(s.weather).first.toARGB32()}',
+    _ => '$k',
+  };
+
+  // ---- right half ---------------------------------------------------------------------------
+
+  List<String> _quietLines() {
+    final out = <String>[];
+    final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
+    if (cal.isNotEmpty) out.add('${cal.first['title']} · ${cal.first['trailing'] ?? cal.first['sub'] ?? ''}');
+    final w = s.weather;
+    if (w != null) {
+      final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
+      out.add('${(w['temp'] as num).round()}$unit · ${wmo((w['code'] as num).toInt(), w['is_day'] == true).$2}');
+    }
+    for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>()) {
+      if (a['status'] == 'waiting') {
+        out.add('Claude needs you · ${a['title']}');
+        break;
+      }
+    }
+    if (s.notifications.isNotEmpty) out.add('${s.notifications.length} notification${s.notifications.length == 1 ? '' : 's'}');
+    return out;
+  }
+
+  Widget _right() {
+    final lines = _quietLines();
+    final line = lines.isEmpty ? '' : lines[_quiet % lines.length];
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => _touchRight(),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final timeH = math.min(c.maxHeight * 0.44, c.maxWidth * 0.36);
+          return Stack(
+            children: [
+              // Clock: eases up and shrinks a touch when the controls come in.
+              AnimatedAlign(
+                duration: const Duration(milliseconds: 520),
+                curve: Curves.easeOutCubic,
+                alignment: _ctl ? const Alignment(-1, -1) : const Alignment(-1, -0.15),
+                child: AnimatedScale(
+                  duration: const Duration(milliseconds: 520),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topLeft,
+                  scale: _ctl ? 0.8 : 1,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        dateLine(_now),
+                        style: const TextStyle(color: kRed, fontSize: 17, fontWeight: FontWeight.w600),
+                      ),
+                      GestureDetector(
+                        onLongPress: () => openFull(context, s, 'clock'),
+                        child: SizedBox(
+                          height: timeH,
+                          child: textHero(
+                            'clock-time',
+                            FittedBox(
+                              child: Text(
+                                hhmm(_now),
+                                style: const TextStyle(
+                                  color: kText,
+                                  fontSize: 200,
+                                  fontWeight: FontWeight.w200,
+                                  height: 1,
+                                  letterSpacing: -6,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      SizedBox(
+                        height: 22,
+                        width: c.maxWidth,
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 600),
+                          transitionBuilder: (w, a) => FadeTransition(
+                            opacity: a,
+                            child: SlideTransition(
+                              position: Tween(begin: const Offset(0, 0.4), end: Offset.zero).animate(a),
+                              child: w,
+                            ),
+                          ),
+                          layoutBuilder: (cur, prev) => Stack(alignment: Alignment.centerLeft, children: [...prev, ?cur]),
+                          child: Text(
+                            line,
+                            key: ValueKey(line),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white54, fontSize: 15),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // Controls rise in on touch.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  ignoring: !_ctl,
+                  child: AnimatedSlide(
+                    duration: const Duration(milliseconds: 480),
+                    curve: Curves.easeOutCubic,
+                    offset: _ctl ? Offset.zero : const Offset(0, 0.25),
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 360),
+                      opacity: _ctl ? 1 : 0,
+                      child: _Controls(state: s, onUse: _touchRight),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
-/// Covers on top, title + controls below; the controls tuck away when dim.
-class _Music extends StatelessWidget {
-  const _Music({required this.state, required this.dimmed});
+/// Colour behind the left cards: the art for music, the sky for weather,
+/// a calm tone for the rest.
+class _Wash extends StatelessWidget {
+  const _Wash({super.key, required this.kind, required this.state});
+  final String? kind;
   final DeckState state;
-  final bool dimmed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (kind == 'music') {
+      final np = state.nowPlaying;
+      final bytes = np?.artKey == null ? null : state.art[np!.artKey];
+      if (bytes != null) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image(image: ResizeImage(MemoryImage(bytes), width: 8, height: 8), fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true),
+            const ColoredBox(color: Color(0x73000000)),
+          ],
+        );
+      }
+    }
+    final colors = switch (kind) {
+      'weather' => skyFor(state.weather).map((c) => Color.lerp(c, Colors.black, 0.35)!).toList(),
+      'ai' => const [Color(0xFF3A2A12), Color(0xFF24180A)],
+      'calendar' => const [Color(0xFF1F2A3A), Color(0xFF151C27)],
+      'notifs' => const [Color(0xFF1C2430), Color(0xFF141A22)],
+      _ => const [Color(0xFF202024), Color(0xFF151517)],
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: colors),
+      ),
+    );
+  }
+}
+
+/// One left card. Long-press opens its fullscreen view.
+class _HomeCard extends StatelessWidget {
+  const _HomeCard({required this.kind, required this.state});
+  final String kind;
+  final DeckState state;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(right: 12),
-    child: Column(
-      children: [
-        Expanded(child: CoverFlowStage(state: state)),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 480),
-          curve: Curves.easeInOutCubic,
-          child: dimmed
-              ? const SizedBox(width: double.infinity)
-              : Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 4),
-                  child: PlayerCapsule(state: state),
-                ),
-        ),
-      ],
+    padding: const EdgeInsets.fromLTRB(12, 12, 20, 12),
+    child: GestureDetector(
+      onLongPress: () => openFull(context, state, kind),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          cardPanel(kind),
+          Padding(padding: const EdgeInsets.all(18), child: _content(context)),
+        ],
+      ),
     ),
   );
+
+  static const _head = TextStyle(color: Colors.white60, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.4);
+
+  Widget _content(BuildContext context) {
+    switch (kind) {
+      case 'music':
+        return _MusicCard(state: state);
+      case 'weather':
+        final w = state.weather;
+        if (w == null)
+          return const Center(
+            child: Text('Set a city in the admin panel', style: TextStyle(color: kMuted)),
+          );
+        final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
+        String t(num v) => '${v.round()}$unit';
+        final (icon, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
+        final hourly = (w['hourly'] as List).cast<List>().take(5).toList();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${w['place']}'.split(',').first.toUpperCase(), style: _head),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: textHero(
+                        'wx-deg',
+                        FittedBox(
+                          child: Text(
+                            t(w['temp'] as num),
+                            style: const TextStyle(color: Colors.white, fontSize: 120, fontWeight: FontWeight.w200, height: 1),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Icon(icon, color: Colors.white, size: 40),
+                ],
+              ),
+            ),
+            Text('$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}', style: const TextStyle(color: Colors.white70)),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (final h in hourly)
+                  Column(
+                    children: [
+                      Text('${(h[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                      Text(
+                        t(h[1] as num),
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ],
+        );
+      case 'grid':
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('CORE', style: _head),
+            const SizedBox(height: 10),
+            Expanded(
+              child: Center(
+                child: AspectRatio(
+                  aspectRatio: 1,
+                  child: CoreGrid(state: state, edit: corePage(state) == null),
+                ),
+              ),
+            ),
+          ],
+        );
+      default:
+        final rows = switch (kind) {
+          'calendar' => [
+            for (final e in ((state.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>().take(3))
+              (e['title'] as String? ?? '', '${e['trailing'] ?? e['sub'] ?? ''}', e['accent'] == 'orange'),
+          ],
+          'ai' => [
+            for (final a in ((state.ai?['sessions'] as List?) ?? const []).cast<Map>().take(3))
+              (a['title'] as String? ?? '', a['status'] == 'waiting' ? 'Needs you' : (a['status'] == 'working' ? 'Working' : 'Idle'), a['status'] == 'waiting'),
+          ],
+          _ => [for (final n in state.notifications.take(3)) ('${n['app']} · ${n['title']}', '${n['body'] ?? ''}', false)],
+        };
+        final title = switch (kind) {
+          'calendar' => 'TODAY',
+          'ai' => 'AI SESSIONS',
+          _ => 'NOTIFICATIONS',
+        };
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: _head),
+            const SizedBox(height: 10),
+            if (rows.isEmpty)
+              Expanded(
+                child: Center(
+                  child: Text(switch (kind) {
+                    'calendar' => 'Nothing on today',
+                    'ai' => 'No sessions',
+                    _ => 'All caught up',
+                  }, style: const TextStyle(color: kMuted)),
+                ),
+              )
+            else
+              for (final r in rows)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.07),
+                    borderRadius: BorderRadius.circular(14),
+                    border: r.$3 ? Border.all(color: kOrange.withValues(alpha: 0.55)) : null,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        r.$1,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        r.$2,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: r.$3 ? kOrange : Colors.white60, fontSize: 12.5),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        );
+    }
+  }
 }
 
-// ---- quick screen ------------------------------------------------------------------
-
-class _Quick {
-  const _Quick(this.id, this.label, this.icon, {this.onIcon, this.hold = false});
-  final String id, label;
-  final IconData icon;
-  final IconData? onIcon;
-
-  /// Needs a hold (actions you don't want by accident).
-  final bool hold;
-}
-
-const _quickAll = [
-  _Quick('mute', 'Speaker', Icons.volume_up_rounded, onIcon: Icons.volume_off_rounded),
-  _Quick('mic', 'Mic', Icons.mic_rounded, onIcon: Icons.mic_off_rounded),
-  _Quick('pcaudio', 'PC audio here', Icons.speaker_phone_rounded),
-  _Quick('play', 'Play', Icons.play_arrow_rounded, onIcon: Icons.pause_rounded),
-  _Quick('next', 'Next track', Icons.skip_next_rounded),
-  _Quick('display', 'Display off', Icons.desktop_windows_rounded, onIcon: Icons.desktop_access_disabled_rounded),
-  _Quick('lock', 'Lock PC', Icons.lock_rounded, hold: true),
-];
-
-class QuickScreen extends StatelessWidget {
-  const QuickScreen({super.key, required this.state});
+class _MusicCard extends StatelessWidget {
+  const _MusicCard({required this.state});
   final DeckState state;
 
-  bool _on(String id) {
-    final out = state.audio.outputs.where((o) => o.isDefault).firstOrNull;
-    final inp = state.audio.inputs.where((o) => o.isDefault).firstOrNull;
-    return switch (id) {
-      'mute' => out?.mute ?? false,
-      'mic' => inp?.mute ?? false,
-      'pcaudio' => state.phoneMedia.pcAudio,
-      'play' => state.nowPlaying?.playing ?? false,
-      'display' => state.displayOff,
-      _ => false,
-    };
+  @override
+  Widget build(BuildContext context) {
+    final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
+    final bytes = np?.artKey == null ? null : state.art[np!.artKey];
+    final pos = np?.positionMs, len = np?.lengthMs;
+    Widget btn(IconData i, String cmd, {double size = 30}) => IconButton(
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        state.media(cmd);
+      },
+      iconSize: size,
+      color: Colors.white,
+      icon: Icon(i),
+    );
+    return LayoutBuilder(builder: (context, c) => Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        SizedBox.square(
+          // At most ~45% of the width, so the controls always fit.
+          dimension: math.min(c.maxHeight, c.maxWidth * 0.45),
+          child: Hero(
+            tag: 'np-art',
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: bytes != null
+                  ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
+                  : const ColoredBox(
+                      color: Color(0xFF2A2633),
+                      child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 48),
+                    ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 18),
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                np?.title ?? 'Not playing',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: kText, fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+              Text(
+                np?.artist ?? 'Play something on your PC',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 15),
+              ),
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: pos != null && len != null && len > 0 ? pos / len : 0,
+                  minHeight: 3,
+                  color: Colors.white,
+                  backgroundColor: Colors.white24,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  btn(Icons.fast_rewind_rounded, 'Previous'),
+                  btn(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, 'PlayPause', size: 38),
+                  btn(Icons.fast_forward_rounded, 'Next'),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    ));
   }
+}
 
-  void _act(String id) {
+// ---- controls ---------------------------------------------------------------------------------
+
+/// Everything a Home control slot can be.
+const homeControlNames = {
+  'mic': 'Mic mute',
+  'mute': 'Speaker mute',
+  'ptt': 'Push to talk',
+  'pcaudio': 'PC audio here',
+  'play': 'Play / pause',
+  'next': 'Next track',
+  'display': 'Display off',
+  'lock': 'Lock PC (hold)',
+};
+
+class _Controls extends StatelessWidget {
+  const _Controls({required this.state, required this.onUse});
+  final DeckState state;
+  final VoidCallback onUse;
+
+  AudioStream? get _out => state.audio.outputs.where((o) => o.isDefault).firstOrNull;
+  AudioStream? get _in => state.audio.inputs.where((o) => o.isDefault).firstOrNull;
+
+  (IconData, bool) _look(String id) => switch (id) {
+    'mic' => ((_in?.mute ?? false) ? Icons.mic_off_rounded : Icons.mic_rounded, _in?.mute ?? false),
+    'mute' => ((_out?.mute ?? false) ? Icons.volume_off_rounded : Icons.volume_up_rounded, _out?.mute ?? false),
+    'ptt' => (Icons.record_voice_over_rounded, false),
+    'pcaudio' => (Icons.speaker_phone_rounded, state.phoneMedia.pcAudio),
+    'play' => ((state.nowPlaying?.playing ?? false) ? Icons.pause_rounded : Icons.play_arrow_rounded, state.nowPlaying?.playing ?? false),
+    'next' => (Icons.skip_next_rounded, false),
+    'display' => (state.displayOff ? Icons.desktop_access_disabled_rounded : Icons.desktop_windows_rounded, state.displayOff),
+    'lock' => (Icons.lock_rounded, false),
+    _ => (Icons.help_outline_rounded, false),
+  };
+
+  void _tap(String id) {
+    onUse();
+    HapticFeedback.lightImpact();
     switch (id) {
-      case 'mute':
-        state.setMute('out:default', !_on(id));
       case 'mic':
-        state.setMute('in:default', !_on(id));
+        state.setMute('in:default', !(_in?.mute ?? false));
+      case 'mute':
+        state.setMute('out:default', !(_out?.mute ?? false));
       case 'pcaudio':
         state.phoneMedia.togglePcAudio();
       case 'play':
@@ -195,167 +631,200 @@ class QuickScreen extends StatelessWidget {
         state.media('Next');
       case 'display':
         state.system(state.displayOff ? 'DisplayOn' : 'DisplayOff');
-      case 'lock':
-        state.system('Lock');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final shown = [for (final id in state.quick) ..._quickAll.where((q) => q.id == id)];
-    final out = state.audio.outputs.where((o) => o.isDefault).firstOrNull;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 4, 16, 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            flex: 5,
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.only(left: 6),
-                      child: Text(
-                        'QUICK',
-                        style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      tooltip: 'Choose toggles',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => _choose(context),
-                      icon: const Icon(Icons.tune_rounded, color: kMuted, size: 20),
-                    ),
-                  ],
+    final out = _out;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            for (final id in state.homeControls.take(4)) ...[
+              Expanded(
+                child: AspectRatio(
+                  aspectRatio: 1,
+                  child: _Round(id: id, look: _look(id), onTap: () => _tap(id), state: state, onUse: onUse),
                 ),
-                if (out != null) _VolumePill(state: state, value: out.volume, muted: out.mute),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, c) {
-                      final cols = shown.length <= 4 ? 2 : 3;
-                      final rows = (shown.length / cols).ceil().clamp(1, 4);
-                      const gap = 10.0;
-                      final w = (c.maxWidth - gap * (cols - 1)) / cols;
-                      final h = ((c.maxHeight - gap * (rows - 1)) / rows).clamp(48.0, 120.0);
-                      return Wrap(
-                        spacing: gap,
-                        runSpacing: gap,
-                        children: [
-                          for (final q in shown)
-                            SizedBox(
-                              width: w,
-                              height: h,
-                              child: _QuickButton(q: q, on: _on(q.id), onTap: () => _act(q.id)),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(flex: 6, child: NotificationsTile(state: state)),
-        ],
-      ),
+              ),
+              if (id != state.homeControls.take(4).last) const SizedBox(width: 12),
+            ],
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (out != null) _VolumePill(state: state, value: out.volume, muted: out.mute),
+      ],
     );
   }
-
-  void _choose(BuildContext context) => showModalBottomSheet(
-    context: context,
-    backgroundColor: kTile,
-    showDragHandle: true,
-    builder: (_) => ListenableBuilder(
-      listenable: state,
-      builder: (context, _) => ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
-        children: [
-          for (final q in _quickAll)
-            CheckboxListTile(
-              value: state.quick.contains(q.id),
-              secondary: Icon(q.icon, color: kText),
-              title: Text(q.label, style: const TextStyle(color: kText)),
-              subtitle: q.hold ? const Text('Hold to use', style: TextStyle(color: kMuted)) : null,
-              onChanged: (v) {
-                final next = [
-                  for (final x in _quickAll)
-                    if (x.id == q.id ? v == true : state.quick.contains(x.id)) x.id,
-                ];
-                state.setQuick(next);
-              },
-            ),
-        ],
-      ),
-    ),
-  );
 }
 
-class _QuickButton extends StatefulWidget {
-  const _QuickButton({required this.q, required this.on, required this.onTap});
-  final _Quick q;
-  final bool on;
-  final VoidCallback onTap;
-
+class _Round extends StatefulWidget {
+  const _Round({required this.id, required this.look, required this.onTap, required this.state, required this.onUse});
+  final String id;
+  final (IconData, bool) look;
+  final VoidCallback onTap, onUse;
+  final DeckState state;
   @override
-  State<_QuickButton> createState() => _QuickButtonState();
+  State<_Round> createState() => _RoundState();
 }
 
-class _QuickButtonState extends State<_QuickButton> {
+class _RoundState extends State<_Round> {
   bool _down = false;
 
   @override
   Widget build(BuildContext context) {
-    final q = widget.q;
-    final on = widget.on;
-    void fire() {
-      HapticFeedback.lightImpact();
-      widget.onTap();
-    }
-
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _down = true),
-      onTapUp: (_) => setState(() => _down = false),
-      onTapCancel: () => setState(() => _down = false),
-      onTap: q.hold
-          ? () {
-              HapticFeedback.selectionClick();
-              showToast(context, 'Hold to ${q.label.toLowerCase()}', seconds: 2);
-            }
-          : fire,
-      onLongPress: q.hold ? fire : null,
-      child: AnimatedScale(
-        scale: _down ? 0.95 : 1,
-        duration: const Duration(milliseconds: 120),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(color: on ? Colors.white : kTile, borderRadius: BorderRadius.circular(22)),
-          child: Row(
-            children: [
-              Icon(on ? (q.onIcon ?? q.icon) : q.icon, color: on ? Colors.black : kText, size: 24),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  q.label,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: on ? Colors.black : kText, fontSize: 13.5, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
+    final (icon, on) = widget.look;
+    final lit = on || _down;
+    final ptt = widget.id == 'ptt', hold = widget.id == 'lock';
+    return Listener(
+      // Push to talk: mic open while held.
+      onPointerDown: (_) {
+        setState(() => _down = true);
+        widget.onUse();
+        if (ptt) {
+          HapticFeedback.lightImpact();
+          widget.state.setMute('in:default', false);
+        }
+      },
+      onPointerUp: (_) {
+        setState(() => _down = false);
+        if (ptt) widget.state.setMute('in:default', true);
+      },
+      onPointerCancel: (_) {
+        setState(() => _down = false);
+        if (ptt) widget.state.setMute('in:default', true);
+      },
+      child: GestureDetector(
+        onTap: ptt || hold ? null : widget.onTap,
+        onLongPress: hold
+            ? () {
+                HapticFeedback.heavyImpact();
+                widget.state.system('Lock');
+              }
+            : null,
+        child: AnimatedScale(
+          scale: _down ? 0.93 : 1,
+          duration: const Duration(milliseconds: 120),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? Colors.white : Colors.white.withValues(alpha: 0.10)),
+            child: Icon(icon, color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText, size: 26),
           ),
         ),
       ),
     );
   }
 }
+
+// ---- Edit Home -------------------------------------------------------------------------------
+
+/// Menu → Edit (on Home): order and switch the cards, pick the four controls.
+void showEditHome(BuildContext context, DeckState state) => showModalBottomSheet(
+  context: context,
+  backgroundColor: kTile,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final order = state.homeOrder;
+      return SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.86,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+          children: [
+            const Text(
+              'Edit Home',
+              style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'CARDS · DRAG TO REORDER',
+              style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+            ),
+            ReorderableListView(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              onReorder: (a, b) {
+                final next = [...order];
+                final k = next.removeAt(a);
+                next.insert(b > a ? b - 1 : b, k);
+                state.setHomeCards(next, state.homeOff);
+              },
+              children: [
+                for (var i = 0; i < order.length; i++)
+                  ListTile(
+                    key: ValueKey(order[i]),
+                    contentPadding: EdgeInsets.zero,
+                    leading: ReorderableDragStartListener(
+                      index: i,
+                      child: const Icon(Icons.drag_indicator_rounded, color: kMuted),
+                    ),
+                    title: Text(fullNames[order[i]] == 'Cover-flow' ? 'Now playing' : (fullNames[order[i]] ?? order[i]), style: const TextStyle(color: kText)),
+                    trailing: Switch(
+                      value: !state.homeOff.contains(order[i]),
+                      onChanged: (v) => state.setHomeCards(order, v ? ({...state.homeOff}..remove(order[i])) : {...state.homeOff, order[i]}),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'CONTROLS',
+              style: TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var i = 0; i < 4; i++) ...[
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: state.homeControls.length > i ? state.homeControls[i] : null,
+                      isExpanded: true,
+                      dropdownColor: kTileHi,
+                      items: [
+                        for (final e in homeControlNames.entries)
+                          DropdownMenuItem(
+                            value: e.key,
+                            child: Text(e.value, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v == null) return;
+                        final next = [...state.homeControls];
+                        while (next.length < 4) {
+                          next.add('mic');
+                        }
+                        next[i] = v;
+                        state.setHomeControls(next);
+                      },
+                    ),
+                  ),
+                  if (i < 3) const SizedBox(width: 10),
+                ],
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              state.saverPin == null
+                  ? 'Screensaver: cover-flow while music plays, otherwise the clock.'
+                  : 'Screensaver: ${fullNames[state.saverPin]} (set from its fullscreen view).',
+              style: const TextStyle(color: kMuted),
+            ),
+            if (state.saverPin != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(onPressed: () => state.setSaverPin(null), child: const Text('Use the automatic screensaver')),
+              ),
+          ],
+        ),
+      );
+    },
+  ),
+);
 
 /// Wide pill volume slider (drag anywhere along it).
 class _VolumePill extends StatefulWidget {
@@ -391,7 +860,7 @@ class _VolumePillState extends State<_VolumePill> {
         },
         child: Container(
           height: 52,
-        width: double.infinity,
+          width: double.infinity,
           decoration: BoxDecoration(color: kTile, borderRadius: BorderRadius.circular(26)),
           clipBehavior: Clip.antiAlias,
           child: Stack(
@@ -421,53 +890,4 @@ class _VolumePillState extends State<_VolumePill> {
       );
     },
   );
-}
-
-// ---- today ---------------------------------------------------------------------------
-
-class TodayScreen extends StatelessWidget {
-  const TodayScreen({super.key, required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final feeds = state.feeds;
-    final alerts = glanceAlerts(state);
-    final hasAi = (state.ai?['sessions'] as List?)?.isNotEmpty ?? false;
-    Widget feed(String id, String title) => FeedTile(tile: TileDef('home-$id', 0, 0, 4, 2, title, null, 'Feed', id), state: state);
-    const gap = SizedBox(width: 12, height: 12);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 4, 16, 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            flex: 4,
-            child: Column(
-              children: [
-                Expanded(flex: 5, child: WeatherTile(state: state)),
-                if (feeds.containsKey('calendar')) ...[gap, Expanded(flex: 6, child: feed('calendar', 'Calendar'))],
-              ],
-            ),
-          ),
-          if (hasAi) ...[gap, Expanded(flex: 5, child: AiSessionsTile(state: state))],
-          if (alerts.isNotEmpty || feeds.containsKey('github')) ...[
-            gap,
-            Expanded(
-              flex: 4,
-              child: Column(
-                children: [
-                  if (alerts.isNotEmpty)
-                    Flexible(
-                      child: ListView(padding: EdgeInsets.zero, shrinkWrap: true, children: alerts),
-                    ),
-                  if (feeds.containsKey('github')) ...[if (alerts.isNotEmpty) gap, Expanded(child: feed('github', 'GitHub'))],
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
 }

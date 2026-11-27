@@ -208,6 +208,47 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Home: left cards (all, in order) and the ones switched off.
+  static const homeCardIds = ['music', 'weather', 'calendar', 'ai', 'notifs', 'grid'];
+  List<String> homeOrder = [...homeCardIds];
+  Set<String> homeOff = {};
+  List<String> get homeCards => [for (final k in homeOrder) if (!homeOff.contains(k)) k];
+
+  Future<void> setHomeCards(List<String> order, Set<String> off) async {
+    homeOrder = order;
+    homeOff = off;
+    await _prefs?.setStringList('home_order', order);
+    await _prefs?.setStringList('home_off', off.toList());
+    notifyListeners();
+  }
+
+  /// Home: the four controls on the right.
+  List<String> homeControls = ['mic', 'mute', 'ptt', 'pcaudio'];
+
+  Future<void> setHomeControls(List<String> ids) async {
+    homeControls = ids;
+    await _prefs?.setStringList('home_controls', ids);
+    notifyListeners();
+  }
+
+  /// Screensaver set with "Use as screensaver" (null = smart: music or clock).
+  String? saverPin;
+
+  Future<void> setSaverPin(String? kind) async {
+    saverPin = kind;
+    kind == null ? await _prefs?.remove('saver_pin') : await _prefs?.setString('saver_pin', kind);
+    notifyListeners();
+  }
+
+  /// World clock cities (IANA names, e.g. "America/New_York").
+  List<String> worldCities = [];
+
+  Future<void> setWorldCities(List<String> ids) async {
+    worldCities = ids;
+    await _prefs?.setStringList('world_cities', ids);
+    notifyListeners();
+  }
+
   /// Quick toggles shown on the quick screen, in order.
   static const quickDefaults = ['mute', 'mic', 'pcaudio', 'play', 'display', 'lock'];
   List<String> quick = [...quickDefaults];
@@ -246,6 +287,12 @@ class DeckState extends ChangeNotifier {
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
     dimAfter = _prefs!.getInt('dim_after') ?? 30;
     quick = _prefs!.getStringList('quick_toggles') ?? [...quickDefaults];
+    final order = _prefs!.getStringList('home_order');
+    if (order != null) homeOrder = [...order, ...homeCardIds.where((k) => !order.contains(k))];
+    homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
+    homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
+    saverPin = _prefs!.getString('saver_pin');
+    worldCities = _prefs!.getStringList('world_cities') ?? const [];
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -571,7 +618,8 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addControl(String page, String catalogId) => _edit({'Add': {'page': page, 'catalog': catalogId, 'at': null}});
+  void addControl(String page, String catalogId, {(int, int)? at}) =>
+      _edit({'Add': {'page': page, 'catalog': catalogId, 'at': at == null ? null : [at.$1, at.$2]}});
 
   void removeTile(String page, String tile) {
     layout?.pages.where((p) => p.id == page).forEach((p) => p.tiles.removeWhere((t) => t.id == tile));

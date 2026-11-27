@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
+import 'package:mira/fullscreen.dart' show saverOn;
 import 'package:mira/glance.dart';
 import 'package:mira/tiles.dart';
 
@@ -184,7 +185,7 @@ void main() {
     });
   }
 
-  // Home: music; swipe down = quick + notifications; up = today; idle = dim.
+  // Home: cards left, clock right; long-press morphs fullscreen; idle = saver.
   testWidgets('home', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
@@ -195,48 +196,61 @@ void main() {
       {'title': 'Wait', 'sub': 'M83', 'trailing': '', 'accent': 'past', 'tap': 'spotify:0', 'image': null},
       {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
       {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:2', 'image': null},
-      {'title': 'Steve McQueen', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:3', 'image': null},
     ]}}});
-    s.pressSink = (_) {};
+    final pressed = <String>[];
+    s.pressSink = pressed.add;
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
       home: DeckScreen(state: s, autoStart: false),
     ));
-    await tester.pump(const Duration(milliseconds: 600));
-    expect(tester.takeException(), isNull);
-    expect(find.text('Midnight City'), findsOneWidget, reason: 'title only in the bar, not on the cover');
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
-    Future<void> settle() async {
-      for (var i = 0; i < 15; i++) {
+    Future<void> settle([int n = 16]) async {
+      for (var i = 0; i < n; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
     }
-    // Swipe down (finger moves down): quick toggles + notifications.
-    await tester.flingFrom(const Offset(860, 120), const Offset(0, 260), 1200);
-    await settle();
-    expect(find.text('Lock PC'), findsOneWidget);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-quick.png'));
-    // Up twice (wraps past the music): today.
-    await tester.flingFrom(const Offset(860, 300), const Offset(0, -260), 1200);
-    await settle();
-    await tester.flingFrom(const Offset(860, 300), const Offset(0, -260), 1200);
     await settle();
     expect(tester.takeException(), isNull);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-today.png'));
-    // Idle: back to the music, dimmed, controls tucked away.
-    await tester.pump(const Duration(seconds: 31));
-    await settle();
-    await tester.pump(const Duration(seconds: 2));
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-dim.png'));
-    // A touch wakes it (and doesn't press anything).
-    final pressed = <String>[];
-    s.pressSink = pressed.add;
-    await tester.tapAt(const Offset(457, 180));
-    await settle();
-    expect(pressed, isEmpty);
+    expect(find.text('18:14'), findsOneWidget);
     expect(find.text('Midnight City'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
+    // Touch the right half: controls rise in, then fade after 4 s.
+    await tester.tapAt(const Offset(800, 330));
+    await settle();
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-controls.png'));
+    await tester.pump(const Duration(seconds: 5));
+    await settle();
+    // Long-press the clock: fullscreen clock; swipe down: back.
+    await tester.longPress(find.text('18:14'));
+    await settle(14);
+    expect(find.text('Use as screensaver'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-clock.png'));
+    await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
+    await settle(14);
+    expect(find.text('Use as screensaver'), findsNothing);
+    // Next card (weather), then its fullscreen; tap empty space to go back.
+    await tester.flingFrom(const Offset(220, 300), const Offset(0, -200), 1500);
+    await settle();
+    expect(find.text('BENGALURU'), findsOneWidget);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
+    await tester.longPressAt(const Offset(220, 200));
+    await settle(14);
+    expect(find.text('Use as screensaver'), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-weather-full.png'));
+    await tester.tapAt(const Offset(880, 380));
+    await settle(14);
+    expect(find.text('Use as screensaver'), findsNothing);
+    // Idle: the saver (music is playing: cover-flow) over Home; a touch wakes it.
+    await tester.pump(const Duration(seconds: 31));
+    await settle(30);
+    expect(saverOn, isTrue);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver.png'));
+    pressed.clear();
+    await tester.tapAt(const Offset(457, 200));
+    await settle(14);
+    expect(saverOn, isFalse);
+    expect(pressed, isEmpty, reason: 'waking presses nothing');
     // Swipe right past Home: the menu follows the finger in.
     final g = await tester.startGesture(const Offset(40, 380));
     for (var k = 0; k < 12; k++) {
@@ -246,22 +260,20 @@ void main() {
     await g.up();
     await settle();
     expect(find.text('SCREENS'), findsOneWidget);
-    expect(tester.takeException(), isNull);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-menu.png'));
-    // Tap outside closes it.
     await tester.tapAt(const Offset(800, 200));
     await settle();
-    expect(find.text('SCREENS'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
   });
 
-  // No queue (browser/YouTube): just the song, full bleed.
+  // No queue (browser/YouTube): the cover-flow view shows just the song.
   testWidgets('home solo', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
     final s = _sample();
     s.feeds.remove('queue');
-    // A 16:9 video thumbnail.
     final thumb = await tester.runAsync(() async {
       final rec = ui.PictureRecorder();
       Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 160, 90),
@@ -276,13 +288,18 @@ void main() {
       theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
       home: DeckScreen(state: s, autoStart: false),
     ));
-    for (var i = 0; i < 16; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-      await tester.pump(const Duration(milliseconds: 60));
+    Future<void> settle([int n = 16]) async {
+      for (var i = 0; i < n; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
     }
+    await settle();
+    await tester.longPressAt(const Offset(120, 200));
+    await settle();
     expect(tester.takeException(), isNull);
     expect(find.byType(CoverFlowStage), findsOneWidget);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-solo.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-solo.png'));
   });
 
   testWidgets('glance tile', (tester) async {

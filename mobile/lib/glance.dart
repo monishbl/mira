@@ -76,7 +76,7 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
 }
 
 class CoverFlowStage extends StatefulWidget {
-  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true, this.debugCovers});
+  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true, this.debugCovers, this.heroFront = false});
   final DeckState state;
 
   /// Fixed covers (previews/tests).
@@ -90,6 +90,9 @@ class CoverFlowStage extends StatefulWidget {
 
   /// Draw the rounded black frame from the reference.
   final bool framed;
+
+  /// The playing cover is the landing spot for Home's art (shared-element morph).
+  final bool heroFront;
 
   /// Finger travel per card at the last layout (tests).
   @visibleForTesting
@@ -569,19 +572,21 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                   child: Center(
                     child: AspectRatio(
                       aspectRatio: image == null ? 1 : aspect,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
-                          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30, offset: Offset(0, 12))],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
-                          child: image != null
-                              ? Image(image: image, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.medium)
-                              : ColoredBox(
-                                  color: const Color(0xFF1C1A22),
-                                  child: Icon(Icons.music_note_rounded, color: Colors.white24, size: c.maxHeight * 0.25),
-                                ),
+                      child: _maybeHero(
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
+                            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30, offset: Offset(0, 12))],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
+                            child: image != null
+                                ? Image(image: image, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.medium)
+                                : ColoredBox(
+                                    color: const Color(0xFF1C1A22),
+                                    child: Icon(Icons.music_note_rounded, color: Colors.white24, size: c.maxHeight * 0.25),
+                                  ),
+                          ),
                         ),
                       ),
                     ),
@@ -594,6 +599,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
       ),
     );
   }
+
+  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', child: child) : child;
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
     final d = i - pos;
@@ -631,14 +638,26 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
             widget.state.media('PlayPause');
           }
         },
-        child: _CoverCard(
-          cover: cv,
-          side: g.side,
-          shade: p.shade,
-          bottomFade: p.bottomFade,
-          lift: p.lift,
-          badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
-        ),
+        child: widget.heroFront && cv.current
+            ? Hero(
+                tag: 'np-art',
+                child: _CoverCard(
+                  cover: cv,
+                  side: g.side,
+                  shade: p.shade,
+                  bottomFade: p.bottomFade,
+                  lift: p.lift,
+                  badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
+                ),
+              )
+            : _CoverCard(
+                cover: cv,
+                side: g.side,
+                shade: p.shade,
+                bottomFade: p.bottomFade,
+                lift: p.lift,
+                badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
+              ),
       ),
     );
   }

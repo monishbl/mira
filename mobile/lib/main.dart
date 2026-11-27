@@ -10,6 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
+import 'fullscreen.dart' show fullOpen, saverOn;
 import 'home.dart';
 import 'side_menu.dart';
 import 'tiles.dart';
@@ -92,7 +93,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   bool _pulling = false; // swiping right past Home drives the menu
 
   void _openMenu() {
-    if (state.editing || _dim) return;
+    if (state.editing) return;
     HapticFeedback.mediumImpact();
     _menu.animateTo(1, curve: Curves.easeOutCubic);
   }
@@ -141,51 +142,47 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (!onTile) _openMenu();
   }
 
-  // Idle: glide home to the music and dim (same screen; a touch wakes it).
+  // Idle: back to Home, then the screensaver (a fullscreen view over
+  // Home; one touch morphs it back to exactly where you were).
   final _home = GlobalKey<HomeScreenState>();
-  bool _dim = false;
-  Timer? _idle, _shiftTimer;
-  int _shift = 0; // burn-in protection: the dimmed screen drifts a few px
-  static const _shifts = [Offset.zero, Offset(4, 3), Offset(-3, 5), Offset(5, -3), Offset(-5, -4), Offset(2, -5), Offset(-4, 2)];
+  Timer? _idle;
 
   void _touched() {
     _idle?.cancel();
     final secs = state.dimAfter;
     if (secs <= 0) return;
-    _idle = Timer(Duration(seconds: secs), () {
-      final route = ModalRoute.of(context);
-      final onTop = route?.isCurrent ?? true; // no sheet or page open
-      if (!mounted || !onTop || state.editing || dragging) return;
+    _idle = Timer(Duration(seconds: secs), () async {
+      if (!mounted || state.editing || dragging || saverOn) return;
+      final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+      if (!onTop && fullOpen.value == 0) return; // a sheet or another page is open
+      // Close any fullscreen view you left open, and the menu.
+      if (fullOpen.value > 0) Navigator.of(context).popUntil((r) => r.isFirst);
       if (_menu.value > 0) _closeMenu();
-      if (pager.hasClients && page != 0) pager.animateToPage(0, duration: const Duration(milliseconds: 700), curve: Curves.easeInOutCubic);
-      _home.currentState?.showMusic();
-      setState(() => _dim = true);
-      _shiftTimer?.cancel();
-      _shiftTimer = Timer.periodic(const Duration(seconds: 40), (_) {
-        if (mounted) setState(() => _shift = (_shift + 1) % _shifts.length);
-      });
+      if (pager.hasClients && page != 0) {
+        await pager.animateToPage(0, duration: const Duration(milliseconds: 600), curve: Curves.easeInOutCubic);
+      } else if (fullOpen.value > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (mounted && !saverOn) _home.currentState?.startSaver();
     });
   }
 
-  void _wake() {
-    _shiftTimer?.cancel();
-    setState(() {
-      _dim = false;
-      _shift = 0;
-    });
-    _touched();
+  // Touches anywhere, including fullscreen views above the deck.
+  void _anyPointer(PointerEvent e) {
+    if (e is PointerDownEvent) _touched();
   }
 
   /// Your screens, minus any that only hold a Glance (Home replaces it).
   List<PageDef> get _deckPages => [
     for (final p in state.layout?.pages ?? const <PageDef>[])
-      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance'))) p,
+      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) && p.name.toLowerCase() != 'core') p,
   ];
 
   @override
   void initState() {
     super.initState();
     state.addListener(_onState);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await state.loadPrefs();
@@ -200,7 +197,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   @override
   void dispose() {
     _idle?.cancel();
-    _shiftTimer?.cancel();
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_anyPointer);
     _menu.dispose();
     state.removeListener(_onState);
     super.dispose();
@@ -261,7 +258,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (state.showSeq != _showSeen) {
       _showSeen = state.showSeq;
       final i = _deckPages.indexWhere((p) => p.id == state.showPageId) + 1;
-      if (i > 0 && i != page && !_dim && !state.editing && !dragging && pager.hasClients) {
+      if (i > 0 && i != page && !state.editing && !dragging && pager.hasClients) {
         pager.animateToPage(i, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
       }
     }
@@ -278,22 +275,13 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     _idle ?? _touched();
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (e) {
-        _touched();
-        _pointerDown(e);
-      },
+      onPointerDown: _pointerDown,
       onPointerMove: _pointerMove,
       onPointerUp: _pointerUp,
       onPointerCancel: _pointerUp,
       child: Stack(
         children: [
-          TweenAnimationBuilder<Offset>(
-            tween: Tween(end: _dim ? _shifts[_shift] : Offset.zero),
-            duration: const Duration(seconds: 3),
-            curve: Curves.easeInOut,
-            builder: (context, o, child) => Transform.translate(offset: o, child: child),
-            child: GestureDetector(behavior: HitTestBehavior.translucent, onLongPressStart: state.editing ? null : _longPress, child: _scaffold(context)),
-          ),
+          GestureDetector(behavior: HitTestBehavior.translucent, onLongPressStart: state.editing ? null : _longPress, child: _scaffold(context)),
           // The left menu: half the screen, over the deck.
           AnimatedBuilder(
             animation: _menu,
@@ -348,7 +336,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                   onEdit: () {
                                     _closeMenu();
                                     HapticFeedback.mediumImpact();
-                                    state.setEditing(true);
+                                    page == 0 ? showEditHome(context, state) : state.setEditing(true);
                                   },
                                   onSettings: () {
                                     _closeMenu();
@@ -365,24 +353,6 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                 ),
               );
             },
-          ),
-          // Dim: same screen, darker; the first touch only wakes it.
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: !_dim,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (_) => _wake(),
-                onVerticalDragStart: (_) => _wake(),
-                onHorizontalDragStart: (_) => _wake(),
-                child: AnimatedOpacity(
-                  opacity: _dim ? 0.62 : 0,
-                  duration: Duration(milliseconds: _dim ? 1400 : 260),
-                  curve: Curves.easeInOut,
-                  child: const ColoredBox(color: Colors.black),
-                ),
-              ),
-            ),
           ),
         ],
       ),
@@ -429,11 +399,11 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                   behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
                                   child: PageView.builder(
                                     controller: pager,
-                                    physics: dragging || _dim ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+                                    physics: dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
                                     itemCount: 1 + deck.pages.length,
                                     onPageChanged: (i) => setState(() => page = i),
                                     itemBuilder: (context, i) => i == 0
-                                        ? HomeScreen(key: _home, state: state, dimmed: _dim)
+                                        ? HomeScreen(key: _home, state: state)
                                         : DeckGrid(
                                             layout: deck,
                                             page: deck.pages[i - 1],
@@ -450,14 +420,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                           ),
                   ),
                   if (layout != null && deck.pages.isNotEmpty)
-                    AnimatedOpacity(
-                      opacity: _dim ? 0 : 1,
-                      duration: const Duration(milliseconds: 500),
-                      child: _Dots(
-                        count: 1 + deck.pages.length,
-                        index: page,
-                        onTap: (i) => pager.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
-                      ),
+                    _Dots(
+                      count: 1 + deck.pages.length,
+                      index: page,
+                      onTap: (i) => pager.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
                     ),
                 ],
               ),
@@ -471,7 +437,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   /// Swiping right past Home pulls the menu in with the finger.
   bool _pagerScroll(ScrollNotification n) {
     if (n.depth != 0 || n.metrics.axis != Axis.horizontal) return false;
-    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0 && !state.editing && !_dim) {
+    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0 && !state.editing) {
       _pulling = true;
       _menu.value = (_menu.value - n.overscroll / _menuW).clamp(0.0, 1.0);
     } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null && _menu.value > 0) {
@@ -1225,10 +1191,21 @@ class _TileSheetState extends State<_TileSheet> {
 
 // ---- add-control gallery --------------------------------------------------------------
 
+/// The "add control" gallery for [pageId]; [at] = the cell to put it in.
+void showControlGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at}) => showModalBottomSheet(
+  context: context,
+  backgroundColor: kTile,
+  isScrollControlled: true,
+  showDragHandle: true,
+  constraints: const BoxConstraints(maxWidth: double.infinity),
+  builder: (_) => _Gallery(state: state, pageId: pageId, at: at),
+);
+
 class _Gallery extends StatefulWidget {
-  const _Gallery({required this.state, required this.pageId});
+  const _Gallery({required this.state, required this.pageId, this.at});
   final DeckState state;
   final String pageId;
+  final (int, int)? at;
   @override
   State<_Gallery> createState() => _GalleryState();
 }
@@ -1304,7 +1281,7 @@ class _GalleryState extends State<_Gallery> {
                           return;
                         }
                         HapticFeedback.lightImpact();
-                        state.addControl(widget.pageId, c.id);
+                        state.addControl(widget.pageId, c.id, at: widget.at);
                         Navigator.pop(context);
                       },
                     ),
@@ -1678,8 +1655,8 @@ class _SettingsState extends State<_Settings> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Dim when idle', style: TextStyle(color: kText, fontSize: 16)),
-                          Text('Returns to the music and dims, with burn-in protection; touch to wake', style: TextStyle(color: kMuted)),
+                          Text('Screensaver', style: TextStyle(color: kText, fontSize: 16)),
+                          Text('Cover-flow while music plays, else the clock (or the view you set); touch to wake', style: TextStyle(color: kMuted)),
                         ],
                       ),
                     ),
