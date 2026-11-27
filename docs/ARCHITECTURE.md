@@ -1,0 +1,151 @@
+# Mira — Architecture
+
+Mira turns a phone or tablet into a control deck + desk panel for a PC.
+Everything runs locally; no account, no cloud.
+
+```
+ ┌──────────────── Phone / Tablet (Flutter) ────────────────┐
+ │  UI (grid of buttons + widgets)   camera/mic capture     │
+ │            │                          │ (HW H.264 / Opus)│
+ │            ▼                          ▼                  │
+ │        mira-link (Rust, via flutter_rust_bridge)         │
+ │      one logical session over N physical paths           │
+ └─────────┬─────────────────────────────┬──────────────────┘
+           │ path: USB                   │ path: Wi-Fi / Tailscale
+           │ (adb reverse / usbmuxd)     │ (WebSocket; QUIC for media later)
+ ┌─────────▼─────────────────────────────▼──────────────────┐
+ │                  mira-daemon (Rust, native)              │
+ │  session registry ─ action engine ─ rules engine         │
+ │  integrations (built-in + WASM plugins)                  │
+ │  platform layer: Linux │ Windows │ macOS                  │
+ │  admin API + embedded Svelte admin panel (127.0.0.1)     │
+ └──────────────────────────────────────────────────────────┘
+```
+
+## Crates / packages
+
+| Path | Role |
+|---|---|
+| `crates/mira-link` | Transport-independent **session layer**: multipath, seq/ack, retransmit, resume, failover. Shared by daemon and phone. |
+| `crates/mira-proto` | Application messages (layout, button events, state, media control). |
+| `crates/mira-daemon` | Desktop binary: device server, adb watcher, admin API, actions. |
+| `crates/mira-sim` | CLI fake phone, used to test failover without a real device. |
+| `crates/mira-platform` *(M2)* | OS traits (input, audio, media, launch, sysinfo) + per-OS impls. |
+| `crates/mira-plugin-api` *(M4)* | Extism/WASM plugin ABI. |
+| `admin/` *(M2)* | SvelteKit admin panel, built to static files and embedded in the daemon. |
+| `mobile/` *(M3)* | Flutter app (Android, iOS, tablets). |
+
+## Hot detach: how failover works
+
+The goal is that unplugging USB is invisible to the user, including during
+video and mic streaming.
+
+1. **Session ≠ connection.** The phone opens one *session* and attaches
+   several *paths* to it (USB and Wi-Fi at the same time). Both stay connected;
+   the idle one carries only 250 ms heartbeats.
+2. **Reliable channel** (control, layout, button presses): every message has a
+   sequence number and is kept in a retransmit buffer until the peer acks it.
+   When the active path dies, everything unacked is re-sent on the next path.
+   The receiver drops duplicates and reorders by sequence number, so the app
+   sees an exactly-once, in-order stream.
+3. **Media channel** (video, mic): datagrams, never retransmitted. Re-sending
+   stale video is worse than skipping it. On a path switch the session emits
+   `ActivePathChanged`; the video sender forces a keyframe and the audio
+   receiver's jitter buffer covers the gap (target: under 300 ms glitch).
+4. **Detection.** USB unplug closes the adb-forwarded socket at once, which is
+   the fast path. For silent Wi-Fi drops, a path that has been quiet for
+   600 ms loses its traffic to the next healthy path, and after 3 s it's
+   dropped. Media sessions will tighten this to about 100 ms heartbeats and a
+   300 ms suspect window.
+5. **Path choice.** The best healthy path wins (USB > LAN > remote).
+   Switching back up to USB after re-plugging waits until the path has been
+   stable for 1 s, to prevent flapping.
+6. **Resume.** If *all* paths drop, the session waits on the daemon for 60 s
+   (configurable). The phone reconnects with `session_id + token + last_rx`
+   and the backlog is replayed. No restart is needed.
+
+## Transports
+
+| Platform | USB | Wireless |
+|---|---|---|
+| Android | `adb reverse tcp:7701 tcp:7701`, set up automatically by the daemon's adb watcher | WebSocket on LAN, mDNS discovery |
+| iOS | usbmuxd (libimobiledevice on Linux; Apple Mobile Device service on Windows) | same as Android |
+| Remote | — | Tailscale / Cloudflare Tunnel to the same WebSocket |
+
+Media over Wi-Fi moves to QUIC datagrams (quinn) in M5 to avoid TCP
+head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
+
+## Security
+
+- Pairing: QR code holds the daemon's address and a one-time secret, then a
+  **Noise XX** handshake (`snow`) with a short check code shown on both screens.
+- Every path afterwards: Noise **KK** with the stored static keys. The session
+  token is only accepted inside an authenticated path.
+- The admin panel binds to `127.0.0.1` only. Remote admin goes through
+  Tailscale or Cloudflare Tunnel, and requires a login (M6).
+
+## Platform matrix (target)
+
+| Feature | Linux (Hyprland first) | Windows 10/11 | macOS (best effort) |
+|---|---|---|---|
+| Hotkeys / macros | uinput (udev rule), portal fallback | SendInput | CGEvent (Accessibility) |
+| Launch apps | `.desktop` / exec | ShellExecute | `open` |
+| Focus-based profiles | Hyprland IPC, then other compositors | WinEvent hook | NSWorkspace |
+| Volume / per-app | PipeWire / Pulse | WASAPI sessions | CoreAudio, process taps (14.2+) |
+| Now playing | MPRIS (D-Bus) | GSMTC | limited (MediaRemote locked on 15.4+) |
+| Phone camera → PC | v4l2loopback | MFCreateVirtualCamera (Win 11) | CMIO extension (needs signing) |
+| Phone mic → PC | PipeWire virtual source | needs a signed virtual audio driver (see below) | BlackHole |
+| PC audio → phone | PipeWire monitor | WASAPI loopback | process taps |
+| System stats | sysinfo + hwmon/NVML | sysinfo + PDH/NVML | sysinfo |
+
+### Windows virtual mic
+
+Windows only loads Microsoft-signed audio drivers (unless test signing is
+turned on, which needs Secure Boot off and breaks some anti-cheat software).
+
+1. **Primary:** [VirtualDrivers/Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)
+   (MIT). It ships a production-signed release (25.7.14) with a virtual
+   speaker and a virtual mic. Mira renders phone audio into it through WASAPI.
+   M5 has to verify how its speaker feeds its mic.
+2. **Also detected:** VB-CABLE, if the user already has it installed.
+3. **Reference only:** Microsoft's SYSVAD sample (`Windows-driver-samples/audio/sysvad`).
+   Useful for a test-signed dev build, or if we ever pay for signing.
+   It isn't something end users can install.
+
+The installer offers to install option 1 when the user enables phone-mic on Windows.
+
+### Music services
+
+Two layers:
+
+| Layer | What it gives | Services |
+|---|---|---|
+| **OS media session** (always on) | Track, artist, art, play/pause, next/prev, seek, shuffle/repeat | Any player: Spotify (free OK), Apple Music app (Windows), Amazon Music, browsers, Cider, YouTube Music |
+| **Service adapters** (opt-in) | **Play queue**, library/playlists, search, like | below |
+
+| Service | Adapter | Queue | Notes |
+|---|---|---|---|
+| Spotify | Web API (OAuth PKCE, free) + desktop app | read: yes (to verify on free); add: Premium only | Playlists open via `spotify:` URIs in the desktop app, which works on free |
+| Cider 2 | Local RPC API (`localhost:10767`, app token) | full: view, play next/later, reorder | Best route to an Apple Music queue |
+| Apple Music | macOS: AppleScript (Music.app). Windows: media session only | none (Apple doesn't expose Up Next) | MusicKit needs a paid developer token, so it's skipped |
+| YouTube Music | th-ch/youtube-music desktop app, API plugin | yes | Browser tab: media session only |
+| Amazon Music | media session only | no | No public API |
+| MPD / mpv | MPD protocol / JSON IPC | yes | Cheap to add later |
+
+Nothing in Mira needs Spotify Premium for basic control. Premium-only Web API
+endpoints are used only if the user has Premium.
+
+### AI sessions gallery (E6)
+
+A herder.dev-style overview on the phone, read-only at first: one card per
+running agent session (Claude Code, Codex, OpenCode...). Each card shows the
+project, model, status (working / waiting for you / idle), latest activity,
+pending questions and permission prompts, tokens and cost, and plan usage
+left with its reset time. Sources: local session files and hooks for each
+tool, plus quota endpoints where the tool exposes them.
+
+## Wire format
+
+- Link frames: `serde` + `postcard`, one frame per WebSocket binary message.
+- Admin API: JSON over HTTP, OpenAPI spec generated later.
+- Plugins: Extism, JSON in/out, with capability-scoped host functions.

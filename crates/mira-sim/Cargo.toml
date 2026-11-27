@@ -1,0 +1,15 @@
+[package]
+name = "mira-sim"
+description = "Fake phone for testing Mira failover without hardware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mira-link = { workspace = true, features = ["ws-client"] }
+mira-proto.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true

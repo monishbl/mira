@@ -1,0 +1,230 @@
+//! Fake phone. Opens a session to `mirad` over one or two WebSocket paths,
+//! streams echo messages and checks that every reply arrives exactly once,
+//! in order, while you unplug or hang paths from stdin.
+//!
+//!   mira-sim --usb ws://127.0.0.1:7701/link --lan ws://192.168.1.10:7701/link
+//!
+//! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit
+
+use anyhow::{bail, Context};
+use clap::Parser;
+use mira_link::{connect, keep_path, memory_pair, ws_client, Event, LinkConfig, LinkCutter, PathHandle, PathKind};
+use mira_proto::{decode, encode, ClientMsg, ServerMsg};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+#[derive(Parser)]
+struct Args {
+    /// URL for the "USB" path (in real life: 127.0.0.1 through adb reverse).
+    #[arg(long)]
+    usb: Option<String>,
+    /// URL for the "Wi-Fi" path.
+    #[arg(long)]
+    lan: Option<String>,
+    /// Echo messages per second.
+    #[arg(long, default_value_t = 200)]
+    rate: u64,
+}
+
+struct Ctl {
+    url: String,
+    plugged: AtomicBool,
+    cutter: Mutex<Option<LinkCutter>>,
+}
+
+impl Ctl {
+    fn new(url: String) -> Arc<Self> {
+        Arc::new(Self { url, plugged: AtomicBool::new(true), cutter: Mutex::new(None) })
+    }
+
+    /// Dials the daemon through an in-memory relay so the path can be cut.
+    async fn dial(self: Arc<Self>) -> anyhow::Result<PathHandle> {
+        if !self.plugged.load(Ordering::SeqCst) {
+            bail!("unplugged");
+        }
+        let ws = ws_client::dial(&self.url, 8192).await?;
+        let (inner, outer, cut) = memory_pair(8192);
+        bridge(outer, ws);
+        *self.cutter.lock().unwrap() = Some(cut);
+        Ok(inner)
+    }
+
+    fn cut(&self) -> Option<LinkCutter> {
+        self.cutter.lock().unwrap().clone()
+    }
+}
+
+fn bridge(a: PathHandle, b: PathHandle) {
+    let PathHandle { tx: a_tx, rx: mut a_rx } = a;
+    let PathHandle { tx: b_tx, rx: mut b_rx } = b;
+    tokio::spawn(async move {
+        while let Some(f) = a_rx.recv().await {
+            if b_tx.send(f).await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(f) = b_rx.recv().await {
+            if a_tx.send(f).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .init();
+    let args = Args::parse();
+    let mut ctls: Vec<(PathKind, Arc<Ctl>)> = Vec::new();
+    if let Some(u) = args.usb {
+        ctls.push((PathKind::Usb, Ctl::new(u)));
+    }
+    if let Some(u) = args.lan {
+        ctls.push((PathKind::Lan, Ctl::new(u)));
+    }
+    if ctls.is_empty() {
+        bail!("give at least one of --usb / --lan");
+    }
+
+    let (first_kind, first_ctl) = ctls[0].clone();
+    let path = first_ctl.clone().dial().await.context("first dial")?;
+    let (session, mut events, watch) = connect(path, first_kind, LinkConfig::default()).await?;
+    println!("session {} open over {first_kind}", session.id());
+
+    let mut initial = Some(watch);
+    for (kind, ctl) in &ctls {
+        let ctl = ctl.clone();
+        let w = if *kind == first_kind { initial.take() } else { None };
+        keep_path(session.clone(), *kind, Duration::from_millis(300), w, move || ctl.clone().dial());
+    }
+
+    session
+        .send(encode(&ClientMsg::Hello {
+            device_name: "mira-sim".into(),
+            platform: "sim".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            screen: (1080, 2400),
+        }))
+        .await?;
+
+    // Echo producer.
+    let t0 = Instant::now();
+    let tx = session.clone();
+    let period = Duration::from_micros(1_000_000 / args.rate.max(1));
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(period);
+        for n in 0.. {
+            tick.tick().await;
+            let sent_us = t0.elapsed().as_micros() as u64;
+            if tx.send(encode(&ClientMsg::Echo { n, sent_us })).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    // Stdin commands.
+    let ctl_list = ctls.clone();
+    let cmd_session = session.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let parts: Vec<_> = line.split_whitespace().collect();
+            let find = |name: &str| ctl_list.iter().find(|(k, _)| k.to_string() == name).map(|(_, c)| c.clone());
+            match parts.as_slice() {
+                ["unplug", p] => match find(p) {
+                    Some(c) => {
+                        c.plugged.store(false, Ordering::SeqCst);
+                        if let Some(cut) = c.cut() {
+                            cut.close();
+                        }
+                        println!(">> {p} unplugged");
+                    }
+                    None => println!("no such path"),
+                },
+                ["plug", p] => match find(p) {
+                    Some(c) => {
+                        c.plugged.store(true, Ordering::SeqCst);
+                        println!(">> {p} plugged in");
+                    }
+                    None => println!("no such path"),
+                },
+                ["hang", p] | ["unhang", p] => match find(p).and_then(|c| c.cut()) {
+                    Some(cut) => {
+                        let on = parts[0] == "hang";
+                        cut.blackhole(on);
+                        println!(">> {p} {}", if on { "silently dropping frames" } else { "flowing again" });
+                    }
+                    None => println!("no such path"),
+                },
+                ["stats"] => match cmd_session.stats().await {
+                    Ok(s) => println!("{s:#?}"),
+                    Err(e) => println!("{e}"),
+                },
+                ["quit"] => {
+                    cmd_session.close().await;
+                    std::process::exit(0);
+                }
+                [] => {}
+                _ => println!("commands: unplug|plug|hang|unhang <usb|lan>, stats, quit"),
+            }
+        }
+    });
+
+    // Verify echoes and print one line per second.
+    let mut expect = 0u64;
+    let (mut errors, mut win_n, mut win_sum, mut win_max) = (0u64, 0u64, 0u64, 0u64);
+    let mut report = tokio::time::interval(Duration::from_secs(1));
+    let mut active = Some(first_kind);
+    loop {
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Some(Event::Message(b)) => match decode::<ServerMsg>(&b) {
+                    Ok(ServerMsg::Echo { n, sent_us }) => {
+                        if n != expect {
+                            errors += 1;
+                            eprintln!("!! expected echo {expect}, got {n}");
+                        }
+                        expect = n + 1;
+                        let rtt = t0.elapsed().as_micros() as u64 - sent_us;
+                        win_n += 1;
+                        win_sum += rtt;
+                        win_max = win_max.max(rtt);
+                    }
+                    Ok(ServerMsg::Welcome { host, os, daemon_version }) => {
+                        println!("connected to {host} ({os}), mirad {daemon_version}");
+                    }
+                    Ok(other) => println!("server: {other:?}"),
+                    Err(e) => eprintln!("bad message: {e}"),
+                },
+                Some(Event::ActivePath(k)) => {
+                    println!(">> active path: {}", k.map_or("NONE (lingering)".into(), |k| k.to_string()));
+                    active = k;
+                }
+                Some(Event::PathUp(k)) => println!(">> {k} up"),
+                Some(Event::PathDown(k)) => println!(">> {k} down"),
+                Some(Event::Closed(r)) => { println!("session closed: {r:?}"); return Ok(()); }
+                Some(Event::Datagram { .. }) => {}
+                None => return Ok(()),
+            },
+            _ = report.tick() => {
+                if win_n > 0 {
+                    println!(
+                        "echo ok={expect:<7} errors={errors} rtt avg={:.1}ms max={:.1}ms via {}",
+                        win_sum as f64 / win_n as f64 / 1000.0,
+                        win_max as f64 / 1000.0,
+                        active.map_or("-".into(), |k| k.to_string()),
+                    );
+                } else {
+                    println!("echo ok={expect:<7} errors={errors} (no replies this second)");
+                }
+                (win_n, win_sum, win_max) = (0, 0, 0);
+            }
+        }
+    }
+}

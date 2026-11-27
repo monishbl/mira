@@ -1,0 +1,5 @@
+/target
+**/node_modules
+/admin/build
+/mobile/build
+.DS_Store

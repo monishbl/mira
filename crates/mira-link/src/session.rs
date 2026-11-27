@@ -1,0 +1,605 @@
+use crate::config::LinkConfig;
+use crate::error::LinkError;
+use crate::frame::{Frame, PathKind, Resume, SessionId, Token, PROTOCOL_VERSION};
+use crate::path::PathHandle;
+use bytes::Bytes;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
+use tracing::{debug, info, warn};
+
+/// What a session reports to the application.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Reliable message, exactly once and in order.
+    Message(Bytes),
+    /// Best-effort datagram.
+    Datagram { stream: u8, payload: Bytes },
+    PathUp(PathKind),
+    PathDown(PathKind),
+    /// The path now carrying traffic. `None` = no path, session is lingering.
+    ActivePath(Option<PathKind>),
+    Closed(CloseReason),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseReason {
+    /// Closed by this side.
+    Local,
+    /// Closed by the peer.
+    Remote,
+    /// No path came back within `linger`.
+    Expired,
+    /// The peer refused to resume (it no longer knows the session).
+    Rejected(String),
+}
+
+/// Unbounded so a slow consumer can never stall heartbeats.
+pub type Events = mpsc::UnboundedReceiver<Event>;
+
+#[derive(Debug, Clone)]
+pub struct PathInfo {
+    pub kind: PathKind,
+    pub up: bool,
+    pub active: bool,
+    pub rtt: Option<Duration>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stats {
+    pub session_id: SessionId,
+    pub paths: Vec<PathInfo>,
+    pub active: Option<PathKind>,
+    pub unacked_frames: usize,
+    pub unacked_bytes: usize,
+    pub tx_seq: u64,
+    pub rx_seq: u64,
+}
+
+/// Resolves when a path attached with [`SessionHandle::attach`] is gone.
+pub struct PathWatch(oneshot::Receiver<()>);
+
+impl PathWatch {
+    pub async fn closed(self) {
+        let _ = self.0.await;
+    }
+}
+
+pub(crate) enum AttachMode {
+    /// Server side: Hello already received, reply with Welcome.
+    SendWelcome { peer_last_rx: u64, resumed: bool },
+    /// Client side, extra path: send Hello(resume), wait for Welcome.
+    SendHello,
+    /// Client side, first path: handshake already done.
+    Established { peer_last_rx: u64 },
+}
+
+pub(crate) enum Cmd {
+    Attach { path: PathHandle, kind: PathKind, mode: AttachMode, watch: Option<oneshot::Sender<()>> },
+    Datagram { stream: u8, payload: Bytes },
+    Stats(oneshot::Sender<Stats>),
+    Close,
+}
+
+/// Cheap, cloneable handle to a running session.
+#[derive(Clone)]
+pub struct SessionHandle {
+    id: SessionId,
+    cmd: mpsc::Sender<Cmd>,
+    data: mpsc::Sender<Bytes>,
+}
+
+impl SessionHandle {
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
+    /// Reliable send. Waits while too much data is unacked (back-pressure).
+    pub async fn send(&self, payload: impl Into<Bytes>) -> Result<(), LinkError> {
+        self.data.send(payload.into()).await.map_err(|_| LinkError::Closed)
+    }
+
+    /// Best-effort send. Silently dropped if no path is ready or queues are full.
+    pub fn send_datagram(&self, stream: u8, payload: impl Into<Bytes>) {
+        let _ = self.cmd.try_send(Cmd::Datagram { stream, payload: payload.into() });
+    }
+
+    /// Client side: attach another path (e.g. Wi-Fi next to USB, or a
+    /// reconnect after a drop). Resolves to a watch that fires when it dies.
+    pub async fn attach(&self, path: PathHandle, kind: PathKind) -> Result<PathWatch, LinkError> {
+        self.attach_with(path, kind, AttachMode::SendHello).await
+    }
+
+    pub(crate) async fn attach_with(
+        &self,
+        path: PathHandle,
+        kind: PathKind,
+        mode: AttachMode,
+    ) -> Result<PathWatch, LinkError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd
+            .send(Cmd::Attach { path, kind, mode, watch: Some(tx) })
+            .await
+            .map_err(|_| LinkError::Closed)?;
+        Ok(PathWatch(rx))
+    }
+
+    pub async fn stats(&self) -> Result<Stats, LinkError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd.send(Cmd::Stats(tx)).await.map_err(|_| LinkError::Closed)?;
+        rx.await.map_err(|_| LinkError::Closed)
+    }
+
+    pub async fn close(&self) {
+        let _ = self.cmd.send(Cmd::Close).await;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.cmd.is_closed()
+    }
+}
+
+pub(crate) fn spawn(id: SessionId, token: Token, cfg: LinkConfig) -> (SessionHandle, Events) {
+    let (cmd_tx, cmd_rx) = mpsc::channel(256);
+    let (data_tx, data_rx) = mpsc::channel(256);
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (in_tx, in_rx) = mpsc::channel(1024);
+    let actor = Actor {
+        linger_deadline: Some(Instant::now() + cfg.linger),
+        cfg,
+        id,
+        token,
+        next_seq: 1,
+        unacked: VecDeque::new(),
+        unacked_bytes: 0,
+        peer_acked: 0,
+        rx_seq: 0,
+        reorder: BTreeMap::new(),
+        ack_dirty: false,
+        paths: HashMap::new(),
+        next_path_id: 0,
+        active: None,
+        inbound_tx: in_tx,
+        inbound_rx: in_rx,
+        cmd_rx,
+        data_rx,
+        data_open: true,
+        events: ev_tx,
+        closed: None,
+    };
+    tokio::spawn(actor.run());
+    (SessionHandle { id, cmd: cmd_tx, data: data_tx }, ev_rx)
+}
+
+type PathId = u64;
+
+struct PathState {
+    kind: PathKind,
+    tx: mpsc::Sender<Frame>,
+    up: bool,
+    created: Instant,
+    up_since: Instant,
+    last_rx: Instant,
+    last_ping: Instant,
+    ping: Option<(u64, Instant)>,
+    rtt: Option<Duration>,
+    reader: JoinHandle<()>,
+    _watch: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for PathState {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+struct Actor {
+    cfg: LinkConfig,
+    id: SessionId,
+    token: Token,
+
+    next_seq: u64,
+    unacked: VecDeque<(u64, Bytes)>,
+    unacked_bytes: usize,
+    peer_acked: u64,
+
+    rx_seq: u64,
+    reorder: BTreeMap<u64, Bytes>,
+    ack_dirty: bool,
+
+    paths: HashMap<PathId, PathState>,
+    next_path_id: PathId,
+    active: Option<PathId>,
+    linger_deadline: Option<Instant>,
+
+    inbound_tx: mpsc::Sender<(PathId, Option<Frame>)>,
+    inbound_rx: mpsc::Receiver<(PathId, Option<Frame>)>,
+    cmd_rx: mpsc::Receiver<Cmd>,
+    data_rx: mpsc::Receiver<Bytes>,
+    data_open: bool,
+    events: mpsc::UnboundedSender<Event>,
+    closed: Option<CloseReason>,
+}
+
+impl Actor {
+    async fn run(mut self) {
+        let mut tick = tokio::time::interval(self.cfg.tick);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        while self.closed.is_none() {
+            let can_send = self.data_open
+                && self.unacked_bytes < self.cfg.max_unacked_bytes
+                && self.unacked.len() < self.cfg.max_unacked_frames;
+            tokio::select! {
+                biased;
+                cmd = self.cmd_rx.recv() => match cmd {
+                    Some(cmd) => self.on_cmd(cmd),
+                    None => self.close_local(), // every handle dropped
+                },
+                Some((pid, frame)) = self.inbound_rx.recv() => self.on_frame(pid, frame),
+                data = self.data_rx.recv(), if can_send => match data {
+                    Some(payload) => self.send_reliable(payload),
+                    None => self.data_open = false,
+                },
+                _ = tick.tick() => self.on_tick(),
+            }
+        }
+        debug!(session = %self.id, reason = ?self.closed, "session actor stopped");
+    }
+
+    fn emit(&self, ev: Event) {
+        let _ = self.events.send(ev);
+    }
+
+    fn finish(&mut self, reason: CloseReason) {
+        if self.closed.is_none() {
+            info!(session = %self.id, ?reason, "session closed");
+            self.emit(Event::Closed(reason.clone()));
+            self.closed = Some(reason);
+        }
+    }
+
+    fn close_local(&mut self) {
+        for p in self.paths.values() {
+            let _ = p.tx.try_send(Frame::Close);
+        }
+        self.finish(CloseReason::Local);
+    }
+
+    // ---- commands ------------------------------------------------------
+
+    fn on_cmd(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Attach { path, kind, mode, watch } => self.attach(path, kind, mode, watch),
+            Cmd::Datagram { stream, payload } => {
+                if let Some(p) = self.active.and_then(|a| self.paths.get(&a)) {
+                    // Leave headroom for reliable traffic.
+                    if p.tx.capacity() > self.cfg.path_queue / 2 {
+                        let _ = p.tx.try_send(Frame::Datagram { stream, payload });
+                    }
+                }
+            }
+            Cmd::Stats(reply) => {
+                let _ = reply.send(self.stats());
+            }
+            Cmd::Close => self.close_local(),
+        }
+    }
+
+    fn attach(&mut self, path: PathHandle, kind: PathKind, mode: AttachMode, watch: Option<oneshot::Sender<()>>) {
+        let pid = self.next_path_id;
+        self.next_path_id += 1;
+        let PathHandle { tx, mut rx } = path;
+        let inbound = self.inbound_tx.clone();
+        let reader = tokio::spawn(async move {
+            while let Some(f) = rx.recv().await {
+                if inbound.send((pid, Some(f))).await.is_err() {
+                    return;
+                }
+            }
+            let _ = inbound.send((pid, None)).await;
+        });
+        let now = Instant::now();
+        let (up, first, peer_last_rx) = match mode {
+            AttachMode::SendWelcome { peer_last_rx, resumed } => (
+                true,
+                Frame::Welcome { session_id: self.id, token: self.token, last_rx: self.rx_seq, resumed },
+                Some(peer_last_rx),
+            ),
+            AttachMode::SendHello => (
+                false,
+                Frame::Hello {
+                    version: PROTOCOL_VERSION,
+                    resume: Some(Resume { session_id: self.id, token: self.token }),
+                    kind,
+                    last_rx: self.rx_seq,
+                },
+                None,
+            ),
+            AttachMode::Established { peer_last_rx } => (true, Frame::Ping { nonce: 0 }, Some(peer_last_rx)),
+        };
+        if tx.try_send(first).is_err() {
+            return; // dead on arrival; dropping `watch` notifies the caller
+        }
+        self.paths.insert(
+            pid,
+            PathState {
+                kind,
+                tx,
+                up,
+                created: now,
+                up_since: now,
+                last_rx: now,
+                last_ping: now,
+                ping: None,
+                rtt: None,
+                reader,
+                _watch: watch,
+            },
+        );
+        debug!(session = %self.id, %kind, up, "path attached");
+        if up {
+            self.on_path_up(pid, peer_last_rx.unwrap_or(0));
+        }
+    }
+
+    fn on_path_up(&mut self, pid: PathId, peer_last_rx: u64) {
+        let Some(p) = self.paths.get_mut(&pid) else { return };
+        p.up = true;
+        p.up_since = Instant::now();
+        let kind = p.kind;
+        self.linger_deadline = None;
+        self.process_ack(peer_last_rx);
+        info!(session = %self.id, %kind, "path up");
+        self.emit(Event::PathUp(kind));
+        self.reselect();
+    }
+
+    // ---- inbound -------------------------------------------------------
+
+    fn on_frame(&mut self, pid: PathId, frame: Option<Frame>) {
+        let Some(frame) = frame else {
+            self.kill_path(pid, "transport closed");
+            return;
+        };
+        let Some(p) = self.paths.get_mut(&pid) else { return }; // stale frame from a removed path
+        let now = Instant::now();
+        p.last_rx = now;
+        match frame {
+            Frame::Welcome { last_rx, .. } if !p.up => self.on_path_up(pid, last_rx),
+            Frame::Reject { reason } => {
+                warn!(session = %self.id, %reason, "resume rejected");
+                self.kill_path(pid, "rejected");
+                self.finish(CloseReason::Rejected(reason));
+            }
+            Frame::Data { seq, ack, payload } => {
+                self.process_ack(ack);
+                self.on_data(seq, payload);
+            }
+            Frame::Ack { ack } => self.process_ack(ack),
+            Frame::Datagram { stream, payload } => self.emit(Event::Datagram { stream, payload }),
+            Frame::Ping { nonce } => {
+                let _ = p.tx.try_send(Frame::Pong { nonce });
+            }
+            Frame::Pong { nonce } => {
+                if let Some((n, sent)) = p.ping
+                    && n == nonce
+                {
+                    let sample = now - sent;
+                    p.rtt = Some(match p.rtt {
+                        Some(old) => (old * 7 + sample) / 8,
+                        None => sample,
+                    });
+                    p.ping = None;
+                }
+            }
+            Frame::Close => self.finish(CloseReason::Remote),
+            Frame::Hello { .. } | Frame::Welcome { .. } => {
+                debug!(session = %self.id, "ignoring unexpected handshake frame");
+            }
+        }
+    }
+
+    fn on_data(&mut self, seq: u64, payload: Bytes) {
+        self.ack_dirty = true;
+        if seq <= self.rx_seq {
+            return; // duplicate from a retransmit
+        }
+        if seq == self.rx_seq + 1 {
+            self.rx_seq = seq;
+            self.emit(Event::Message(payload));
+            while let Some(next) = self.reorder.remove(&(self.rx_seq + 1)) {
+                self.rx_seq += 1;
+                self.emit(Event::Message(next));
+            }
+        } else if self.reorder.len() < self.cfg.max_unacked_frames * 2 {
+            self.reorder.insert(seq, payload);
+        }
+    }
+
+    fn process_ack(&mut self, ack: u64) {
+        let ack = ack.min(self.next_seq - 1);
+        if ack <= self.peer_acked {
+            return;
+        }
+        self.peer_acked = ack;
+        while let Some((seq, b)) = self.unacked.front() {
+            if *seq > ack {
+                break;
+            }
+            self.unacked_bytes -= b.len();
+            self.unacked.pop_front();
+        }
+    }
+
+    // ---- outbound ------------------------------------------------------
+
+    fn send_frame(&self, pid: PathId, frame: Frame) -> bool {
+        self.paths.get(&pid).is_some_and(|p| p.tx.try_send(frame).is_ok())
+    }
+
+    fn send_reliable(&mut self, payload: Bytes) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.unacked_bytes += payload.len();
+        self.unacked.push_back((seq, payload.clone()));
+        if let Some(a) = self.active {
+            self.ack_dirty = false;
+            if !self.send_frame(a, Frame::Data { seq, ack: self.rx_seq, payload }) {
+                // Queue full or transport gone. Failover retransmits this frame.
+                self.kill_path(a, "send failed");
+            }
+        }
+    }
+
+    // ---- path management -----------------------------------------------
+
+    fn kill_path(&mut self, pid: PathId, why: &str) {
+        let Some(p) = self.paths.remove(&pid) else { return };
+        info!(session = %self.id, kind = %p.kind, why, "path down");
+        if p.up {
+            self.emit(Event::PathDown(p.kind));
+        }
+        if self.paths.is_empty() && self.linger_deadline.is_none() {
+            self.linger_deadline = Some(Instant::now() + self.cfg.linger);
+        }
+        if self.active == Some(pid) {
+            self.active = None;
+            self.reselect();
+            if self.active.is_none() {
+                info!(session = %self.id, "no path left; lingering");
+                self.emit(Event::ActivePath(None));
+            }
+        }
+    }
+
+    fn healthy(&self, p: &PathState, now: Instant) -> bool {
+        p.up && now - p.last_rx < self.cfg.suspect_after
+    }
+
+    fn rank(p: &PathState) -> (PathKind, Duration) {
+        (p.kind, p.rtt.unwrap_or(Duration::from_secs(1)))
+    }
+
+    fn reselect(&mut self) {
+        let now = Instant::now();
+        let best_healthy = self
+            .paths
+            .iter()
+            .filter(|(_, p)| self.healthy(p, now))
+            .min_by_key(|(_, p)| Self::rank(p))
+            .map(|(id, _)| *id);
+
+        let target = match (self.active, best_healthy) {
+            (Some(a), Some(b)) if a == b => Some(a),
+            (Some(a), Some(b)) => {
+                let (pa, pb) = (&self.paths[&a], &self.paths[&b]);
+                let active_quiet = !self.healthy(pa, now);
+                let better_and_stable = pb.kind < pa.kind && now - pb.up_since >= self.cfg.upgrade_stable;
+                if active_quiet || better_and_stable {
+                    Some(b)
+                } else {
+                    Some(a)
+                }
+            }
+            (Some(a), None) => Some(a), // nothing better; keep a suspect path
+            (None, Some(b)) => Some(b),
+            (None, None) => self
+                .paths
+                .iter()
+                .filter(|(_, p)| p.up)
+                .min_by_key(|(_, p)| Self::rank(p))
+                .map(|(id, _)| *id),
+        };
+        if target != self.active {
+            self.switch_to(target);
+        }
+    }
+
+    fn switch_to(&mut self, mut target: Option<PathId>) {
+        loop {
+            self.active = target;
+            let kind = target.map(|t| self.paths[&t].kind);
+            info!(session = %self.id, active = ?kind, unacked = self.unacked.len(), "active path changed");
+            self.emit(Event::ActivePath(kind));
+            let Some(pid) = target else { return };
+
+            // Resend everything the peer hasn't acked. It drops duplicates.
+            let rx_seq = self.rx_seq;
+            let ok = self.unacked.iter().all(|(seq, payload)| {
+                self.send_frame(pid, Frame::Data { seq: *seq, ack: rx_seq, payload: payload.clone() })
+            });
+            if ok {
+                return;
+            }
+            if let Some(p) = self.paths.remove(&pid) {
+                self.emit(Event::PathDown(p.kind));
+            }
+            target = self
+                .paths
+                .iter()
+                .filter(|(_, p)| p.up)
+                .min_by_key(|(_, p)| Self::rank(p))
+                .map(|(id, _)| *id);
+        }
+    }
+
+    fn on_tick(&mut self) {
+        let now = Instant::now();
+        let mut dead = Vec::new();
+        for (pid, p) in self.paths.iter_mut() {
+            if !p.up {
+                if now - p.created > self.cfg.handshake_timeout {
+                    dead.push((*pid, "handshake timeout"));
+                }
+                continue;
+            }
+            if now - p.last_rx > self.cfg.dead_after {
+                dead.push((*pid, "heartbeat timeout"));
+                continue;
+            }
+            if now - p.last_ping >= self.cfg.heartbeat {
+                let nonce = rand::random();
+                if p.tx.try_send(Frame::Ping { nonce }).is_ok() {
+                    p.ping = Some((nonce, now));
+                }
+                p.last_ping = now;
+            }
+        }
+        for (pid, why) in dead {
+            self.kill_path(pid, why);
+        }
+        self.reselect();
+
+        if self.ack_dirty
+            && let Some(a) = self.active
+            && self.send_frame(a, Frame::Ack { ack: self.rx_seq })
+        {
+            self.ack_dirty = false;
+        }
+
+        if self.paths.is_empty()
+            && let Some(deadline) = self.linger_deadline
+            && now >= deadline
+        {
+            self.finish(CloseReason::Expired);
+        }
+    }
+
+    fn stats(&self) -> Stats {
+        Stats {
+            session_id: self.id,
+            paths: self
+                .paths
+                .iter()
+                .map(|(id, p)| PathInfo { kind: p.kind, up: p.up, active: self.active == Some(*id), rtt: p.rtt })
+                .collect(),
+            active: self.active.map(|a| self.paths[&a].kind),
+            unacked_frames: self.unacked.len(),
+            unacked_bytes: self.unacked_bytes,
+            tx_seq: self.next_seq - 1,
+            rx_seq: self.rx_seq,
+        }
+    }
+}

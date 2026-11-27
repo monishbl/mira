@@ -1,0 +1,26 @@
+[package]
+name = "mira-link"
+description = "Multipath session layer with seamless failover (USB <-> Wi-Fi)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+futures.workspace = true
+bytes.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rand.workspace = true
+tokio-tungstenite = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
+
+[features]
+default = []
+ws-client = ["dep:tokio-tungstenite"]
+ws-axum = ["dep:axum"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

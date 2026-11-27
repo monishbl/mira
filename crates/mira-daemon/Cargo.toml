@@ -1,0 +1,22 @@
+[package]
+name = "mira-daemon"
+description = "Mira desktop daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mirad"
+path = "src/main.rs"
+
+[dependencies]
+mira-link = { workspace = true, features = ["ws-axum"] }
+mira-proto.workspace = true
+tokio.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
