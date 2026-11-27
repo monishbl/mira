@@ -78,8 +78,11 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
 }
 
 class CoverFlowStage extends StatefulWidget {
-  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true});
+  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true, this.debugCovers});
   final DeckState state;
+
+  /// Fixed covers (previews/tests).
+  final (List<Cover>, int)? debugCovers;
 
   /// Tap on the front card when it's the playing track (default: play/pause).
   final VoidCallback? onCenterTap;
@@ -107,7 +110,9 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
-    _pos.addListener(() => setState(() {}));
+    _pos.addListener(() {
+      if (!_quiet && mounted) setState(() {});
+    });
   }
 
   @override
@@ -116,32 +121,57 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
     super.dispose();
   }
 
+  double? _target; // where the current glide ends
+  bool _quiet = false; // moving the strip inside build: don't setState
+
   /// Glide to [target] carrying the current velocity (cards per second).
   void _springTo(double target, [double velocity = 0]) {
-    _pos.animateWith(SpringSimulation(_spring, _pos.value, target, velocity));
+    _target = target;
+    _pos.animateWith(SpringSimulation(_spring, _pos.value, target, velocity)).whenCompleteOrCancel(() {
+      if (_pos.value == target) _target = null;
+    });
   }
 
-  /// Keep the same card in front when the list changes (no jumps), then
-  /// glide to the playing track if it moved.
+  void _jumpTo(double v) {
+    _quiet = true;
+    _pos.value = v; // also stops any glide
+    _quiet = false;
+  }
+
+  /// Keep the same card in front when the list changes (no jumps), shift
+  /// any glide in progress with it, then glide to the playing track if it
+  /// moved.
   void _sync(List<Cover> covers, int current) {
     final keys = [for (final c in covers) c.key];
     if (_keys.isEmpty) {
       _keys = keys;
       _current = current;
-      _pos.value = current.toDouble();
+      _jumpTo(current.toDouble());
       return;
     }
     if (!_listEq(keys, _keys)) {
       final front = _pos.value.round().clamp(0, _keys.length - 1);
-      final frac = _pos.value - front;
       final moved = keys.indexOf(_keys[front]);
-      if (moved >= 0 && moved != front) _pos.value = moved + frac;
+      final target = _target;
+      if (moved < 0) {
+        // The card in front is gone: show the playing track.
+        _keys = keys;
+        _current = current;
+        _target = null;
+        _jumpTo(current.toDouble());
+        return;
+      }
+      final shift = (moved - front).toDouble();
       _keys = keys;
+      if (shift != 0) {
+        _jumpTo(_pos.value + shift);
+        if (target != null) _springTo((target + shift).clamp(0, keys.length - 1.0));
+      }
     }
     if (current != _current) {
       _current = current;
       _pending = null;
-      if (!_pos.isAnimating || (_pos.value - current).abs() > 0.01) _springTo(current.toDouble());
+      if ((_pos.value - current).abs() > 0.01 || (_target != null && _target != current)) _springTo(current.toDouble());
     }
   }
 
@@ -155,11 +185,14 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
 
   @override
   Widget build(BuildContext context) {
-    final (covers, current) = coversOf(widget.state);
+    final (covers, current) = widget.debugCovers ?? coversOf(widget.state);
     _sync(covers, current);
     return LayoutBuilder(builder: (context, c) {
-      final side = math.min(c.maxHeight * 0.84, c.maxWidth * 0.34);
-      _step = side * 0.6; // the spacing between the front card and its neighbours
+      // Panel 2.2:1 like the reference, centred; cover = 88% of its height.
+      final panelH = math.min(c.maxHeight, c.maxWidth / 2.2);
+      final panelW = math.min(c.maxWidth, panelH * 2.2);
+      final side = panelH * 0.88;
+      _step = side * 0.7 - side * 0.45 * math.cos(1.05); // front-to-neighbour spacing: drag is 1:1
       final pos = _pos.value;
       // Draw far cards first so the front one sits on top.
       final order = List.generate(covers.length, (i) => i)..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
@@ -189,33 +222,30 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
         },
         // Fill the whole area: side cards and drags reach the edges.
         child: SizedBox(
-          width: c.maxWidth,
-          height: c.maxHeight,
+          width: widget.framed ? panelW : c.maxWidth,
+          height: widget.framed ? panelH : c.maxHeight,
           child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
             for (final i in order) _card(covers[i], i, side, pos),
           ]),
         ),
       );
       if (!widget.framed) return stage;
-      // The rounded black frame with a faint warm sheen, fading at the ends.
-      return Container(
+      // The rounded black frame with a faint warm sheen at the top.
+      return Center(
+        child: Container(
+        width: panelW,
+        height: panelH,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(math.min(44, c.maxHeight * 0.12)),
-          gradient: const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFF1C140F), Color(0xFF050505), Colors.black],
-            stops: [0, 0.45, 1],
+          borderRadius: BorderRadius.circular(panelH * 0.1),
+          gradient: const RadialGradient(
+            center: Alignment(0, -1.4),
+            radius: 1.3,
+            colors: [Color(0xFF2A1D14), Color(0xFF0A0807), Colors.black],
+            stops: [0, 0.55, 1],
           ),
         ),
         clipBehavior: Clip.antiAlias,
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (r) => const LinearGradient(
-            colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
-            stops: [0, 0.14, 0.86, 1],
-          ).createShader(r),
-          child: stage,
+        child: stage,
         ),
       );
     });
@@ -224,20 +254,23 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
   Widget _card(Cover cv, int i, double side, double pos) {
     final d = i - pos;
     final ad = d.abs();
-    if (ad > 6) return const SizedBox.shrink();
+    if (ad > 5) return const SizedBox.shrink();
     final sign = d.isNegative ? -1.0 : 1.0;
-    // Front card flat; neighbours turn ~65° and pack tightly behind it,
-    // each a thinner slice than the last (like the reference).
     final t = ad.clamp(0.0, 1.0);
-    final x = ad <= 1
-        ? d * side * 0.6
-        : sign * (side * 0.6 + (ad - 1) * side * 0.16 * math.pow(0.92, ad - 1));
-    final turn = -sign * t * 1.13;
-    final scale = 1 - 0.1 * t - 0.02 * math.max(0, ad - 1);
+    // Measured from the reference: side covers face inward (outer edge
+    // toward you), mostly hidden behind the front cover; each next one
+    // shows a band ~a quarter of the cover wide.
+    const angle = 1.05; // ~60°
+    final sideScale = 0.88;
+    final halfProjected = side * sideScale / 2 * math.cos(angle);
+    final firstCenter = side * 0.7 - halfProjected; // outer edge 0.2·S past the front cover
+    final x = ad <= 1 ? d * firstCenter : sign * (firstCenter + (ad - 1) * side * 0.24);
+    final turn = sign * t * angle;
+    final scale = 1 - (1 - sideScale) * t;
     final front = ad < 0.5;
     final m = Matrix4.identity()
-      ..setEntry(3, 2, 0.0011)
-      ..translateByDouble(x, 0, -t * side * 0.25, 1)
+      ..setEntry(3, 2, 0.00045)
+      ..translateByDouble(x, 0, 0, 1)
       ..rotateY(turn)
       ..scaleByDouble(scale, scale, 1, 1);
     return Transform(
@@ -266,8 +299,9 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
           side: side,
           // Title cross-fades as cards pass the front.
           textOpacity: (1 - ad * 2.2).clamp(0.0, 1.0),
-          // Side cards darken with distance; ends fade via the frame mask.
-          shade: (t * 0.28 + math.max(0, ad - 1) * 0.08).clamp(0.0, 0.6),
+          // Side covers darken toward the ends and fade out at the bottom.
+          shade: (t * 0.18 + math.max(0, ad - 1) * 0.14).clamp(0.0, 0.7),
+          bottomFade: t,
           badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
         ),
       ),
@@ -278,11 +312,14 @@ class _CoverFlowStageState extends State<CoverFlowStage> with SingleTickerProvid
 enum _Badge { none, play, loading }
 
 class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.cover, required this.side, required this.textOpacity, required this.shade, this.badge = _Badge.none});
+  const _CoverCard({required this.cover, required this.side, required this.textOpacity, required this.shade, this.bottomFade = 0, this.badge = _Badge.none});
   final Cover cover;
   final double side;
   final double textOpacity;
   final double shade;
+
+  /// 0 = front cover, 1 = side cover (bottom fades to black).
+  final double bottomFade;
   final _Badge badge;
 
   @override
@@ -312,29 +349,38 @@ class _CoverCard extends StatelessWidget {
                   : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
             ),
           if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade)),
+          if (bottomFade > 0)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.45, 1],
+                  colors: [Colors.transparent, Colors.black.withValues(alpha: 0.92 * bottomFade)],
+                ),
+              ),
+            ),
           if (textOpacity > 0)
             Opacity(
               opacity: textOpacity,
               child: Align(
                 alignment: Alignment.bottomCenter,
-                child: Container(
-                  width: double.infinity,
-                  padding: EdgeInsets.fromLTRB(side * 0.07, side * 0.22, side * 0.07, side * 0.065),
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Colors.transparent, Color(0x66000000)]),
-                  ),
+                // Straight on the art, like the reference.
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(side * 0.08, 0, side * 0.08, side * 0.075),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     Text(cover.title.isEmpty ? 'Unknown' : cover.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white, fontSize: (side * 0.072).clamp(13, 26), fontWeight: FontWeight.w500, letterSpacing: -0.2)),
-                    const SizedBox(height: 2),
+                        style: TextStyle(color: Colors.white, fontSize: (side * 0.06).clamp(13, 26), fontWeight: FontWeight.w400, letterSpacing: -0.3,
+                            shadows: const [Shadow(color: Color(0xB3000000), blurRadius: 14), Shadow(color: Color(0x66000000), blurRadius: 3)])),
                     Text(cover.artist,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: (side * 0.05).clamp(11, 17))),
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: (side * 0.042).clamp(11, 17),
+                            shadows: const [Shadow(color: Color(0xB3000000), blurRadius: 14), Shadow(color: Color(0x66000000), blurRadius: 3)])),
                   ]),
                 ),
               ),

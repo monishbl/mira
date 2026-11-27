@@ -321,12 +321,12 @@ void main() {
     expect(find.text('The Way You Make Me Feel'), findsWidgets);
     // Swipe left once: "Beat It" comes to the front with a play badge.
     final stage = tester.getRect(find.byType(CoverFlowStage));
-    final side = math.min(stage.height * 0.84, stage.width * 0.34);
+    final side = math.min(stage.height, stage.width / 2.2) * 0.88;
     // Swipe one card to the left, finger-paced.
     final g = await tester.startGesture(stage.center);
     final steps = 16;
     for (var k = 0; k < steps; k++) {
-      await g.moveBy(Offset(-side * 0.6 / steps, 0));
+      await g.moveBy(Offset(-(side * 0.7 - side * 0.45 * math.cos(1.05)) / steps, 0));
       await tester.pump(const Duration(milliseconds: 20));
     }
     await tester.pump(const Duration(milliseconds: 120)); // hold: no fling
@@ -366,5 +366,37 @@ void main() {
     await tester.dragFrom(tester.getCenter(find.byType(NotificationsTile)), const Offset(0, -150));
     await _frames(tester, 600);
     expect(tester.getTopLeft(find.byType(NotificationsTile)).dy, lessThan(nBefore - 60));
+  });
+
+  testWidgets('Glance opens on the playing song whatever order updates arrive in', (tester) async {
+    final s = DeckState()..pressSink = (_) {};
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark),
+      home: Scaffold(body: Padding(padding: const EdgeInsets.all(14),
+          child: ListenableBuilder(listenable: s, builder: (_, _) => GlanceTile(state: s)))),
+    ));
+    await _frames(tester, 100);
+    // 1. The song arrives first.
+    s.applyMessage({'NowPlaying': {'player': 'cider', 'title': 'Careless', 'artist': 'NEFFEX', 'album': '',
+      'playing': true, 'position_ms': 0, 'length_ms': 1000, 'can_seek': false, 'art_key': null}});
+    await _frames(tester, 100);
+    Map<String, dynamic> item(String t, String accent, String tap) => {'title': t, 'sub': 'x', 'trailing': '', 'accent': accent, 'tap': tap, 'image': null};
+    List<Map<String, dynamic>> q(int cur) => [
+      for (var i = 0; i < 16; i++)
+        item(['Zombie', 'Rasputin', 'Legends Are Made', 'Careless', 'Rumors', 'Never Give Up'][i % 6] + (i < 6 ? '' : ' $i'),
+            i < cur ? 'past' : (i == cur ? 'green' : ''), 'cider:$i'),
+    ];
+    // 2. A stale queue (previous song still marked current)...
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': q(2)}}});
+    await tester.pump(const Duration(milliseconds: 60));
+    // 3. ...corrected moments later, mid-glide.
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': q(3)}}});
+    await _frames(tester, 900);
+    final front = tester.widgetList<Text>(find.byType(Text)).first.data;
+    expect(front, 'Careless');
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing, reason: 'the playing song has no play badge');
   });
 }

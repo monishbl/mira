@@ -2,6 +2,7 @@
 // PNGs to test/goldens/. Run: flutter test --update-goldens
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -221,6 +222,54 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(GlanceTile), matchesGoldenFile('goldens/glance.png'));
+  });
+
+  // Side-by-side check against the reference: seven coloured covers.
+  testWidgets('coverflow reference', (tester) async {
+    tester.view.physicalSize = const Size(900, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    Future<Uint8List> swatch(Color c1, Color c2) async {
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      canvas.drawRect(const Rect.fromLTWH(0, 0, 64, 64),
+          Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(64, 64), [c1, c2]));
+      final img = await rec.endRecording().toImage(64, 64);
+      return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    }
+    final s = DeckState();
+    final colors = [
+      (const Color(0xFF8E5A7A), const Color(0xFF2A1A22)), (const Color(0xFFB07A4A), const Color(0xFF3A2A1E)),
+      (const Color(0xFF3A7AD8), const Color(0xFFE8C090)), (const Color(0xFF7BC86A), const Color(0xFFF08AB8)),
+      (const Color(0xFF2B6FD6), const Color(0xFF9CC4F0)), (const Color(0xFFF2F2F2), const Color(0xFF404040)),
+      (const Color(0xFF6A3A22), const Color(0xFF1A0E08)),
+    ];
+    final bytes = <Uint8List>[];
+    await tester.runAsync(() async {
+      for (final (a, b) in colors) {
+        bytes.add(await swatch(a, b));
+      }
+    });
+    final covers = [
+      for (var i = 0; i < 7; i++)
+        Cover(title: i == 3 ? 'Deep Breath' : 'Track $i', artist: 'Levon Tutundzhian', image: MemoryImage(bytes[i]), current: i == 3, tap: i == 3 ? null : 'c:$i'),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Roboto'),
+      home: Scaffold(backgroundColor: const Color(0xFFF4F4F4), body: Center(child: SizedBox(width: 860, height: 391, child: CoverFlowStage(state: s, debugCovers: (covers, 3))))),
+    ));
+    await tester.runAsync(() async {
+      for (final c in covers) {
+        await precacheImage(c.image!, tester.element(find.byType(CoverFlowStage)));
+      }
+    });
+    for (var k = 0; k < 4; k++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(Scaffold), matchesGoldenFile('goldens/coverflow-reference.png'));
   });
 
   const cases = <String, (Size, bool, int)>{
