@@ -208,7 +208,7 @@ async fn handle<F, Fut>(
             }
             let layout = hub.config.borrow().layout(&device_form);
             send(ServerMsg::Layout(layout)).await;
-            let catalog = catalog_for(&hub);
+            let catalog = catalog_for(hub);
             send(ServerMsg::Catalog(catalog)).await;
             *form = Some(device_form);
         }
