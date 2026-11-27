@@ -70,7 +70,14 @@ async fn static_file(uri: axum::http::Uri) -> Response {
             } else {
                 "no-cache"
             };
-            ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache.to_string())], f.data).into_response()
+            (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, cache.to_string()),
+                ],
+                f.data,
+            )
+                .into_response()
         }
         None => index().await.into_response(),
     }

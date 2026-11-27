@@ -1,8 +1,10 @@
 mod adb;
 mod admin;
+mod autostart;
 mod config;
 mod hub;
 mod session;
+mod tray;
 
 use anyhow::Context;
 use axum::Router;
@@ -36,6 +38,20 @@ struct Args {
     /// Config file (default: ~/.config/mira/config.json).
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Don't show a system tray icon.
+    #[arg(long)]
+    no_tray: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(clap::Subcommand)]
+enum Cmd {
+    /// Start Mira when you log in: `on`, `off` or `status`.
+    Autostart {
+        #[arg(value_parser = ["on", "off", "status"])]
+        state: String,
+    },
 }
 
 pub struct AppState {
@@ -53,6 +69,18 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let args = Args::parse();
 
+    if let Some(Cmd::Autostart { state }) = &args.cmd {
+        match state.as_str() {
+            "status" => {}
+            s => autostart::set(s == "on")?,
+        }
+        println!(
+            "start at login: {}",
+            if autostart::enabled() { "on" } else { "off" }
+        );
+        return Ok(());
+    }
+
     let hub = Hub::start(args.config.clone().unwrap_or_else(config::Config::path)).await?;
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
@@ -65,6 +93,29 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(session::run(hub.clone(), acc));
         }
     });
+
+    let phones = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (st, phones) = (state.clone(), phones.clone());
+        tokio::spawn(async move {
+            loop {
+                let mut n = 0;
+                for s in st.server.sessions() {
+                    if s.stats().await.is_ok_and(|x| x.active.is_some()) {
+                        n += 1;
+                    }
+                }
+                phones.store(n, std::sync::atomic::Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+    }
+    if !args.no_tray {
+        tray::spawn(tray::TrayInfo {
+            admin_url: format!("http://{}", args.admin),
+            phones,
+        });
+    }
 
     if !args.no_adb {
         tokio::spawn(adb::watch(args.port));

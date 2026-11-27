@@ -1,0 +1,228 @@
+//! System tray icon (G6): status, open the admin panel, start at login, quit.
+//! Linux: StatusNotifierItem over D-Bus (ksni), no GTK needed; shows up in
+//! Waybar, Quickshell, KDE, GNOME (with the AppIndicator extension).
+//! Windows: notification-area icon (tray-icon).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Clone)]
+pub struct TrayInfo {
+    pub admin_url: String,
+    /// Number of connected phones, kept fresh by the daemon.
+    pub phones: Arc<AtomicUsize>,
+}
+
+impl TrayInfo {
+    fn status_line(&self) -> String {
+        match self.phones.load(Ordering::Relaxed) {
+            0 => "No phone connected".into(),
+            1 => "1 phone connected".into(),
+            n => format!("{n} phones connected"),
+        }
+    }
+}
+
+/// 32x32 rounded square with the Mira gradient, as RGBA.
+fn icon_rgba() -> Vec<u8> {
+    const N: i32 = 32;
+    let (a, b) = ([0x5b, 0x5b, 0xd6], [0xc0, 0x84, 0xfc]);
+    let mut px = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let t = (x + y) as f32 / (2 * N - 2) as f32;
+            // Rounded corners, radius 8.
+            let (cx, cy) = (x.clamp(8, N - 9), y.clamp(8, N - 9));
+            let d = (((x - cx).pow(2) + (y - cy).pow(2)) as f32).sqrt();
+            let alpha = (8.5 - d).clamp(0.0, 1.0);
+            for i in 0..3 {
+                px.push((a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8);
+            }
+            px.push((alpha * 255.0) as u8);
+        }
+    }
+    px
+}
+
+pub fn spawn(info: TrayInfo) {
+    imp::spawn(info);
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::*;
+    use ksni::menu::{CheckmarkItem, StandardItem};
+    use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods};
+    use std::time::Duration;
+
+    struct MiraTray(TrayInfo);
+
+    impl Tray for MiraTray {
+        fn id(&self) -> String {
+            "mira".into()
+        }
+        fn title(&self) -> String {
+            "Mira".into()
+        }
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            // SNI wants ARGB32, network byte order.
+            let data = icon_rgba()
+                .chunks(4)
+                .flat_map(|p| [p[3], p[0], p[1], p[2]])
+                .collect();
+            vec![Icon {
+                width: 32,
+                height: 32,
+                data,
+            }]
+        }
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip {
+                title: format!("Mira — {}", self.0.status_line()),
+                ..Default::default()
+            }
+        }
+        fn activate(&mut self, _x: i32, _y: i32) {
+            let _ = open::that_detached(&self.0.admin_url);
+        }
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            vec![
+                StandardItem {
+                    label: self.0.status_line(),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "Open admin panel".into(),
+                    activate: Box::new(|t: &mut Self| {
+                        let _ = open::that_detached(&t.0.admin_url);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                CheckmarkItem {
+                    label: "Start at login".into(),
+                    checked: crate::autostart::enabled(),
+                    activate: Box::new(|_: &mut Self| {
+                        let want = !crate::autostart::enabled();
+                        if let Err(e) = crate::autostart::set(want) {
+                            tracing::warn!("start at login: {e:#}");
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
+                StandardItem {
+                    label: "Quit Mira".into(),
+                    activate: Box::new(|_: &mut Self| std::process::exit(0)),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
+    }
+
+    pub fn spawn(info: TrayInfo) {
+        tokio::spawn(async move {
+            let handle = match MiraTray(info.clone()).spawn().await {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::info!("no system tray available ({e}); running without one");
+                    return;
+                }
+            };
+            // Refresh the status line when the phone count changes.
+            let mut last = usize::MAX;
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let now = info.phones.load(Ordering::Relaxed);
+                if now != last {
+                    last = now;
+                    if handle.update(|_| {}).await.is_none() {
+                        return;
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIconBuilder};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage, WM_TIMER,
+    };
+
+    pub fn spawn(info: TrayInfo) {
+        std::thread::Builder::new()
+            .name("mira-tray".into())
+            .spawn(move || {
+                if let Err(e) = run(info) {
+                    tracing::warn!("tray icon unavailable: {e}");
+                }
+            })
+            .expect("spawn tray thread");
+    }
+
+    fn run(info: TrayInfo) -> Result<(), Box<dyn std::error::Error>> {
+        let status = MenuItem::new(info.status_line(), false, None);
+        let open = MenuItem::new("Open admin panel", true, None);
+        let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
+        let quit = MenuItem::new("Quit Mira", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[
+            &status,
+            &PredefinedMenuItem::separator(),
+            &open,
+            &login,
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])?;
+        let tray = TrayIconBuilder::new()
+            .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
+            .with_tooltip(format!("Mira — {}", info.status_line()))
+            .with_menu(Box::new(menu))
+            .build()?;
+
+        // Message loop; a 2 s timer refreshes the status line.
+        unsafe { SetTimer(None, 0, 2000, None) };
+        let mut msg = MSG::default();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+            if msg.message == WM_TIMER {
+                let line = info.status_line();
+                status.set_text(&line);
+                let _ = tray.set_tooltip(Some(format!("Mira — {line}")));
+            }
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if ev.id == *open.id() {
+                    let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *login.id() {
+                    let want = !crate::autostart::enabled();
+                    if let Err(e) = crate::autostart::set(want) {
+                        tracing::warn!("start at login: {e:#}");
+                    }
+                    login.set_checked(crate::autostart::enabled());
+                } else if ev.id == *quit.id() {
+                    std::process::exit(0);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod imp {
+    use super::*;
+    pub fn spawn(_: TrayInfo) {}
+}

@@ -4,7 +4,7 @@ Turn a phone or tablet into a control deck and desk panel for your PC:
 buttons, macros, per-app audio, now playing, phone camera/mic as PC devices,
 system stats and integrations. Runs locally, free and open source.
 
-**Status:** M1 done, M2 in progress (desktop platform). See [docs/ROADMAP.md](docs/ROADMAP.md) and
+**Status:** M1 + M2 done. M3 (phone app) in progress. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## What works today
@@ -23,7 +23,8 @@ system stats and integrations. Runs locally, free and open source.
   phones get layout and live state (tile states, mixer, now playing, art, stats).
 - Admin panel at <http://127.0.0.1:7700>: overview (devices, stats, now
   playing, mixer), layout (grid preview, per-tile JSON editor, test actions),
-  integrations. API: `GET /api/status`, `GET /api/state`,
+  integrations. Tray icon (open panel, start at login, quit);
+  `mirad autostart on|off|status` (systemd user service / Windows Run key). API: `GET /api/status`, `GET /api/state`,
   `GET|PUT /api/config`, `POST /api/run` (test an action).
 
 ## Try it
