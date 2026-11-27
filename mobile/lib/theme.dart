@@ -213,3 +213,19 @@ class Pill extends StatelessWidget {
     );
   }
 }
+
+/// Bottom sheet in Mira's look: deep tonal surface (Material) or smoked
+/// glass (Glass), full width in landscape.
+Future<T?> showMiraSheet<T>(BuildContext context, WidgetBuilder builder, {bool wide = false}) {
+  final look = MiraLook.of(context);
+  return showModalBottomSheet<T>(
+    context: context,
+    backgroundColor: look.glass ? const Color(0xE61A1A1F) : look.scheme.surfaceContainerLow,
+    barrierColor: Colors.black.withValues(alpha: look.glass ? 0.35 : 0.55),
+    isScrollControlled: true,
+    showDragHandle: true,
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(32))),
+    constraints: wide ? const BoxConstraints(maxWidth: double.infinity) : const BoxConstraints(maxWidth: 760),
+    builder: (c) => MiraLook(look: look, child: Builder(builder: builder)),
+  );
+}

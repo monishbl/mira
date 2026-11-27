@@ -229,31 +229,12 @@ class _DeckScreenState extends State<DeckScreen> {
   void _gallery(BuildContext context) {
     final pageId = _pageId;
     if (pageId == null) return;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      isScrollControlled: true,
-      showDragHandle: true,
-      constraints: const BoxConstraints(maxWidth: double.infinity),
-      builder: (_) => _Gallery(state: state, pageId: pageId),
-    );
+    showMiraSheet(context, (_) => _Gallery(state: state, pageId: pageId), wide: true);
   }
 
-  void _screens(BuildContext context) => showModalBottomSheet(
-    context: context,
-    backgroundColor: kTile,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (_) => _ScreensSheet(state: state),
-  );
+  void _screens(BuildContext context) => showMiraSheet(context, (_) => _ScreensSheet(state: state));
 
-  void _settings(BuildContext context) => showModalBottomSheet(
-    context: context,
-    backgroundColor: kTile,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (_) => _Settings(state: state),
-  );
+  void _settings(BuildContext context) => showMiraSheet(context, (_) => _Settings(state: state));
 }
 
 // ---- top strip & page dots ---------------------------------------------------------
@@ -579,12 +560,9 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
 
   void _openTile(TileDef t) {
     HapticFeedback.selectionClick();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (_) => _TileSheet(
+    showMiraSheet(
+      context,
+      (_) => _TileSheet(
         tile: t,
         page: widget.page,
         layout: widget.layout,
@@ -1324,6 +1302,28 @@ class _SettingsState extends State<_Settings> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              const Text('Look', style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  const Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Style', style: TextStyle(color: kText, fontSize: 16)),
+                      Text('Colours follow what\'s playing', style: TextStyle(color: kMuted)),
+                    ]),
+                  ),
+                  SegmentedButton<MiraStyle>(
+                    segments: const [
+                      ButtonSegment(value: MiraStyle.material, label: Text('Material'), icon: Icon(Icons.palette_outlined)),
+                      ButtonSegment(value: MiraStyle.glass, label: Text('Glass'), icon: Icon(Icons.blur_on_rounded)),
+                    ],
+                    selected: {s.style},
+                    onSelectionChanged: (v) => s.setStyle(v.first),
+                  ),
+                ]),
+              ),
+              const Divider(color: kLine),
+              const SizedBox(height: 6),
               const Text('Connection', style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 12),
               _kv('PC', s.host ?? '—'),
@@ -1431,25 +1431,6 @@ class _SettingsState extends State<_Settings> {
               if (pairMsg != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(pairMsg!, style: const TextStyle(color: kMuted))),
               _kv('Security', s.pcKey == null ? 'not paired yet (plug in USB once)' : 'paired · Wi-Fi encrypted'),
               const Divider(color: kLine),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(children: [
-                  const Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('Style', style: TextStyle(color: kText, fontSize: 16)),
-                      Text('Colours follow what\'s playing', style: TextStyle(color: kMuted)),
-                    ]),
-                  ),
-                  SegmentedButton<MiraStyle>(
-                    segments: const [
-                      ButtonSegment(value: MiraStyle.material, label: Text('Material'), icon: Icon(Icons.palette_outlined)),
-                      ButtonSegment(value: MiraStyle.glass, label: Text('Glass'), icon: Icon(Icons.blur_on_rounded)),
-                    ],
-                    selected: {s.style},
-                    onSelectionChanged: (v) => s.setStyle(v.first),
-                  ),
-                ]),
-              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 value: s.stayConnected,
