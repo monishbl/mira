@@ -204,6 +204,46 @@ pub fn items() -> Vec<Item> {
             tile("", None, TileKind::Clock),
         ),
         item(
+            "weather",
+            "Weather",
+            "System",
+            4,
+            2,
+            tile("Weather", None, TileKind::Weather),
+        ),
+        item(
+            "weather_big",
+            "Weather (large)",
+            "System",
+            4,
+            4,
+            tile("Weather", None, TileKind::Weather),
+        ),
+        item(
+            "notifications",
+            "PC notifications",
+            "System",
+            4,
+            2,
+            tile("Notifications", None, TileKind::Notifications),
+        ),
+        item(
+            "ai_sessions",
+            "AI sessions",
+            "AI",
+            8,
+            4,
+            tile("AI sessions", None, TileKind::AiSessions),
+        ),
+        item(
+            "ai_sessions_half",
+            "AI sessions (half)",
+            "AI",
+            4,
+            4,
+            tile("AI sessions", None, TileKind::AiSessions),
+        ),
+        item(
             "cpu",
             "CPU",
             "System",
@@ -435,4 +475,28 @@ pub fn entries(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) ->
             h: i.h,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_unique_and_every_kind_offered() {
+        let items = items();
+        let mut ids = std::collections::HashSet::new();
+        for i in &items {
+            assert!(ids.insert(i.id.clone()), "duplicate id {}", i.id);
+        }
+        let kinds: std::collections::HashSet<String> = items
+            .iter()
+            .map(|i| format!("{:?}", i.tile.kind).split([' ', '{', '(']).next().unwrap().to_string())
+            .collect();
+        for k in [
+            "Button", "Toggle", "Slider", "NowPlaying", "Mixer", "Touchpad", "Stat", "Clock", "Display", "Weather",
+            "Notifications", "AiSessions", "Timer", "Pomodoro", "Stopwatch", "PhoneMic", "PhoneCamera", "PcAudioHere",
+        ] {
+            assert!(kinds.contains(k), "gallery has no {k}");
+        }
+    }
 }
