@@ -7,6 +7,10 @@ use std::time::Duration;
 
 pub struct Uinput {
     dev: VirtualDevice,
+    /// Wayland virtual keyboard for text (any language, any PC layout);
+    /// None = not available, fall back to US-layout key presses.
+    vkbd: Option<super::vkbd::Vkbd>,
+    vkbd_tried: bool,
 }
 
 impl Uinput {
@@ -38,7 +42,11 @@ impl Uinput {
             .map_err(uinput_err)?;
         // The compositor needs a moment to pick up a new input device.
         std::thread::sleep(Duration::from_millis(250));
-        Ok(Self { dev })
+        Ok(Self {
+            dev,
+            vkbd: None,
+            vkbd_tried: false,
+        })
     }
 
     fn emit(&mut self, events: &[InputEvent]) -> Result<()> {
@@ -54,6 +62,29 @@ impl Uinput {
     }
 
     pub fn type_text(&mut self, text: &str) -> Result<()> {
+        if !self.vkbd_tried {
+            self.vkbd_tried = true;
+            match super::vkbd::Vkbd::new() {
+                Ok(v) => {
+                    tracing::info!("typing through the Wayland virtual keyboard (any language)");
+                    self.vkbd = Some(v);
+                }
+                Err(e) => {
+                    tracing::info!(%e, "no Wayland virtual keyboard; typing with US key presses")
+                }
+            }
+        }
+        if let Some(v) = self.vkbd.as_mut() {
+            match v.type_text(text) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    // Compositor restarted etc.: reconnect next time.
+                    tracing::warn!(%e, "virtual keyboard failed; falling back");
+                    self.vkbd = None;
+                    self.vkbd_tried = false;
+                }
+            }
+        }
         for c in text.chars() {
             let Some((key, shift)) = Key::for_char(c) else {
                 tracing::warn!(?c, "can't type character with a US layout; skipped");

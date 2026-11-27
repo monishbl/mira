@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -303,6 +304,24 @@ class _PressTileState extends State<PressTile> {
 
 // ---- slider ---------------------------------------------------------------------
 
+/// Claims the pointer as soon as it lands: nothing else (the page swipe)
+/// gets it. Used for edit-mode drags and slider tiles.
+class EagerPan extends PanGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+}
+
+/// A horizontal drag that wins after 2 px, well before the page swipe
+/// (18 px), while vertical moves still scroll lists.
+class QuickHorizontalDrag extends HorizontalDragGestureRecognizer {
+  @override
+  bool hasSufficientGlobalDistanceToAccept(PointerDeviceKind pointerDeviceKind, double? deviceTouchSlop) =>
+      globalDistanceMoved.abs() > 2;
+}
+
 class SliderTile extends StatefulWidget {
   const SliderTile({super.key, required this.tile, required this.state});
   final TileDef tile;
@@ -313,6 +332,9 @@ class SliderTile extends StatefulWidget {
 
 class _SliderTileState extends State<SliderTile> {
   double? _drag;
+  double _start = 0; // value when the finger landed
+  double _moved = 0; // finger travel along the slider, in px
+  Offset _downAt = Offset.zero;
   DateTime _lastSent = DateTime(0);
 
   void _update(double frac) {
@@ -348,17 +370,31 @@ class _SliderTileState extends State<SliderTile> {
           color: covered ? Colors.black : kText,
           size: (thick * 0.34).clamp(18, 34),
         );
-        return GestureDetector(
+        final length = vertical ? c.maxHeight : c.maxWidth;
+        return RawGestureDetector(
           behavior: HitTestBehavior.opaque,
-          // Claim only the slider's own axis so page swipes still reach the pager.
-          onVerticalDragStart: vertical ? (d) => _update(frac(d.localPosition)) : null,
-          onVerticalDragUpdate: vertical ? (d) => _update(frac(d.localPosition)) : null,
-          onVerticalDragEnd: vertical ? (_) => _end() : null,
-          onHorizontalDragStart: vertical ? null : (d) => _update(frac(d.localPosition)),
-          onHorizontalDragUpdate: vertical ? null : (d) => _update(frac(d.localPosition)),
-          onHorizontalDragEnd: vertical ? null : (_) => _end(),
-          onTapDown: (d) => _update(frac(d.localPosition)),
-          onTapUp: (_) => _end(),
+          // Any swipe that starts on a slider moves the slider (never the
+          // page). Dragging is relative, like Control Center; a tap sets it.
+          gestures: {
+            EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(EagerPan.new, (r) {
+              r
+                ..onDown = ((d) {
+                  _start = v;
+                  _moved = 0;
+                  _downAt = d.localPosition;
+                })
+                ..onUpdate = ((d) {
+                  final along = vertical ? -d.delta.dy : d.delta.dx;
+                  _moved += along.abs();
+                  _update((_drag ?? _start) + along / length);
+                })
+                ..onEnd = ((_) {
+                  if (_moved < 6) _update(frac(_downAt)); // a tap
+                  _end();
+                })
+                ..onCancel = _end;
+            }),
+          },
           child: AnimatedScale(
             scale: _drag != null ? 1.03 : 1,
             duration: const Duration(milliseconds: 150),
@@ -615,13 +651,13 @@ class _MixerRowState extends State<_MixerRow> {
                 inactiveTrackColor: kTileHi,
                 trackHeight: 6,
               ),
-              child: Slider(
+              child: _MixerBar(
                 value: (_drag ?? s.volume).clamp(0.0, 1.0),
                 onChanged: (v) {
                   setState(() => _drag = v);
                   widget.state.setVolume(s.id, v);
                 },
-                onChangeEnd: (_) => setState(() => _drag = null),
+                onChangeEnd: () => setState(() => _drag = null),
               ),
             ),
           ),
@@ -1383,4 +1419,60 @@ class _FeedRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Mixer volume bar: sideways swipes always move it (never the page);
+/// vertical swipes still scroll the mixer.
+class _MixerBar extends StatelessWidget {
+  const _MixerBar({required this.value, required this.onChanged, required this.onChangeEnd});
+  final double value;
+  final ValueChanged<double> onChanged;
+  final VoidCallback onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
+    final w = c.maxWidth;
+    double at(double x) => (x / w).clamp(0.0, 1.0);
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: {
+        QuickHorizontalDrag: GestureRecognizerFactoryWithHandlers<QuickHorizontalDrag>(QuickHorizontalDrag.new, (r) {
+          r
+            ..onUpdate = ((d) => onChanged(at(d.localPosition.dx)))
+            ..onEnd = ((_) => onChangeEnd())
+            ..onCancel = onChangeEnd;
+        }),
+        TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(TapGestureRecognizer.new, (r) {
+          r.onTapUp = (d) {
+            onChanged(at(d.localPosition.dx));
+            onChangeEnd();
+          };
+        }),
+      },
+      child: SizedBox(
+        height: 36,
+        child: Center(
+          child: SizedBox(
+            height: 18,
+            child: Stack(alignment: Alignment.centerLeft, clipBehavior: Clip.none, children: [
+            Container(height: 6, decoration: BoxDecoration(color: kTileHi, borderRadius: BorderRadius.circular(3))),
+            FractionallySizedBox(
+              widthFactor: value,
+              child: Container(height: 6, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(3))),
+            ),
+            Positioned(
+              left: (w - 18) * value,
+              child: Container(
+                width: 18,
+                height: 18,
+                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle,
+                    boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 4)]),
+              ),
+            ),
+          ]),
+          ),
+        ),
+      ),
+    );
+  });
 }

@@ -181,4 +181,75 @@ void main() {
     await _frames(tester, 100);
     expect(s.editing, isTrue);
   });
+
+  testWidgets('toasts go away on their own, even with Undo', (tester) async {
+    final sent = <String>[];
+    final s = _deck(sent);
+    await _pump(tester, s);
+    await tester.tap(find.byIcon(Icons.remove_rounded).first);
+    await _frames(tester, 600);
+    expect(find.text('Undo'), findsOneWidget);
+    // A toast from the PC replaces it instead of queueing behind it.
+    s.applyMessage({'Toast': {'text': 'Deploy finished'}});
+    await _frames(tester, 600);
+    expect(find.text('Deploy finished'), findsOneWidget);
+    await _frames(tester, 4000);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('swipes on sliders move the slider, never the screen', (tester) async {
+    final presses = <String>[];
+    final s = DeckState()..pressSink = presses.add;
+    s.applyMessage({'Welcome': {'daemon_version': '0', 'host': 'pc', 'os': 'linux', 'lan_urls': []}});
+    s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
+      {'id': 'one', 'name': 'One', 'tiles': [
+        {'id': 'vert', 'x': 0, 'y': 0, 'w': 1, 'h': 4, 'label': 'V', 'icon': 'volume_up', 'kind': 'Slider'},
+        {'id': 'horiz', 'x': 1, 'y': 0, 'w': 4, 'h': 1, 'label': 'H', 'icon': 'volume_up', 'kind': 'Slider'},
+        {'id': 'mix', 'x': 1, 'y': 1, 'w': 6, 'h': 3, 'label': 'Mixer', 'icon': null, 'kind': 'Mixer'},
+      ]},
+      {'id': 'two', 'name': 'Two', 'tiles': []},
+    ]}});
+    s.applyMessage({'TileState': {'tile': 'horiz', 'state': {'Value': 0.2}}});
+    s.applyMessage({'Audio': {'outputs': [{'id': 'out:spk', 'label': 'Speakers', 'volume': 0.3, 'mute': false, 'is_default': true}],
+      'inputs': [], 'apps': []}});
+    await _pump(tester, s);
+    PageView pager() => tester.widget<PageView>(find.byType(PageView));
+
+    Future<void> swipe(Finder f, Offset by) async {
+      final g = await tester.startGesture(tester.getCenter(f));
+      for (var i = 0; i < 15; i++) {
+        await g.moveBy(by / 15);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await _frames(tester, 500);
+    }
+
+    await swipe(find.byKey(const ValueKey('vert')), const Offset(-400, 0));
+    expect(pager().controller!.page, 0, reason: 'sideways swipe on a vertical slider keeps the screen');
+    await swipe(find.byKey(const ValueKey('horiz')), const Offset(-300, 0));
+    expect(pager().controller!.page, 0);
+    expect(presses, contains('slider:horiz'));
+    expect(s.tileStates['horiz'], 0.0, reason: 'dragged left to the start');
+    final bar = tester.getRect(find.text('Speakers'));
+    final g = await tester.startGesture(Offset(bar.right + 120, bar.center.dy));
+    for (var i = 0; i < 15; i++) {
+      await g.moveBy(const Offset(-20, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await g.up();
+    await _frames(tester, 500);
+    expect(pager().controller!.page, 0, reason: 'mixer bar keeps the screen');
+    expect(presses, contains('volume:out:spk'));
+    // Empty space still swipes screens.
+    final grid = tester.getRect(find.byType(DeckGrid).first);
+    final e = await tester.startGesture(Offset(grid.right - 20, grid.top + 20));
+    for (var i = 0; i < 15; i++) {
+      await e.moveBy(const Offset(-40, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await e.up();
+    await _frames(tester, 1500);
+    expect(pager().controller!.page, closeTo(1, 0.01));
+  });
 }

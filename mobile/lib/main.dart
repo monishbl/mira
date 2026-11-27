@@ -42,6 +42,19 @@ class MiraApp extends StatelessWidget {
   );
 }
 
+/// Shows a short message at the bottom. Replaces the current one (no queue)
+/// and always times out, even with an action button.
+void showToast(BuildContext context, String text, {String? action, VoidCallback? onAction, int seconds = 3}) {
+  final m = ScaffoldMessenger.of(context);
+  m.hideCurrentSnackBar();
+  m.showSnackBar(SnackBar(
+    content: Text(text),
+    duration: Duration(seconds: seconds),
+    persist: false,
+    action: action == null ? null : SnackBarAction(label: action, onPressed: onAction ?? () {}),
+  ));
+}
+
 void applyOrientation(bool allowPortrait) => SystemChrome.setPreferredOrientations(
   allowPortrait ? [] : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
 );
@@ -95,19 +108,11 @@ class _DeckScreenState extends State<DeckScreen> {
     if (state.errorSeq != _errorSeen && mounted) {
       _errorSeen = state.errorSeq;
       HapticFeedback.heavyImpact();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(state.lastError ?? 'Edit failed'), behavior: SnackBarBehavior.floating),
-      );
+      showToast(context, state.lastError ?? 'Edit failed', seconds: 4);
     }
     if (state.toastSeq != _toastSeen && mounted) {
       _toastSeen = state.toastSeq;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(state.lastToast ?? ''),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
-        ),
-      );
+      showToast(context, state.lastToast ?? '');
     }
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;
@@ -389,16 +394,6 @@ class DeckGrid extends StatefulWidget {
   State<DeckGrid> createState() => _DeckGridState();
 }
 
-/// Claims the pointer as soon as it lands, so a tile drag in edit mode
-/// never loses to the page swipe.
-class _EagerPan extends PanGestureRecognizer {
-  @override
-  void addAllowedPointer(PointerDownEvent event) {
-    super.addAllowedPointer(event);
-    resolve(GestureDisposition.accepted);
-  }
-}
-
 class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin {
   static const gap = 12.0;
   static const edge = 44.0; // px from the side that carries a tile to the next screen
@@ -498,12 +493,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     if (side == 0) return;
     if (full) {
       HapticFeedback.heavyImpact();
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(
-          duration: const Duration(seconds: 2),
-          content: Text('“${pages[i + side].name}” is full'),
-        ));
+      showToast(context, '“${pages[i + side].name}” is full', seconds: 2);
       return;
     }
     _edgeTimer = Timer(const Duration(milliseconds: 650), () {
@@ -566,14 +556,8 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
   void _remove(TileDef t) {
     HapticFeedback.mediumImpact();
     widget.state.removeTile(widget.page.id, t.id);
-    final m = ScaffoldMessenger.of(context);
-    m.hideCurrentSnackBar();
-    m.showSnackBar(SnackBar(
-      behavior: SnackBarBehavior.floating,
-      duration: const Duration(seconds: 5),
-      content: Text('Removed ${t.label.isEmpty ? 'control' : t.label}'),
-      action: SnackBarAction(label: 'Undo', onPressed: widget.state.undoRemove),
-    ));
+    showToast(context, 'Removed ${t.label.isEmpty ? 'control' : t.label}',
+        action: 'Undo', onAction: widget.state.undoRemove, seconds: 5);
   }
 
   void _openTile(TileDef t) {
@@ -716,8 +700,8 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       RawGestureDetector(
         behavior: HitTestBehavior.opaque,
         gestures: {
-          _EagerPan: GestureRecognizerFactoryWithHandlers<_EagerPan>(
-            _EagerPan.new,
+          EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(
+            EagerPan.new,
             (r) => r
               ..onStart = ((_) => _start(t, resize))
               ..onUpdate = ((d) => _update(t, d, cw, ch))

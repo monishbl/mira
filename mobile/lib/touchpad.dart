@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'src/rust/api/client.dart' as link;
+import 'keyboard.dart';
 import 'tiles.dart';
 
 /// Full-screen trackpad + keyboard (A7).
@@ -27,6 +28,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   bool _dragging = false;
   Timer? _longPress;
   bool _keyboard = false;
+  bool _systemKeyboard = false; // the phone's own keyboard instead of Mira's
   double sensitivity = 1.6;
 
   void _down(PointerDownEvent e) {
@@ -185,8 +187,27 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                 ),
               ),
               const SizedBox(height: 10),
-              Row(children: [_clickBar('Left', 0), const SizedBox(width: 10), _clickBar('Right', 1)]),
-              if (_keyboard) ...[const SizedBox(height: 10), const KeyboardPanel()],
+              if (!_keyboard || _systemKeyboard) ...[
+                const SizedBox(height: 10),
+                Row(children: [_clickBar('Left', 0), const SizedBox(width: 10), _clickBar('Right', 1)]),
+              ],
+              if (_keyboard && _systemKeyboard) ...[
+                const SizedBox(height: 6),
+                Row(children: [
+                  const Expanded(child: KeyboardPanel()),
+                  TextButton(
+                    onPressed: () => setState(() => _systemKeyboard = false),
+                    child: const Text('Mira keyboard'),
+                  ),
+                ]),
+              ],
+              if (_keyboard && !_systemKeyboard) ...[
+                const SizedBox(height: 8),
+                MiraKeyboard(
+                  height: (MediaQuery.of(context).size.height * 0.64).clamp(200.0, 320.0),
+                  onSystemKeyboard: () => setState(() => _systemKeyboard = true),
+                ),
+              ],
             ],
           ),
         ),

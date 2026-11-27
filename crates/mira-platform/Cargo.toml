@@ -20,6 +20,8 @@ open = "5"
 evdev = "0.13"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures.workspace = true
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

@@ -494,7 +494,7 @@ class DeckState extends ChangeNotifier {
   void release(String tile) => pressSink != null ? pressSink!('release:$tile') : link.release(tile: tile);
   void slider(String tile, double v) {
     tileStates[tile] = v; // optimistic
-    link.slider(tile: tile, value: v);
+    pressSink != null ? pressSink!('slider:$tile') : link.slider(tile: tile, value: v);
     notifyListeners();
   }
 
@@ -547,6 +547,7 @@ class DeckState extends ChangeNotifier {
     'SetPageApps': {'page': page, 'apps': apps},
   });
   void movePage(String page, int index) => _edit({'MovePage': {'page': page, 'index': index}});
-  void setVolume(String target, double v) => link.setVolume(target: target, volume: v);
+  void setVolume(String target, double v) =>
+      pressSink != null ? pressSink!('volume:$target') : link.setVolume(target: target, volume: v);
   void setMute(String target, bool mute) => link.setMute(target: target, mute: mute);
 }
