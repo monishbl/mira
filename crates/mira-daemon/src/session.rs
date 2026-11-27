@@ -61,6 +61,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Audio(hub.audio_state())).await;
     let w = weather_rx.borrow_and_update().clone();
     send(ServerMsg::Weather(w)).await;
+    let notes = hub.config.borrow().notes.clone();
+    send(ServerMsg::Notes(notes)).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
@@ -104,10 +106,13 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
             }
             Ok(()) = cfg_rx.changed() => {
+                let notes = cfg_rx.borrow().notes.clone();
+                send(ServerMsg::Notes(notes)).await;
                 let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
                 if let Some(layout) = layout {
                     send(ServerMsg::Layout(layout)).await;
-                    send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
+                    let catalog = catalog_for(&hub);
+                    send(ServerMsg::Catalog(catalog)).await;
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
@@ -203,7 +208,8 @@ async fn handle<F, Fut>(
             }
             let layout = hub.config.borrow().layout(&device_form);
             send(ServerMsg::Layout(layout)).await;
-            send(ServerMsg::Catalog(crate::catalog::entries(&hub.plugins()))).await;
+            let catalog = catalog_for(&hub);
+            send(ServerMsg::Catalog(catalog)).await;
             *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {
@@ -212,6 +218,11 @@ async fn handle<F, Fut>(
         ClientMsg::Press { tile } => hub.press(form_of(form), &tile).await,
         ClientMsg::Release { tile } => hub.release(form_of(form), &tile).await,
         ClientMsg::Slider { tile, value } => hub.slider(form_of(form), &tile, value).await,
+        ClientMsg::Note(op) => {
+            if let Err(e) = hub.apply_note(op) {
+                warn!("checklist change refused: {e:#}");
+            }
+        }
         ClientMsg::Edit(edit) => {
             info!(?edit, "layout edit");
             if let Err(e) = hub.apply_edit(form_of(form), edit) {
@@ -366,4 +377,9 @@ fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<Strin
         .into_iter()
         .find(|p| mira_platform::focus::matches(info, &p.apps))
         .map(|p| p.id)
+}
+
+fn catalog_for(hub: &Hub) -> Vec<mira_proto::CatalogEntry> {
+    let notes = hub.config.borrow().notes.clone();
+    crate::catalog::entries(&hub.plugins(), &notes)
 }

@@ -6,6 +6,7 @@
 		{ href: '/', label: 'Overview' },
 		{ href: '/layout', label: 'Layout' },
 		{ href: '/devices', label: 'Devices' },
+		{ href: '/notes', label: 'Notes' },
 		{ href: '/integrations', label: 'Integrations' }
 	];
 </script>

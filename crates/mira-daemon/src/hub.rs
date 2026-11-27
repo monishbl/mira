@@ -193,6 +193,48 @@ impl Hub {
         Ok(())
     }
 
+    /// Applies a checklist change and broadcasts it.
+    pub fn apply_note(&self, op: mira_proto::NoteOp) -> anyhow::Result<()> {
+        use mira_proto::NoteOp as N;
+        let mut cfg = (**self.config.borrow()).clone();
+        let find = |cfg: &mut Config, id: &str| -> anyhow::Result<usize> {
+            cfg.notes
+                .iter()
+                .position(|n| n.id == id)
+                .ok_or_else(|| anyhow!("no checklist `{id}`"))
+        };
+        match op {
+            N::Toggle { note, index } => {
+                let i = find(&mut cfg, &note)?;
+                let it = cfg.notes[i]
+                    .items
+                    .get_mut(index as usize)
+                    .ok_or_else(|| anyhow!("no item {index}"))?;
+                it.done = !it.done;
+            }
+            N::Add { note, text } => {
+                let i = find(&mut cfg, &note)?;
+                let text = text.trim().to_string();
+                if !text.is_empty() {
+                    cfg.notes[i]
+                        .items
+                        .push(mira_proto::NoteItem { text, done: false });
+                }
+            }
+            N::Remove { note, index } => {
+                let i = find(&mut cfg, &note)?;
+                if (index as usize) < cfg.notes[i].items.len() {
+                    cfg.notes[i].items.remove(index as usize);
+                }
+            }
+            N::ClearDone { note } => {
+                let i = find(&mut cfg, &note)?;
+                cfg.notes[i].items.retain(|it| !it.done);
+            }
+        }
+        self.replace_config(cfg)
+    }
+
     /// Applies a layout edit from a device and broadcasts the result.
     pub fn apply_edit(&self, form: &str, edit: mira_proto::LayoutEdit) -> anyhow::Result<()> {
         use mira_proto::LayoutEdit as E;
@@ -225,10 +267,13 @@ impl Hub {
             }
             E::Add { page, catalog, at } => {
                 let i = page_mut(&mut layout, &page)?;
-                let item = crate::catalog::with_plugins(&self.plugins())
-                    .into_iter()
-                    .find(|c| c.id == catalog)
-                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+                let item = crate::catalog::with_extras(
+                    &self.plugins(),
+                    &self.config.borrow().notes.clone(),
+                )
+                .into_iter()
+                .find(|c| c.id == catalog)
+                .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
                 let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
                 let (x, y) = match at {
                     Some(at) => at,

@@ -17,6 +17,9 @@ pub struct Config {
     pub version: u32,
     /// Keyed by form factor: "phone", "tablet".
     pub layouts: BTreeMap<String, LayoutCfg>,
+    /// Checklists shown by Notes tiles.
+    #[serde(default = "default_notes")]
+    pub notes: Vec<mira_proto::Note>,
     /// Built-in integrations (weather, OBS, Home Assistant, ...).
     #[serde(default)]
     pub integrations: Integrations,
@@ -165,6 +168,13 @@ pub enum Action {
 fn one() -> u8 {
     1
 }
+fn default_notes() -> Vec<mira_proto::Note> {
+    vec![mira_proto::Note {
+        id: "todo".into(),
+        title: "To-do".into(),
+        items: vec![],
+    }]
+}
 fn post() -> String {
     "POST".into()
 }
@@ -204,6 +214,7 @@ impl Config {
                         )]),
                         plugin_settings: BTreeMap::new(),
                         integrations: Integrations::default(),
+                        notes: default_notes(),
                     };
                     cfg.save(path)?;
                     cfg

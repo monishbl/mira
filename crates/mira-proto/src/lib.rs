@@ -46,6 +46,8 @@ pub enum ClientMsg {
     Input(InputMsg),
     /// Edit this device's layout (iOS-style edit mode on the phone).
     Edit(LayoutEdit),
+    /// Change a checklist.
+    Note(NoteOp),
     /// The phone starts sending a media stream as datagrams on `stream`.
     MediaOpen {
         stream: u8,
@@ -76,6 +78,28 @@ pub enum MediaKind {
     Mic { rate: u32, channels: u8 },
     /// Annex-B H.264 (SPS/PPS repeated before key frames).
     Camera { width: u32, height: u32, fps: u32 },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum NoteOp {
+    Toggle { note: String, index: u32 },
+    Add { note: String, text: String },
+    Remove { note: String, index: u32 },
+    ClearDone { note: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Note {
+    pub id: String,
+    pub title: String,
+    pub items: Vec<NoteItem>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct NoteItem {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
 }
 
 /// Layout edits from the phone. The daemon applies them, saves the config
@@ -210,6 +234,8 @@ pub enum ServerMsg {
     EditRejected {
         reason: String,
     },
+    /// All checklists (sent on connect and on every change).
+    Notes(Vec<Note>),
     /// Latest weather (None = no location set yet).
     Weather(Option<WeatherInfo>),
     /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
@@ -300,6 +326,10 @@ pub enum TileKind {
     Display,
     /// Current weather + next hours (Open-Meteo).
     Weather,
+    /// A checklist stored on the PC.
+    Notes {
+        note: String,
+    },
     /// Phone-local time tools.
     Timer,
     Pomodoro,

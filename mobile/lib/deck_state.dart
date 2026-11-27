@@ -23,7 +23,9 @@ class TileDef {
   factory TileDef.fromJson(Map<String, dynamic> j) {
     final k = j['kind'];
     final kind = k is String ? k : (k as Map).keys.first as String;
-    final metric = k is Map ? (k.values.first as Map)['metric'] as String? : null;
+    // Kind arguments: Stat{metric}, Notes{note} (reuses the same slot).
+    final args = k is Map ? k.values.first as Map : const {};
+    final metric = (args['metric'] ?? args['note']) as String?;
     return TileDef(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], kind, metric);
   }
 
@@ -118,6 +120,9 @@ class DeckState extends ChangeNotifier {
   final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
   Map<String, dynamic>? weather;
+
+  /// Checklists by id: {title, items: [{text, done}]}.
+  Map<String, Map<String, dynamic>> notes = {};
   Audio audio = Audio.empty();
   Map<String, dynamic>? stats;
   final List<double> cpuHistory = [];
@@ -368,6 +373,8 @@ class DeckState extends ChangeNotifier {
         phoneMedia.onStatus(body['stream'], body['ok'], body['detail']);
       case 'PcAudioFormat':
         phoneMedia.onPcAudioFormat(body['rate'], body['channels']);
+      case 'Notes':
+        notes = {for (final n in body as List) (n as Map)['id'] as String: Map<String, dynamic>.from(n)};
       case 'Weather':
         weather = body == null ? null : Map<String, dynamic>.from(body);
       case 'Catalog':
@@ -429,6 +436,8 @@ class DeckState extends ChangeNotifier {
   void addPage(String name) => _edit({'AddPage': {'name': name}});
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});
+  void noteOp(Map<String, dynamic> op) => link.sendMessage(json: jsonEncode({'Note': op}));
+
   void setPageApps(String page, List<String> apps) => _edit({
     'SetPageApps': {'page': page, 'apps': apps},
   });

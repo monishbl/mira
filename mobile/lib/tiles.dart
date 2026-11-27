@@ -71,6 +71,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Plugin' => Icons.extension_rounded,
         'Weather' => Icons.wb_sunny_rounded,
         'Timer' => Icons.timer_rounded,
+        'Notes' => Icons.checklist_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
         _ => Icons.circle_outlined,
@@ -88,6 +89,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Clock' => const ClockTile(),
   'Plugin' || 'Display' => CardTile(tile: t, state: s),
   'Weather' => WeatherTile(state: s),
+  'Notes' => NotesTile(tile: t, state: s),
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
@@ -859,6 +861,112 @@ class WeatherTile extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+// ---- checklist -------------------------------------------------------------------------
+
+class NotesTile extends StatelessWidget {
+  const NotesTile({super.key, required this.tile, required this.state});
+  final TileDef tile;
+  final DeckState state;
+
+  Future<void> _add(BuildContext context, String note) async {
+    final ctl = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: kTile,
+        title: const Text('Add item'),
+        content: TextField(controller: ctl, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, ctl.text), child: const Text('Add')),
+        ],
+      ),
+    );
+    if (text != null && text.trim().isNotEmpty) state.noteOp({'Add': {'note': note, 'text': text.trim()}});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final id = tile.metric ?? 'todo';
+    final n = state.notes[id];
+    final items = ((n?['items'] as List?) ?? const []).cast<Map>();
+    final done = items.where((i) => i['done'] == true).length;
+    return Module(
+      circle: false,
+      padding: 12,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  n?['title'] as String? ?? tile.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15),
+                ),
+              ),
+              if (done > 0)
+                IconButton(
+                  tooltip: 'Clear done',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => state.noteOp({'ClearDone': {'note': id}}),
+                  icon: const Icon(Icons.cleaning_services_rounded, size: 18, color: kMuted),
+                ),
+              IconButton(
+                tooltip: 'Add',
+                visualDensity: VisualDensity.compact,
+                onPressed: n == null ? null : () => _add(context, id),
+                icon: const Icon(Icons.add_circle_rounded, color: kOrange),
+              ),
+            ],
+          ),
+          Expanded(
+            child: n == null
+                ? const Center(child: Text('Checklist not found', style: TextStyle(color: kMuted)))
+                : items.isEmpty
+                ? const Center(child: Text('Nothing here. Tap + to add.', style: TextStyle(color: kMuted)))
+                : ListView.builder(
+                    padding: EdgeInsets.zero,
+                    itemCount: items.length,
+                    itemBuilder: (context, i) {
+                      final it = items[i];
+                      final d = it['done'] == true;
+                      return InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          state.noteOp({'Toggle': {'note': id, 'index': i}});
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              Icon(d ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                  size: 22, color: d ? kOrange : kMuted),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  it['text'] as String? ?? '',
+                                  style: TextStyle(
+                                    color: d ? kMuted : kText,
+                                    decoration: d ? TextDecoration.lineThrough : null,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

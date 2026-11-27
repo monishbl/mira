@@ -29,6 +29,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/run", post(run_action))
         .route("/api/catalog", get(catalog))
+        .route("/api/notes", get(get_notes).put(put_notes))
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
         .route("/hooks/{name}", post(incoming_hook))
@@ -184,7 +185,7 @@ async fn run_action(State(st): St, Json(action): Json<Action>) -> Response {
 }
 
 async fn catalog(State(st): St) -> Json<serde_json::Value> {
-    let items: Vec<_> = crate::catalog::with_plugins(&st.hub.plugins())
+    let items: Vec<_> = crate::catalog::with_extras(&st.hub.plugins(), &st.hub.config.borrow().notes.clone())
         .into_iter()
         .map(|i| json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
         .collect();
@@ -399,6 +400,30 @@ async fn set_weather(State(st): St, Json(r): Json<WeatherReq>) -> Response {
 async fn clear_weather(State(st): St) -> Response {
     let mut cfg = (**st.hub.config.borrow()).clone();
     cfg.integrations.weather = None;
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn get_notes(State(st): St) -> Json<Vec<mira_proto::Note>> {
+    Json(st.hub.config.borrow().notes.clone())
+}
+
+/// Replaces all checklists (admin editor).
+async fn put_notes(State(st): St, Json(notes): Json<Vec<mira_proto::Note>>) -> Response {
+    let mut ids = std::collections::HashSet::new();
+    if notes
+        .iter()
+        .any(|n| n.id.is_empty() || !ids.insert(n.id.clone()))
+    {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "checklist ids must be unique and non-empty",
+        );
+    }
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.notes = notes;
     match st.hub.replace_config(cfg) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),

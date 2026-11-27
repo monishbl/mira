@@ -287,9 +287,30 @@ pub fn items() -> Vec<Item> {
             button("Screenshot", "screenshot", hotkey("printscreen")),
         ),
         // Time (run on the phone)
-        item("timer", "Timer", "Time", 2, 2, tile("Timer", None, TileKind::Timer)),
-        item("pomodoro", "Pomodoro", "Time", 2, 2, tile("Focus", None, TileKind::Pomodoro)),
-        item("stopwatch", "Stopwatch", "Time", 2, 1, tile("Stopwatch", None, TileKind::Stopwatch)),
+        item(
+            "timer",
+            "Timer",
+            "Time",
+            2,
+            2,
+            tile("Timer", None, TileKind::Timer),
+        ),
+        item(
+            "pomodoro",
+            "Pomodoro",
+            "Time",
+            2,
+            2,
+            tile("Focus", None, TileKind::Pomodoro),
+        ),
+        item(
+            "stopwatch",
+            "Stopwatch",
+            "Time",
+            2,
+            1,
+            tile("Stopwatch", None, TileKind::Stopwatch),
+        ),
         // Phone media (handled on the phone; the PC side appears on demand)
         item(
             "phone_mic",
@@ -346,9 +367,19 @@ pub fn items() -> Vec<Item> {
     ]
 }
 
-/// Built-ins plus every loaded plugin's widgets and actions.
-pub fn with_plugins(host: &crate::plugins::PluginHost) -> Vec<Item> {
+/// Built-ins, plugin controls and one entry per checklist.
+pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) -> Vec<Item> {
     let mut v = items();
+    for n in notes {
+        v.push(Item {
+            id: format!("note:{}", n.id),
+            name: format!("Checklist: {}", n.title),
+            category: "Notes".into(),
+            w: 2,
+            h: 3,
+            tile: tile(&n.title, None, TileKind::Notes { note: n.id.clone() }),
+        });
+    }
     for p in host.all() {
         let m = &p.manifest;
 
@@ -391,8 +422,8 @@ pub fn with_plugins(host: &crate::plugins::PluginHost) -> Vec<Item> {
     v
 }
 
-pub fn entries(host: &crate::plugins::PluginHost) -> Vec<CatalogEntry> {
-    with_plugins(host)
+pub fn entries(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) -> Vec<CatalogEntry> {
+    with_extras(host, notes)
         .into_iter()
         .map(|i| CatalogEntry {
             id: i.id,
