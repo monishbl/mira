@@ -7,7 +7,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'deck_state.dart';
-import 'dots.dart';
 import 'tiles.dart';
 
 String tokens(num n) => n >= 1e9
@@ -357,8 +356,7 @@ class AiUsageTile extends StatelessWidget {
                   _bar(
                     q['label'],
                     ((q['used_pct'] as num) / 100).toDouble(),
-                    (q['resets_at'] as num) > 0 ? 'resets ${until((q['resets_at'] as num).toInt())}' : '',
-                    big: '${(q['used_pct'] as num).round()}%',
+                    '${(q['used_pct'] as num).round()}%${(q['resets_at'] as num) > 0 ? ' · resets ${until((q['resets_at'] as num).toInt())}' : ''}',
                   ),
                 if (shares.any((x) => x['profile'] == profile))
                   Padding(
@@ -404,19 +402,14 @@ class AiUsageTile extends StatelessWidget {
     return ((now - s) / (e - s)).clamp(0.0, 1.0);
   }
 
-  Widget _bar(String label, double frac, String right, {String? big}) {
+  Widget _bar(String label, double frac, String right) {
     final color = frac > 0.9 ? kRed : (frac > 0.7 ? kOrange : kGreen);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText, fontSize: 12.5, fontWeight: FontWeight.w500)),
-              if (right.isNotEmpty) Text(right, style: const TextStyle(color: kMuted, fontSize: 10.5)),
-            ]),
-          ),
-          if (big != null) DotMatrix(big, height: 16) else if (right.isEmpty) const SizedBox.shrink(),
+        Row(children: [
+          Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText, fontSize: 12.5))),
+          Text(right, style: const TextStyle(color: kMuted, fontSize: 11)),
         ]),
         const SizedBox(height: 4),
         ClipRRect(

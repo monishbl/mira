@@ -396,7 +396,17 @@ impl Hub {
                     .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
                 let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
                 let (x, y) = match at {
-                    Some(at) => at,
+                    // Dropped on a spot (admin drag & drop): it has to fit there.
+                    Some((x, y)) => {
+                        let p = &layout.pages[i];
+                        let free = x + w <= layout.cols
+                            && y + h <= layout.rows
+                            && !p.tiles.iter().any(|o| o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h);
+                        if !free {
+                            anyhow::bail!("no room for a {w}x{h} control there");
+                        }
+                        (x, y)
+                    }
                     None => layout
                         .free_spot(&layout.pages[i], w, h)
                         .ok_or_else(|| anyhow!("no room for a {w}x{h} control on this screen"))?,

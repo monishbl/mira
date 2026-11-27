@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/theme.dart';
 import 'package:mira/tiles.dart';
 
 Future<void> _loadFonts() async {
@@ -23,11 +22,6 @@ Future<void> _loadFonts() async {
   }
 
   await load('Roboto', ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf', 'Roboto-Black.ttf']);
-  final inter = FontLoader('Inter');
-  for (final w in ['Light', 'Regular', 'Medium', 'SemiBold', 'Bold']) {
-    inter.addFont(Future.value(ByteData.sublistView(File('assets/fonts/Inter-$w.ttf').readAsBytesSync())));
-  }
-  await inter.load();
   await load('MaterialIcons', ['MaterialIcons-Regular.otf']);
 }
 
@@ -56,8 +50,8 @@ Map<String, dynamic> _starterLayout() {
   };
 }
 
-DeckState _sample({bool editing = false, int page = 0, bool glass = false}) {
-  final s = DeckState()..style = glass ? MiraStyle.glass : MiraStyle.material;
+DeckState _sample({bool editing = false, int page = 0}) {
+  final s = DeckState();
   final layout = _starterLayout();
   // A test-only screen with list feeds.
   (layout['pages'] as List).add({
@@ -178,29 +172,13 @@ void main() {
       await tester.pumpWidget(MediaQuery(
         data: const MediaQueryData(size: Size(915, 412), textScaler: TextScaler.linear(1.15)),
         child: MaterialApp(
-          theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+          theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
           builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.15)), child: w!),
           home: DeckScreen(state: _sample(page: page), autoStart: false),
         ),
       ));
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull);
-    });
-  }
-
-  for (final page in [0, 1, 3]) {
-    testWidgets('glass style, screen $page', (tester) async {
-      tester.view.physicalSize = const Size(915, 412) * 2.5;
-      tester.view.devicePixelRatio = 2.5;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-        home: DeckScreen(state: _sample(page: page, glass: true), autoStart: false),
-      ));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(tester.takeException(), isNull);
-      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/glass-$page.png'));
     });
   }
 
@@ -222,7 +200,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
         home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false),
       ));
       await tester.pump(const Duration(milliseconds: 300));

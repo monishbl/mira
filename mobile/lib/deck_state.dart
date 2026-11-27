@@ -4,10 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:flutter/painting.dart' show Color;
-
 import 'background.dart';
-import 'theme.dart';
 import 'media.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -199,44 +196,6 @@ class DeckState extends ChangeNotifier {
   /// Allow portrait (the deck is designed landscape-first, like StandBy).
   bool allowPortrait = false;
 
-  /// Material You or Glass.
-  MiraStyle style = MiraStyle.material;
-
-  /// Colour taken from what's playing (album art).
-  Color seed = kDefaultSeed;
-  String? _seedKey;
-
-  /// Cover of the current track, if we have it.
-  Uint8List? get currentArt {
-    final k = nowPlaying?.artKey;
-    return k == null ? null : art[k];
-  }
-
-  Future<void> setStyle(MiraStyle s) async {
-    style = s;
-    await _prefs?.setString('style', s.name);
-    notifyListeners();
-  }
-
-  /// Re-derives the seed colour when the cover changes.
-  void _updateSeed() {
-    final k = nowPlaying?.artKey;
-    final bytes = k == null ? null : art[k];
-    final key = bytes == null ? null : k;
-    if (key == _seedKey) return;
-    _seedKey = key;
-    if (bytes == null) {
-      seed = kDefaultSeed;
-      notifyListeners();
-      return;
-    }
-    seedFromImage(bytes).then((c) {
-      if (_seedKey != key) return;
-      seed = c ?? kDefaultSeed;
-      notifyListeners();
-    });
-  }
-
   /// Keep the link alive with the screen off (Android foreground service).
   bool stayConnected = true;
   String _notified = '';
@@ -251,7 +210,6 @@ class DeckState extends ChangeNotifier {
   Future<void> loadPrefs() async {
     _prefs ??= await SharedPreferences.getInstance();
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
-    style = _prefs!.getString('style') == 'glass' ? MiraStyle.glass : MiraStyle.material;
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -430,7 +388,6 @@ class DeckState extends ChangeNotifier {
       case link.LinkEvent_Art(:final key, :final bytes):
         if (art.length > 40) art.clear();
         art[key] = bytes;
-        _updateSeed();
       case link.LinkEvent_Reset():
         tileStates.clear();
         nowPlaying = null;
@@ -486,7 +443,6 @@ class DeckState extends ChangeNotifier {
         };
       case 'NowPlaying':
         nowPlaying = body == null ? null : NowPlaying(body);
-        _updateSeed();
       case 'Audio':
         audio = Audio.fromJson(body);
       case 'Stats':
