@@ -99,7 +99,7 @@ pub struct WeatherCfg {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AnyConfig {
-    V2(Config),
+    V2(Box<Config>),
     V1 {
         #[serde(default = "default_cols")]
         cols: u8,
@@ -248,7 +248,7 @@ impl Config {
         if path.exists() {
             let text = std::fs::read_to_string(path)?;
             let cfg = match serde_json::from_str::<AnyConfig>(&text)? {
-                AnyConfig::V2(c) => c,
+                AnyConfig::V2(c) => *c,
                 AnyConfig::V1 { cols, rows, pages } => {
                     let backup = path.with_extension("v1.json");
                     std::fs::write(&backup, &text)?;
