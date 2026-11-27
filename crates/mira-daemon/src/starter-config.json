@@ -9,60 +9,330 @@
           "id": "home",
           "name": "Home",
           "tiles": [
-            { "id": "np", "x": 0, "y": 0, "w": 4, "h": 4, "kind": "NowPlaying" },
-            { "id": "clock", "x": 4, "y": 0, "w": 4, "h": 2, "kind": "Clock" },
-            { "id": "mic", "x": 4, "y": 2, "label": "Mic", "icon": "mic_off", "kind": "Toggle",
-              "bind": "mute:in:default", "on_press": { "type": "mute", "target": "in:default" } },
-            { "id": "speaker", "x": 5, "y": 2, "label": "Speakers", "icon": "volume_off", "kind": "Toggle",
-              "bind": "mute:out:default", "on_press": { "type": "mute", "target": "out:default" } },
-            { "id": "ptt", "x": 6, "y": 2, "label": "Push to talk", "icon": "mic", "kind": "Button",
-              "on_press": { "type": "mute", "target": "in:default", "mute": false },
-              "on_release": { "type": "mute", "target": "in:default", "mute": true } },
-            { "id": "pad", "x": 7, "y": 2, "label": "Touchpad", "icon": "touchpad", "kind": "Touchpad" },
-            { "id": "vol", "x": 4, "y": 3, "w": 4, "label": "Volume", "kind": "Slider", "bind": "volume:out:default" }
+            {
+              "id": "np",
+              "x": 0,
+              "y": 0,
+              "w": 4,
+              "h": 4,
+              "kind": "NowPlaying"
+            },
+            {
+              "id": "clock",
+              "x": 4,
+              "y": 0,
+              "w": 4,
+              "h": 2,
+              "kind": "Clock"
+            },
+            {
+              "id": "mic",
+              "x": 4,
+              "y": 2,
+              "label": "Mic",
+              "icon": "mic_off",
+              "kind": "Toggle",
+              "bind": "mute:in:default",
+              "on_press": {
+                "type": "mute",
+                "target": "in:default"
+              }
+            },
+            {
+              "id": "speaker",
+              "x": 5,
+              "y": 2,
+              "label": "Speakers",
+              "icon": "volume_off",
+              "kind": "Toggle",
+              "bind": "mute:out:default",
+              "on_press": {
+                "type": "mute",
+                "target": "out:default"
+              }
+            },
+            {
+              "id": "ptt",
+              "x": 6,
+              "y": 2,
+              "label": "Push to talk",
+              "icon": "mic",
+              "kind": "Button",
+              "on_press": {
+                "type": "mute",
+                "target": "in:default",
+                "mute": false
+              },
+              "on_release": {
+                "type": "mute",
+                "target": "in:default",
+                "mute": true
+              }
+            },
+            {
+              "id": "pad",
+              "x": 7,
+              "y": 2,
+              "label": "Touchpad",
+              "icon": "touchpad",
+              "kind": "Touchpad"
+            },
+            {
+              "id": "vol",
+              "x": 4,
+              "y": 3,
+              "w": 4,
+              "label": "Volume",
+              "kind": "Slider",
+              "bind": "volume:out:default"
+            }
           ]
         },
         {
           "id": "controls",
           "name": "Controls",
           "tiles": [
-            { "id": "vol2", "x": 0, "y": 0, "h": 4, "label": "Output", "icon": "volume_up", "kind": "Slider",
-              "bind": "volume:out:default" },
-            { "id": "micvol", "x": 1, "y": 0, "h": 4, "label": "Mic", "icon": "mic", "kind": "Slider",
-              "bind": "volume:in:default" },
-            { "id": "mixer", "x": 2, "y": 0, "w": 4, "h": 4, "label": "Mixer", "kind": "Mixer" },
-            { "id": "cpu", "x": 6, "y": 0, "w": 2, "h": 2, "label": "CPU", "kind": { "Stat": { "metric": "cpu" } } },
-            { "id": "ram", "x": 6, "y": 2, "w": 2, "label": "Memory", "kind": { "Stat": { "metric": "mem" } } },
-            { "id": "net", "x": 6, "y": 3, "w": 2, "label": "Network", "kind": { "Stat": { "metric": "net" } } }
+            {
+              "id": "vol2",
+              "x": 0,
+              "y": 0,
+              "h": 4,
+              "label": "Output",
+              "icon": "volume_up",
+              "kind": "Slider",
+              "bind": "volume:out:default"
+            },
+            {
+              "id": "micvol",
+              "x": 1,
+              "y": 0,
+              "h": 4,
+              "label": "Mic",
+              "icon": "mic",
+              "kind": "Slider",
+              "bind": "volume:in:default"
+            },
+            {
+              "id": "mixer",
+              "x": 2,
+              "y": 0,
+              "w": 4,
+              "h": 4,
+              "label": "Mixer",
+              "kind": "Mixer"
+            },
+            {
+              "id": "cpu",
+              "x": 6,
+              "y": 0,
+              "w": 2,
+              "h": 2,
+              "label": "CPU",
+              "kind": {
+                "Stat": {
+                  "metric": "cpu"
+                }
+              }
+            },
+            {
+              "id": "ram",
+              "x": 6,
+              "y": 2,
+              "w": 2,
+              "label": "Memory",
+              "kind": {
+                "Stat": {
+                  "metric": "mem"
+                }
+              }
+            },
+            {
+              "id": "net",
+              "x": 6,
+              "y": 3,
+              "w": 2,
+              "label": "Network",
+              "kind": {
+                "Stat": {
+                  "metric": "net"
+                }
+              }
+            }
           ]
         },
         {
           "id": "shortcuts",
           "name": "Shortcuts",
           "tiles": [
-            { "id": "prev", "x": 0, "y": 0, "label": "Previous", "icon": "skip_previous", "kind": "Button",
-              "on_press": { "type": "media", "cmd": "Previous" } },
-            { "id": "play", "x": 1, "y": 0, "label": "Play/Pause", "icon": "play_pause", "kind": "Button",
-              "on_press": { "type": "media", "cmd": "PlayPause" } },
-            { "id": "next", "x": 2, "y": 0, "label": "Next", "icon": "skip_next", "kind": "Button",
-              "on_press": { "type": "media", "cmd": "Next" } },
-            { "id": "screenshot", "x": 3, "y": 0, "label": "Screenshot", "icon": "screenshot", "kind": "Button",
-              "on_press": { "type": "hotkey", "keys": "printscreen" } },
-            { "id": "copy", "x": 4, "y": 0, "label": "Copy", "icon": "copy", "kind": "Button",
-              "on_press": { "type": "hotkey", "keys": "ctrl+c" } },
-            { "id": "paste", "x": 5, "y": 0, "label": "Paste", "icon": "paste", "kind": "Button",
-              "on_press": { "type": "hotkey", "keys": "ctrl+v" } },
-            { "id": "undo", "x": 6, "y": 0, "label": "Undo", "icon": "undo", "kind": "Button",
-              "on_press": { "type": "hotkey", "keys": "ctrl+z" } },
-            { "id": "browser", "x": 7, "y": 0, "label": "Browser", "icon": "public", "kind": "Button",
-              "on_press": { "type": "launch", "target": "https://github.com/monishbl/mira" } },
-            { "id": "focus", "x": 0, "y": 1, "w": 2, "label": "Focus mode", "icon": "do_not_disturb", "kind": "Toggle",
-              "on_press": { "type": "volume", "target": "out:default", "set": 0.2 },
-              "off_press": { "type": "volume", "target": "out:default", "set": 0.5 } },
-            { "id": "sig", "x": 2, "y": 1, "w": 2, "label": "Signature", "icon": "edit", "kind": "Button",
-              "on_press": { "type": "type", "text": "Sent from Mira" } },
-            { "id": "weather", "x": 4, "y": 1, "w": 4, "h": 3, "label": "Weather", "kind": "Weather" },
-            { "id": "cpu2", "x": 0, "y": 2, "w": 4, "h": 2, "label": "CPU", "kind": { "Stat": { "metric": "cpu" } } }
+            {
+              "id": "prev",
+              "x": 0,
+              "y": 0,
+              "label": "Previous",
+              "icon": "skip_previous",
+              "kind": "Button",
+              "on_press": {
+                "type": "media",
+                "cmd": "Previous"
+              }
+            },
+            {
+              "id": "play",
+              "x": 1,
+              "y": 0,
+              "label": "Play/Pause",
+              "icon": "play_pause",
+              "kind": "Button",
+              "on_press": {
+                "type": "media",
+                "cmd": "PlayPause"
+              }
+            },
+            {
+              "id": "next",
+              "x": 2,
+              "y": 0,
+              "label": "Next",
+              "icon": "skip_next",
+              "kind": "Button",
+              "on_press": {
+                "type": "media",
+                "cmd": "Next"
+              }
+            },
+            {
+              "id": "screenshot",
+              "x": 3,
+              "y": 0,
+              "label": "Screenshot",
+              "icon": "screenshot",
+              "kind": "Button",
+              "on_press": {
+                "type": "hotkey",
+                "keys": "printscreen"
+              }
+            },
+            {
+              "id": "copy",
+              "x": 4,
+              "y": 0,
+              "label": "Copy",
+              "icon": "copy",
+              "kind": "Button",
+              "on_press": {
+                "type": "hotkey",
+                "keys": "ctrl+c"
+              }
+            },
+            {
+              "id": "paste",
+              "x": 5,
+              "y": 0,
+              "label": "Paste",
+              "icon": "paste",
+              "kind": "Button",
+              "on_press": {
+                "type": "hotkey",
+                "keys": "ctrl+v"
+              }
+            },
+            {
+              "id": "undo",
+              "x": 6,
+              "y": 0,
+              "label": "Undo",
+              "icon": "undo",
+              "kind": "Button",
+              "on_press": {
+                "type": "hotkey",
+                "keys": "ctrl+z"
+              }
+            },
+            {
+              "id": "browser",
+              "x": 7,
+              "y": 0,
+              "label": "Browser",
+              "icon": "public",
+              "kind": "Button",
+              "on_press": {
+                "type": "launch",
+                "target": "https://github.com/monishbl/mira"
+              }
+            },
+            {
+              "id": "focus",
+              "x": 0,
+              "y": 1,
+              "w": 2,
+              "label": "Focus mode",
+              "icon": "do_not_disturb",
+              "kind": "Toggle",
+              "on_press": {
+                "type": "volume",
+                "target": "out:default",
+                "set": 0.2
+              },
+              "off_press": {
+                "type": "volume",
+                "target": "out:default",
+                "set": 0.5
+              }
+            },
+            {
+              "id": "sig",
+              "x": 2,
+              "y": 1,
+              "w": 2,
+              "label": "Signature",
+              "icon": "edit",
+              "kind": "Button",
+              "on_press": {
+                "type": "type",
+                "text": "Sent from Mira"
+              }
+            },
+            {
+              "id": "weather",
+              "x": 4,
+              "y": 1,
+              "w": 4,
+              "h": 3,
+              "label": "Weather",
+              "kind": "Weather"
+            },
+            {
+              "id": "cpu2",
+              "x": 0,
+              "y": 2,
+              "w": 4,
+              "h": 2,
+              "label": "CPU",
+              "kind": {
+                "Stat": {
+                  "metric": "cpu"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": "ai",
+          "name": "AI",
+          "apps": [
+            "code",
+            "cursor"
+          ],
+          "tiles": [
+            {
+              "id": "ai-gallery",
+              "x": 0,
+              "y": 0,
+              "w": 8,
+              "h": 4,
+              "label": "AI sessions",
+              "kind": "AiSessions"
+            }
           ]
         }
       ]

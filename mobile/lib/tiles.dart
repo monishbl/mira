@@ -73,6 +73,7 @@ IconData kindIcon(String kind, String? icon) => icon != null
         'Timer' => Icons.timer_rounded,
         'Notes' => Icons.checklist_rounded,
         'Notifications' => Icons.notifications_rounded,
+        'AiSessions' => Icons.auto_awesome_rounded,
         'Pomodoro' => Icons.self_improvement_rounded,
         'Stopwatch' => Icons.av_timer_rounded,
         _ => Icons.circle_outlined,
@@ -92,6 +93,7 @@ Widget buildTile(TileDef t, DeckState s) => switch (t.kind) {
   'Weather' => WeatherTile(state: s),
   'Notes' => NotesTile(tile: t, state: s),
   'Notifications' => NotificationsTile(state: s),
+  'AiSessions' => AiSessionsTile(state: s),
   'Timer' => TimerTile(id: t.id, tools: s.time),
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
@@ -863,6 +865,112 @@ class WeatherTile extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+// ---- AI sessions gallery ------------------------------------------------------------------
+
+String _tok(num n) => n >= 1e6 ? '${(n / 1e6).toStringAsFixed(1)}M' : (n >= 1e3 ? '${(n / 1e3).toStringAsFixed(0)}k' : '$n');
+
+class AiSessionsTile extends StatelessWidget {
+  const AiSessionsTile({super.key, required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final ai = state.ai;
+    final sessions = ((ai?['sessions'] as List?) ?? const []).cast<Map>();
+    return Module(
+      circle: false,
+      padding: 14,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome_rounded, color: kAccent, size: 18),
+              const SizedBox(width: 8),
+              const Text('AI sessions', style: TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
+              const Spacer(),
+              if (ai != null)
+                Text('${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
+                    style: const TextStyle(color: kMuted, fontSize: 12)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: sessions.isEmpty
+                ? const Center(child: Text('No recent Claude Code sessions', style: TextStyle(color: kMuted)))
+                : LayoutBuilder(
+                    builder: (context, c) {
+                      final cols = (c.maxWidth / 260).floor().clamp(1, 4);
+                      return GridView.count(
+                        padding: EdgeInsets.zero,
+                        crossAxisCount: cols,
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        childAspectRatio: (c.maxWidth / cols) / 118,
+                        children: [for (final s in sessions) _AiCard(s: s)],
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AiCard extends StatelessWidget {
+  const _AiCard({required this.s});
+  final Map s;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = s['status'] as String;
+    final (color, label) = switch (status) {
+      'waiting' => (kOrange, 'Needs you'),
+      'working' => (const Color(0xFF64D2FF), 'Working'),
+      'your-turn' => (kGreen, 'Your turn'),
+      _ => (kMuted, 'Idle'),
+    };
+    final age = DateTime.now().millisecondsSinceEpoch ~/ 1000 - (s['last_activity'] as num).toInt();
+    final ago = age < 60 ? 'now' : (age < 3600 ? '${age ~/ 60}m' : '${age ~/ 3600}h');
+    final detail = (s['detail'] as String).isNotEmpty ? s['detail'] as String : s['last_prompt'] as String;
+    final model = (s['model'] as String).replaceFirst('claude-', '');
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: kTileHi,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: status == 'waiting' ? kOrange : Colors.transparent, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(color: color.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(99)),
+                child: Text(label, style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
+              ),
+              const Spacer(),
+              Text('$model · $ago', style: const TextStyle(color: kMuted, fontSize: 11)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(s['title'] as String,
+              maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: kText, fontWeight: FontWeight.w700)),
+          Text([s['project'], s['branch']].where((x) => (x as String).isNotEmpty).join(' · '),
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
+          const Spacer(),
+          Text(detail, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: status == 'waiting' ? kOrange : kMuted, fontSize: 12)),
+        ],
       ),
     );
   }

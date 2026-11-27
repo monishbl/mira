@@ -33,6 +33,12 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
         .route("/hooks/{name}", post(incoming_hook))
+        .route("/api/claude-hook", post(claude_hook))
+        .route(
+            "/api/claude-hooks",
+            get(claude_hooks_status).post(install_claude_hooks),
+        )
+        .route("/api/ai", get(ai_overview))
         .route(
             "/api/integrations/weather",
             post(set_weather).delete(clear_weather),
@@ -427,5 +433,85 @@ async fn put_notes(State(st): St, Json(notes): Json<Vec<mira_proto::Note>>) -> R
     match st.hub.replace_config(cfg) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// Claude Code hook events (installed via the admin panel, opt-in).
+async fn claude_hook(State(st): St, Json(v): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    st.hub.ai.hook(&v);
+    Json(json!({}))
+}
+
+async fn ai_overview(State(st): St) -> Json<mira_proto::AiOverview> {
+    Json(st.hub.ai.overview.borrow().clone())
+}
+
+const HOOK_CMD: &str = "curl -s -m 2 -X POST http://127.0.0.1:7700/api/claude-hook -H 'content-type: application/json' --data-binary @- >/dev/null 2>&1 || true";
+const HOOK_EVENTS: &[&str] = &[
+    "Notification",
+    "Stop",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+];
+
+fn claude_settings() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|h| {
+        std::path::PathBuf::from(h)
+            .join(".claude")
+            .join("settings.json")
+    })
+}
+
+fn hooks_installed(v: &serde_json::Value) -> bool {
+    v["hooks"]["Notification"]
+        .to_string()
+        .contains("/api/claude-hook")
+}
+
+async fn claude_hooks_status() -> Json<serde_json::Value> {
+    let installed = claude_settings()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| hooks_installed(&v));
+    Json(json!({ "installed": installed }))
+}
+
+/// Adds Mira's hooks to ~/.claude/settings.json (keeps everything else,
+/// writes a backup). Only runs when the user clicks it in the admin panel.
+async fn install_claude_hooks() -> Response {
+    let Some(path) = claude_settings() else {
+        return err(StatusCode::NOT_FOUND, "no home directory");
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    let mut v: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                format!("{} isn't valid JSON: {e}", path.display()),
+            );
+        }
+    };
+    if hooks_installed(&v) {
+        return Json(json!({ "ok": true, "already": true })).into_response();
+    }
+    let _ = std::fs::write(path.with_extension("json.mira-backup"), &text);
+    if !v["hooks"].is_object() {
+        v["hooks"] = json!({});
+    }
+    for ev in HOOK_EVENTS {
+        let entry = json!({ "matcher": "", "hooks": [{ "type": "command", "command": HOOK_CMD }] });
+        match v["hooks"][*ev].as_array_mut() {
+            Some(a) => a.push(entry),
+            None => v["hooks"][*ev] = json!([entry]),
+        }
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default()) {
+        Ok(()) => Json(json!({ "ok": true, "path": path.display().to_string() })).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

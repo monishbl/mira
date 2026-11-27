@@ -44,6 +44,7 @@ pub struct Hub {
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
+    pub ai: Arc<crate::ai::Ai>,
 }
 
 impl Hub {
@@ -110,6 +111,7 @@ impl Hub {
             weather: watch::Sender::new(None),
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
+            ai: Arc::new(crate::ai::Ai::new()),
         }))
     }
 

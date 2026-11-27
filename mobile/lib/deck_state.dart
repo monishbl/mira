@@ -121,6 +121,9 @@ class DeckState extends ChangeNotifier {
   NowPlaying? nowPlaying;
   Map<String, dynamic>? weather;
 
+  /// AI coding sessions + usage.
+  Map<String, dynamic>? ai;
+
   /// Recent PC notifications (newest first) and the latest one as a banner.
   List<Map<String, dynamic>> notifications = [];
   Map<String, dynamic>? banner;
@@ -378,6 +381,8 @@ class DeckState extends ChangeNotifier {
         phoneMedia.onStatus(body['stream'], body['ok'], body['detail']);
       case 'PcAudioFormat':
         phoneMedia.onPcAudioFormat(body['rate'], body['channels']);
+      case 'Ai':
+        ai = Map<String, dynamic>.from(body);
       case 'Notifications':
         notifications = [for (final n in (body as List).reversed) Map<String, dynamic>.from(n)];
       case 'Notification':

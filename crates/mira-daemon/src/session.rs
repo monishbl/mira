@@ -32,6 +32,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut hooks_rx = hub.hooks.subscribe();
     let mut weather_rx = hub.weather.subscribe();
     let mut notify_rx = hub.notify_tx.subscribe();
+    let mut ai_rx = hub.ai.overview.subscribe();
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -66,6 +67,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Notes(notes)).await;
     let recent: Vec<_> = hub.notifications.lock().unwrap().iter().cloned().collect();
     send(ServerMsg::Notifications(recent)).await;
+    let ai = ai_rx.borrow_and_update().clone();
+    send(ServerMsg::Ai(ai)).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
@@ -119,6 +122,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = ai_rx.changed() => {
+                let ai = ai_rx.borrow_and_update().clone();
+                send(ServerMsg::Ai(ai)).await;
             }
             Ok(n) = notify_rx.recv() => {
                 send(ServerMsg::Notification(n)).await;

@@ -234,6 +234,8 @@ pub enum ServerMsg {
     EditRejected {
         reason: String,
     },
+    /// AI coding sessions and usage.
+    Ai(AiOverview),
     /// A desktop notification on the PC.
     Notification(PcNotification),
     /// Recent notifications (on connect).
@@ -265,6 +267,32 @@ pub struct WeatherInfo {
     pub low: f32,
     /// Next hours: (local hour 0-23, temp, WMO code).
     pub hourly: Vec<(u8, f32, u8)>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiOverview {
+    pub sessions: Vec<AiSession>,
+    pub tokens_today: u64,
+    pub tokens_5h: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct AiSession {
+    /// "claude"
+    pub tool: String,
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub branch: String,
+    pub model: String,
+    /// "working" | "waiting" | "your-turn" | "idle"
+    pub status: String,
+    /// What it's waiting for (permission prompt text), if known.
+    pub detail: String,
+    /// Unix seconds.
+    pub last_activity: u64,
+    pub last_prompt: String,
+    pub tokens_today: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -345,6 +373,8 @@ pub enum TileKind {
     },
     /// Recent PC notifications.
     Notifications,
+    /// Gallery of AI coding sessions (Claude Code).
+    AiSessions,
     /// Phone-local time tools.
     Timer,
     Pomodoro,

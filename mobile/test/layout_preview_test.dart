@@ -85,6 +85,22 @@ DeckState _sample({bool editing = false, int page = 0}) {
       'hourly': [[20, 22.7, 3], [21, 21.5, 3], [22, 20.9, 61], [23, 20.6, 61], [0, 20.4, 3], [1, 20.3, 2]],
     }
   });
+  final t0 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  s.applyMessage({
+    'Ai': {
+      'tokens_today': 4720364, 'tokens_5h': 1053387,
+      'sessions': [
+        {'tool': 'claude', 'id': 'a', 'title': 'Fix flaky login test', 'project': 'webapp', 'branch': 'main', 'model': 'claude-opus-5-5',
+         'status': 'waiting', 'detail': 'Claude needs your permission to use Bash', 'last_activity': t0 - 20, 'last_prompt': '', 'tokens_today': 12000},
+        {'tool': 'claude', 'id': 'b', 'title': 'Mira M7 integrations', 'project': 'mira', 'branch': 'main', 'model': 'claude-opus-5-5',
+         'status': 'working', 'detail': '', 'last_activity': t0 - 2, 'last_prompt': 'add the AI sessions gallery', 'tokens_today': 900000},
+        {'tool': 'claude', 'id': 'c', 'title': 'Tessera audit findings', 'project': 'iRice', 'branch': 'audit-fixes', 'model': 'claude-opus-5-5',
+         'status': 'your-turn', 'detail': '', 'last_activity': t0 - 70, 'last_prompt': 'summarise the remaining issues', 'tokens_today': 300000},
+        {'tool': 'claude', 'id': 'd', 'title': 'Spaces on Cloudflare D1', 'project': 'Spaces', 'branch': 'd1-migration', 'model': 'claude-sonnet-5-5',
+         'status': 'idle', 'detail': '', 'last_activity': t0 - 9900, 'last_prompt': 'migrate the schema', 'tokens_today': 40000},
+      ],
+    }
+  });
   s.editing = editing;
   s.path = LinkPath.usb;
   s.wifiUp = true;
@@ -101,6 +117,7 @@ void main() {
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 1),
     'phone-landscape-shortcuts': (Size(915, 412), false, 2),
+    'phone-landscape-ai': (Size(915, 412), false, 3),
     'phone-landscape-edit': (Size(915, 412), true, 0),
     'tablet-landscape': (Size(1280, 800), false, 0),
     'phone-portrait': (Size(412, 915), false, 0),

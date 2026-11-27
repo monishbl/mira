@@ -47,6 +47,17 @@
 		loadWeather();
 	}
 
+	let hooksInstalled = $state<boolean | null>(null);
+	onMount(async () => {
+		hooksInstalled = (await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }))).installed;
+	});
+	async function installHooks() {
+		if (!confirm('Add Mira hooks to ~/.claude/settings.json? A backup is saved next to it. Claude Code then reports permission prompts to Mira instantly.')) return;
+		const r = await fetch('/api/claude-hooks', { method: 'POST' }).then((r) => r.json());
+		msg = r.error ? r.error : 'Hooks installed. New Claude Code sessions report to Mira.';
+		hooksInstalled = !r.error;
+	}
+
 	let notifyOn = $state(true);
 	onMount(async () => {
 		const c = (await api.config().catch(() => null)) as unknown as { integrations?: { notifications?: boolean } } | null;
@@ -74,7 +85,6 @@
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);
 	const planned = [
-		['AI sessions gallery', 'Claude Code, Codex, OpenCode: activity, waits, usage', 'M7'],
 		['OBS', 'scenes, record, stream (obs-websocket)', 'M7'],
 		['Home Assistant', 'entities, scenes, automations', 'M7'],
 		['Discord', 'mute / deafen', 'M7'],
@@ -86,6 +96,19 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>AI sessions (Claude Code)</h2><span class="grow"></span><span class="badge">on</span></div>
+	<p class="muted">
+		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
+		Optional hooks make "needs your permission" instant and exact.
+	</p>
+	{#if hooksInstalled}
+		<p class="ok">Claude Code hooks installed.</p>
+	{:else if hooksInstalled === false}
+		<button onclick={installHooks}>Install Claude Code hooks</button>
+	{/if}
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>PC notifications on phones</h2><span class="grow"></span>
 		<label class="inline"><input type="checkbox" checked={notifyOn} onchange={(e) => setNotify((e.currentTarget as HTMLInputElement).checked)} /> Mirror</label>

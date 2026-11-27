@@ -1,5 +1,6 @@
 mod adb;
 mod admin;
+mod ai;
 mod autostart;
 mod catalog;
 mod config;
@@ -104,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
     hub.spawn_plugin_refresh();
     weather::spawn(hub.clone());
     hub.spawn_notifications();
+    hub.ai.clone().spawn();
     let (server, mut incoming) = Server::new(LinkConfig::default());
     let state = Arc::new(AppState {
         server,
