@@ -48,6 +48,17 @@ pub struct Hub {
     pub obs: Arc<crate::integrations::Obs>,
     pub ha: Arc<crate::integrations::HomeAssistant>,
     pub radio: Arc<crate::radio::Radio>,
+    /// Things rules and sessions react to.
+    pub events: tokio::sync::broadcast::Sender<HubEvent>,
+}
+
+#[derive(Debug, Clone)]
+pub enum HubEvent {
+    PhoneConnected(String),
+    PhoneDisconnected(String),
+    Hook(String),
+    /// Switch every phone to this screen (id or name).
+    ShowPage(String),
 }
 
 impl Hub {
@@ -118,6 +129,7 @@ impl Hub {
             obs: Arc::new(crate::integrations::Obs::new()),
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
             radio: Arc::new(crate::radio::Radio::new()),
+            events: tokio::sync::broadcast::channel(64).0,
         }))
     }
 
@@ -474,6 +486,10 @@ impl Hub {
                         .ok_or_else(|| anyhow!("media control unavailable"))?;
                     media.control(cmd).await?;
                 }
+                Action::ShowPage { page } => {
+                    let _ = hub.events.send(HubEvent::ShowPage(page));
+                }
+                Action::Toast { text } => hub.toast(text),
                 Action::Radio { station } => {
                     let st = match station.filter(|s| !s.trim().is_empty()) {
                         Some(n) => Some(

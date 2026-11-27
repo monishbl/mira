@@ -27,6 +27,8 @@
 		http: 'HTTP request',
 		obs: 'OBS',
 		radio: 'Radio station',
+		show_page: 'Show screen on phones',
+		toast: 'Message on phones',
 		home_assistant: 'Home Assistant',
 		plugin: 'Plugin action'
 	};
@@ -42,6 +44,8 @@
 		http: { type: 'http', method: 'POST', url: '', headers: {}, body: '' },
 		obs: { type: 'obs', request: 'ToggleRecord', data: null },
 		radio: { type: 'radio', station: '' },
+		show_page: { type: 'show_page', page: '' },
+		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
@@ -180,6 +184,10 @@
 				))}
 		/>
 		<textarea rows="3" placeholder="body (optional)" bind:value={action.body}></textarea>
+	{:else if action.type === 'show_page'}
+		<input type="text" placeholder="screen name, e.g. Controls" bind:value={action.page} />
+	{:else if action.type === 'toast'}
+		<input type="text" placeholder="message" bind:value={action.text} />
 	{:else if action.type === 'radio'}
 		<input type="text" placeholder="station name (empty = stop)" bind:value={action.station} />
 	{:else if action.type === 'obs'}

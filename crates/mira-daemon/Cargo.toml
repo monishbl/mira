@@ -20,6 +20,7 @@ mira-proto.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 base64 = "0.22"
 tokio-tungstenite.workspace = true
 axum.workspace = true

@@ -48,6 +48,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             get(obs_status).post(set_obs).delete(clear_obs),
         )
         .route("/api/radio", get(radio_stations).put(put_radio))
+        .route("/api/rules", get(get_rules).put(put_rules))
         .route("/api/radio/search", get(radio_search))
         .route(
             "/api/integrations/home-assistant",
@@ -384,6 +385,7 @@ async fn incoming_hook(
     if let Some(n) = h.notify {
         st.hub.toast(n);
     }
+    let _ = st.hub.events.send(crate::hub::HubEvent::Hook(name));
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -609,4 +611,17 @@ async fn radio_stations(State(st): St) -> Json<serde_json::Value> {
 
 async fn put_radio(State(st): St, Json(stations): Json<Vec<crate::config::Station>>) -> Response {
     save_integration(&st, |i| i.radio = stations).await
+}
+
+async fn get_rules(State(st): St) -> Json<Vec<crate::config::Rule>> {
+    Json(st.hub.config.borrow().rules.clone())
+}
+
+async fn put_rules(State(st): St, Json(rules): Json<Vec<crate::config::Rule>>) -> Response {
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.rules = rules;
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
 }

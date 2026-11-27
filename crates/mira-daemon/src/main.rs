@@ -9,6 +9,7 @@ mod integrations;
 mod media;
 mod plugins;
 mod radio;
+mod rules;
 mod security;
 mod session;
 mod tray;
@@ -110,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
     hub.ai.clone().spawn();
     hub.obs.clone().spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
+    rules::spawn(hub.clone());
     {
         let radio = hub.radio.clone();
         tokio::spawn(async move {

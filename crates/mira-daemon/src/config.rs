@@ -17,6 +17,9 @@ pub struct Config {
     pub version: u32,
     /// Keyed by form factor: "phone", "tablet".
     pub layouts: BTreeMap<String, LayoutCfg>,
+    /// Automations: when a trigger fires, run actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<Rule>,
     /// Checklists shown by Notes tiles.
     #[serde(default = "default_notes")]
     pub notes: Vec<mira_proto::Note>,
@@ -145,6 +148,56 @@ pub struct TileCfg {
     pub off_press: Option<Action>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub trigger: Trigger,
+    pub actions: Vec<Action>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What starts a rule. JSON: `{"type": "app_focused", "app": "obs"}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Trigger {
+    AppFocused {
+        app: String,
+    },
+    AppUnfocused {
+        app: String,
+    },
+    PhoneConnected,
+    PhoneDisconnected,
+    /// Local time "HH:MM"; `days` 1 = Monday … 7 = Sunday (empty = every day).
+    Time {
+        at: String,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
+    Webhook {
+        name: String,
+    },
+    /// A desktop notification; filters are case-insensitive substrings.
+    Notification {
+        #[serde(default)]
+        app: Option<String>,
+        #[serde(default)]
+        contains: Option<String>,
+    },
+    ObsRecording {
+        on: bool,
+    },
+    ObsStreaming {
+        on: bool,
+    },
+}
+
 /// Everything a tile can do. JSON: `{"type": "hotkey", "keys": "ctrl+shift+t"}`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -207,6 +260,14 @@ pub enum Action {
     Radio {
         #[serde(default)]
         station: Option<String>,
+    },
+    /// Switch every phone to a screen (by id or name).
+    ShowPage {
+        page: String,
+    },
+    /// Show a message on every phone.
+    Toast {
+        text: String,
     },
     /// HTTP request (webhooks out, local APIs). Body is sent as-is.
     Http {
@@ -277,6 +338,7 @@ impl Config {
                         plugin_settings: BTreeMap::new(),
                         integrations: Integrations::default(),
                         notes: default_notes(),
+                        rules: vec![],
                     };
                     cfg.save(path)?;
                     cfg

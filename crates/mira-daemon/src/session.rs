@@ -36,6 +36,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut obs_rx = hub.obs.state.subscribe();
     let mut ha_rx = hub.ha.entities.subscribe();
     let mut radio_rx = hub.radio.playing.subscribe();
+    let mut hub_events = hub.events.subscribe();
+    let mut device_name = String::from("phone");
     let mut toasts_rx = hub.toasts.subscribe();
     let mut shown_for: Option<String> = None; // page auto-shown for the current app
     focus_rx.borrow_and_update(); // sent after Hello, with the layout
@@ -86,7 +88,13 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
                         Ok(msg) => {
                             let had_form = form.is_some();
+                            if let ClientMsg::Hello { device_name: n, .. } = &msg {
+                                device_name = n.clone();
+                            }
                             handle(&hub, &send, msg, &mut form, &mut media, peer).await;
+                            if !had_form && form.is_some() {
+                                let _ = hub.events.send(crate::hub::HubEvent::PhoneConnected(device_name.clone()));
+                            }
                             if !had_form && form.is_some() {
                                 sent_states.clear();
                                 push_states(&hub, &send, &mut sent_states).await;
@@ -109,6 +117,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     }
                     Event::Closed(reason) => {
                         info!(session = %id, ?reason, "phone session ended");
+                        let _ = hub.events.send(crate::hub::HubEvent::PhoneDisconnected(device_name.clone()));
                         break;
                     }
                     _ => {}
@@ -131,6 +140,14 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 push_states(&hub, &send, &mut sent_states).await;
                 let catalog = catalog_for(&hub);
                 send(ServerMsg::Catalog(catalog)).await; // scenes may have changed
+            }
+            Ok(e) = hub_events.recv() => {
+                if let (crate::hub::HubEvent::ShowPage(p), Some(f)) = (e, form.as_deref()) {
+                    let id = hub.config.borrow().layout(f).pages.into_iter().find(|x| x.id == p || x.name.eq_ignore_ascii_case(&p)).map(|x| x.id);
+                    if let Some(page) = id {
+                        send(ServerMsg::ShowPage { page }).await;
+                    }
+                }
             }
             Ok(()) = radio_rx.changed() => {
                 radio_rx.borrow_and_update();
