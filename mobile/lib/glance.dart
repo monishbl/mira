@@ -3,7 +3,6 @@
 // everything that wants your attention. The same cover-flow runs as a
 // screensaver; a tap wakes the music controls.
 
-import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -66,11 +65,7 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
   }
   final out = <Cover>[
     for (final h in s.history.length > 8 ? s.history.sublist(s.history.length - 8) : s.history)
-      Cover(
-        title: h.title,
-        artist: h.artist,
-        image: h.artKey != null && s.art[h.artKey] != null ? MemoryImage(s.art[h.artKey]!) : null,
-      ),
+      Cover(title: h.title, artist: h.artist, image: h.artKey != null && s.art[h.artKey] != null ? MemoryImage(s.art[h.artKey]!) : null),
   ];
   final at = out.length;
   out.add(np != null ? current(null) : Cover(title: 'Not playing', artist: 'Play something on your PC', current: true));
@@ -97,6 +92,12 @@ class CoverFlowStage extends StatefulWidget {
   @visibleForTesting
   static double debugLastStep = 1;
 
+  /// Strip position and the card in front at the last frame (tests).
+  @visibleForTesting
+  static double debugPos = 0;
+  @visibleForTesting
+  static String? debugFrontKey;
+
   @override
   State<CoverFlowStage> createState() => _CoverFlowStageState();
 }
@@ -117,6 +118,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   late final AnimationController _away = AnimationController(vsync: this, duration: const Duration(seconds: 5));
   List<String> _keys = const [];
   int _current = -1;
+  String? _currentKey; // the playing song itself (its index shifts as the queue moves)
   String? _pending; // a track we asked to play, until it starts
   double _step = 1;
   double? _target; // where the current glide ends
@@ -200,9 +202,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   /// browsing (then the countdown brings you back).
   void _sync(List<Cover> covers, int current) {
     final keys = [for (final c in covers) c.key];
+    final curKey = keys.isEmpty ? null : keys[current.clamp(0, keys.length - 1)];
     if (_keys.isEmpty) {
       _keys = keys;
       _current = current;
+      _currentKey = curKey;
       _jumpTo(current.toDouble());
       return;
     }
@@ -214,6 +218,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         // The card in front is gone: show the playing track.
         _keys = keys;
         _current = current;
+        _currentKey = curKey;
         _target = null;
         _jumpTo(current.toDouble());
         _away.reset();
@@ -226,15 +231,26 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         if (target != null) _springTo((target + shift).clamp(0, keys.length - 1.0), user: _userMotion);
       }
     }
-    if (current != _current) {
-      _current = current;
+    _current = current;
+    final browsing = _dragging || _away.isAnimating;
+    if (curKey != _currentKey) {
+      // A new song (by identity: the queue shifting moves indexes around).
+      _currentKey = curKey;
       _pending = null;
-      if (_dragging || _away.isAnimating) {
-        // Browsing: stay put. On the new song already? Then we're home.
-        if (_front == current) _away.reset();
-      } else if ((_pos.value - current).abs() > 0.01 || (_target != null && _target != current)) {
+      if (browsing) {
+        if (_front == current) _away.reset(); // already on it: home
+        return;
+      }
+      if ((_pos.value - current).abs() > 0.01 || (_target != null && _target != current)) {
         _springTo(current.toDouble(), spring: _returnSpring);
       }
+      return;
+    }
+    // Never rest away from the playing song unless you're browsing.
+    if (!browsing && !_userMotion && _target == null && (_pos.value - current).abs() > 0.01) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_dragging && !_away.isAnimating && _target == null) _springTo(_current.toDouble(), spring: _returnSpring);
+      });
     }
   }
 
@@ -250,122 +266,127 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   Widget build(BuildContext context) {
     final (covers, current) = widget.debugCovers ?? coversOf(widget.state);
     _sync(covers, current);
-    return LayoutBuilder(builder: (context, c) {
-      // Rounded panel: as wide as there's room for (at least the reference's
-      // 2.2:1), cover 84% of its height.
-      final panelH = math.min(c.maxHeight, c.maxWidth / 2.2);
-      final side = panelH * 0.84;
-      // Frame hugs three covers a side (never narrower than the reference).
-      final fit = _Geometry(side, c.maxWidth, panelH);
-      final want = math.max(panelH * 2.2, 2 * (side / 2 + 3 * fit.band + panelH * 0.22));
-      final panelW = widget.framed ? math.min(c.maxWidth, want) : c.maxWidth;
-      final g = _Geometry(side, panelW, panelH);
-      _step = g.dragStep;
-      CoverFlowStage.debugLastStep = _step;
-      final pos = _pos.value;
-      // Far cards first so the front one sits on top.
-      final order = [
-        for (var i = 0; i < covers.length; i++)
-          if ((i - pos).abs() < 4.2) i,
-      ]..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
-      // Warm the neighbours' images so they don't pop in.
-      for (var d = -4; d <= 4; d++) {
-        final i = pos.round() + d;
-        final im = (i >= 0 && i < covers.length) ? covers[i].image : null;
-        if (im != null) precacheImage(im, context, onError: (_, _) {});
-      }
-      final stage = GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (_) {
-          _pos.stop();
-          _dragging = true;
-          _userMotion = true;
-          _away.reset();
-          widget.onInteract?.call();
-        },
-        onHorizontalDragUpdate: (d) {
-          var next = _pos.value - d.delta.dx / _step;
-          if (next < 0 || next > covers.length - 1) next = _pos.value - d.delta.dx / _step / 3; // resistance past the ends
-          _pos.value = next;
-        },
-        onHorizontalDragEnd: (d) {
-          _dragging = false;
-          final v = -(d.primaryVelocity ?? 0) / _step; // cards per second
-          // Project where a free glide would stop, then snap there.
-          final target = (_pos.value + v * 0.22).roundToDouble().clamp(0.0, covers.length - 1.0);
-          _springTo(target, velocity: v, user: true);
-          _armReturn();
-        },
-        onHorizontalDragCancel: () {
-          _dragging = false;
-          _springTo(_pos.value.roundToDouble().clamp(0.0, covers.length - 1.0), user: true);
-          _armReturn();
-        },
-        child: SizedBox(
-          width: panelW,
-          height: widget.framed ? panelH : c.maxHeight,
-          child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
-            for (final i in order) _card(covers[i], i, g, pos),
-          ]),
-        ),
-      );
-      if (!widget.framed) return stage;
-      final frontCover = covers[pos.round().clamp(0, covers.length - 1)];
-      final homeLeft = _current < _front;
-      return Center(
-        child: Container(
-          width: panelW,
-          height: panelH,
-          decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(panelH * 0.1)),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(fit: StackFit.expand, children: [
-            // Soft glow in the front cover's colours, cross-fading as you browse.
-            IgnorePointer(
-              child: RepaintBoundary(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 650),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
-                  child: _Glow(key: ValueKey(frontCover.key), image: frontCover.image),
+    return LayoutBuilder(
+      builder: (context, c) {
+        // Rounded panel: as wide as there's room for (at least the reference's
+        // 2.2:1), cover 84% of its height.
+        final panelH = math.min(c.maxHeight, c.maxWidth / 2.2);
+        final side = panelH * 0.84;
+        // Frame hugs three covers a side (never narrower than the reference).
+        final fit = _Geometry(side, c.maxWidth, panelH);
+        final want = math.max(panelH * 2.2, 2 * (side / 2 + 3 * fit.band + panelH * 0.22));
+        final panelW = widget.framed ? math.min(c.maxWidth, want) : c.maxWidth;
+        final g = _Geometry(side, panelW, panelH);
+        _step = g.dragStep;
+        CoverFlowStage.debugLastStep = _step;
+        final pos = _pos.value;
+        CoverFlowStage.debugPos = pos;
+        CoverFlowStage.debugFrontKey = covers.isEmpty ? null : covers[pos.round().clamp(0, covers.length - 1)].key;
+        // Far cards first so the front one sits on top.
+        final order = [
+          for (var i = 0; i < covers.length; i++)
+            if ((i - pos).abs() < 4.2) i,
+        ]..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
+        // Warm the neighbours' images so they don't pop in.
+        for (var d = -4; d <= 4; d++) {
+          final i = pos.round() + d;
+          final im = (i >= 0 && i < covers.length) ? covers[i].image : null;
+          if (im != null) precacheImage(im, context, onError: (_, _) {});
+        }
+        final stage = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) {
+            _pos.stop();
+            _dragging = true;
+            _userMotion = true;
+            _away.reset();
+            widget.onInteract?.call();
+          },
+          onHorizontalDragUpdate: (d) {
+            var next = _pos.value - d.delta.dx / _step;
+            if (next < 0 || next > covers.length - 1) next = _pos.value - d.delta.dx / _step / 3; // resistance past the ends
+            _pos.value = next;
+          },
+          onHorizontalDragEnd: (d) {
+            _dragging = false;
+            final v = -(d.primaryVelocity ?? 0) / _step; // cards per second
+            // Project where a free glide would stop, then snap there.
+            final target = (_pos.value + v * 0.22).roundToDouble().clamp(0.0, covers.length - 1.0);
+            _springTo(target, velocity: v, user: true);
+            _armReturn();
+          },
+          onHorizontalDragCancel: () {
+            _dragging = false;
+            _springTo(_pos.value.roundToDouble().clamp(0.0, covers.length - 1.0), user: true);
+            _armReturn();
+          },
+          child: SizedBox(
+            width: panelW,
+            height: widget.framed ? panelH : c.maxHeight,
+            child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [for (final i in order) _card(covers[i], i, g, pos)]),
+          ),
+        );
+        if (!widget.framed) return stage;
+        final frontCover = covers[pos.round().clamp(0, covers.length - 1)];
+        final homeLeft = _current < _front;
+        return Center(
+          child: Container(
+            width: panelW,
+            height: panelH,
+            decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(panelH * 0.1)),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Soft glow in the front cover's colours, cross-fading as you browse.
+                IgnorePointer(
+                  child: RepaintBoundary(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 650),
+                      switchInCurve: Curves.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
+                      child: _Glow(key: ValueKey(frontCover.key), image: frontCover.image),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            stage,
-            // Back to now playing, on the side it's on; the ring fills over
-            // the 5 s before it glides back by itself.
-            Positioned(
-              left: homeLeft ? panelH * 0.05 : null,
-              right: homeLeft ? null : panelH * 0.05,
-              top: 0,
-              bottom: 0,
-              child: Center(
-                child: IgnorePointer(
-                  ignoring: !_browsing,
-                  child: AnimatedOpacity(
-                    opacity: _browsing && !_dragging ? 1 : 0,
-                    duration: const Duration(milliseconds: 220),
-                    child: AnimatedScale(
-                      scale: _browsing && !_dragging ? 1 : 0.8,
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutBack,
-                      child: GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          widget.onInteract?.call();
-                          _goHome();
-                        },
-                        child: _HomeButton(progress: _away.value, left: homeLeft, size: math.max(36, panelH * 0.17)),
+                stage,
+                // Back to now playing, on the side it's on; the ring fills over
+                // the 5 s before it glides back by itself.
+                Positioned(
+                  left: homeLeft ? panelH * 0.05 : null,
+                  right: homeLeft ? null : panelH * 0.05,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: IgnorePointer(
+                      ignoring: !_browsing,
+                      child: AnimatedOpacity(
+                        opacity: _browsing && !_dragging ? 1 : 0,
+                        duration: const Duration(milliseconds: 220),
+                        child: AnimatedScale(
+                          scale: _browsing && !_dragging ? 1 : 0.8,
+                          duration: const Duration(milliseconds: 260),
+                          curve: Curves.easeOutBack,
+                          child: GestureDetector(
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              widget.onInteract?.call();
+                              _goHome();
+                            },
+                            child: _HomeButton(progress: _away.value, left: homeLeft, size: math.max(36, panelH * 0.17)),
+                          ),
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
-          ]),
-        ),
-      );
-    });
+          ),
+        );
+      },
+    );
   }
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
@@ -407,8 +428,6 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         child: _CoverCard(
           cover: cv,
           side: g.side,
-          // Title cross-fades as covers pass the middle.
-          textOpacity: (1 - ad * 2.4).clamp(0.0, 1.0),
           shade: p.shade,
           bottomFade: p.bottomFade,
           lift: p.lift,
@@ -492,29 +511,32 @@ class _Glow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (image == null) return const SizedBox.expand();
-    return Stack(fit: StackFit.expand, children: [
-      Opacity(
-        opacity: 0.8,
-        child: Image(
-          image: ResizeImage(image!, width: 6, height: 6),
-          fit: BoxFit.fill,
-          filterQuality: FilterQuality.high,
-          gaplessPlayback: true,
-          errorBuilder: (_, _, _) => const SizedBox.shrink(),
-        ),
-      ),
-      // Keep it a glow: strongest behind the middle cover, black at the edges.
-      const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0, -0.2),
-            radius: 0.9,
-            colors: [Color(0x00000000), Color(0xB3000000), Colors.black],
-            stops: [0, 0.65, 1],
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Opacity(
+          opacity: 0.8,
+          child: Image(
+            image: ResizeImage(image!, width: 6, height: 6),
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.high,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
           ),
         ),
-      ),
-    ]);
+        // Keep it a glow: strongest behind the middle cover, black at the edges.
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0, -0.2),
+              radius: 0.9,
+              colors: [Color(0x00000000), Color(0xB3000000), Colors.black],
+              stops: [0, 0.65, 1],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -568,10 +590,9 @@ class _RingPainter extends CustomPainter {
 enum _Badge { none, play, loading }
 
 class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.cover, required this.side, required this.textOpacity, required this.shade, this.bottomFade = 0, this.lift = 0, this.badge = _Badge.none});
+  const _CoverCard({required this.cover, required this.side, required this.shade, this.bottomFade = 0, this.lift = 0, this.badge = _Badge.none});
   final Cover cover;
   final double side;
-  final double textOpacity;
   final double shade;
 
   /// 0 = front cover, 1 = side cover (bottom fades to black).
@@ -588,7 +609,9 @@ class _CoverCard extends StatelessWidget {
       decoration: const BoxDecoration(
         gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF2A2633), Color(0xFF141416)]),
       ),
-      child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: side * 0.28)),
+      child: Center(
+        child: Icon(Icons.music_note_rounded, color: Colors.white24, size: side * 0.28),
+      ),
     );
     return Container(
       width: side,
@@ -596,83 +619,78 @@ class _CoverCard extends StatelessWidget {
       decoration: lift > 0.02
           ? BoxDecoration(
               borderRadius: BorderRadius.circular(r),
-              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.55 * lift), blurRadius: side * 0.12, offset: Offset(0, side * 0.06 * lift))],
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.55 * lift),
+                  blurRadius: side * 0.12,
+                  offset: Offset(0, side * 0.06 * lift),
+                ),
+              ],
             )
           : null,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(r),
-        child: Stack(fit: StackFit.expand, children: [
-          placeholder,
-          if (cover.image != null)
-            Image(
-              image: cover.image!,
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-              errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              // Covers fade in instead of popping.
-              frameBuilder: (context, child, frame, sync) => sync
-                  ? child
-                  : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
-            ),
-          if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade)),
-          if (bottomFade > 0)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: const [0.45, 1],
-                  colors: [Colors.transparent, Colors.black.withValues(alpha: 0.92 * bottomFade)],
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            placeholder,
+            if (cover.image != null)
+              Image(
+                image: cover.image!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                // Covers fade in instead of popping.
+                frameBuilder: (context, child, frame, sync) => sync
+                    ? child
+                    : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
+              ),
+            if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade)),
+            if (bottomFade > 0)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.45, 1],
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.92 * bottomFade),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          if (textOpacity > 0)
-            Opacity(
-              opacity: textOpacity,
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                // Straight on the art, like the reference.
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(side * 0.08, 0, side * 0.08, side * 0.075),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(cover.title.isEmpty ? 'Unknown' : cover.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white, fontSize: (side * 0.06).clamp(13, 26), fontWeight: FontWeight.w400, letterSpacing: -0.3,
-                            shadows: const [Shadow(color: Color(0xB3000000), blurRadius: 14), Shadow(color: Color(0x66000000), blurRadius: 3)])),
-                    Text(cover.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: (side * 0.042).clamp(11, 17),
-                            shadows: const [Shadow(color: Color(0xB3000000), blurRadius: 14), Shadow(color: Color(0x66000000), blurRadius: 3)])),
-                  ]),
-                ),
-              ),
-            ),
-          Center(
+            Center(
               child: AnimatedSwitcher(
                 duration: const Duration(milliseconds: 220),
                 switchInCurve: Curves.easeOut,
                 switchOutCurve: Curves.easeIn,
-                transitionBuilder: (child, a) => FadeTransition(opacity: a, child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child)),
-                child: badge == _Badge.none ? const SizedBox.shrink(key: ValueKey('none')) : Container(
-                  key: ValueKey(badge),
-                  width: side * 0.22,
-                  height: side * 0.22,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.88),
-                    shape: BoxShape.circle,
-                    boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 18)],
-                  ),
-                  child: badge == _Badge.loading
-                      ? Padding(padding: EdgeInsets.all(side * 0.06), child: const CircularProgressIndicator(strokeWidth: 2.4, color: Colors.black))
-                      : Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.14),
+                transitionBuilder: (child, a) => FadeTransition(
+                  opacity: a,
+                  child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child),
                 ),
+                child: badge == _Badge.none
+                    ? const SizedBox.shrink(key: ValueKey('none'))
+                    : Container(
+                        key: ValueKey(badge),
+                        width: side * 0.22,
+                        height: side * 0.22,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.88),
+                          shape: BoxShape.circle,
+                          boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 18)],
+                        ),
+                        child: badge == _Badge.loading
+                            ? Padding(
+                                padding: EdgeInsets.all(side * 0.06),
+                                child: const CircularProgressIndicator(strokeWidth: 2.4, color: Colors.black),
+                              )
+                            : Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.14),
+                      ),
               ),
             ),
-        ]),
+          ],
+        ),
       ),
     );
   }
@@ -698,7 +716,6 @@ class PlayerCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
-    final bytes = np?.artKey == null ? null : state.art[np!.artKey];
     final pos = np?.positionMs, len = np?.lengthMs;
     final outMuted = state.audio.outputs.where((o) => o.isDefault).firstOrNull?.mute ?? false;
     return ClipRRect(
@@ -713,65 +730,72 @@ class PlayerCapsule extends StatelessWidget {
             borderRadius: BorderRadius.circular(40),
             border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
           ),
-          child: Row(children: [
-            _icon(Icons.fast_rewind_rounded, () => state.media('Previous')),
-            _icon(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, () => state.media('PlayPause'), size: 30),
-            _icon(Icons.fast_forward_rounded, () => state.media('Next')),
-            const SizedBox(width: 6),
-            // Now-playing chip: tap brings the cover-flow back to it.
-            Expanded(
-              child: GestureDetector(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onInteract?.call();
-                  coverFlowRecall.fire();
-                },
-                child: Container(
-                height: 46,
-                decoration: BoxDecoration(color: const Color(0xFF0E1422).withValues(alpha: 0.85), borderRadius: BorderRadius.circular(12)),
-                clipBehavior: Clip.antiAlias,
-                child: Stack(children: [
-                  Row(children: [
-                    Padding(
-                      padding: const EdgeInsets.all(5),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(7),
-                        child: SizedBox.square(
-                          dimension: 36,
-                          child: bytes != null
-                              ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                              : const ColoredBox(color: Color(0xFF3A2F6B), child: Icon(Icons.music_note_rounded, size: 18, color: Colors.white38)),
+          child: Row(
+            children: [
+              _icon(Icons.fast_rewind_rounded, () => state.media('Previous')),
+              _icon(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, () => state.media('PlayPause'), size: 30),
+              _icon(Icons.fast_forward_rounded, () => state.media('Next')),
+              const SizedBox(width: 6),
+              // Now-playing chip: tap brings the cover-flow back to it.
+              Expanded(
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    onInteract?.call();
+                    coverFlowRecall.fire();
+                  },
+                  child: Container(
+                    height: 46,
+                    decoration: BoxDecoration(color: const Color(0xFF0E1422).withValues(alpha: 0.85), borderRadius: BorderRadius.circular(12)),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
+                      children: [
+                        Row(
+                          children: [
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    np?.title ?? 'Not playing',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
+                                  Text(
+                                    np?.artist ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (np?.playing == true) const Icon(Icons.graphic_eq_rounded, color: Colors.white70, size: 18),
+                            const SizedBox(width: 10),
+                          ],
                         ),
-                      ),
+                        // Thin progress along the bottom of the chip.
+                        if (pos != null && len != null && len > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: LinearProgressIndicator(value: pos / len, minHeight: 2.5, color: Colors.white, backgroundColor: Colors.white12),
+                          ),
+                      ],
                     ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(np?.title ?? 'Not playing', maxLines: 1, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
-                        Text(np?.artist ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white60, fontSize: 11.5)),
-                      ]),
-                    ),
-                    if (np?.playing == true) const Icon(Icons.graphic_eq_rounded, color: Colors.white70, size: 18),
-                    const SizedBox(width: 10),
-                  ]),
-                  // Thin progress along the bottom of the chip.
-                  if (pos != null && len != null && len > 0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(value: pos / len, minHeight: 2.5, color: Colors.white, backgroundColor: Colors.white12),
-                    ),
-                ]),
+                  ),
+                ),
               ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            _icon(Icons.speaker_phone_rounded, state.phoneMedia.togglePcAudio, size: 22, on: state.phoneMedia.pcAudio),
-            _icon(Icons.tune_rounded, () => _mixer(context), size: 22),
-            _icon(outMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded, () => state.setMute('out:default', !outMuted), size: 22),
-          ]),
+              const SizedBox(width: 6),
+              _icon(Icons.speaker_phone_rounded, state.phoneMedia.togglePcAudio, size: 22, on: state.phoneMedia.pcAudio),
+              _icon(Icons.tune_rounded, () => _mixer(context), size: 22),
+              _icon(outMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded, () => state.setMute('out:default', !outMuted), size: 22),
+            ],
+          ),
         ),
       ),
     );
@@ -799,10 +823,14 @@ class MusicHero extends StatelessWidget {
   final bool showCapsule;
 
   @override
-  Widget build(BuildContext context) => Column(children: [
-    Expanded(child: CoverFlowStage(state: state, onInteract: onInteract)),
-    if (showCapsule) ...[const SizedBox(height: 12), PlayerCapsule(state: state, onInteract: onInteract)],
-  ]);
+  Widget build(BuildContext context) => Column(
+    children: [
+      Expanded(
+        child: CoverFlowStage(state: state, onInteract: onInteract),
+      ),
+      if (showCapsule) ...[const SizedBox(height: 12), PlayerCapsule(state: state, onInteract: onInteract)],
+    ],
+  );
 }
 
 // ---- Glance page --------------------------------------------------------------------
@@ -812,170 +840,132 @@ class GlanceTile extends StatelessWidget {
   final DeckState state;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
-    final h = c.maxHeight;
-    final alerts = _alerts(state);
-    Widget section(String title, Widget child, {double? height}) => Padding(
-      padding: const EdgeInsets.only(top: 18),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 6, bottom: 8),
-          child: Text(title.toUpperCase(), style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1)),
-        ),
-        // Not the primary scroll view: nested lists stay still, the page scrolls.
-        height == null ? child : SizedBox(height: height, child: child),
-      ]),
-    );
-    final feeds = state.feeds;
-    return ScrollConfiguration(
-      behavior: const ScrollBehavior().copyWith(scrollbars: false),
-      // Embedded tiles don't scroll by themselves: every vertical swipe scrolls this page.
-      child: ListView(padding: EdgeInsets.zero, physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()), children: [
-        // First screen: the music, like the reference.
-        SizedBox(height: h - 30, child: MusicHero(state: state)),
-        if (alerts.isNotEmpty) section('Needs you', Column(children: [for (final a in alerts) a])),
-        if (state.notifications.isNotEmpty)
-          section('Notifications', NotificationsTile(state: state, embedded: true),
-              height: 40 + 62.0 * math.min(6, state.notifications.length)),
-        section('Today', Row(children: [
-          Expanded(child: SizedBox(height: 190, child: WeatherTile(state: state))),
-          if (feeds.containsKey('calendar')) ...[
-            const SizedBox(width: 12),
-            Expanded(child: SizedBox(height: 190, child: FeedTile(tile: TileDef('g-cal', 0, 0, 4, 2, 'Calendar', null, 'Feed', 'calendar'), state: state, embedded: true))),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final h = c.maxHeight;
+      final alerts = glanceAlerts(state);
+      Widget section(String title, Widget child, {double? height}) => Padding(
+        padding: const EdgeInsets.only(top: 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 6, bottom: 8),
+              child: Text(
+                title.toUpperCase(),
+                style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+              ),
+            ),
+            // Not the primary scroll view: nested lists stay still, the page scrolls.
+            height == null ? child : SizedBox(height: height, child: child),
           ],
-        ])),
-        if ((state.ai?['sessions'] as List?)?.isNotEmpty ?? false)
-          section('AI sessions', AiSessionsTile(state: state, embedded: true),
-              height: 70 + 132.0 * (((state.ai?['sessions'] as List).length + 1) ~/ 2).clamp(1, 4)),
-        if (feeds.containsKey('github'))
-          section('GitHub', FeedTile(tile: TileDef('g-gh', 0, 0, 4, 2, 'GitHub', null, 'Feed', 'github'), state: state, embedded: true), height: 220),
-        const SizedBox(height: 24),
-      ]),
-    );
-  });
+        ),
+      );
+      final feeds = state.feeds;
+      return ScrollConfiguration(
+        behavior: const ScrollBehavior().copyWith(scrollbars: false),
+        // Embedded tiles don't scroll by themselves: every vertical swipe scrolls this page.
+        child: ListView(
+          padding: EdgeInsets.zero,
+          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          children: [
+            // First screen: the music, like the reference.
+            SizedBox(
+              height: h - 30,
+              child: MusicHero(state: state),
+            ),
+            if (alerts.isNotEmpty) section('Needs you', Column(children: [for (final a in alerts) a])),
+            if (state.notifications.isNotEmpty)
+              section('Notifications', NotificationsTile(state: state, embedded: true), height: 40 + 62.0 * math.min(6, state.notifications.length)),
+            section(
+              'Today',
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(height: 190, child: WeatherTile(state: state)),
+                  ),
+                  if (feeds.containsKey('calendar')) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: SizedBox(
+                        height: 190,
+                        child: FeedTile(tile: TileDef('g-cal', 0, 0, 4, 2, 'Calendar', null, 'Feed', 'calendar'), state: state, embedded: true),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if ((state.ai?['sessions'] as List?)?.isNotEmpty ?? false)
+              section(
+                'AI sessions',
+                AiSessionsTile(state: state, embedded: true),
+                height: 70 + 132.0 * (((state.ai?['sessions'] as List).length + 1) ~/ 2).clamp(1, 4),
+              ),
+            if (feeds.containsKey('github'))
+              section('GitHub', FeedTile(tile: TileDef('g-gh', 0, 0, 4, 2, 'GitHub', null, 'Feed', 'github'), state: state, embedded: true), height: 220),
+            const SizedBox(height: 24),
+          ],
+        ),
+      );
+    },
+  );
+}
 
-  /// Things that want you now: AI sessions waiting, limits running out,
-  /// reviews, an event about to start.
-  static List<Widget> _alerts(DeckState s) {
-    final out = <Widget>[];
-    Widget row(IconData icon, Color color, String title, String sub) => Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: kTile, borderRadius: BorderRadius.circular(18), border: Border.all(color: color.withValues(alpha: 0.5))),
-      child: Row(children: [
+/// Things that want you now: AI sessions waiting, limits running out,
+/// reviews, an event about to start.
+List<Widget> glanceAlerts(DeckState s) {
+  final out = <Widget>[];
+  Widget row(IconData icon, Color color, String title, String sub) => Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: kTile,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: color.withValues(alpha: 0.5)),
+    ),
+    child: Row(
+      children: [
         Icon(icon, color: color),
         const SizedBox(width: 12),
         Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
-            if (sub.isNotEmpty) Text(sub, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12.5)),
-          ]),
-        ),
-      ]),
-    );
-    for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>()) {
-      if (a['status'] == 'waiting') {
-        out.add(row(Icons.auto_awesome_rounded, kOrange, '${a['title']} needs you', a['detail'] as String? ?? ''));
-      }
-    }
-    for (final q in (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const []).cast<Map>()) {
-      final pct = (q['used_pct'] as num).toDouble();
-      if (pct >= 80) out.add(row(Icons.data_usage_rounded, pct >= 95 ? kRed : kOrange, '${q['label']} limit at ${pct.round()}%', q['profile'] as String? ?? ''));
-    }
-    for (final it in ((s.feeds['github']?['items'] as List?) ?? const []).cast<Map>()) {
-      if (it['accent'] == 'orange') out.add(row(Icons.merge_type_rounded, kOrange, it['title'] ?? '', it['sub'] ?? ''));
-      if (it['accent'] == 'red') out.add(row(Icons.error_outline_rounded, kRed, 'Checks failed: ${it['title']}', it['sub'] ?? ''));
-    }
-    for (final it in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>()) {
-      if (it['accent'] == 'orange') out.add(row(Icons.event_rounded, kOrange, '${it['title']} ${it['trailing']}', it['sub'] ?? ''));
-    }
-    return out;
-  }
-}
-
-// ---- screensaver -----------------------------------------------------------------------
-
-/// Full-screen cover-flow. A tap brings up the music controls (they hide
-/// again after a few seconds); swipe down or the chevron returns to the deck.
-class Screensaver extends StatefulWidget {
-  const Screensaver({super.key, required this.state, required this.onExit});
-  final DeckState state;
-  final VoidCallback onExit;
-  @override
-  State<Screensaver> createState() => _ScreensaverState();
-}
-
-class _ScreensaverState extends State<Screensaver> {
-  bool _controls = false;
-  Timer? _hide;
-
-  void _wake() {
-    setState(() => _controls = true);
-    _hide?.cancel();
-    _hide = Timer(const Duration(seconds: 6), () {
-      if (mounted) setState(() => _controls = false);
-    });
-  }
-
-  @override
-  void dispose() {
-    _hide?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.black,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _wake,
-      onVerticalDragEnd: (d) {
-        if ((d.primaryVelocity ?? 0) > 300) widget.onExit();
-      },
-      child: SafeArea(
-        child: ListenableBuilder(
-          listenable: widget.state,
-          builder: (context, _) => Stack(children: [
-            // A faint warm glow behind the covers.
-            const Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(center: Alignment(0, -0.9), radius: 1.2, colors: [Color(0x22FFB070), Colors.transparent]),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+              ),
+              if (sub.isNotEmpty)
+                Text(
+                  sub,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kMuted, fontSize: 12.5),
                 ),
-              ),
-            ),
-            Positioned.fill(
-              child: AnimatedPadding(
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeOutCubic,
-                padding: EdgeInsets.fromLTRB(16, 16, 16, _controls ? 92 : 16),
-                child: CoverFlowStage(state: widget.state, onInteract: _wake, onCenterTap: _controls ? null : _wake),
-              ),
-            ),
-            // Wake: the controls slide up.
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 320),
-              curve: Curves.easeOutCubic,
-              left: 24,
-              right: 24,
-              bottom: _controls ? 16 : -90,
-              child: PlayerCapsule(state: widget.state, onInteract: _wake),
-            ),
-            AnimatedOpacity(
-              duration: const Duration(milliseconds: 250),
-              opacity: _controls ? 1 : 0,
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: IconButton(
-                  tooltip: 'Back to deck',
-                  onPressed: widget.onExit,
-                  icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white70, size: 30),
-                ),
-              ),
-            ),
-          ]),
+            ],
+          ),
         ),
-      ),
+      ],
     ),
   );
+  for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>()) {
+    if (a['status'] == 'waiting') {
+      out.add(row(Icons.auto_awesome_rounded, kOrange, '${a['title']} needs you', a['detail'] as String? ?? ''));
+    }
+  }
+  for (final q in (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const []).cast<Map>()) {
+    final pct = (q['used_pct'] as num).toDouble();
+    if (pct >= 80) out.add(row(Icons.data_usage_rounded, pct >= 95 ? kRed : kOrange, '${q['label']} limit at ${pct.round()}%', q['profile'] as String? ?? ''));
+  }
+  for (final it in ((s.feeds['github']?['items'] as List?) ?? const []).cast<Map>()) {
+    if (it['accent'] == 'orange') out.add(row(Icons.merge_type_rounded, kOrange, it['title'] ?? '', it['sub'] ?? ''));
+    if (it['accent'] == 'red') out.add(row(Icons.error_outline_rounded, kRed, 'Checks failed: ${it['title']}', it['sub'] ?? ''));
+  }
+  for (final it in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>()) {
+    if (it['accent'] == 'orange') out.add(row(Icons.event_rounded, kOrange, '${it['title']} ${it['trailing']}', it['sub'] ?? ''));
+  }
+  return out;
 }

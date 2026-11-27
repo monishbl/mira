@@ -176,7 +176,7 @@ void main() {
         child: MaterialApp(
           theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
           builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.15)), child: w!),
-          home: DeckScreen(state: _sample(page: page), autoStart: false),
+          home: DeckScreen(state: _sample(page: page), autoStart: false, startPage: 1),
         ),
       ));
       await tester.pump(const Duration(milliseconds: 300));
@@ -184,35 +184,66 @@ void main() {
     });
   }
 
-  // Cover-flow screensaver: asleep, then woken by a tap.
-  testWidgets('screensaver', (tester) async {
+  // Home: music; swipe down = quick + notifications; up = today; idle = dim.
+  testWidgets('home', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
     final s = _sample();
-    for (final (t, a) in [('Wait', 'M83'), ('Outro', 'M83'), ('Reunion', 'M83')]) {
-      s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': t, 'artist': a, 'album': '', 'playing': true, 'position_ms': 0, 'length_ms': 1, 'can_seek': false, 'art_key': null}});
-    }
     s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
     s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
+      {'title': 'Wait', 'sub': 'M83', 'trailing': '', 'accent': 'past', 'tap': 'spotify:0', 'image': null},
       {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
-      {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:0', 'image': null},
-      {'title': 'Steve McQueen', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:1', 'image': null},
+      {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:2', 'image': null},
+      {'title': 'Steve McQueen', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:3', 'image': null},
     ]}}});
+    s.pressSink = (_) {};
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Roboto'),
-      home: Screensaver(state: s, onExit: () {}),
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+      home: DeckScreen(state: s, autoStart: false),
     ));
     await tester.pump(const Duration(milliseconds: 600));
     expect(tester.takeException(), isNull);
-    await expectLater(find.byType(Screensaver), matchesGoldenFile('goldens/screensaver.png'));
-    await tester.tapAt(const Offset(60, 200));
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 60));
+    expect(find.text('Midnight City'), findsOneWidget, reason: 'title only in the bar, not on the cover');
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
+    Future<void> settle() async {
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
     }
+    // Swipe down (finger moves down): quick toggles + notifications.
+    await tester.flingFrom(const Offset(860, 120), const Offset(0, 260), 1200);
+    await settle();
+    expect(find.text('Lock PC'), findsOneWidget);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-quick.png'));
+    // Up twice (wraps past the music): today.
+    await tester.flingFrom(const Offset(860, 300), const Offset(0, -260), 1200);
+    await settle();
+    await tester.flingFrom(const Offset(860, 300), const Offset(0, -260), 1200);
+    await settle();
     expect(tester.takeException(), isNull);
-    await expectLater(find.byType(Screensaver), matchesGoldenFile('goldens/screensaver-awake.png'));
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-today.png'));
+    // Idle: back to the music, dimmed, controls tucked away.
+    await tester.pump(const Duration(seconds: 31));
+    await settle();
+    await tester.pump(const Duration(seconds: 2));
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-dim.png'));
+    // A touch wakes it (and doesn't press anything).
+    final pressed = <String>[];
+    s.pressSink = pressed.add;
+    await tester.tapAt(const Offset(457, 180));
+    await settle();
+    expect(pressed, isEmpty);
+    expect(find.text('Midnight City'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('glance tile', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
     // Glance page: the same music view on top, everything else below.
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -304,7 +335,7 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
-        home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false),
+        home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false, startPage: 1),
       ));
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull); // no overflow errors

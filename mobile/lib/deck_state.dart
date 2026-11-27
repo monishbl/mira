@@ -199,13 +199,35 @@ class DeckState extends ChangeNotifier {
   /// Allow portrait (the deck is designed landscape-first, like StandBy).
   bool allowPortrait = false;
 
-  /// Cover-flow screensaver after this many idle seconds (0 = off).
-  int screensaverAfter = 60;
+  /// Home dims (with burn-in protection) after this many idle seconds (0 = never).
+  int dimAfter = 30;
 
-  Future<void> setScreensaver(int seconds) async {
-    screensaverAfter = seconds;
-    await _prefs?.setInt('screensaver_after', seconds);
+  Future<void> setDimAfter(int seconds) async {
+    dimAfter = seconds;
+    await _prefs?.setInt('dim_after', seconds);
     notifyListeners();
+  }
+
+  /// Quick toggles shown on the quick screen, in order.
+  static const quickDefaults = ['mute', 'mic', 'pcaudio', 'play', 'display', 'lock'];
+  List<String> quick = [...quickDefaults];
+
+  Future<void> setQuick(List<String> ids) async {
+    quick = ids;
+    await _prefs?.setStringList('quick_toggles', ids);
+    notifyListeners();
+  }
+
+  /// The PC's display was turned off from here (Display toggle).
+  bool displayOff = false;
+
+  /// PC quick action: Lock, DisplayOff, DisplayOn.
+  void system(String cmd) {
+    if (cmd == 'DisplayOff' || cmd == 'DisplayOn') {
+      displayOff = cmd == 'DisplayOff';
+      notifyListeners();
+    }
+    pressSink != null ? pressSink!('system:$cmd') : link.sendMessage(json: jsonEncode({'System': {'cmd': cmd}}));
   }
 
   /// Keep the link alive with the screen off (Android foreground service).
@@ -222,7 +244,8 @@ class DeckState extends ChangeNotifier {
   Future<void> loadPrefs() async {
     _prefs ??= await SharedPreferences.getInstance();
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
-    screensaverAfter = _prefs!.getInt('screensaver_after') ?? 60;
+    dimAfter = _prefs!.getInt('dim_after') ?? 30;
+    quick = _prefs!.getStringList('quick_toggles') ?? [...quickDefaults];
   }
 
   Future<void> setAllowPortrait(bool on) async {

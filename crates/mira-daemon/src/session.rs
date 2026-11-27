@@ -293,6 +293,7 @@ async fn handle<F, Fut>(
                 .await;
             }
         }
+        ClientMsg::System { cmd } => crate::system::run(cmd),
         ClientMsg::Media(cmd) => {
             if let Some(m) = &hub.media
                 && let Err(e) = m.control(cmd).await

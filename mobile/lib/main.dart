@@ -9,7 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'glance.dart';
+import 'home.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
 
@@ -48,52 +48,81 @@ class MiraApp extends StatelessWidget {
 void showToast(BuildContext context, String text, {String? action, VoidCallback? onAction, int seconds = 3}) {
   final m = ScaffoldMessenger.of(context);
   m.hideCurrentSnackBar();
-  m.showSnackBar(SnackBar(
-    content: Text(text),
-    duration: Duration(seconds: seconds),
-    persist: false,
-    action: action == null ? null : SnackBarAction(label: action, onPressed: onAction ?? () {}),
-  ));
+  m.showSnackBar(
+    SnackBar(
+      content: Text(text),
+      duration: Duration(seconds: seconds),
+      persist: false,
+      action: action == null ? null : SnackBarAction(label: action, onPressed: onAction ?? () {}),
+    ),
+  );
 }
 
-void applyOrientation(bool allowPortrait) => SystemChrome.setPreferredOrientations(
-  allowPortrait ? [] : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
-);
+void applyOrientation(bool allowPortrait) =>
+    SystemChrome.setPreferredOrientations(allowPortrait ? [] : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
 
 class DeckScreen extends StatefulWidget {
   /// [state] and [autoStart] exist for tests/previews that render the deck
   /// without a live link.
-  const DeckScreen({super.key, this.state, this.autoStart = true});
+  const DeckScreen({super.key, this.state, this.autoStart = true, this.startPage = 0});
   final DeckState? state;
   final bool autoStart;
+
+  /// 0 = Home, 1.. = your screens (tests/previews).
+  final int startPage;
   @override
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
 class _DeckScreenState extends State<DeckScreen> {
   late final DeckState state = widget.state ?? DeckState();
-  final pager = PageController();
-  int page = 0;
+  late final pager = PageController(initialPage: widget.startPage);
+  late int page = widget.startPage;
   bool dragging = false; // a tile is being moved/resized: freeze paging
   int _errorSeen = 0;
   int _showSeen = 0;
   int _toastSeen = 0;
   int _bannerSeen = 0;
 
-  // Screensaver: cover-flow after a while without touches, while music plays.
-  bool _saver = false;
-  Timer? _idle;
+  // Idle: glide home to the music and dim (same screen; a touch wakes it).
+  final _home = GlobalKey<HomeScreenState>();
+  bool _dim = false;
+  Timer? _idle, _shiftTimer;
+  int _shift = 0; // burn-in protection: the dimmed screen drifts a few px
+  static const _shifts = [Offset.zero, Offset(4, 3), Offset(-3, 5), Offset(5, -3), Offset(-5, -4), Offset(2, -5), Offset(-4, 2)];
 
   void _touched() {
     _idle?.cancel();
-    final secs = state.screensaverAfter;
+    final secs = state.dimAfter;
     if (secs <= 0) return;
     _idle = Timer(Duration(seconds: secs), () {
       final route = ModalRoute.of(context);
       final onTop = route?.isCurrent ?? true; // no sheet or page open
-      if (mounted && onTop && !state.editing && state.nowPlaying != null) setState(() => _saver = true);
+      if (!mounted || !onTop || state.editing || dragging) return;
+      if (pager.hasClients && page != 0) pager.animateToPage(0, duration: const Duration(milliseconds: 700), curve: Curves.easeInOutCubic);
+      _home.currentState?.showMusic();
+      setState(() => _dim = true);
+      _shiftTimer?.cancel();
+      _shiftTimer = Timer.periodic(const Duration(seconds: 40), (_) {
+        if (mounted) setState(() => _shift = (_shift + 1) % _shifts.length);
+      });
     });
   }
+
+  void _wake() {
+    _shiftTimer?.cancel();
+    setState(() {
+      _dim = false;
+      _shift = 0;
+    });
+    _touched();
+  }
+
+  /// Your screens, minus any that only hold a Glance (Home replaces it).
+  List<PageDef> get _deckPages => [
+    for (final p in state.layout?.pages ?? const <PageDef>[])
+      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance'))) p,
+  ];
 
   @override
   void initState() {
@@ -106,17 +135,14 @@ class _DeckScreenState extends State<DeckScreen> {
       if (!mounted) return;
       final v = View.of(context);
       final shortest = v.physicalSize.shortestSide / v.devicePixelRatio;
-      state.start(
-        screenW: v.physicalSize.width.round(),
-        screenH: v.physicalSize.height.round(),
-        form: shortest >= 600 ? 'tablet' : 'phone',
-      );
+      state.start(screenW: v.physicalSize.width.round(), screenH: v.physicalSize.height.round(), form: shortest >= 600 ? 'tablet' : 'phone');
     });
   }
 
   @override
   void dispose() {
     _idle?.cancel();
+    _shiftTimer?.cancel();
     state.removeListener(_onState);
     super.dispose();
   }
@@ -144,11 +170,19 @@ class _DeckScreenState extends State<DeckScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text('${n['app']} · ${n['title']}',
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: kText, fontWeight: FontWeight.w700)),
+              Text(
+                '${n['app']} · ${n['title']}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: kText, fontWeight: FontWeight.w700),
+              ),
               if ((n['body'] as String).isNotEmpty)
-                Text(n['body'], maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
+                Text(
+                  n['body'],
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kMuted),
+                ),
             ],
           ),
           actions: [TextButton(onPressed: m.hideCurrentMaterialBanner, child: const Text('Dismiss'))],
@@ -158,22 +192,26 @@ class _DeckScreenState extends State<DeckScreen> {
         if (mounted && state.bannerSeq == _bannerSeen) m.hideCurrentMaterialBanner();
       });
     }
-    final pages = state.layout?.pages.length ?? 0;
-    if (pages > 0 && page >= pages) setState(() => page = pages - 1);
+    final pages = 1 + _deckPages.length; // Home + yours
+    if (page >= pages) setState(() => page = pages - 1);
+    // Home isn't editable: editing starts on your first screen.
+    if (state.editing && page == 0 && pages > 1 && pager.hasClients) {
+      pager.animateToPage(1, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
+    }
     // The PC switched apps and a screen follows that app.
     if (state.showSeq != _showSeen) {
       _showSeen = state.showSeq;
-      final i = state.layout?.pages.indexWhere((p) => p.id == state.showPageId) ?? -1;
-      if (i >= 0 && i != page && !state.editing && !dragging && pager.hasClients) {
+      final i = _deckPages.indexWhere((p) => p.id == state.showPageId) + 1;
+      if (i > 0 && i != page && !_dim && !state.editing && !dragging && pager.hasClients) {
         pager.animateToPage(i, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
       }
     }
   }
 
   String? get _pageId {
-    final l = state.layout;
-    if (l == null || l.pages.isEmpty) return null;
-    return l.pages[page.clamp(0, l.pages.length - 1)].id;
+    final pages = _deckPages;
+    if (pages.isEmpty) return null;
+    return pages[(page - 1).clamp(0, pages.length - 1)].id;
   }
 
   @override
@@ -182,19 +220,35 @@ class _DeckScreenState extends State<DeckScreen> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) => _touched(),
-      child: Stack(children: [
-        _scaffold(context),
-        if (_saver)
+      child: Stack(
+        children: [
+          TweenAnimationBuilder<Offset>(
+            tween: Tween(end: _dim ? _shifts[_shift] : Offset.zero),
+            duration: const Duration(seconds: 3),
+            curve: Curves.easeInOut,
+            builder: (context, o, child) => Transform.translate(offset: o, child: child),
+            child: _scaffold(context),
+          ),
+          // Dim: same screen, darker; the first touch only wakes it.
           Positioned.fill(
-            child: Screensaver(
-              state: state,
-              onExit: () {
-                setState(() => _saver = false);
-                _touched();
-              },
+            child: IgnorePointer(
+              ignoring: !_dim,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (_) => _wake(),
+                onVerticalDragStart: (_) => _wake(),
+                onHorizontalDragStart: (_) => _wake(),
+                child: AnimatedOpacity(
+                  opacity: _dim ? 0.62 : 0,
+                  duration: Duration(milliseconds: _dim ? 1400 : 260),
+                  curve: Curves.easeInOut,
+                  child: const ColoredBox(color: Colors.black),
+                ),
+              ),
             ),
           ),
-      ]),
+        ],
+      ),
     );
   }
 
@@ -205,15 +259,15 @@ class _DeckScreenState extends State<DeckScreen> {
           listenable: state,
           builder: (context, _) {
             final layout = state.layout;
+            final deck = DeckLayout(layout?.form ?? '', layout?.cols ?? 1, layout?.rows ?? 1, _deckPages);
             return Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
               child: Column(
                 children: [
-                  _TopStrip(
-                    state: state,
-                    onAdd: () => _gallery(context),
-                    onScreens: () => _screens(context),
-                    onSettings: () => _settings(context),
+                  AnimatedOpacity(
+                    opacity: _dim ? 0 : 1,
+                    duration: const Duration(milliseconds: 500),
+                    child: _TopStrip(state: state, onAdd: () => _gallery(context), onScreens: () => _screens(context), onSettings: () => _settings(context)),
                   ),
                   const SizedBox(height: 6),
                   Expanded(
@@ -221,28 +275,29 @@ class _DeckScreenState extends State<DeckScreen> {
                         ? _Waiting(state: state)
                         : PageView.builder(
                             controller: pager,
-                            physics: dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
-                            itemCount: layout.pages.length,
+                            physics: dragging || _dim ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+                            itemCount: 1 + deck.pages.length,
                             onPageChanged: (i) => setState(() => page = i),
-                            itemBuilder: (context, i) => DeckGrid(
-                              layout: layout,
-                              page: layout.pages[i],
-                              state: state,
-                              onDragging: (d) => setState(() => dragging = d),
-                              onMoveTo: (i) => pager.animateToPage(
-                                i,
-                                duration: const Duration(milliseconds: 320),
-                                curve: Curves.easeOutCubic,
-                              ),
-                            ),
+                            itemBuilder: (context, i) => i == 0
+                                ? HomeScreen(key: _home, state: state, dimmed: _dim)
+                                : DeckGrid(
+                                    layout: deck,
+                                    page: deck.pages[i - 1],
+                                    state: state,
+                                    onDragging: (d) => setState(() => dragging = d),
+                                    onMoveTo: (i) => pager.animateToPage(i + 1, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                                  ),
                           ),
                   ),
-                  if (layout != null && layout.pages.length > 1)
-                    _Dots(
-                      count: layout.pages.length,
-                      index: page,
-                      onTap: (i) =>
-                          pager.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
+                  if (layout != null && deck.pages.isNotEmpty)
+                    AnimatedOpacity(
+                      opacity: _dim ? 0 : 1,
+                      duration: const Duration(milliseconds: 500),
+                      child: _Dots(
+                        count: 1 + deck.pages.length,
+                        index: page,
+                        onTap: (i) => pager.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
+                      ),
                     ),
                 ],
               ),
@@ -398,10 +453,7 @@ class _Dots extends StatelessWidget {
                 duration: const Duration(milliseconds: 200),
                 width: i == index ? 18 : 7,
                 height: 7,
-                decoration: BoxDecoration(
-                  color: i == index ? Colors.white : Colors.white30,
-                  borderRadius: BorderRadius.circular(4),
-                ),
+                decoration: BoxDecoration(color: i == index ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(4)),
               ),
             ),
           ),
@@ -413,14 +465,7 @@ class _Dots extends StatelessWidget {
 // ---- grid with iOS-style edit mode ---------------------------------------------------
 
 class DeckGrid extends StatefulWidget {
-  const DeckGrid({
-    super.key,
-    required this.layout,
-    required this.page,
-    required this.state,
-    required this.onDragging,
-    required this.onMoveTo,
-  });
+  const DeckGrid({super.key, required this.layout, required this.page, required this.state, required this.onDragging, required this.onMoveTo});
   final DeckLayout layout;
   final PageDef page;
   final DeckState state;
@@ -435,10 +480,7 @@ class DeckGrid extends StatefulWidget {
 class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin {
   static const gap = 12.0;
   static const edge = 44.0; // px from the side that carries a tile to the next screen
-  late final AnimationController _jiggle = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 280),
-  );
+  late final AnimationController _jiggle = AnimationController(vsync: this, duration: const Duration(milliseconds: 280));
 
   // Active gesture
   String? _id;
@@ -522,8 +564,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     if (side == _edgeSide) return;
     _edgeTimer?.cancel();
     // Only carry it if it fits over there (checked here, before flipping).
-    final full = side != 0 &&
-        freeSpot(pages[i + side].tiles, t.w, t.h, widget.layout.cols, widget.layout.rows) == null;
+    final full = side != 0 && freeSpot(pages[i + side].tiles, t.w, t.h, widget.layout.cols, widget.layout.rows) == null;
     setState(() {
       _edgeSide = side;
       _edgeFull = full;
@@ -594,8 +635,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
   void _remove(TileDef t) {
     HapticFeedback.mediumImpact();
     widget.state.removeTile(widget.page.id, t.id);
-    showToast(context, 'Removed ${t.label.isEmpty ? 'control' : t.label}',
-        action: 'Undo', onAction: widget.state.undoRemove, seconds: 5);
+    showToast(context, 'Removed ${t.label.isEmpty ? 'control' : t.label}', action: 'Undo', onAction: widget.state.undoRemove, seconds: 5);
   }
 
   void _openTile(TileDef t) {
@@ -659,66 +699,68 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       // Draw the dragged tile last so it floats above the others.
       final ordered = [...tiles.where((t) => t.id != _id), ...tiles.where((t) => t.id == _id)];
       return Stack(
-          clipBehavior: Clip.none,
-          children: [
-            // Long-press on empty space enters edit mode. It sits behind the
-            // tiles, so holding a control (push to talk, a slider) never does.
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: portrait || editing
-                    ? null
-                    : () {
-                        HapticFeedback.mediumImpact();
-                        widget.state.setEditing(true);
-                      },
-              ),
+        clipBehavior: Clip.none,
+        children: [
+          // Long-press on empty space enters edit mode. It sits behind the
+          // tiles, so holding a control (push to talk, a slider) never does.
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: portrait || editing
+                  ? null
+                  : () {
+                      HapticFeedback.mediumImpact();
+                      widget.state.setEditing(true);
+                    },
             ),
-            if (canEdit)
-              for (var y = 0; y < rows; y++)
-                for (var x = 0; x < cols; x++)
-                  Positioned.fromRect(
-                    rect: rectOf(x, y, 1, 1),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white10),
-                      ),
-                    ),
-                  ),
-            if (landing != null)
-              Positioned.fromRect(
-                rect: landing,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(moduleRadius(landing.size)),
-                    border: Border.all(color: Colors.white38, width: 1.5),
-                  ),
-                ),
-              ),
-            if (portrait && editing)
-              const Center(child: Text('Rotate to landscape to edit', style: TextStyle(color: kMuted))),
-            for (final t in ordered) _tile(t, shown, rectOf, cw, ch, canEdit),
-            // Edge glow: keep holding to carry the tile to the next screen.
-            if (_edgeSide != 0)
-              Positioned(
-                top: 0,
-                bottom: 0,
-                left: _edgeSide < 0 ? -10 : null,
-                right: _edgeSide > 0 ? -10 : null,
-                width: 14,
-                child: IgnorePointer(
+          ),
+          if (canEdit)
+            for (var y = 0; y < rows; y++)
+              for (var x = 0; x < cols; x++)
+                Positioned.fromRect(
+                  rect: rectOf(x, y, 1, 1),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(8),
-                      boxShadow: [BoxShadow(color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.6), blurRadius: 16)],
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: Colors.white10),
                     ),
                   ),
                 ),
+          if (landing != null)
+            Positioned.fromRect(
+              rect: landing,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(moduleRadius(landing.size)),
+                  border: Border.all(color: Colors.white38, width: 1.5),
+                ),
               ),
-          ],
+            ),
+          if (portrait && editing)
+            const Center(
+              child: Text('Rotate to landscape to edit', style: TextStyle(color: kMuted)),
+            ),
+          for (final t in ordered) _tile(t, shown, rectOf, cw, ch, canEdit),
+          // Edge glow: keep holding to carry the tile to the next screen.
+          if (_edgeSide != 0)
+            Positioned(
+              top: 0,
+              bottom: 0,
+              left: _edgeSide < 0 ? -10 : null,
+              right: _edgeSide > 0 ? -10 : null,
+              width: 14,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [BoxShadow(color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.6), blurRadius: 16)],
+                  ),
+                ),
+              ),
+            ),
+        ],
       );
     },
   );
@@ -734,43 +776,30 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     child: Icon(icon, size: size * 0.66, color: fg),
   );
 
-  Widget _pan({required TileDef t, required bool resize, required double cw, required double ch, required Widget child}) =>
-      RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: {
-          EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(
-            EagerPan.new,
-            (r) => r
-              ..onStart = ((_) => _start(t, resize))
-              ..onUpdate = ((d) => _update(t, d, cw, ch))
-              ..onEnd = ((_) => _end(t, cw, ch, fromBody: !resize))
-              ..onCancel = (() {
-                if (_id == t.id) _reset();
-              }),
-          ),
-        },
-        child: child,
-      );
+  Widget _pan({required TileDef t, required bool resize, required double cw, required double ch, required Widget child}) => RawGestureDetector(
+    behavior: HitTestBehavior.opaque,
+    gestures: {
+      EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(
+        EagerPan.new,
+        (r) => r
+          ..onStart = ((_) => _start(t, resize))
+          ..onUpdate = ((d) => _update(t, d, cw, ch))
+          ..onEnd = ((_) => _end(t, cw, ch, fromBody: !resize))
+          ..onCancel = (() {
+            if (_id == t.id) _reset();
+          }),
+      ),
+    },
+    child: child,
+  );
 
-  Widget _tile(
-    TileDef t,
-    List<TileDef> shown,
-    Rect Function(int, int, int, int) rectOf,
-    double cw,
-    double ch,
-    bool canEdit,
-  ) {
+  Widget _tile(TileDef t, List<TileDef> shown, Rect Function(int, int, int, int) rectOf, double cw, double ch, bool canEdit) {
     final active = _id == t.id;
     final s = shown.firstWhere((e) => e.id == t.id, orElse: () => t);
     var rect = active ? rectOf(t.x, t.y, t.w, t.h) : rectOf(s.x, s.y, s.w, s.h);
     if (active && !_resizing) rect = rect.shift(_delta);
     if (active && _resizing) {
-      rect = Rect.fromLTWH(
-        rect.left,
-        rect.top,
-        math.max(cw * 0.6, rect.width + _delta.dx),
-        math.max(ch * 0.6, rect.height + _delta.dy),
-      );
+      rect = Rect.fromLTWH(rect.left, rect.top, math.max(cw * 0.6, rect.width + _delta.dx), math.max(ch * 0.6, rect.height + _delta.dy));
     }
     Widget child = buildTile(t, widget.state);
     if (canEdit) {
@@ -779,10 +808,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       final amp = 1.2 / (math.max(rect.width, rect.height) / 2);
       child = AnimatedBuilder(
         animation: _jiggle,
-        builder: (_, w) => Transform.rotate(
-          angle: active ? 0 : math.sin((_jiggle.value + phase) * math.pi * 2) * amp,
-          child: w,
-        ),
+        builder: (_, w) => Transform.rotate(angle: active ? 0 : math.sin((_jiggle.value + phase) * math.pi * 2) * amp, child: w),
         child: IgnorePointer(child: child),
       );
       final small = rect.shortestSide < 70;
@@ -810,11 +836,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
               child: AnimatedScale(
                 scale: active ? 1.05 : 1,
                 duration: const Duration(milliseconds: 120),
-                child: AnimatedOpacity(
-                  opacity: active ? 0.92 : 1,
-                  duration: const Duration(milliseconds: 120),
-                  child: child,
-                ),
+                child: AnimatedOpacity(opacity: active ? 0.92 : 1, duration: const Duration(milliseconds: 120), child: child),
               ),
             ),
           ),
@@ -831,13 +853,13 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
                   opacity: active ? 0 : 1,
                   duration: const Duration(milliseconds: 120),
                   child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _remove(t),
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: _badge(icon: Icons.remove_rounded, bg: const Color(0xFFE5E5EA), fg: Colors.black, size: small ? 22 : 26),
-                ),
-              ),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _remove(t),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: _badge(icon: Icons.remove_rounded, bg: const Color(0xFFE5E5EA), fg: Colors.black, size: small ? 22 : 26),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -880,14 +902,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
 
 /// Tap a tile in edit mode: rename, size, move to another screen, remove.
 class _TileSheet extends StatefulWidget {
-  const _TileSheet({
-    required this.tile,
-    required this.page,
-    required this.layout,
-    required this.state,
-    required this.onResize,
-    required this.onRemove,
-  });
+  const _TileSheet({required this.tile, required this.page, required this.layout, required this.state, required this.onResize, required this.onRemove});
   final TileDef tile;
   final PageDef page;
   final DeckLayout layout;
@@ -921,94 +936,121 @@ class _TileSheetState extends State<_TileSheet> {
     final others = l.pages.where((p) => p.id != widget.page.id).toList();
     Widget label(String t) => Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(t, style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1)),
+      child: Text(
+        t,
+        style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+      ),
     );
-    final header = Row(children: [
-      Icon(kindIcon(t.kind, t.icon), color: kText),
-      const SizedBox(width: 10),
-      Expanded(
-        child: TextField(
-          controller: name,
-          style: const TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
-          decoration: const InputDecoration(
-            hintText: 'Name',
-            isDense: true,
-            suffixIcon: Icon(Icons.edit_rounded, size: 16, color: kMuted),
-            enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: kLine)),
+    final header = Row(
+      children: [
+        Icon(kindIcon(t.kind, t.icon), color: kText),
+        const SizedBox(width: 10),
+        Expanded(
+          child: TextField(
+            controller: name,
+            style: const TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+            decoration: const InputDecoration(
+              hintText: 'Name',
+              isDense: true,
+              suffixIcon: Icon(Icons.edit_rounded, size: 16, color: kMuted),
+              enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: kLine)),
+            ),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _saveName(),
+            onTapOutside: (_) => _saveName(),
           ),
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => _saveName(),
-          onTapOutside: (_) => _saveName(),
         ),
-      ),
-    ]);
-    final size = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      label('SIZE  ·  now ${t.w}×${t.h}'),
-      Wrap(spacing: 6, runSpacing: 6, children: [
-        for (final (w, h) in sizes)
-          ChoiceChip(
-            visualDensity: VisualDensity.compact,
-            label: Text('$w×$h'),
-            selected: t.w == w && t.h == h,
-            onSelected: (_) {
-              _saveName();
-              if (widget.onResize(w, h)) {
-                Navigator.pop(context);
-              } else {
-                HapticFeedback.heavyImpact();
-                setState(() => error = 'No room for $w×$h on this screen');
-              }
-            },
-          ),
-      ]),
-      if (error != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(error!, style: const TextStyle(color: kRed))),
-    ]);
-    final move = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-      label('MOVE TO SCREEN'),
-      if (others.isEmpty) const Text('Only one screen. Add more under Screens.', style: TextStyle(color: kMuted)),
-      Wrap(spacing: 6, runSpacing: 6, children: [
-        for (final p in others)
-          ActionChip(
-            visualDensity: VisualDensity.compact,
-            avatar: const Icon(Icons.arrow_forward_rounded, size: 16),
-            label: Text(p.name),
-            onPressed: () {
-              _saveName();
-              widget.state.moveTileToPage(t.id, p.id);
-              Navigator.pop(context);
-            },
-          ),
-      ]),
-    ]);
-    final actions = Row(children: [
-      TextButton.icon(
-        onPressed: () {
-          Navigator.pop(context);
-          widget.onRemove();
-        },
-        icon: const Icon(Icons.delete_outline_rounded, color: kRed),
-        label: const Text('Remove', style: TextStyle(color: kRed)),
-      ),
-      const SizedBox(width: 8),
-      const Expanded(
-        child: Text(
-          'Actions are set in the admin panel',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.right,
-          style: TextStyle(color: kMuted, fontSize: 12),
+      ],
+    );
+    final size = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        label('SIZE  ·  now ${t.w}×${t.h}'),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (w, h) in sizes)
+              ChoiceChip(
+                visualDensity: VisualDensity.compact,
+                label: Text('$w×$h'),
+                selected: t.w == w && t.h == h,
+                onSelected: (_) {
+                  _saveName();
+                  if (widget.onResize(w, h)) {
+                    Navigator.pop(context);
+                  } else {
+                    HapticFeedback.heavyImpact();
+                    setState(() => error = 'No room for $w×$h on this screen');
+                  }
+                },
+              ),
+          ],
         ),
-      ),
-      const SizedBox(width: 12),
-      FilledButton(
-        onPressed: () {
-          _saveName();
-          Navigator.pop(context);
-        },
-        style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-        child: const Text('Done'),
-      ),
-    ]);
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(error!, style: const TextStyle(color: kRed)),
+          ),
+      ],
+    );
+    final move = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        label('MOVE TO SCREEN'),
+        if (others.isEmpty) const Text('Only one screen. Add more under Screens.', style: TextStyle(color: kMuted)),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final p in others)
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.arrow_forward_rounded, size: 16),
+                label: Text(p.name),
+                onPressed: () {
+                  _saveName();
+                  widget.state.moveTileToPage(t.id, p.id);
+                  Navigator.pop(context);
+                },
+              ),
+          ],
+        ),
+      ],
+    );
+    final actions = Row(
+      children: [
+        TextButton.icon(
+          onPressed: () {
+            Navigator.pop(context);
+            widget.onRemove();
+          },
+          icon: const Icon(Icons.delete_outline_rounded, color: kRed),
+          label: const Text('Remove', style: TextStyle(color: kRed)),
+        ),
+        const SizedBox(width: 8),
+        const Expanded(
+          child: Text(
+            'Actions are set in the admin panel',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.right,
+            style: TextStyle(color: kMuted, fontSize: 12),
+          ),
+        ),
+        const SizedBox(width: 12),
+        FilledButton(
+          onPressed: () {
+            _saveName();
+            Navigator.pop(context);
+          },
+          style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+          child: const Text('Done'),
+        ),
+      ],
+    );
     final mq = MediaQuery.of(context);
     final wide = mq.size.width > mq.size.height;
     return Padding(
@@ -1022,12 +1064,19 @@ class _TileSheetState extends State<_TileSheet> {
             const SizedBox(height: 12),
             // Landscape phones are short: size and screens side by side.
             if (wide)
-              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(flex: 3, child: size),
-                const SizedBox(width: 20),
-                Expanded(flex: 2, child: move),
-              ])
-            else ...[size, const SizedBox(height: 14), move],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 3, child: size),
+                  const SizedBox(width: 20),
+                  Expanded(flex: 2, child: move),
+                ],
+              )
+            else ...[
+              size,
+              const SizedBox(height: 14),
+              move,
+            ],
             const SizedBox(height: 8),
             actions,
           ],
@@ -1053,7 +1102,10 @@ class _GalleryState extends State<_Gallery> {
   @override
   Widget build(BuildContext context) {
     final state = widget.state;
-    final cats = <String>['All', ...{for (final c in state.catalog) c.category}];
+    final cats = <String>[
+      'All',
+      ...{for (final c in state.catalog) c.category},
+    ];
     final items = state.catalog.where((c) => cat == 'All' || c.category == cat).toList();
     final l = state.layout!;
     final page = l.pages.firstWhere((p) => p.id == widget.pageId, orElse: () => l.pages.first);
@@ -1065,14 +1117,23 @@ class _GalleryState extends State<_Gallery> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(children: [
-              const Text('Add a control', style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text('to “${page.name}” · custom buttons are made in the admin panel',
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted)),
-              ),
-            ]),
+            Row(
+              children: [
+                const Text(
+                  'Add a control',
+                  style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'to “${page.name}” · custom buttons are made in the admin panel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: kMuted),
+                  ),
+                ),
+              ],
+            ),
             const SizedBox(height: 10),
             SizedBox(
               height: 36,
@@ -1082,12 +1143,7 @@ class _GalleryState extends State<_Gallery> {
                   for (final c in cats)
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(c),
-                        selected: c == cat,
-                        onSelected: (_) => setState(() => cat = c),
-                      ),
+                      child: ChoiceChip(visualDensity: VisualDensity.compact, label: Text(c), selected: c == cat, onSelected: (_) => setState(() => cat = c)),
                     ),
                 ],
               ),
@@ -1163,10 +1219,17 @@ class _GalleryItem extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600)),
-                Text(fits ? '${entry.w}×${entry.h}' : '${entry.w}×${entry.h} · no room',
-                    maxLines: 1, style: TextStyle(color: fits ? kMuted : kOrange, fontSize: 11)),
+                Text(
+                  entry.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                Text(
+                  fits ? '${entry.w}×${entry.h}' : '${entry.w}×${entry.h} · no room',
+                  maxLines: 1,
+                  style: TextStyle(color: fits ? kMuted : kOrange, fontSize: 11),
+                ),
               ],
             ),
           ),
@@ -1209,7 +1272,10 @@ class _ScreensSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Screens', style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700)),
+            const Text(
+              'Screens',
+              style: TextStyle(color: kText, fontSize: 20, fontWeight: FontWeight.w700),
+            ),
             Text(
               state.focusedApp == null
                   ? 'Link a screen to a PC app and it shows up when you switch to that app.'
@@ -1226,11 +1292,7 @@ class _ScreensSheet extends StatelessWidget {
                 ),
                 title: Text(pages[i].name, style: const TextStyle(color: kText)),
                 subtitle: Text(
-                  [
-                    '${pages[i].tiles.length} controls',
-                    if (pages[i].apps.isNotEmpty) 'follows ${pages[i].apps.join(', ')}',
-                    'tap to rename',
-                  ].join(' · '),
+                  ['${pages[i].tiles.length} controls', if (pages[i].apps.isNotEmpty) 'follows ${pages[i].apps.join(', ')}', 'tap to rename'].join(' · '),
                   style: const TextStyle(color: kMuted),
                 ),
                 onTap: () async {
@@ -1243,14 +1305,10 @@ class _ScreensSheet extends StatelessWidget {
                     IconButton(
                       tooltip: pages[i].apps.isNotEmpty
                           ? 'Stop following ${pages[i].apps.join(', ')}'
-                          : (state.focusedApp == null
-                                ? 'Focus an app on the PC to link it'
-                                : 'Show when ${state.focusedApp} is focused'),
+                          : (state.focusedApp == null ? 'Focus an app on the PC to link it' : 'Show when ${state.focusedApp} is focused'),
                       onPressed: pages[i].apps.isNotEmpty
                           ? () => state.setPageApps(pages[i].id, [])
-                          : (state.focusedApp == null
-                                ? null
-                                : () => state.setPageApps(pages[i].id, [state.focusedApp!])),
+                          : (state.focusedApp == null ? null : () => state.setPageApps(pages[i].id, [state.focusedApp!])),
                       icon: Icon(
                         pages[i].apps.isNotEmpty ? Icons.link_off_rounded : Icons.app_shortcut_rounded,
                         color: pages[i].apps.isNotEmpty ? kOrange : null,
@@ -1345,17 +1403,20 @@ class _SettingsState extends State<_Settings> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Connection', style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700)),
+              const Text(
+                'Connection',
+                style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 12),
               _kv('PC', s.host ?? '—'),
               _kv('USB', s.usbUp ? (s.path == LinkPath.usb ? 'connected · active' : 'connected') : 'not connected'),
-              _kv(
-                'Wi-Fi',
-                s.wifiUp ? (s.path == LinkPath.wifi ? 'connected · active' : 'connected · standby') : 'not connected',
-              ),
+              _kv('Wi-Fi', s.wifiUp ? (s.path == LinkPath.wifi ? 'connected · active' : 'connected · standby') : 'not connected'),
               _kv('Layout', s.layout == null ? '—' : '${s.layout!.form} · ${s.layout!.cols}×${s.layout!.rows}'),
               const SizedBox(height: 12),
-              const Text('PCs', style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
+              const Text(
+                'PCs',
+                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600),
+              ),
               for (final pc in s.pcs)
                 ListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1365,8 +1426,10 @@ class _SettingsState extends State<_Settings> {
                     color: pc.key == s.activePc ? kGreen : kMuted,
                   ),
                   title: Text(pc.name, style: const TextStyle(color: kText)),
-                  subtitle: Text(pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', ''),
-                      style: const TextStyle(color: kMuted)),
+                  subtitle: Text(
+                    pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', ''),
+                    style: const TextStyle(color: kMuted),
+                  ),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
                   trailing: IconButton(
                     tooltip: 'Forget',
@@ -1375,14 +1438,18 @@ class _SettingsState extends State<_Settings> {
                   ),
                 ),
               if (s.pcs.length > 1)
-                const Text('Tap a PC to switch. Plugging in USB switches to that PC automatically.',
-                    style: TextStyle(color: kMuted, fontSize: 12)),
+                const Text('Tap a PC to switch. Plugging in USB switches to that PC automatically.', style: TextStyle(color: kMuted, fontSize: 12)),
               const SizedBox(height: 8),
-              const Text('Known PC addresses', style: TextStyle(color: kMuted, fontWeight: FontWeight.w600)),
+              const Text(
+                'Known PC addresses',
+                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600),
+              ),
               for (final u in s.lanUrls)
-                Text(u, style: const TextStyle(color: kText, fontFamily: 'monospace', fontSize: 12.5)),
-              if (s.lanUrls.isEmpty)
-                const Text('None yet: plug in USB once, or add one below.', style: TextStyle(color: kMuted)),
+                Text(
+                  u,
+                  style: const TextStyle(color: kText, fontFamily: 'monospace', fontSize: 12.5),
+                ),
+              if (s.lanUrls.isEmpty) const Text('None yet: plug in USB once, or add one below.', style: TextStyle(color: kMuted)),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -1405,7 +1472,10 @@ class _SettingsState extends State<_Settings> {
               ),
               TextButton(onPressed: s.forgetPcAddresses, child: const Text('Forget addresses')),
               const Divider(color: kLine),
-              const Text('Pair with code (no USB)', style: TextStyle(color: kText, fontWeight: FontWeight.w700)),
+              const Text(
+                'Pair with code (no USB)',
+                style: TextStyle(color: kText, fontWeight: FontWeight.w700),
+              ),
               const Text(
                 'On the PC: admin panel → Devices → Show pairing code. Wi-Fi is encrypted and only paired phones get in.',
                 style: TextStyle(color: kMuted),
@@ -1449,7 +1519,11 @@ class _SettingsState extends State<_Settings> {
                   ),
                 ],
               ),
-              if (pairMsg != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(pairMsg!, style: const TextStyle(color: kMuted))),
+              if (pairMsg != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(pairMsg!, style: const TextStyle(color: kMuted)),
+                ),
               _kv('Security', s.pcKey == null ? 'not paired yet (plug in USB once)' : 'paired · Wi-Fi encrypted'),
               const Divider(color: kLine),
               SwitchListTile(
@@ -1457,32 +1531,35 @@ class _SettingsState extends State<_Settings> {
                 value: s.stayConnected,
                 onChanged: s.setStayConnected,
                 title: const Text('Stay connected with the screen off', style: TextStyle(color: kText)),
-                subtitle: const Text(
-                  'Shows a quiet notification while Mira runs in the background.',
-                  style: TextStyle(color: kMuted),
-                ),
+                subtitle: const Text('Shows a quiet notification while Mira runs in the background.', style: TextStyle(color: kMuted)),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(children: [
-                  const Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('Screensaver', style: TextStyle(color: kText, fontSize: 16)),
-                      Text('Cover-flow of your music when idle; tap for controls', style: TextStyle(color: kMuted)),
-                    ]),
-                  ),
-                  SegmentedButton<int>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: 0, label: Text('Off')),
-                      ButtonSegment(value: 30, label: Text('30s')),
-                      ButtonSegment(value: 60, label: Text('1 min')),
-                      ButtonSegment(value: 300, label: Text('5 min')),
-                    ],
-                    selected: {s.screensaverAfter},
-                    onSelectionChanged: (v) => s.setScreensaver(v.first),
-                  ),
-                ]),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Dim when idle', style: TextStyle(color: kText, fontSize: 16)),
+                          Text('Returns to the music and dims, with burn-in protection; touch to wake', style: TextStyle(color: kMuted)),
+                        ],
+                      ),
+                    ),
+                    SegmentedButton<int>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 0, label: Text('Never')),
+                        ButtonSegment(value: 15, label: Text('15s')),
+                        ButtonSegment(value: 30, label: Text('30s')),
+                        ButtonSegment(value: 60, label: Text('1 min')),
+                        ButtonSegment(value: 120, label: Text('2 min')),
+                      ],
+                      selected: {s.dimAfter},
+                      onSelectionChanged: (v) => s.setDimAfter(v.first),
+                    ),
+                  ],
+                ),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -1492,10 +1569,7 @@ class _SettingsState extends State<_Settings> {
                   applyOrientation(v);
                 },
                 title: const Text('Allow portrait', style: TextStyle(color: kText)),
-                subtitle: const Text(
-                  'Mira is designed for landscape, like StandBy. Portrait shows the grid rotated.',
-                  style: TextStyle(color: kMuted),
-                ),
+                subtitle: const Text('Mira is designed for landscape, like StandBy. Portrait shows the grid rotated.', style: TextStyle(color: kMuted)),
               ),
             ],
           ),
@@ -1508,8 +1582,13 @@ class _SettingsState extends State<_Settings> {
     padding: const EdgeInsets.symmetric(vertical: 3),
     child: Row(
       children: [
-        SizedBox(width: 70, child: Text(k, style: const TextStyle(color: kMuted))),
-        Expanded(child: Text(v, style: const TextStyle(color: kText))),
+        SizedBox(
+          width: 70,
+          child: Text(k, style: const TextStyle(color: kMuted)),
+        ),
+        Expanded(
+          child: Text(v, style: const TextStyle(color: kText)),
+        ),
       ],
     ),
   );

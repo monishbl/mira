@@ -1,7 +1,6 @@
 // Edit mode gestures on the real deck widget: drag, resize, tap-to-edit,
 // remove + undo. Edits are captured instead of sent to a PC.
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,7 +34,7 @@ Future<void> _pump(WidgetTester tester, DeckState s) async {
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg),
-    home: DeckScreen(state: s, autoStart: false),
+    home: DeckScreen(state: s, autoStart: false, startPage: 1),
   ));
   await tester.pump(const Duration(milliseconds: 100));
 }
@@ -229,9 +228,9 @@ void main() {
     }
 
     await swipe(find.byKey(const ValueKey('vert')), const Offset(-400, 0));
-    expect(pager().controller!.page, 0, reason: 'sideways swipe on a vertical slider keeps the screen');
+    expect(pager().controller!.page, 1, reason: 'sideways swipe on a vertical slider keeps the screen');
     await swipe(find.byKey(const ValueKey('horiz')), const Offset(-300, 0));
-    expect(pager().controller!.page, 0);
+    expect(pager().controller!.page, 1);
     expect(presses, contains('slider:horiz'));
     expect(s.tileStates['horiz'], 0.0, reason: 'dragged left to the start');
     final bar = tester.getRect(find.text('Speakers'));
@@ -242,7 +241,7 @@ void main() {
     }
     await g.up();
     await _frames(tester, 500);
-    expect(pager().controller!.page, 0, reason: 'mixer bar keeps the screen');
+    expect(pager().controller!.page, 1, reason: 'mixer bar keeps the screen');
     expect(presses, contains('volume:out:spk'));
     // Empty space still swipes screens.
     final grid = tester.getRect(find.byType(DeckGrid).first);
@@ -253,7 +252,7 @@ void main() {
     }
     await e.up();
     await _frames(tester, 1500);
-    expect(pager().controller!.page, closeTo(1, 0.01));
+    expect(pager().controller!.page, closeTo(2, 0.01));
   });
 
   testWidgets('AI session detail page: agents, worktrees, tasks, activity', (tester) async {
@@ -337,12 +336,16 @@ void main() {
     expect(presses, contains('feed:queue:cider:2'));
     // Seamless start: the player switches first, the queue reorders later;
     // the card in front never moves.
-    final at = tester.getCenter(find.text('Beat It'));
+    void still(String why) {
+      expect(CoverFlowStage.debugFrontKey, 'beat it', reason: why);
+      expect((CoverFlowStage.debugPos - CoverFlowStage.debugPos.round()).abs(), lessThan(0.001), reason: why);
+    }
+    still('settled on the tapped song');
     s.applyMessage({'NowPlaying': {'player': 'cider', 'title': 'Beat It', 'artist': 'Michael Jackson', 'album': '',
       'playing': true, 'position_ms': 0, 'length_ms': 1000, 'can_seek': false, 'art_key': null}});
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 40));
-      expect(tester.getCenter(find.text('Beat It')), at, reason: 'no slide when the song starts');
+      still('no slide when the song starts');
     }
     s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next · Apple Music', 'status': '', 'items': [
       item('Billie Jean', 'past', 'cider:0'),
@@ -352,7 +355,7 @@ void main() {
     ]}}});
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 40));
-      expect(tester.getCenter(find.text('Beat It')), at, reason: 'no slide when the queue catches up');
+      still('no slide when the queue catches up');
     }
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing, reason: 'badge gone once it plays');
     // A vertical swipe over the covers scrolls the page down to notifications.
@@ -397,5 +400,35 @@ void main() {
     final front = tester.widgetList<Text>(find.byType(Text)).first.data;
     expect(front, 'Careless');
     expect(find.byIcon(Icons.play_arrow_rounded), findsNothing, reason: 'the playing song has no play badge');
+  });
+
+  testWidgets('Glance follows the next song when the queue shifts under it', (tester) async {
+    final s = DeckState()..pressSink = (_) {};
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark),
+      home: Scaffold(body: ListenableBuilder(listenable: s, builder: (_, _) => CoverFlowStage(state: s))),
+    ));
+    Map<String, dynamic> item(String t, String accent) => {'title': t, 'sub': 'x', 'trailing': '', 'accent': accent, 'tap': 'c:$t', 'image': null};
+    // 8 past (the cap), playing, then next: advancing keeps "current" at index 8.
+    List<Map<String, dynamic>> q(int now) => [
+      for (var i = now - 8; i < now; i++) item('Song $i', 'past'),
+      item('Song $now', 'green'),
+      for (var i = now + 1; i < now + 6; i++) item('Song $i', ''),
+    ];
+    void play(int n) {
+      s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': '', 'status': '', 'items': q(n)}}});
+      s.applyMessage({'NowPlaying': {'player': 'cider', 'title': 'Song $n', 'artist': 'x', 'album': '',
+        'playing': true, 'position_ms': 0, 'length_ms': 1000, 'can_seek': false, 'art_key': null}});
+    }
+    play(10);
+    await _frames(tester, 400);
+    expect(CoverFlowStage.debugFrontKey, 'song 10');
+    play(11); // queue first, then the player
+    await _frames(tester, 1200);
+    expect(CoverFlowStage.debugFrontKey, 'song 11', reason: 'glides to the new song');
+    expect(find.byIcon(Icons.chevron_left_rounded), findsNothing);
   });
 }

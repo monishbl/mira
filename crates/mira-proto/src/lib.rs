@@ -65,6 +65,10 @@ pub enum ClientMsg {
         pubkey: Vec<u8>,
         name: String,
     },
+    /// PC quick actions (lock, display) from the phone's quick screen.
+    System {
+        cmd: SystemCmd,
+    },
     /// Details for one AI session (agents, worktrees, activity…).
     AiDetail {
         session: String,
@@ -187,6 +191,13 @@ pub enum InputMsg {
     Combo(String),
     /// Type text as-is.
     Text(String),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemCmd {
+    Lock,
+    DisplayOff,
+    DisplayOn,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

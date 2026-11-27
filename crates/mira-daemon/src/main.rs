@@ -13,6 +13,7 @@ mod radio;
 mod rules;
 mod security;
 mod session;
+mod system;
 mod tray;
 mod update;
 mod weather;
