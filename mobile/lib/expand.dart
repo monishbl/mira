@@ -969,18 +969,67 @@ class _ClockMorphState extends State<_ClockMorph> {
           ),
       ]);
     }
-    // Fully open: the live faces (swipe between them).
-    if (m.live)
-      children.add(
-        Positioned.fill(
-          child: SafeArea(
-            child: _FadeIn(
-              child: ClockFaces(state: m.state, initialFace: analog ? 2 : null),
-            ),
+    // Fully open: the live faces (swipe between them) replace the morph.
+    return _LiveOver(
+      // The screensaver too, once it has grown (it's the face you picked).
+      on: m.live || (m.saver && t > 0.999),
+      under: Stack(fit: StackFit.expand, children: children),
+      // The screensaver is always the face you picked; opening the round
+      // (analog) clock shows the analog face.
+      live: SafeArea(child: ClockFaces(state: m.state, initialFace: analog && !m.saver ? 2 : null)),
+    );
+  }
+}
+
+/// The hand-over to a live view: [live] goes on top (fading in over a black
+/// ground unless [instant]); once it's fully in, the morph drawn [under] it
+/// is dropped, so nothing of it shows when the live view moves (swiping
+/// clock faces, browsing covers).
+class _LiveOver extends StatefulWidget {
+  const _LiveOver({required this.on, required this.under, required this.live, this.instant = false});
+  final bool on, instant;
+  final Widget under, live;
+  @override
+  State<_LiveOver> createState() => _LiveOverState();
+}
+
+class _LiveOverState extends State<_LiveOver> {
+  bool _covered = false;
+  Timer? _t;
+
+  @override
+  void didUpdateWidget(_LiveOver old) {
+    super.didUpdateWidget(old);
+    if (!widget.on) {
+      _t?.cancel();
+      _covered = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.on && !_covered && _t == null) {
+      _t = Timer(Duration(milliseconds: widget.instant ? 32 : 360), () {
+        _t = null;
+        if (mounted && widget.on) setState(() => _covered = true);
+      });
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (!_covered) widget.under,
+        if (widget.on)
+          Positioned.fill(
+            child: widget.instant ? widget.live : _FadeIn(child: ColoredBox(color: Colors.black, child: widget.live)),
           ),
-        ),
-      );
-    return Stack(fit: StackFit.expand, children: children);
+      ],
+    );
   }
 }
 
@@ -1024,7 +1073,7 @@ class _MusicMorph extends StatelessWidget {
             child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 56)),
           );
     final r0 = _radiusOf(m.look, F);
-    return Stack(
+    final under = Stack(
       fit: StackFit.expand,
       children: [
         // See-through: the covers fanning in behind must show.
@@ -1045,17 +1094,19 @@ class _MusicMorph extends StatelessWidget {
               ),
             ),
           ),
-        if (m.live || m.saver)
-          Positioned.fill(
-            // Taps here belong to the music view (they bring up its bar).
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {},
-              // Same pixels as the fanned-in covers: take over instantly (no fade).
-              child: SafeArea(child: m.saver ? _FadeIn(child: MusicFull(state: s, saver: true)) : MusicFull(state: s, saver: false)),
-            ),
-          ),
       ],
+    );
+    return _LiveOver(
+      on: m.live || m.saver,
+      // Same pixels as the fanned-in covers: take over instantly (no fade).
+      instant: !m.saver,
+      under: under,
+      live: GestureDetector(
+        // Taps here belong to the music view (they bring up its bar).
+        behavior: HitTestBehavior.opaque,
+        onTap: () {},
+        child: SafeArea(child: MusicFull(state: s, saver: m.saver)),
+      ),
     );
   }
 }
@@ -1077,7 +1128,7 @@ class _GridMorph extends StatelessWidget {
         : Rect.fromLTWH((F.width - sideC) / 2, 44, sideC, sideC);
     final sideF = A.height - 76;
     final gridF = Rect.fromCenter(center: Offset(A.center.dx, A.top + 56 + sideF / 2), width: sideF, height: sideF);
-    return Stack(
+    final under = Stack(
       fit: StackFit.expand,
       children: [
         _bg(_homeFill(m.look), _solid(Colors.black), t),
@@ -1101,14 +1152,9 @@ class _GridMorph extends StatelessWidget {
             CoreGrid(state: m.state, edit: corePage(m.state) == null),
             opacity: circle ? _inHalf(t) : 1,
           ),
-        if (m.live)
-          Positioned.fill(
-            child: SafeArea(
-              child: _FadeIn(child: GridFull(state: m.state)),
-            ),
-          ),
       ],
     );
+    return _LiveOver(on: m.live, under: under, live: SafeArea(child: GridFull(state: m.state)));
   }
 }
 

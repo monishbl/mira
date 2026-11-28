@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 // ---- phone -> daemon ------------------------------------------------------
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+// Wire format: postcard, which numbers enum variants by position. Only ever
+// ADD variants at the END of ClientMsg/ServerMsg (an app and a PC a version
+// apart must still understand each other); the `wire_order` test pins it.
 pub enum ClientMsg {
     Hello {
         device_name: String,
@@ -66,29 +69,6 @@ pub enum ClientMsg {
     SetDefaultAudio {
         target: String,
     },
-    /// Replace the world clock cities (saved on the PC, sent to every phone).
-    /// Phone health, every few minutes (logged on the PC for soak tests).
-    /// Whether a screen showing PC stats is visible (stats are only sampled
-    /// and sent while one is).
-    WatchStats {
-        on: bool,
-    },
-    Vitals {
-        /// 0-100, or -1 if unknown.
-        battery: i32,
-        charging: bool,
-        /// The app's resident memory, MB.
-        rss_mb: u32,
-        /// "usb", "wifi", "remote"…
-        path: String,
-    },
-    /// A piece of the offered app update (see [`ServerMsg::AppUpdate`]).
-    ApkChunk {
-        offset: u64,
-    },
-    SetWorldCities {
-        cities: Vec<String>,
-    },
     /// Ask for (or stop) the PC's audio output on stream [`STREAM_PC_AUDIO`].
     PcAudio {
         on: bool,
@@ -110,6 +90,29 @@ pub enum ClientMsg {
     FeedTap {
         feed: String,
         tap: String,
+    },
+    SetWorldCities {
+        cities: Vec<String>,
+    },
+    /// A piece of the offered app update (see [`ServerMsg::AppUpdate`]).
+    ApkChunk {
+        offset: u64,
+    },
+    /// Replace the world clock cities (saved on the PC, sent to every phone).
+    /// Phone health, every few minutes (logged on the PC for soak tests).
+    /// Whether a screen showing PC stats is visible (stats are only sampled
+    /// and sent while one is).
+    WatchStats {
+        on: bool,
+    },
+    Vitals {
+        /// 0-100, or -1 if unknown.
+        battery: i32,
+        charging: bool,
+        /// The app's resident memory, MB.
+        rss_mb: u32,
+        /// "usb", "wifi", "remote"…
+        path: String,
     },
 }
 
@@ -276,27 +279,6 @@ pub enum ServerMsg {
         state: TileState,
     },
     NowPlaying(Option<NowPlaying>),
-    /// World clock cities (IANA names), from the PC's config.
-    WorldCities {
-        cities: Vec<String>,
-    },
-    /// A new version of the app is ready on the PC (installs without adb;
-    /// the phone asks for it piece by piece with [`ClientMsg::ApkChunk`]).
-    AppUpdate {
-        version: String,
-        size: u64,
-        sha256: String,
-    },
-    /// Part of the update: `bytes` at `offset` of `total`.
-    ApkChunk {
-        offset: u64,
-        total: u64,
-        bytes: Vec<u8>,
-    },
-    /// The PC's do-not-disturb (None: this PC has no way to toggle it).
-    Dnd {
-        on: Option<bool>,
-    },
     Players {
         list: Vec<PlayerInfo>,
         /// Id of the one being controlled.
@@ -349,6 +331,27 @@ pub enum ServerMsg {
     /// Cover image (JPEG/PNG) for a `NowPlaying::art_key`.
     Art {
         key: String,
+        bytes: Vec<u8>,
+    },
+    /// The PC's do-not-disturb (None: this PC has no way to toggle it).
+    Dnd {
+        on: Option<bool>,
+    },
+    /// World clock cities (IANA names), from the PC's config.
+    WorldCities {
+        cities: Vec<String>,
+    },
+    /// A new version of the app is ready on the PC (installs without adb;
+    /// the phone asks for it piece by piece with [`ClientMsg::ApkChunk`]).
+    AppUpdate {
+        version: String,
+        size: u64,
+        sha256: String,
+    },
+    /// Part of the update: `bytes` at `offset` of `total`.
+    ApkChunk {
+        offset: u64,
+        total: u64,
         bytes: Vec<u8>,
     },
 }
@@ -756,4 +759,53 @@ pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
 
 pub fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, postcard::Error> {
     postcard::from_bytes(bytes)
+}
+
+#[cfg(test)]
+mod wire_order {
+    //! Postcard numbers variants by position: an app and a PC a version
+    //! apart only understand each other if no variant ever moves. New ones
+    //! go at the end, and get added at the end of these lists.
+    use super::*;
+
+    /// The variant at each wire index (decoded from zeroed fields).
+    fn names<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
+        (0u8..)
+            .map_while(|i| {
+                let mut b = vec![i];
+                b.extend([0u8; 512]);
+                let v: T = postcard::from_bytes(&b).ok()?;
+                let j = serde_json::to_value(&v).ok()?;
+                Some(match j {
+                    serde_json::Value::String(s) => s,
+                    serde_json::Value::Object(m) => m.keys().next()?.clone(),
+                    _ => return None,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn client_messages_keep_their_places() {
+        assert_eq!(
+            names::<ClientMsg>(),
+            [
+                "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
+                "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
+                "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals",
+            ]
+        );
+    }
+
+    #[test]
+    fn server_messages_keep_their_places() {
+        assert_eq!(
+            names::<ServerMsg>(),
+            [
+                "Welcome", "Echo", "Toast", "Layout", "TileState", "NowPlaying", "Players", "Audio", "Stats", "Focus", "ShowPage",
+                "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
+                "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk",
+            ]
+        );
+    }
 }

@@ -249,6 +249,16 @@ class DeckState extends ChangeNotifier {
   /// World clock cities (IANA names, e.g. "America/New_York").
   List<String> worldCities = [];
 
+  /// The clock face picked last (0 big digits, 1 flip, 2 analog, 3 world):
+  /// the clock and the screensaver open on it.
+  int clockFace = 0;
+
+  void setClockFace(int i) {
+    if (i == clockFace) return;
+    clockFace = i;
+    _prefs?.setInt('clock_face', i);
+  }
+
   /// Saved on the PC (the admin panel edits them too) and kept here for offline.
   Future<void> setWorldCities(List<String> ids, {bool fromPc = false}) async {
     worldCities = ids;
@@ -471,6 +481,7 @@ class DeckState extends ChangeNotifier {
     homeLayout = _prefs!.getString('home_layout') ?? 'd';
     if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → Pebbles
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
+    clockFace = _prefs!.getInt('clock_face') ?? 0;
   }
 
   Future<void> setAllowPortrait(bool on) async {

@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mira/home.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
 import 'package:mira/expand.dart' show fullOpen, saverOn;
@@ -227,6 +228,14 @@ void main() {
     await settle(24);
     expect(fullOpen.value, 1);
     expect(tester.takeException(), isNull);
+    // Only the live face shows the time: the opening animation's copy is gone
+    // (it used to stay under the faces and show through when swiping them).
+    final inView = find.text('18:14').evaluate().where((e) {
+      var onHome = false;
+      e.visitAncestorElements((a) => !(onHome = a.widget is HomeScreen));
+      return !onHome;
+    });
+    expect(inView.length, 1);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-clock.png'));
     await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
     await settle(24);
@@ -292,6 +301,19 @@ void main() {
     await settle(24);
     expect(saverOn, isFalse);
     expect(pressed, isEmpty, reason: 'waking presses nothing');
+    // Nothing playing: the saver is the clock, on the face picked last (flip).
+    s.applyMessage({'NowPlaying': null});
+    s.setClockFace(1);
+    await settle();
+    await tester.pump(const Duration(seconds: 31));
+    await settle(30);
+    expect(saverOn, isTrue);
+    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_FlipClock'), findsOneWidget, reason: 'saver = picked face');
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver-clock.png'));
+    await tester.tapAt(const Offset(457, 200));
+    await settle(24);
+    expect(saverOn, isFalse);
+    s.setClockFace(0);
     // Swipe right past Home: the menu follows the finger in.
     final g = await tester.startGesture(const Offset(40, 380));
     for (var k = 0; k < 12; k++) {

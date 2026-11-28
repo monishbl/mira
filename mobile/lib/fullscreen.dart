@@ -60,7 +60,7 @@ class ClockFaces extends StatefulWidget {
 }
 
 class _ClockFacesState extends State<ClockFaces> {
-  static int _lastFace = 0;
+  int get _lastFace => widget.state.clockFace;
   late final _pager = PageController(initialPage: widget.initialFace ?? _lastFace);
   late Timer _tick;
   DateTime _now = clockNow();
@@ -84,7 +84,7 @@ class _ClockFacesState extends State<ClockFaces> {
       PageView(
         controller: _pager,
         onPageChanged: (i) {
-          _lastFace = i;
+          widget.state.setClockFace(i);
           HapticFeedback.selectionClick();
           setState(() {});
         },

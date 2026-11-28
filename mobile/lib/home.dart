@@ -86,18 +86,7 @@ class HomeScreenState extends State<HomeScreen> {
           children: [
             Expanded(
               flex: 56,
-              child: Builder(
-                builder: (context) {
-                  final side = _Glance(state: s);
-                  return Expandable(
-                    kind: 'clock',
-                    state: s,
-                    look: Look.panel,
-                    anchor: anchor('clock', Look.panel, side: side),
-                    side: side,
-                  );
-                },
-              ),
+              child: Expandable(kind: 'clock', state: s, look: Look.panel, anchor: anchor('clock', Look.panel)),
             ),
             const SizedBox(height: 12),
             Expanded(
@@ -224,61 +213,6 @@ class HomeScreenState extends State<HomeScreen> {
   );
 }
 
-class _Glance extends StatelessWidget {
-  const _Glance({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final cal = ((state.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
-    final waiting = ((state.ai?['sessions'] as List?) ?? const []).cast<Map>().where((a) => a['status'] == 'waiting').toList();
-    Widget box(String kind, String title, String sub, {bool hot = false, Color? bar}) => Expandable(
-      kind: kind,
-      state: state,
-      look: Look.chip,
-      tapOpens: true,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-        decoration: BoxDecoration(
-          color: hot ? kOrange.withValues(alpha: 0.13) : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(14),
-          border: bar == null ? null : Border(left: BorderSide(color: bar, width: 3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: hot ? kOrange : kText, fontWeight: FontWeight.w600, fontSize: 13.5),
-            ),
-            Text(
-              sub,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: kMuted, fontSize: 12),
-            ),
-          ],
-        ),
-      ),
-    );
-    final items = <Widget>[
-      if (cal.isNotEmpty) box('calendar', cal.first['title'] ?? '', '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}', bar: kGreen),
-      if (waiting.isNotEmpty) box('ai', 'Claude needs you', waiting.first['title'] ?? '', hot: true),
-      if (state.notifications.isNotEmpty)
-        box('notifs', '${state.notifications.length} notifications', '${state.notifications.first['app']} · ${state.notifications.first['title']}'),
-    ];
-    if (items.isEmpty) return const SizedBox.shrink();
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [for (final w in items.take(3)) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: w)],
-    );
-  }
-}
-
-/// The tall music pill's label (artist big, song small) over the art.
 class PillLabel extends StatelessWidget {
   const PillLabel({super.key, required this.state, required this.size});
   final DeckState state;
