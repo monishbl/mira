@@ -49,14 +49,19 @@ class _BigCardRoute<T> extends PopupRoute<T> {
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
     final mq = MediaQuery.of(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(16 + mq.padding.left, 12 + mq.padding.top, 16 + mq.padding.right, 12 + mq.padding.bottom),
+      // Even margins all round (the cutout inset only matters for content at
+      // the very edge; the card's own padding clears it).
+      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10 + mq.padding.vertical / 2),
       child: _Draggable(
         route: this,
         child: Glass(
           tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
           overImagery: false,
           shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
-          child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(32),
+            child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+          ),
         ),
       ),
     );
