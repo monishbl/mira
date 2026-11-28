@@ -27,6 +27,7 @@ import 'package:flutter/services.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'fullscreen.dart';
+import 'glance.dart';
 import 'home.dart';
 import 'tiles.dart';
 
@@ -99,9 +100,12 @@ double _smooth(double a, double b, double x) {
 
 // One continuous take: p is already eased in time (gentle start, gentle
 // landing); every stage overlaps the others in long arcs.
-double _out(double p) => _smooth(0, 0.55, p); // the rest of Home dims back
-double _grow(double p) => p; // the card moves from the very first frame
-double _extra(double p) => _smooth(0.5, 1, p); // details drift in as it lands
+// The choreography (p is linear in time; each phase eases itself and
+// overlaps the next, so it never stops moving):
+double _out(double p) => _smooth(0, 0.4, p); // the rest of Home fades out
+double _move(double p) => _smooth(0, 0.45, p); // the tile glides to the centre, as it is
+double _grow(double p) => _smooth(0.28, 1, p); // …and becomes its full view
+double _extra(double p) => _smooth(0.55, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
 Future<void> expand(
@@ -170,7 +174,7 @@ class _Expanded extends StatefulWidget {
 
 class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixin {
   // Movie pacing: ease in and out over ~0.85 s opening, ~0.75 s closing.
-  static const _openMs = 850, _closeMs = 750;
+  static const _openMs = 600, _closeMs = 540;
   late final AnimationController _p = AnimationController(vsync: this);
   bool _closing = false;
 
@@ -200,7 +204,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
       if (st == AnimationStatus.completed && _p.value >= 0.999 && !_closing) homeFrozen.value = true;
     });
     if (_saver) _startSaver();
-    _run(1, 0, _saver ? 1300 : _openMs);
+    _run(1, 0, _saver ? 1000 : _openMs);
   }
 
   @override
@@ -225,7 +229,11 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     final dist = (to - _p.value).abs();
     final flick = velocity.abs() > 0.6;
     final ms = flick ? (dist / velocity.abs() * 1000 * 1.8).clamp(240.0, 700.0) : math.max(220.0, fullMs * dist);
-    return _p.animateTo(to, duration: Duration(milliseconds: ms.round()), curve: flick ? Curves.easeOutCubic : Curves.easeInOutCubic);
+    return _p.animateTo(
+      to,
+      duration: Duration(milliseconds: ms.round()),
+      curve: flick ? Curves.easeOutCubic : Curves.linear,
+    );
   }
 
   void _close([double velocity = 0]) {
@@ -301,13 +309,38 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
         type: MaterialType.transparency,
         child: Stack(
           children: [
+            // Media: the other covers fan out behind the tile as it becomes
+            // the front cover (and fold back first when it closes).
+            AnimatedBuilder(
+              animation: _p,
+              builder: (context, _) {
+                final p = _p.value;
+                final show = _kind == 'music' && !_saver && p > 0.4 && !(p > 0.999 && !_closing);
+                return Positioned.fill(
+                  child: IgnorePointer(
+                    child: show
+                        ? SafeArea(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 20, 16, 44),
+                              child: RepaintBoundary(
+                                child: CoverFlowStage(state: widget.state, entrance: _smooth(0.45, 1, p), hideFront: true),
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                );
+              },
+            ),
             AnimatedBuilder(
               // Progress and live data (track changes, edits, new rows…).
               animation: Listenable.merge([_p, widget.state]),
               builder: (context, _) {
                 final p = _p.value;
                 final g = _grow(p);
-                final r = Rect.lerp(from, full, g)!;
+                // First to the centre at its own size, then out to the view.
+                final centred = Rect.fromCenter(center: full.center, width: from.width, height: from.height);
+                final r = Rect.lerp(Rect.lerp(from, centred, _move(p))!, full, g)!;
                 final radius = lerpDouble(_radiusOf(widget.look, from.size), 0, g)!;
                 final settled = p > 0.999 && !_closing;
                 return Positioned.fromRect(
@@ -526,7 +559,12 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
     final merged = DefaultTextStyle.of(context).style.merge(style);
     final st = fade >= 1 ? merged : merged.copyWith(color: _a(merged.color ?? Colors.white, fade));
     final base = st.fontSize ?? 14;
-    final tp = TextPainter(text: TextSpan(text: s, style: st), textDirection: TextDirection.ltr, maxLines: 1, textScaler: TextScaler.noScaling)..layout();
+    final tp = TextPainter(
+      text: TextSpan(text: s, style: st),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      textScaler: TextScaler.noScaling,
+    )..layout();
     final k = (tp.width <= 0 || tp.height <= 0) ? 1.0 : math.min(c.maxWidth / tp.width, c.maxHeight / tp.height);
     tp.dispose();
     final size = (base * k).floorToDouble().clamp(1.0, 4000.0);
@@ -535,7 +573,13 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
         alignment: align,
         maxWidth: double.infinity,
         maxHeight: double.infinity,
-        child: Text(s, maxLines: 1, softWrap: false, textScaler: TextScaler.noScaling, style: st.copyWith(fontSize: size)),
+        child: Text(
+          s,
+          maxLines: 1,
+          softWrap: false,
+          textScaler: TextScaler.noScaling,
+          style: st.copyWith(fontSize: size),
+        ),
       ),
     );
   },
@@ -546,6 +590,9 @@ Color _a(Color c, double f) => c.withValues(alpha: c.a * f.clamp(0.0, 1.0));
 
 /// Cross-fades two values of a piece that changes wording (old out by
 /// 50%, new in from 50%).
+/// The [k]-th of a set arriving one after another as [x] goes 0→1.
+double _stagger(double x, int k) => _smooth(0, 1, x * 1.6 - 0.12 * math.max(0, k));
+
 double _outHalf(double t) => 1 - _smooth(0, 0.6, t);
 double _inHalf(double t) => _smooth(0.4, 1, t);
 
@@ -642,7 +689,11 @@ class _WeatherMorph extends StatelessWidget {
             placeC,
             placeC.shift(const Offset(0, -10)),
             t,
-            _fit(place.toUpperCase(), const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - _smooth(0, 0.5, t)),
+            _fit(
+              place.toUpperCase(),
+              const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4),
+              fade: 1 - _smooth(0, 0.5, t),
+            ),
           ),
         _at(
           tempC,
@@ -659,7 +710,9 @@ class _WeatherMorph extends StatelessWidget {
           iconF,
           t,
           LayoutBuilder(
-            builder: (context, c) => Center(child: Icon(icon, color: _a(Colors.white, circle ? t : 1), size: c.biggest.shortestSide.floorToDouble())),
+            builder: (context, c) => Center(
+              child: Icon(icon, color: _a(Colors.white, circle ? t : 1), size: c.biggest.shortestSide.floorToDouble()),
+            ),
           ),
         ),
         // Condition: Home's line (with H/L) hands over to the big one.
@@ -679,7 +732,11 @@ class _WeatherMorph extends StatelessWidget {
             descC,
             descF,
             t,
-            _fit(desc, const TextStyle(color: Colors.white, fontWeight: FontWeight.w500), fade: _inHalf(t)),
+            _fit(
+              desc,
+              const TextStyle(color: Colors.white, fontWeight: FontWeight.w500),
+              fade: _inHalf(t),
+            ),
           ),
         // Details only fullscreen.
         if (!m.rest)
@@ -711,13 +768,13 @@ class _WeatherMorph extends StatelessWidget {
                   ? Rect.fromLTWH(hoursC.left + i * hoursC.width / 5, hoursC.top, hoursC.width / 5, hoursC.height)
                   : Rect.fromLTWH(chips.left + i * chipW + 3 + 24, chips.top + 12, chipW - 6, chips.height),
               Rect.fromLTWH(chips.left + i * chipW + 3, chips.top, chipW - 6, chips.height),
-              i < 5 && showHoursOnHome ? t : x,
+              i < 5 && showHoursOnHome ? t : _stagger(x, i - 5),
               _HourChip(
                 hour: (h[0] as num).toInt(),
                 temp: deg(h[1] as num),
                 icon: wmo((h[2] as num).toInt(), true).$1,
                 chip: t,
-                fade: i < 5 && showHoursOnHome ? 1 : x,
+                fade: i < 5 && showHoursOnHome ? 1 : _stagger(x, i - 5),
               ),
             ),
       ],
@@ -747,14 +804,22 @@ class _HourChip extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('${hour.toString().padLeft(2, '0')}:00', textScaler: TextScaler.noScaling, style: TextStyle(color: _a(Colors.white60, fade), fontSize: 11.5)),
+            Text(
+              '${hour.toString().padLeft(2, '0')}:00',
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(color: _a(Colors.white60, fade), fontSize: 11.5),
+            ),
             SizedBox(
               height: 24 * chip,
               child: ClipRect(
                 child: OverflowBox(maxHeight: 24, child: Icon(icon, color: _a(Colors.white, chip * fade), size: 18)),
               ),
             ),
-            Text(temp, textScaler: TextScaler.noScaling, style: TextStyle(color: _a(Colors.white, fade), fontWeight: FontWeight.w600, fontSize: 14)),
+            Text(
+              temp,
+              textScaler: TextScaler.noScaling,
+              style: TextStyle(color: _a(Colors.white, fade), fontWeight: FontWeight.w600, fontSize: 14),
+            ),
           ],
         ),
       ),
@@ -943,7 +1008,7 @@ class _MusicMorph extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        _bg(_solid(Colors.black), _solid(Colors.black), t),
+        // See-through: the covers fanning in behind must show.
         // The art itself becomes the front cover.
         _at(Offset.zero & F, coverF, t, ClipRRect(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art)),
         // Home's controls and labels step out first.
@@ -967,11 +1032,8 @@ class _MusicMorph extends StatelessWidget {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {},
-              child: SafeArea(
-                child: _FadeIn(
-                  child: MusicFull(state: s, saver: m.saver),
-                ),
-              ),
+              // Same pixels as the fanned-in covers: take over instantly (no fade).
+              child: SafeArea(child: m.saver ? _FadeIn(child: MusicFull(state: s, saver: true)) : MusicFull(state: s, saver: false)),
             ),
           ),
       ],
@@ -1005,12 +1067,13 @@ class _GridMorph extends StatelessWidget {
             const Rect.fromLTWH(20, 18, 80, 15),
             const Rect.fromLTWH(20, 8, 80, 15),
             t,
-            _fit('CORE', const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - _smooth(0, 0.45, t)),
+            _fit(
+              'CORE',
+              const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4),
+              fade: 1 - _smooth(0, 0.45, t),
+            ),
           ),
-        if (circle)
-          Center(
-            child: Icon(Icons.grid_view_rounded, color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), size: 48),
-          ),
+        if (circle) Center(child: Icon(Icons.grid_view_rounded, color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), size: 48)),
         if (!(circle && m.rest))
           _at(
             gridC,
@@ -1106,8 +1169,8 @@ class _ListMorphState extends State<_ListMorph> {
           _at(
             onHome ? rowC(i) : rowF(i).shift(const Offset(0, 24)),
             rowF(i),
-            onHome ? t : x,
-            _RowTile(row: r, on: i == sel && t > 0.5, t: t, fade: onHome ? 1 : x),
+            onHome ? t : _stagger(x, i - 3),
+            _RowTile(row: r, on: i == sel && t > 0.5, t: t, fade: onHome ? 1 : _stagger(x, i - 3)),
           ),
         );
       }

@@ -77,8 +77,25 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
 }
 
 class CoverFlowStage extends StatefulWidget {
-  const CoverFlowStage({super.key, required this.state, this.onCenterTap, this.onInteract, this.framed = true, this.debugCovers, this.heroFront = false});
+  const CoverFlowStage({
+    super.key,
+    required this.state,
+    this.onCenterTap,
+    this.onInteract,
+    this.framed = true,
+    this.debugCovers,
+    this.heroFront = false,
+    this.entrance = 1,
+    this.hideFront = false,
+  });
   final DeckState state;
+
+  /// 0..1 while the media tile becomes the front cover: side covers fan out
+  /// from behind it, nearest first (and fold back farthest first).
+  final double entrance;
+
+  /// The front cover is being drawn by the morph flying in: leave it out.
+  final bool hideFront;
 
   /// Fixed covers (previews/tests).
   final (List<Cover>, int)? debugCovers;
@@ -338,7 +355,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
               children: [
                 for (final i in order) ...[
                   // The glow sits under the front cover and over the rest.
-                  if (widget.framed && i == order.last) _glow(covers, pos, g),
+                  if (widget.framed && i == order.last && widget.entrance >= 1 && !widget.hideFront) _glow(covers, pos, g),
                   _card(covers[i], i, g, pos),
                 ],
               ],
@@ -365,7 +382,10 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                       switchInCurve: Curves.easeOut,
                       switchOutCurve: Curves.easeIn,
                       layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
-                      child: _Glow(key: ValueKey(frontCover.key), image: frontCover.image),
+                      child: Opacity(
+                        opacity: widget.entrance.clamp(0.0, 1.0),
+                        child: _Glow(key: ValueKey(frontCover.key), image: frontCover.image),
+                      ),
                     ),
                   ),
                 ),
@@ -609,9 +629,13 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     final sign = d.isNegative ? -1.0 : 1.0;
     final p = g.place(ad);
     final front = ad < 0.5;
+    if (front && widget.hideFront) return const SizedBox.shrink();
+    // Entrance: each side cover slides out from behind the middle and lifts
+    // out of the dark, staggered by distance (nearest first).
+    final e = front || widget.entrance >= 1 ? 1.0 : Curves.easeOutCubic.transform((widget.entrance * 1.6 - 0.2 * (ad - 1)).clamp(0.0, 1.0));
     final m = Matrix4.identity()
       ..setEntry(3, 2, 0.4 / g.side) // outer edge ~15% taller, at any size
-      ..translateByDouble(sign * p.x, -p.lift * g.side * 0.045, 0, 1)
+      ..translateByDouble(sign * p.x * e, -p.lift * g.side * 0.045, 0, 1)
       ..rotateY(sign * p.turn)
       ..scaleByDouble(p.scale, p.scale, 1, 1);
     return Transform(
@@ -646,7 +670,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                 child: _CoverCard(
                   cover: cv,
                   side: g.side,
-                  shade: p.shade,
+                  shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
                   bottomFade: p.bottomFade,
                   lift: p.lift,
                   badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
@@ -655,7 +679,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
             : _CoverCard(
                 cover: cv,
                 side: g.side,
-                shade: p.shade,
+                shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
                 bottomFade: p.bottomFade,
                 lift: p.lift,
                 badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,

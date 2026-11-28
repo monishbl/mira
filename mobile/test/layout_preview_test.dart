@@ -370,6 +370,44 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   });
 
+  testWidgets('media filmstrip', (tester) async {
+    if (Platform.environment['FILMSTRIP'] != '1') return;
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    final art = await tester.runAsync(() async {
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 120, 120),
+          Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(120, 120), [const Color(0xFFE0604A), const Color(0xFF3A2A8C)]));
+      final img = await rec.endRecording().toImage(120, 120);
+      return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    });
+    s.art['a'] = art!;
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': 'a'}});
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
+      for (var i = 0; i < 3; i++) {'title': 'Past $i', 'sub': 'x', 'trailing': '', 'accent': 'past', 'tap': 'q:$i', 'image': null},
+      {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
+      for (var i = 4; i < 8; i++) {'title': 'Next $i', 'sub': 'x', 'trailing': '', 'accent': '', 'tap': 'q:$i', 'image': null},
+    ]}}});
+    s.pressSink = (_) {};
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    await tester.longPressAt(const Offset(220, 200));
+    for (var i = 1; i <= 8; i++) {
+      await tester.pump(const Duration(milliseconds: 80));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../build/film/m$i.png'));
+    }
+    await tester.pump(const Duration(seconds: 2));
+  });
+
   testWidgets('glance tile', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
