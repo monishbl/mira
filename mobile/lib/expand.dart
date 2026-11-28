@@ -143,9 +143,13 @@ const kTake = Cubic(0.22, 0.75, 0.2, 1);
 
 // Phases (p is already eased in time by [kTake]):
 double _out(double p) => _ramp(0, 0.42, p); // the rest of Home fades out
-double _moveX(double p) => _ramp(0, 0.45, p); // the tile glides to the centre, as it is…
-double _moveY(double p) => _ramp(0.04, 0.52, p); // …on a gentle arc (vertical trails)
-double _grow(double p) => _ramp(0.24, 1, p); // …and becomes its full view
+// All geometry rides ONE curve (the spring's p): the card's position, size,
+// corners and every element inside move in straight lines, in sync, with no
+// direction changes. (Separate glide-to-centre and grow phases made content
+// travel a dog-leg — out one way, then back — and arrive at different times.)
+double _moveX(double p) => p;
+double _moveY(double p) => p;
+double _grow(double p) => p;
 double _extra(double p) => _ramp(0.5, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
@@ -809,7 +813,12 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
     )..layout();
     final k = (tp.width <= 0 || tp.height <= 0) ? 1.0 : math.min(c.maxWidth / tp.width, c.maxHeight / tp.height);
     tp.dispose();
-    final size = (base * k).floorToDouble().clamp(1.0, 4000.0);
+    // The exact size, continuous (whole-pixel font sizes made the text's box
+    // grow in steps, so its position wobbled around the path). It's laid out
+    // at a fixed size per octave and *scaled* to the exact size: smooth
+    // geometry, and the glyphs are only re-rasterised when the octave changes.
+    final size = (base * k).clamp(1.0, 4000.0);
+    final octave = math.pow(2, (math.log(size) / math.ln2).ceil()).toDouble();
     return ClipRect(
       child: OverflowBox(
         alignment: align,
@@ -817,16 +826,20 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
         minHeight: 0,
         maxWidth: double.infinity,
         maxHeight: double.infinity,
-        child: Text(
-          s,
-          maxLines: 1,
-          softWrap: false,
-          textScaler: TextScaler.noScaling,
-          // Its own width (so [align] can centre it), not the box's.
-          textWidthBasis: TextWidthBasis.longestLine,
-          // Letter spacing scales with the size (it's set for the base size),
-          // so the text looks the same at every size and on every path.
-          style: st.copyWith(fontSize: size, letterSpacing: (st.letterSpacing ?? 0) * size / base),
+        child: Transform.scale(
+          scale: size / octave,
+          alignment: align,
+          child: Text(
+            s,
+            maxLines: 1,
+            softWrap: false,
+            textScaler: TextScaler.noScaling,
+            // Its own width (so [align] can centre it), not the box's.
+            textWidthBasis: TextWidthBasis.longestLine,
+            // Letter spacing scales with the size (it's set for the base size),
+            // so the text looks the same at every size and on every path.
+            style: st.copyWith(fontSize: octave, letterSpacing: (st.letterSpacing ?? 0) * octave / base),
+          ),
         ),
       ),
     );

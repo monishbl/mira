@@ -23,11 +23,12 @@ def load(d):
     frames = []
     for f in sorted(pathlib.Path(d).glob('*.json')):
         items = json.loads(f.read_text())
-        by = {}
-        for it in items:  # keep the biggest copy of each text per frame
-            if it['t'] not in by or it['h'] > by[it['t']]['h']:
-                by[it['t']] = it
-        frames.append(by)
+        by, dup = {}, set()
+        for it in items:  # a text shown more than once (icons in chips…) can't be followed
+            if it['t'] in by:
+                dup.add(it['t'])
+            by[it['t']] = it
+        frames.append({t: v for t, v in by.items() if t not in dup})
     return frames
 
 
@@ -75,6 +76,8 @@ def analyse(name, frames):
             a = diffs(d)
             med = statistics.median([abs(x) for x in a]) if a else 0
             for i, x in enumerate(a):
+                if i < 2:
+                    continue  # setting off from rest is meant to accelerate
                 if abs(x) > max(4 * med, 3.0) and abs(x) > 0.25 * max(big):
                     issues.append(f'{axis} kink at frame {i + 1} (Δv {x:+.1f}px)')
                     break

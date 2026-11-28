@@ -63,8 +63,14 @@ class LayoutBorders extends StatefulWidget {
 }
 
 class _LayoutBordersState extends State<LayoutBorders> with SingleTickerProviderStateMixin {
-  late final Ticker _t = createTicker((_) => _repaint.value++)..start();
+  late final Ticker _t = createTicker((_) => _repaint.value++);
   final _repaint = ValueNotifier<int>(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _t.start(); // redraw every frame (a lazy field alone never started it)
+  }
 
   @override
   void dispose() {

@@ -91,8 +91,9 @@ class MiraApp extends StatelessWidget {
 
 /// Android shows and hides the system bars (and the camera cutout's inset)
 /// by itself in immersive mode; every change used to shift the whole layout
-/// mid-animation. The safe padding is held at the largest seen for this
-/// orientation, so nothing ever moves when the bars come and go.
+/// mid-animation. Mira is full-screen (the bars only ever float over it), so
+/// the safe padding is held at the smallest seen for this orientation — just
+/// the cutout — and never moves when the bars come and go.
 class _StableInsets extends StatefulWidget {
   const _StableInsets({required this.child});
   final Widget child;
@@ -101,27 +102,22 @@ class _StableInsets extends StatefulWidget {
 }
 
 class _StableInsetsState extends State<_StableInsets> {
-  final _max = <Orientation, EdgeInsets>{};
+  final _min = <Orientation, EdgeInsets>{};
 
-  EdgeInsets _grow(EdgeInsets a, EdgeInsets b) => EdgeInsets.fromLTRB(
-    a.left > b.left ? a.left : b.left,
-    a.top > b.top ? a.top : b.top,
-    a.right > b.right ? a.right : b.right,
-    a.bottom > b.bottom ? a.bottom : b.bottom,
-  );
+  EdgeInsets _least(EdgeInsets? a, EdgeInsets b) => a == null
+      ? b
+      : EdgeInsets.fromLTRB(
+          a.left < b.left ? a.left : b.left,
+          a.top < b.top ? a.top : b.top,
+          a.right < b.right ? a.right : b.right,
+          a.bottom < b.bottom ? a.bottom : b.bottom,
+        );
 
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
-    final pad = _max[mq.orientation] = _grow(
-      _max[mq.orientation] ?? EdgeInsets.zero,
-      mq.padding,
-    );
-    final view = _max[mq.orientation] = _grow(pad, mq.viewPadding);
-    return MediaQuery(
-      data: mq.copyWith(padding: view, viewPadding: view),
-      child: widget.child,
-    );
+    final pad = _min[mq.orientation] = _least(_min[mq.orientation], mq.padding);
+    return MediaQuery(data: mq.copyWith(padding: pad, viewPadding: pad), child: widget.child);
   }
 }
 
