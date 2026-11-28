@@ -662,6 +662,30 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('widget style, gradients off (flat)', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await s.setLook(gradient: 'off', motion: 'living');
+    addTearDown(() => look
+      ..gradient = 'vivid'
+      ..motion = 'static');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Glow'), findsNothing, reason: 'no glow layers at all');
+    final before = ambient.value;
+    await tester.pump(const Duration(seconds: 1));
+    expect(ambient.value, before, reason: 'no ambient clock with nothing to move');
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/widget-flat.png'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 2),

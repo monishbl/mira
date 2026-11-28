@@ -201,10 +201,26 @@ class PressTile extends StatefulWidget {
 class _PressTileState extends State<PressTile> {
   bool _down = false;
 
+  Timer? _hold;
+
+  @override
+  void dispose() {
+    _hold?.cancel();
+    super.dispose();
+  }
+
   void _set(bool down) {
     if (_down == down) return;
     setState(() => _down = down);
     if (down) HapticFeedback.lightImpact();
+    // Mute toggles: holding flips them only while held (push to talk /
+    // push to mute); a firm tick says the hold took.
+    _hold?.cancel();
+    if (down && widget.toggle) {
+      _hold = Timer(const Duration(milliseconds: 350), () {
+        if (mounted && _down) HapticFeedback.heavyImpact();
+      });
+    }
     if (widget.opensTouchpad) {
       if (!down) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
       return;

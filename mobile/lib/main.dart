@@ -229,8 +229,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   String _style = look.style;
 
   void _syncAmbient() {
-    if (look.living && !_ambient.isActive) _ambient.start();
-    if (!look.living && _ambient.isActive) _ambient.stop();
+    // Flat widgets have no glows to move: the clock stays off.
+    final on = look.living && look.gradient != 'off';
+    if (on && !_ambient.isActive) _ambient.start();
+    if (!on && _ambient.isActive) _ambient.stop();
   }
 
   @override
@@ -500,7 +502,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   }
 
   Widget _scaffold(BuildContext context) {
-    final wallpaper = look.widget && look.canvas == 'wallpaper';
+    final wallpaper = look.widget && look.canvas == 'wallpaper' && look.gradient != 'off';
     final scaffold = Scaffold(
       backgroundColor: wallpaper ? Colors.transparent : null,
       body: SafeArea(

@@ -30,6 +30,9 @@ pub struct Hub {
     pub stats_admin: Arc<std::sync::atomic::AtomicU64>,
     /// Internal on/off for toggles without a `bind`. Bumped on change.
     pub toggles: watch::Sender<HashMap<String, bool>>,
+    /// When each bound mute toggle was pressed: a long hold flips it back on
+    /// release (tap = toggle, hold = push to talk / push to mute).
+    held: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Ordered queue to the input thread (owns the virtual devices).
     input: std::sync::mpsc::Sender<InputJob>,
     pub http: reqwest::Client,
@@ -147,6 +150,7 @@ impl Hub {
             stats_watchers,
             stats_admin,
             toggles: watch::Sender::new(HashMap::new()),
+            held: std::sync::Mutex::new(HashMap::new()),
             input: spawn_input_thread(),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
@@ -564,6 +568,7 @@ impl Hub {
 
     // ---- tile events -----------------------------------------------------
 
+
     pub async fn press(self: &Arc<Self>, form: &str, tile_id: &str) {
         let cfg = self.config.borrow().clone();
         let Some(tile) = cfg.tile(form, tile_id) else {
@@ -583,6 +588,9 @@ impl Hub {
                 tile.off_press.clone().or(tile.on_press.clone())
             }
         } else {
+            if is_mute_toggle(tile) {
+                self.held.lock().unwrap().insert(tile.id.clone(), std::time::Instant::now());
+            }
             tile.on_press.clone()
         };
         if let Some(a) = action {
@@ -592,7 +600,18 @@ impl Hub {
 
     pub async fn release(self: &Arc<Self>, form: &str, tile_id: &str) {
         let cfg = self.config.borrow().clone();
-        if let Some(a) = cfg.tile(form, tile_id).and_then(|t| t.on_release.clone()) {
+        let Some(tile) = cfg.tile(form, tile_id) else { return };
+        // A held mute toggle: it was flipped on press, flip it back now.
+        if is_mute_toggle(tile) {
+            let since = self.held.lock().unwrap().remove(&tile.id);
+            if since.is_some_and(|t| t.elapsed() >= HOLD) {
+                if let Some(a) = tile.on_press.clone() {
+                    self.spawn_action(tile_id.to_string(), a);
+                }
+            }
+            return;
+        }
+        if let Some(a) = tile.on_release.clone() {
             self.spawn_action(tile_id.to_string(), a);
         }
     }
@@ -933,4 +952,27 @@ fn unique_id(layout: &crate::config::LayoutCfg, prefix: &str) -> String {
         .map(|n| format!("{prefix}-{n}"))
         .find(|id| !taken.contains(id.as_str()))
         .unwrap()
+}
+
+/// How long a press must last to count as a hold.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// A toggle bound to a mute (`mute:…`) whose press toggles it: tap toggles,
+/// holding flips it only while held.
+fn is_mute_toggle(t: &crate::config::TileCfg) -> bool {
+    t.kind == TileKind::Toggle
+        && t.bind.as_deref().is_some_and(|b| b.starts_with("mute:"))
+        && matches!(&t.on_press, Some(Action::Mute { mute: None, .. }))
+}
+
+#[cfg(test)]
+mod hold_tests {
+    #[test]
+    fn mute_toggles_hold_others_dont() {
+        let c = crate::config::Config::starter();
+        let mic = c.tile("phone", "home-mic").unwrap();
+        assert!(super::is_mute_toggle(mic));
+        let vol = c.tile("phone", "home-vol").unwrap();
+        assert!(!super::is_mute_toggle(vol));
+    }
 }

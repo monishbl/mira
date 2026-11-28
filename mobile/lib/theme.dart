@@ -18,7 +18,8 @@ class LookPrefs {
   String canvas = 'black';
   String glass = 'never';
 
-  /// Colour strength of widget surfaces: 'subtle', 'vivid' or 'full'.
+  /// Colour strength of widget surfaces: 'off' (flat, cheapest), 'subtle',
+  /// 'vivid' or 'full'.
   String gradient = 'vivid';
 
   /// 'uniform' (every widget treated alike) or 'dynamic' (content widgets
@@ -174,10 +175,39 @@ class Surface extends StatelessWidget {
   /// Opacity of the top sheen and hairline edge (fades out as it grows).
   final double edge;
 
+  /// Gradients off: one flat fill and a hairline, no layers. Pictures (art)
+  /// are still clipped; nothing else is.
+  Widget _flat(Size size) {
+    final r = radius ?? W.radius(size);
+    final fill = bare
+        ? Colors.transparent
+        : switch (gradient) {
+            LinearGradient g => Color.lerp(g.colors.first, g.colors.last, 0.5)!,
+            _ => W.surface,
+          };
+    final shape = RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(r), side: BorderSide(color: W.hairline.withValues(alpha: W.hairline.a * edge)));
+    Widget body = DecoratedBox(decoration: ShapeDecoration(color: fill, shape: shape), child: child == null ? null : Padding(padding: padding, child: child));
+    if (image != null) {
+      body = ClipRSuperellipse(
+        borderRadius: BorderRadius.circular(r),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image(image: image!, fit: BoxFit.cover, gaplessPlayback: true),
+            if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade.clamp(0.0, 1.0))),
+            body,
+          ],
+        ),
+      );
+    }
+    return body;
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, c) {
       final size = c.biggest;
+      if (look.gradient == 'off') return _flat(size);
       final r = radius ?? W.radius(size);
       return ClipRSuperellipse(
         borderRadius: BorderRadius.circular(r),
@@ -351,7 +381,7 @@ class Glass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blur = look.glass == 'all' || (look.glass == 'imagery' && overImagery);
+    final blur = look.gradient != 'off' && (look.glass == 'all' || (look.glass == 'imagery' && overImagery));
     final body = DecoratedBox(decoration: ShapeDecoration(color: tint, shape: shape ?? const StadiumBorder()), child: child);
     if (!blur) return body;
     return ClipPath(

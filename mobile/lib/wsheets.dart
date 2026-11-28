@@ -863,9 +863,9 @@ class _SettingsState extends State<_Settings> {
                 icon: Icons.gradient_rounded,
                 iconColor: W.orange,
                 title: 'Gradients',
-                sub: 'How much colour widgets show',
+                sub: 'Off: flat widgets, no glows or blur (lightest on the phone)',
                 value: s.gradient,
-                options: const {'subtle': 'Subtle', 'vivid': 'Vivid', 'full': 'Full'},
+                options: const {'off': 'Off', 'subtle': 'Subtle', 'vivid': 'Vivid', 'full': 'Full'},
                 onChanged: (v) => s.setLook(gradient: v),
               ),
               WChoiceRow(
