@@ -25,6 +25,14 @@ class MediaController extends ChangeNotifier {
   void init() {
     _sub ??= _out.receiveBroadcastStream().listen((e) {
       final m = e as Map;
+      // A call took the mic/camera, or gave it back: say so.
+      if (m['status'] != null) {
+        if (m['status'] == 'mic') micDetail = m['text'] as String?;
+        if (m['status'] == 'camera') cameraDetail = m['text'] as String?;
+        onError?.call(m['text'] as String);
+        notifyListeners();
+        return;
+      }
       link.sendMedia(stream: m['stream'] as int, data: m['data'] as Uint8List);
     });
   }

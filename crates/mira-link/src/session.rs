@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 /// What a session reports to the application.
@@ -257,9 +257,10 @@ struct Actor {
 
 impl Actor {
     async fn run(mut self) {
-        let mut tick = tokio::time::interval(self.cfg.tick);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         while self.closed.is_none() {
+            // Sleep until something is due (a ping, a deadline, an ack),
+            // not on a fixed beat.
+            let wake = self.next_wake(Instant::now());
             let can_send = self.data_open
                 && self.unacked_bytes < self.cfg.max_unacked_bytes
                 && self.unacked.len() < self.cfg.max_unacked_frames;
@@ -274,7 +275,7 @@ impl Actor {
                     Some(payload) => self.send_reliable(payload),
                     None => self.data_open = false,
                 },
-                _ = tick.tick() => self.on_tick(),
+                _ = tokio::time::sleep_until(wake) => self.on_tick(),
             }
         }
         debug!(session = %self.id, reason = ?self.closed, "session actor stopped");
@@ -546,7 +547,53 @@ impl Actor {
     }
 
     fn healthy(&self, p: &PathState, now: Instant) -> bool {
-        p.up && now - p.last_rx < self.cfg.suspect_after
+        p.up && now - p.last_rx < self.suspect_after(p)
+    }
+
+    fn is_active(&self, p: &PathState) -> bool {
+        self.active.and_then(|a| self.paths.get(&a)).is_some_and(|a| std::ptr::eq(a, p))
+    }
+
+    /// (ping every, suspect after, dead after) for this path.
+    fn timing(&self, p: &PathState) -> (Duration, Duration, Duration) {
+        if self.is_active(p) || self.active.is_none() {
+            (self.cfg.heartbeat, self.cfg.suspect_after, self.cfg.dead_after)
+        } else {
+            (
+                self.cfg.standby_heartbeat,
+                self.cfg.standby_heartbeat + self.cfg.suspect_after,
+                self.cfg.standby_dead_after,
+            )
+        }
+    }
+
+    fn suspect_after(&self, p: &PathState) -> Duration {
+        self.timing(p).1
+    }
+
+    /// When the next thing is due.
+    fn next_wake(&self, now: Instant) -> Instant {
+        let mut t = now + Duration::from_secs(60);
+        for p in self.paths.values() {
+            if !p.up {
+                t = t.min(p.created + self.cfg.handshake_timeout);
+                continue;
+            }
+            let (ping, suspect, dead) = self.timing(p);
+            t = t.min(p.last_ping + ping).min(p.last_rx + dead);
+            if self.is_active(p) {
+                t = t.min(p.last_rx + suspect); // look for another path
+            } else if now < p.up_since + self.cfg.upgrade_stable {
+                t = t.min(p.up_since + self.cfg.upgrade_stable); // maybe switch to it
+            }
+        }
+        if self.ack_dirty {
+            t = t.min(now + self.cfg.tick);
+        }
+        if let Some(d) = self.linger_deadline {
+            t = t.min(d);
+        }
+        t.max(now + Duration::from_millis(1))
     }
 
     fn rank(p: &PathState) -> (PathKind, Duration) {
@@ -627,6 +674,11 @@ impl Actor {
     fn on_tick(&mut self) {
         let now = Instant::now();
         let mut dead = Vec::new();
+        // The active path went quiet: check the others right away (they're
+        // only pinged now and then), so traffic can move without waiting.
+        let probe = self.active.and_then(|a| self.paths.get(&a)).is_some_and(|a| !self.healthy(a, now));
+        let timings: HashMap<PathId, (Duration, Duration, Duration)> =
+            self.paths.iter().map(|(id, p)| (*id, self.timing(p))).collect();
         for (pid, p) in self.paths.iter_mut() {
             if !p.up {
                 if now - p.created > self.cfg.handshake_timeout {
@@ -634,11 +686,13 @@ impl Actor {
                 }
                 continue;
             }
-            if now - p.last_rx > self.cfg.dead_after {
+            let (ping_every, _, dead_after) = timings[pid];
+            if now - p.last_rx > dead_after {
                 dead.push((*pid, "heartbeat timeout"));
                 continue;
             }
-            if now - p.last_ping >= self.cfg.heartbeat {
+            let probing = probe && Some(*pid) != self.active && now - p.last_ping >= self.cfg.tick * 10;
+            if now - p.last_ping >= ping_every || probing {
                 let nonce = rand::random();
                 if p.tx.try_send(Frame::Ping { nonce }).is_ok() {
                     p.ping = Some((nonce, now));

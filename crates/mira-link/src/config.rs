@@ -3,10 +3,15 @@ use std::time::Duration;
 /// Timing and buffer settings. Defaults are tuned for USB + home Wi-Fi.
 #[derive(Debug, Clone)]
 pub struct LinkConfig {
-    /// Internal timer resolution (acks, health checks).
+    /// How long a received message may wait for its ack (acks are batched).
     pub tick: Duration,
-    /// Ping interval on every path, idle or not.
+    /// Ping interval on the active path.
     pub heartbeat: Duration,
+    /// Ping interval on standby paths (e.g. Wi-Fi while USB carries the
+    /// traffic): just enough to know they're there.
+    pub standby_heartbeat: Duration,
+    /// A standby path that's been silent this long is dropped.
+    pub standby_dead_after: Duration,
     /// After this long without receiving anything, traffic moves to another
     /// healthy path (the path itself is kept).
     pub suspect_after: Duration,
@@ -32,9 +37,14 @@ impl Default for LinkConfig {
     fn default() -> Self {
         Self {
             tick: Duration::from_millis(20),
-            heartbeat: Duration::from_millis(250),
-            suspect_after: Duration::from_millis(600),
-            dead_after: Duration::from_secs(3),
+            // Light on purpose: the session sleeps until something is due, so
+            // an idle phone's radio can sleep too. A pulled cable is noticed
+            // at once anyway (its connection breaks); these catch silent drops.
+            heartbeat: Duration::from_secs(1),
+            standby_heartbeat: Duration::from_secs(10),
+            standby_dead_after: Duration::from_secs(35),
+            suspect_after: Duration::from_millis(2500),
+            dead_after: Duration::from_secs(8),
             upgrade_stable: Duration::from_secs(1),
             linger: Duration::from_secs(60),
             handshake_timeout: Duration::from_secs(5),
@@ -51,6 +61,8 @@ impl LinkConfig {
         Self {
             tick: Duration::from_millis(5),
             heartbeat: Duration::from_millis(20),
+            standby_heartbeat: Duration::from_millis(40),
+            standby_dead_after: Duration::from_millis(600),
             suspect_after: Duration::from_millis(80),
             dead_after: Duration::from_millis(300),
             upgrade_stable: Duration::from_millis(100),
