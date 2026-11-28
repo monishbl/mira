@@ -35,6 +35,14 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
             when (call.method) {
                 "usb" -> result.success(UsbLink.connected)
                 "canInstall" -> result.success(canInstall())
+                "canReopen" -> result.success(Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(activity))
+                "allowReopen" -> {
+                    activity.startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${activity.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    result.success(null)
+                }
                 "version" -> result.success(activity.packageManager.getPackageInfo(activity.packageName, 0).versionName)
                 "apkPath" -> result.success(File(activity.cacheDir, "update.apk").absolutePath)
                 "install" -> {

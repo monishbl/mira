@@ -1557,6 +1557,21 @@ class _SettingsState extends State<_Settings> {
   final pairCode = TextEditingController();
   String? pairMsg;
   bool pairing = false;
+  late final AppLifecycleListener _life;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.checkReopen();
+    // Back from Android's permission screen: look again.
+    _life = AppLifecycleListener(onResume: widget.state.checkReopen);
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1809,6 +1824,16 @@ class _UpdateCard extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: LinearProgressIndicator(value: p, color: kGreen, backgroundColor: Colors.white12),
+                  ),
+                // Android won't let an app reopen itself after updating unless
+                // it may "display over other apps"; else a notification opens it.
+                if (!s.canReopen)
+                  GestureDetector(
+                    onTap: s.allowReopen,
+                    child: const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text('Reopen Mira by itself after updating →', style: TextStyle(color: kGreen, fontSize: 13)),
+                    ),
                   ),
               ],
             ),

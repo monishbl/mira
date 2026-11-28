@@ -286,6 +286,17 @@ class DeckState extends ChangeNotifier {
   /// 0..1 while the update downloads; null otherwise.
   double? updateProgress;
   String? updateError;
+
+  /// May Mira reopen itself after an update ("Display over other apps")?
+  bool canReopen = true;
+
+  Future<void> checkReopen() async {
+    if (pressSink != null) return;
+    canReopen = await _native.invokeMethod<bool>('canReopen').catchError((_) => true) ?? true;
+    notifyListeners();
+  }
+
+  void allowReopen() => _native.invokeMethod('allowReopen');
   RandomAccessFile? _apk;
   String? _apkPath;
   int _apkNext = 0;
@@ -313,6 +324,7 @@ class DeckState extends ChangeNotifier {
     if (u['version'] == appVersion || _prefs?.getString('apk_installed') == sha) return;
     final fresh = appUpdate?['sha256'] != sha;
     appUpdate = u;
+    unawaited(checkReopen());
     if (fresh) {
       lastToast = 'Mira ${u['version']} is ready: Settings → Update';
       toastSeq++;
