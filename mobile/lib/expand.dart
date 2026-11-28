@@ -102,10 +102,23 @@ double _smooth(double a, double b, double x) {
 // landing); every stage overlaps the others in long arcs.
 // The choreography (p is linear in time; each phase eases itself and
 // overlaps the next, so it never stops moving):
-double _out(double p) => _smooth(0, 0.4, p); // the rest of Home fades out
-double _move(double p) => _smooth(0, 0.45, p); // the tile glides to the centre, as it is
-double _grow(double p) => _smooth(0.28, 1, p); // …and becomes its full view
-double _extra(double p) => _smooth(0.55, 1, p); // what's behind/around it staggers in
+/// Like [_smooth] but half linear: soft at the ends without ever stopping,
+/// so overlapping phases hand over without a stop-start feel.
+double _ramp(double a, double b, double x) {
+  final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+  return 0.5 * t + 0.5 * t * t * (3 - 2 * t);
+}
+
+/// The whole take rides one curve: moves the moment you let go, keeps its
+/// momentum, lands softly (closing too, back into the tile's slot).
+const kTake = Cubic(0.22, 0.75, 0.2, 1);
+
+// Phases (p is already eased in time by [kTake]):
+double _out(double p) => _ramp(0, 0.42, p); // the rest of Home fades out
+double _moveX(double p) => _ramp(0, 0.45, p); // the tile glides to the centre, as it is…
+double _moveY(double p) => _ramp(0.04, 0.52, p); // …on a gentle arc (vertical trails)
+double _grow(double p) => _ramp(0.24, 1, p); // …and becomes its full view
+double _extra(double p) => _ramp(0.5, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
 Future<void> expand(
@@ -174,7 +187,7 @@ class _Expanded extends StatefulWidget {
 
 class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixin {
   // Movie pacing: ease in and out over ~0.85 s opening, ~0.75 s closing.
-  static const _openMs = 600, _closeMs = 540;
+  static const _openMs = 650, _closeMs = 560;
   late final AnimationController _p = AnimationController(vsync: this);
   bool _closing = false;
 
@@ -232,7 +245,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     return _p.animateTo(
       to,
       duration: Duration(milliseconds: ms.round()),
-      curve: flick ? Curves.easeOutCubic : Curves.linear,
+      curve: flick ? Curves.easeOutCubic : kTake,
     );
   }
 
@@ -339,8 +352,8 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 final p = _p.value;
                 final g = _grow(p);
                 // First to the centre at its own size, then out to the view.
-                final centred = Rect.fromCenter(center: full.center, width: from.width, height: from.height);
-                final r = Rect.lerp(Rect.lerp(from, centred, _move(p))!, full, g)!;
+                final c = Offset(lerpDouble(from.center.dx, full.center.dx, _moveX(p))!, lerpDouble(from.center.dy, full.center.dy, _moveY(p))!);
+                final r = Rect.lerp(Rect.fromCenter(center: c, width: from.width, height: from.height), full, g)!;
                 final radius = lerpDouble(_radiusOf(widget.look, from.size), 0, g)!;
                 final settled = p > 0.999 && !_closing;
                 return Positioned.fromRect(
