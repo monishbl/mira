@@ -808,6 +808,91 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // Widget-style music: one cover-flow from the first frame to the last;
+  // the widget's controls become the player bar; lyrics below.
+  testWidgets('music view is one element', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.pressSink = (_) {};
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    s.applyMessage({'MediaExtras': {'shuffle': false, 'repeat': 0, 'liked': true}});
+    s.applyMessage({'Lyrics': {'key': 'Midnight City\x1fM83', 'synced': true, 'lines': [
+      {'ms': 80000, 'text': 'Waiting in a car'}, {'ms': 90000, 'text': 'Waiting for a ride in the dark'}, {'ms': 100000, 'text': 'The night city grows'}, {'ms': 110000, 'text': 'Look and see her eyes, they glow'},
+    ]}});
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    Future<void> frames(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await frames(10);
+    final stages = find.byType(CoverFlowStage);
+    // Tap the art area of the music widget (not a button).
+    await tester.tapAt(const Offset(200, 150));
+    await frames(14);
+    expect(tester.takeException(), isNull);
+    final first = tester.state(stages.first);
+    expect(stages, findsOneWidget, reason: 'one cover-flow while it opens');
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/music-mid.png'));
+    await frames(60);
+    expect(fullOpen.value, 1);
+    expect(stages, findsOneWidget, reason: 'still the same single cover-flow fully open');
+    expect(identical(tester.state(stages.first), first), isTrue, reason: 'never swapped for another');
+    expect(find.byIcon(Icons.favorite_rounded), findsOneWidget, reason: 'like shows (liked)');
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/music-open.png'));
+    // Swipe up: lyrics.
+    await tester.dragFrom(const Offset(457, 150), const Offset(0, -320));
+    await frames(40);
+    expect(find.text('Waiting for a ride in the dark'), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/music-lyrics.png'));
+    // Back up to the covers, then pull down to close.
+    await tester.dragFrom(const Offset(457, 120), const Offset(0, 320));
+    await frames(40);
+    await tester.dragFrom(const Offset(457, 60), const Offset(0, 300));
+    await frames(80);
+    expect(fullOpen.value, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('music widgets', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.pressSink = (_) {};
+    Map<String, dynamic> v(String id, int x, int y, int w, int h, String view) =>
+        {'id': id, 'x': x, 'y': y, 'w': w, 'h': h, 'label': '', 'icon': null, 'kind': {'MusicView': {'view': view}}};
+    s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
+      {'id': 'mu', 'name': 'Music', 'tiles': [v('a', 0, 0, 4, 2, 'vinyl'), v('b', 4, 0, 4, 2, 'visualizer'), v('c', 0, 2, 4, 2, 'lyrics'), v('d', 4, 2, 2, 2, 'vinyl'), v('e', 6, 2, 2, 2, 'upnext')]},
+    ]}});
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    s.applyMessage({'Lyrics': {'key': 'Midnight City\x1fM83', 'synced': true, 'lines': [
+      {'ms': 80000, 'text': 'Waiting in a car'}, {'ms': 90000, 'text': 'Waiting for a ride in the dark'}, {'ms': 100000, 'text': 'The night city grows'},
+    ]}});
+    s.applyMessage({'Levels': {'bands': [40, 120, 200, 230, 180, 150, 160, 120, 90, 110, 80, 60, 50, 40, 30, 20]}});
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 33));
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/music-widgets.png'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 2));
+  });
+
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 2),

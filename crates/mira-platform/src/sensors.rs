@@ -2,7 +2,9 @@
 //! hwmon / DRM / power_supply directly (and `nvidia-smi` when it's there);
 //! other systems get what `sysinfo` reports.
 
-use mira_proto::{Battery, GpuInfo, Reading, Sensors};
+use mira_proto::{Reading, Sensors};
+#[cfg(target_os = "linux")]
+use mira_proto::{Battery, GpuInfo};
 use sysinfo::Components;
 
 /// Reads every sensor this PC reports. Cheap (a few small files); call

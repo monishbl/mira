@@ -107,6 +107,21 @@ impl Mpris {
         self.state.clone()
     }
 
+    /// Shuffle and repeat (0 off, 1 track, 2 playlist) of the current
+    /// player, where it reports them.
+    pub async fn extras(&self) -> (Option<bool>, Option<u8>) {
+        let Some(bus) = self.current.lock().unwrap().clone() else { return (None, None) };
+        let Ok(p) = player(&self.conn, &bus).await else { return (None, None) };
+        let shuffle: Option<bool> = p.get_property("Shuffle").await.ok();
+        let repeat: Option<String> = p.get_property("LoopStatus").await.ok();
+        let repeat = repeat.map(|r| match r.as_str() {
+            "Track" => 1,
+            "Playlist" => 2,
+            _ => 0,
+        });
+        (shuffle, repeat)
+    }
+
     pub async fn control(&self, cmd: MediaCmd) -> Result<()> {
         let Some(bus) = self.current.lock().unwrap().clone() else {
             return Err(PlatformError::Other("no media player running".into()));
@@ -132,6 +147,22 @@ impl Mpris {
                 p.call_method("SetPosition", &(track, (ms * 1000) as i64))
                     .await
             }
+            MediaCmd::Shuffle(on) => {
+                p.set_property("Shuffle", on).await.map_err(PlatformError::other)?;
+                self.refresh.notify_one();
+                return Ok(());
+            }
+            MediaCmd::Repeat(r) => {
+                let v = match r {
+                    1 => "Track",
+                    2 => "Playlist",
+                    _ => "None",
+                };
+                p.set_property("LoopStatus", v).await.map_err(PlatformError::other)?;
+                self.refresh.notify_one();
+                return Ok(());
+            }
+            MediaCmd::Like(_) => return Err(PlatformError::Unsupported("like through MPRIS")),
         };
         res.map_err(PlatformError::other)?;
         self.refresh.notify_one();

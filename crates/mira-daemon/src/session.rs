@@ -2,7 +2,7 @@
 
 use crate::hub::Hub;
 use mira_link::{Accepted, Event};
-use mira_proto::{ClientMsg, ServerMsg, TileState, decode, encode};
+use mira_proto::{ClientMsg, MediaCmd, ServerMsg, TileState, decode, encode};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -30,6 +30,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let (mut ai_last_key, mut ai_last_at, mut ai_due) = (String::new(), tokio::time::Instant::now(), None);
     let mut stats_rx = hub.stats.clone();
     let mut sensors_rx = hub.sensors.clone();
+    let mut extras_rx = hub.extras.subscribe();
+    let mut lyrics_rx = hub.lyrics.subscribe();
+    let mut levels_rx = hub.levels.subscribe();
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
     let mut hooks_rx = hub.hooks.subscribe();
@@ -71,11 +74,18 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut form: Option<String> = None;
     let mut media = Media {
         stats: Some(StatsWatch::new(&hub.stats_watchers)),
+        levels: None,
         sinks: Default::default(),
         pc_audio: None,
         session: session.clone(),
     };
     send(ServerMsg::Audio(hub.audio_state())).await;
+    let (shuffle, repeat, liked) = *extras_rx.borrow_and_update();
+    send(ServerMsg::MediaExtras { shuffle, repeat, liked }).await;
+    let ly = lyrics_rx.borrow_and_update().clone();
+    if let Some((key, synced, lines)) = ly {
+        send(ServerMsg::Lyrics { key, synced, lines }).await;
+    }
     let w = weather_rx.borrow_and_update().clone();
     send(ServerMsg::Weather(w)).await;
     let f = hub.forecast.borrow().clone();
@@ -276,6 +286,24 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Stats(st)).await;
                 }
             }
+            Ok(()) = extras_rx.changed() => {
+                let (shuffle, repeat, liked) = *extras_rx.borrow_and_update();
+                send(ServerMsg::MediaExtras { shuffle, repeat, liked }).await;
+            }
+            Ok(()) = lyrics_rx.changed() => {
+                let ly = lyrics_rx.borrow_and_update().clone();
+                if let Some((key, synced, lines)) = ly {
+                    send(ServerMsg::Lyrics { key, synced, lines }).await;
+                }
+            }
+            r = levels_rx.recv() => {
+                if let Ok(bands) = r
+                    && media.levels.is_some()
+                {
+                    // Levels are best-effort: drop a frame rather than queue it.
+                    send(ServerMsg::Levels { bands }).await;
+                }
+            }
             Ok(()) = sensors_rx.changed() => {
                 let se = sensors_rx.borrow_and_update().clone();
                 if media.stats.is_some() {
@@ -306,6 +334,7 @@ impl Drop for StatsWatch {
 struct Media {
     /// Set while the phone shows stats (older apps never say: always on).
     stats: Option<StatsWatch>,
+    levels: Option<StatsWatch>,
     sinks: std::collections::HashMap<u8, crate::media::Sink>,
     pc_audio: Option<crate::media::PcAudio>,
     session: mira_link::SessionHandle,
@@ -436,10 +465,21 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::Media(cmd) => {
-            if let Some(m) = &hub.media
-                && let Err(e) = m.control(cmd).await
-            {
+            let res = match cmd {
+                MediaCmd::Like(on) => hub.spotify.set_liked(hub, on).await.map_err(|e| e.to_string()),
+                cmd => match &hub.media {
+                    Some(m) => m.control(cmd).await.map_err(|e| e.to_string()),
+                    None => Ok(()),
+                },
+            };
+            if let Err(e) = res {
                 warn!(%e, "media control failed");
+            }
+            hub.extras_refresh.notify_one();
+        }
+        ClientMsg::WatchLevels { on } => {
+            if on != media.levels.is_some() {
+                media.levels = on.then(|| StatsWatch::new(&hub.levels_watchers));
             }
         }
         ClientMsg::SetVolume { target, volume } => {

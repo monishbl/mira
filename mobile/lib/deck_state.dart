@@ -167,6 +167,35 @@ class DeckState extends ChangeNotifier {
   final List<double> cpuTempHistory = [];
   final List<double> gpuHistory = [];
 
+  /// Player shuffle / repeat (0 off, 1 track, 2 all) / liked; null = the
+  /// player can't say (the button hides).
+  bool? shuffle, liked;
+  int? repeat;
+
+  /// Lyrics of the playing song: key "title\x1fartist", synced, lines [{ms, text}].
+  String? lyricsKey;
+  bool lyricsSynced = false;
+  List<Map<String, dynamic>> lyrics = const [];
+
+  /// Lyrics that belong to the song playing now (empty if none).
+  List<Map<String, dynamic>> get currentLyrics {
+    final np = nowPlaying;
+    if (np == null || lyricsKey != '${np.title}\x1f${np.artist}') return const [];
+    return lyrics.where((l) => (l['text'] as String).isNotEmpty || lyricsSynced).toList();
+  }
+
+  /// Audio levels (16 bands 0..1) while a visualizer watches.
+  final levels = ValueNotifier<List<double>>(const []);
+  int _levelWatchers = 0;
+
+  /// A visualizer appeared / went away: the PC streams levels while any is up.
+  void watchLevels(bool on) {
+    final before = _levelWatchers > 0;
+    _levelWatchers = math.max(0, _levelWatchers + (on ? 1 : -1));
+    final now = _levelWatchers > 0;
+    if (now != before) _sendMsg({'WatchLevels': {'on': now}});
+  }
+
   /// Next 24 hours and 7 days: {hourly: [...], daily: [...]}.
   Map<String, dynamic>? forecast;
 
@@ -910,6 +939,17 @@ class DeckState extends ChangeNotifier {
         feeds = {...feeds, body['id'] as String: Map<String, dynamic>.from(body['feed'])};
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
+      case 'MediaExtras':
+        shuffle = body['shuffle'] as bool?;
+        repeat = (body['repeat'] as num?)?.toInt();
+        liked = body['liked'] as bool?;
+      case 'Lyrics':
+        lyricsKey = body['key'] as String?;
+        lyricsSynced = body['synced'] == true;
+        lyrics = [for (final l in body['lines'] as List) Map<String, dynamic>.from(l)];
+      case 'Levels':
+        levels.value = [for (final b in body['bands'] as List) (b as num) / 255];
+        return false;
       case 'Forecast':
         forecast = Map<String, dynamic>.from(body);
       case 'Unsupported':

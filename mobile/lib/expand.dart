@@ -33,6 +33,7 @@ import 'glance.dart';
 import 'home.dart';
 import 'theme.dart';
 import 'tiles.dart';
+import 'wmusic_view.dart';
 import 'wtiles.dart' show WMusic;
 
 // ---- shared state ------------------------------------------------------------------------
@@ -286,6 +287,10 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   /// Closed: the block has moved back to Home (this draws nothing more).
   bool _released = false;
 
+  /// Widget-style music: the cover-flow, lyrics and queue pages (vertical).
+  final _musicPages = PageController();
+  bool get _wMusic => _kind == 'music' && widget.look == Look.widget;
+
   /// Still growing open: a second tap (of a double tap) is ignored.
   bool get _settling => !_closing && _p.isAnimating && _p.value < 0.9;
   bool get _card => widget.card != null;
@@ -334,6 +339,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     });
     _drift?.cancel();
     _p.dispose();
+    _musicPages.dispose();
     super.dispose();
   }
 
@@ -352,6 +358,10 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   void _close([double velocity = 0]) {
     if (_closing) return;
     _closing = true;
+    if (_kind == 'music') {
+      recallCovers(); // the strip slides back to the playing song as it shrinks
+      if (_musicPages.hasClients && _musicPages.position.hasPixels && _musicPages.offset > 0) _musicPages.animateTo(0, duration: const Duration(milliseconds: 300), curve: W.ease);
+    }
     homeFrozen.value = false; // Home shows again as this collapses: refresh it now
     HapticFeedback.selectionClick();
     _run(0, velocity, 0.44).whenCompleteOrCancel(() {
@@ -437,7 +447,42 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
           children: [
             // Media: the other covers fan out behind the tile as it becomes
             // the front cover (and fold back first when it closes).
-            AnimatedBuilder(
+            // Widget style: one cover-flow from first frame to last, with
+            // lyrics and the queue below it.
+            if (_wMusic)
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _p,
+                  builder: (context, _) {
+                    final p = _p.value;
+                    final settled = (p > 0.995 && !_closing);
+                    return Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (_) => musicTouch.value++,
+                      child: MusicPages(
+                        state: widget.state,
+                        controller: _musicPages,
+                        p: p,
+                        settled: settled,
+                        saver: _saver,
+                        onPull: (dy) {
+                          _grab();
+                          _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
+                        },
+                        onPullEnd: (vy) {
+                          final v = -vy / (size.height * 0.9);
+                          if (_p.value < 0.75 || v < -1.2) {
+                            _close(v);
+                          } else {
+                            _run(1, v);
+                          }
+                        },
+                      ),
+                    );
+                  },
+                ),
+              ),
+            if (!_wMusic) AnimatedBuilder(
               animation: _p,
               builder: (context, _) {
                 final p = _p.value;
@@ -464,7 +509,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
               ),
             AnimatedBuilder(
               // Progress and live data (track changes, edits, new rows…).
-              animation: Listenable.merge([_p, widget.state]),
+              animation: Listenable.merge([_p, widget.state, _musicPages]),
               builder: (context, _) {
                 final p = _p.value;
                 final g = _grow(p);
@@ -483,9 +528,13 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                     ),
                   );
                 }
+                // Music, fully open: taps belong to the cover-flow and the
+                // controls; the controls ride along when paging to lyrics.
+                final musicOpen = _wMusic && settled;
+                final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
                 return Positioned.fromRect(
-                  rect: r,
-                  child: _gestures(
+                  rect: r.shift(Offset(0, -lift)),
+                  child: (musicOpen ? (Size _, Widget c) => c : _gestures)(
                     size,
                     _clip(
                       widget.look == Look.widget,
@@ -1588,7 +1637,7 @@ class _MusicMorph extends StatelessWidget {
             child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 56)),
           );
     final r0 = _radiusOf(m.look, F);
-    if (m.look == Look.widget) return _widgetMusic(m, art: bytes == null ? null : art, coverF: coverF, side: side);
+    if (m.look == Look.widget) return _widgetMusic(m, art: art, coverF: coverF, side: side);
     final under = Stack(
       fit: StackFit.expand,
       children: [
@@ -1635,32 +1684,28 @@ Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, re
   final pad = F.shortestSide * 0.09;
   final artC = medium ? Rect.fromLTWH(pad, pad, F.height - 2 * pad, F.height - 2 * pad) : Offset.zero & F;
   final r0 = medium ? 16.0 : W.radius(F);
-  final moving = art == null
+  // Fully grown, the cover-flow (under this) draws the front cover itself.
+  final settled = m.live || (m.saver && t > 0.995);
+  final moving = art == null || settled
       ? const SizedBox.shrink()
       : _at(artC, coverF, t, ClipRSuperellipse(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art));
-  // While the controls are away (t ≥ 0.5) they stay mounted, invisible, so
-  // the widget's element comes back home whole.
-  final chrome = t >= 0.5 && m.contentKey == null
-      ? const SizedBox.shrink()
-      : Positioned.fill(
-          child: Opacity(
-            opacity: 1 - _smooth(0, 0.45, t),
-            // Laid out at the widget's size and scaled as one picture (never re-flows).
-            child: FittedBox(
-              fit: BoxFit.fill,
-              child: SizedBox.fromSize(size: F, child: KeyedSubtree(key: m.contentKey, child: WMusic(state: s, artless: true))),
-            ),
-          ),
-        );
-  return _LiveOver(
-    // Only once it has fully grown (the screensaver too): never the whole
-    // cover-flow squeezed into the small tile.
-    on: m.live || (m.saver && t > 0.995),
-    instant: true,
-    // Medium: the widget's panel is behind the art; large/small: shading over it.
-    under: Stack(fit: StackFit.expand, children: medium ? [chrome, moving] : [moving, chrome]),
-    live: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () {}, child: SafeArea(child: MusicFull(state: s, saver: m.saver))),
+  // The rest of the widget (title pill, sound button, shading) steps out;
+  // it stays mounted, invisible, so the widget's element comes back whole.
+  final chrome = Positioned.fill(
+    child: IgnorePointer(
+      child: Opacity(
+        opacity: 1 - _smooth(0, 0.45, t),
+        // Laid out at the widget's size and scaled as one picture (never re-flows).
+        child: FittedBox(
+          fit: BoxFit.fill,
+          child: SizedBox.fromSize(size: F, child: KeyedSubtree(key: m.contentKey, child: WMusic(state: s, artless: true, controls: false))),
+        ),
+      ),
+    ),
   );
+  // The transport and progress: the same buttons, gliding to the player bar.
+  final controls = Positioned.fill(child: MusicControls(state: s, F: F, A: m.area, t: t, x: m.extra, live: m.live, saver: m.saver));
+  return Stack(fit: StackFit.expand, children: medium ? [chrome, moving, controls] : [moving, chrome, controls]);
 }
 
 // ---- core grid ----------------------------------------------------------------------------------

@@ -160,6 +160,8 @@ fn control(s: &Session, cmd: MediaCmd) -> Result<()> {
         MediaCmd::Seek(ms) => s
             .TryChangePlaybackPositionAsync(ms as i64 * 10_000)?
             .join()?,
+        // Not wired up on Windows yet (untested there): the phone hides them.
+        MediaCmd::Shuffle(_) | MediaCmd::Repeat(_) | MediaCmd::Like(_) => return Err(PlatformError::Unsupported("shuffle/repeat/like on Windows")),
     };
     if ok {
         Ok(())

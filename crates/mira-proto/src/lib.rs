@@ -114,6 +114,10 @@ pub enum ClientMsg {
         /// "usb", "wifi", "remote"…
         path: String,
     },
+    /// A visualizer is on screen: send [`ServerMsg::Levels`] (or stop).
+    WatchLevels {
+        on: bool,
+    },
 }
 
 /// Datagram stream ids.
@@ -248,6 +252,11 @@ pub enum MediaCmd {
     Previous,
     /// Absolute position in milliseconds.
     Seek(u64),
+    Shuffle(bool),
+    /// 0 off, 1 the track, 2 the playlist.
+    Repeat(u8),
+    /// Save (or unsave) the playing song in the service's library.
+    Like(bool),
 }
 
 // ---- daemon -> phone ------------------------------------------------------
@@ -364,6 +373,31 @@ pub enum ServerMsg {
     },
     /// The next 24 hours and 7 days (with [`ServerMsg::Weather`]).
     Forecast(Forecast),
+    /// Shuffle / repeat / liked for the player (None: it can't say).
+    MediaExtras {
+        shuffle: Option<bool>,
+        repeat: Option<u8>,
+        liked: Option<bool>,
+    },
+    /// Lyrics for the playing song (`key` = "title\u{1f}artist"); empty
+    /// lines: none found.
+    Lyrics {
+        key: String,
+        synced: bool,
+        lines: Vec<LyricLine>,
+    },
+    /// Audio levels of what the PC plays (16 bands, 0–255), ~30 a second
+    /// while a phone watches them.
+    Levels {
+        bands: Vec<u8>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LyricLine {
+    /// Start, ms into the song (0 for unsynced lyrics).
+    pub ms: u64,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -878,7 +912,7 @@ mod wire_order {
             [
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
-                "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals",
+                "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
             ]
         );
     }
@@ -891,7 +925,7 @@ mod wire_order {
                 "Welcome", "Echo", "Toast", "Layout", "TileState", "NowPlaying", "Players", "Audio", "Stats", "Focus", "ShowPage",
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
-                "Unsupported", "Forecast",
+                "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels",
             ]
         );
     }

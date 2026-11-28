@@ -188,7 +188,7 @@ impl Spotify {
             .append_pair("code_challenge", &challenge)
             .append_pair(
                 "scope",
-                "user-read-playback-state user-read-currently-playing",
+                "user-read-playback-state user-read-currently-playing user-library-read user-library-modify",
             );
         u.to_string()
     }
@@ -274,6 +274,52 @@ impl Spotify {
             .clone()
             .map(|a| a.0)
             .context("no access token")
+    }
+
+    /// The Spotify id of the song playing now (None when nothing is).
+    async fn current_id(&self, hub: &Hub, cfg: &MusicCfg) -> Result<Option<String>> {
+        let tok = self.token(hub, cfg).await?;
+        let r = hub.http.get("https://api.spotify.com/v1/me/player/currently-playing").bearer_auth(tok).send().await?;
+        if r.status() == reqwest::StatusCode::NO_CONTENT {
+            return Ok(None);
+        }
+        let v: Value = r.error_for_status()?.json().await?;
+        Ok(v["item"]["id"].as_str().map(str::to_string))
+    }
+
+    /// Whether the playing song is in your Spotify library (None: Spotify
+    /// isn't connected, or was connected before Mira asked for the library).
+    pub async fn liked(&self, hub: &Hub) -> Option<bool> {
+        let cfg = hub.config.borrow().integrations.music.clone()?;
+        if cfg.spotify_refresh_token.is_empty() {
+            return None;
+        }
+        let id = self.current_id(hub, &cfg).await.ok()??;
+        let tok = self.token(hub, &cfg).await.ok()?;
+        let v: Value = hub
+            .http
+            .get("https://api.spotify.com/v1/me/tracks/contains")
+            .query(&[("ids", id.as_str())])
+            .bearer_auth(tok)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        v[0].as_bool()
+    }
+
+    /// Saves (or removes) the playing song in your Spotify library.
+    pub async fn set_liked(&self, hub: &Hub, on: bool) -> Result<()> {
+        let cfg = hub.config.borrow().integrations.music.clone().context("Spotify isn't set up")?;
+        let id = self.current_id(hub, &cfg).await?.context("nothing playing on Spotify")?;
+        let tok = self.token(hub, &cfg).await?;
+        let req = if on { hub.http.put("https://api.spotify.com/v1/me/tracks") } else { hub.http.delete("https://api.spotify.com/v1/me/tracks") };
+        req.query(&[("ids", id.as_str())]).bearer_auth(tok).send().await?.error_for_status()?;
+        Ok(())
     }
 
     async fn queue(&self, hub: &Hub, cfg: &MusicCfg) -> Result<Queue> {

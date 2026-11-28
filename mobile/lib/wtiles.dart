@@ -110,12 +110,15 @@ String _t(int ms) {
 }
 
 class WMusic extends StatefulWidget {
-  const WMusic({super.key, required this.state, this.onSound, this.onQueue, this.artless = false});
+  const WMusic({super.key, required this.state, this.onSound, this.onQueue, this.artless = false, this.controls = true});
   final DeckState state;
   final VoidCallback? onSound, onQueue;
 
   /// Everything but the album art (the opening morph moves the art itself).
   final bool artless;
+
+  /// Transport and progress (the opening morph moves those itself too).
+  final bool controls;
   @override
   State<WMusic> createState() => _WMusicState();
 }
@@ -250,8 +253,10 @@ class _WMusicState extends State<WMusic> {
                           ],
                         ),
                         const Spacer(),
-                        if (np != null) ...[_Progress(state: s), SizedBox(height: pad * 0.9)],
-                        transport(math.min(58, c.maxHeight * 0.16)),
+                        if (widget.controls) ...[
+                          if (np != null) ...[_Progress(state: s), SizedBox(height: pad * 0.9)],
+                          transport(math.min(58, c.maxHeight * 0.16)),
+                        ],
                       ],
                     ),
                   ),
@@ -289,9 +294,11 @@ class _WMusicState extends State<WMusic> {
                         Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(16)),
                         Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13)),
                         const Spacer(),
-                        if (np != null) _Progress(state: s, times: false),
-                        const SizedBox(height: 8),
-                        transport(math.min(44, c.maxHeight * 0.24)),
+                        if (widget.controls) ...[
+                          if (np != null) _Progress(state: s, times: false),
+                          const SizedBox(height: 8),
+                          transport(math.min(44, c.maxHeight * 0.24)),
+                        ],
                       ],
                     ),
                   ),
@@ -309,7 +316,7 @@ class _WMusicState extends State<WMusic> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Align(alignment: Alignment.topRight, child: _btn(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, () => s.media('PlayPause'), 36, solid: true)),
+                  Align(alignment: Alignment.topRight, child: widget.controls ? _btn(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, () => s.media('PlayPause'), 36, solid: true) : const SizedBox.square(dimension: 36)),
                   const Spacer(),
                   Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(13.5)),
                   Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(11.5, color: Colors.white70)),

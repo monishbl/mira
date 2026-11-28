@@ -12,6 +12,7 @@ import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
 import 'wtiles.dart';
+import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
@@ -98,6 +99,7 @@ Widget _tileOf(TileDef t, DeckState s) => look.widget
         'Weather' => WWeather(state: s),
         'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
         'WeatherView' => weatherView(t.metric ?? 'sky', s),
+        'MusicView' => musicView(t.metric ?? 'vinyl', s),
         _ => _classic(t, s),
       }
     : _classic(t, s);
@@ -124,6 +126,7 @@ Widget _classic(TileDef t, DeckState s) => switch (t.kind) {
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
   'Feed' => FeedTile(tile: t, state: s),
   'WeatherView' => weatherView(t.metric ?? 'sky', s),
+  'MusicView' => musicView(t.metric ?? 'vinyl', s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 

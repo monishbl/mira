@@ -9,6 +9,7 @@ mod config;
 mod feeds;
 mod hub;
 mod integrations;
+mod extras;
 mod media;
 mod plugins;
 mod radio;
@@ -116,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     hub.spawn_plugin_refresh();
     weather::spawn(hub.clone());
+    extras::spawn(hub.clone());
     hub.spawn_notifications();
     hub.ai.clone().spawn();
     ai::spawn_quota(hub.clone());

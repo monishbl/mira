@@ -569,7 +569,7 @@ void showSoundSheet(BuildContext context, DeckState s) {
 // ---- widget gallery -----------------------------------------------------------------------------
 
 /// Kinds that draw well as a live preview in the gallery.
-const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'WeatherView', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
+const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'WeatherView', 'MusicView', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
 
 /// Add a widget or control to [pageId]: live previews, by category.
 void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) => showCard<void>(
@@ -679,6 +679,14 @@ class _GalleryState extends State<_Gallery> {
   }
 }
 
+/// Gallery id → the music view it shows.
+String _musicOf(String id) => switch (id) {
+  'music_viz' || 'music_viz_s' => 'visualizer',
+  'music_lyrics' || 'music_lyrics_l' => 'lyrics',
+  'music_upnext' || 'music_upnext_m' => 'upnext',
+  _ => 'vinyl',
+};
+
 /// Gallery id → the weather view it shows.
 String _viewOf(String id) => switch (id) {
   'weather_sun' => 'sun',
@@ -715,7 +723,7 @@ class _GalleryItem extends StatelessWidget {
               child: SizedBox(
                 width: w * 2,
                 height: h * 2,
-                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : (entry.kind == 'WeatherView' ? _viewOf(entry.id) : null)), state),
+                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : (entry.kind == 'WeatherView' ? _viewOf(entry.id) : (entry.kind == 'MusicView' ? _musicOf(entry.id) : null))), state),
               ),
             ),
           )

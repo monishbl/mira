@@ -41,6 +41,14 @@ impl Media {
         self.imp.control(cmd).await
     }
 
+    /// Shuffle and repeat of the current player (None: unknown/unsupported).
+    pub async fn extras(&self) -> (Option<bool>, Option<u8>) {
+        #[cfg(target_os = "linux")]
+        return self.imp.extras().await;
+        #[cfg(not(target_os = "linux"))]
+        (None, None)
+    }
+
     /// Open players, and the id of the one being controlled.
     pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
         #[cfg(any(target_os = "linux", windows))]

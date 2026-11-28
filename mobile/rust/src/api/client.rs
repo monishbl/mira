@@ -188,7 +188,8 @@ pub fn set_volume(target: String, volume: f32) {
 pub fn set_mute(target: String, mute: bool) {
     send(ClientMsg::SetMute { target, mute });
 }
-/// `PlayPause`, `Play`, `Pause`, `Next`, `Previous` or `Seek:MILLIS`.
+/// `PlayPause`, `Play`, `Pause`, `Next`, `Previous`, `Seek:MILLIS`,
+/// `Shuffle:true|false`, `Repeat:0|1|2` or `Like:true|false`.
 #[flutter_rust_bridge::frb(sync)]
 pub fn media(cmd: String) {
     let cmd = match cmd.as_str() {
@@ -197,10 +198,19 @@ pub fn media(cmd: String) {
         "Pause" => MediaCmd::Pause,
         "Next" => MediaCmd::Next,
         "Previous" => MediaCmd::Previous,
-        s => match s.strip_prefix("Seek:").and_then(|v| v.parse().ok()) {
-            Some(ms) => MediaCmd::Seek(ms),
-            None => return,
-        },
+        s => {
+            if let Some(ms) = s.strip_prefix("Seek:").and_then(|v| v.parse().ok()) {
+                MediaCmd::Seek(ms)
+            } else if let Some(v) = s.strip_prefix("Shuffle:") {
+                MediaCmd::Shuffle(v == "true")
+            } else if let Some(v) = s.strip_prefix("Repeat:").and_then(|v| v.parse().ok()) {
+                MediaCmd::Repeat(v)
+            } else if let Some(v) = s.strip_prefix("Like:") {
+                MediaCmd::Like(v == "true")
+            } else {
+                return;
+            }
+        }
     };
     send(ClientMsg::Media(cmd));
 }

@@ -53,6 +53,14 @@ pub struct Hub {
     pub hooks: watch::Sender<HashMap<String, TileState>>,
     pub weather: watch::Sender<Option<mira_proto::WeatherInfo>>,
     pub forecast: watch::Sender<Option<mira_proto::Forecast>>,
+    /// Shuffle / repeat / liked of the player.
+    pub extras: watch::Sender<crate::extras::Extras>,
+    /// Re-read [`Hub::extras`] now (after a command).
+    pub extras_refresh: tokio::sync::Notify,
+    pub lyrics: watch::Sender<Option<crate::extras::Lyrics>>,
+    /// Audio level bands (~30/s) while [`Hub::levels_watchers`] > 0.
+    pub levels: tokio::sync::broadcast::Sender<Vec<u8>>,
+    pub levels_watchers: Arc<std::sync::atomic::AtomicUsize>,
     /// List feeds (calendar, GitHub, queue, streams…) by id.
     pub feeds: watch::Sender<std::collections::BTreeMap<String, mira_proto::Feed>>,
     /// Feed tap handlers by feed id prefix ("queue", "twitch"…).
@@ -188,6 +196,11 @@ impl Hub {
             hooks: watch::Sender::new(HashMap::new()),
             weather: watch::Sender::new(None),
             forecast: watch::Sender::new(None),
+            extras: watch::Sender::new((None, None, None)),
+            extras_refresh: tokio::sync::Notify::new(),
+            lyrics: watch::Sender::new(None),
+            levels: tokio::sync::broadcast::channel(8).0,
+            levels_watchers: Arc::default(),
             feeds: watch::Sender::new(Default::default()),
             feed_taps: Default::default(),
             spotify: crate::feeds::music::Spotify::new(),
