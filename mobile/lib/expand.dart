@@ -22,7 +22,6 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'ai_screen.dart';
@@ -92,9 +91,17 @@ double _radiusOf(Look look, Size s) => switch (look) {
 };
 
 // Stages of p.
-double _out(double p) => Curves.easeOut.transform((p / 0.35).clamp(0.0, 1.0));
-double _grow(double p) => Curves.easeInOutCubic.transform(((p - 0.1) / 0.9).clamp(0.0, 1.0));
-double _extra(double p) => Curves.easeOut.transform(((p - 0.6) / 0.4).clamp(0.0, 1.0));
+/// Smooth 0→1 between [a] and [b] (no corners: nothing pops on at a cue).
+double _smooth(double a, double b, double x) {
+  final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+  return t * t * (3 - 2 * t);
+}
+
+// One continuous take: p is already eased in time (gentle start, gentle
+// landing); every stage overlaps the others in long arcs.
+double _out(double p) => _smooth(0, 0.55, p); // the rest of Home dims back
+double _grow(double p) => p; // the card moves from the very first frame
+double _extra(double p) => _smooth(0.5, 1, p); // details drift in as it lands
 
 /// Expands [kind] out of [from] (the block's rect on screen).
 Future<void> expand(
@@ -162,8 +169,8 @@ class _Expanded extends StatefulWidget {
 }
 
 class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixin {
-  // Critically damped: no bounce, a natural landing; ~0.55 s end to end.
-  static final _spring = SpringDescription.withDampingRatio(mass: 1, stiffness: 147, ratio: 1);
+  // Movie pacing: ease in and out over ~0.85 s opening, ~0.75 s closing.
+  static const _openMs = 850, _closeMs = 750;
   late final AnimationController _p = AnimationController(vsync: this);
   bool _closing = false;
 
@@ -193,7 +200,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
       if (st == AnimationStatus.completed && _p.value >= 0.999 && !_closing) homeFrozen.value = true;
     });
     if (_saver) _startSaver();
-    _run(1);
+    _run(1, 0, _saver ? 1300 : _openMs);
   }
 
   @override
@@ -212,14 +219,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     super.dispose();
   }
 
-  void _run(double to, [double velocity = 0]) => _p.animateWith(SpringSimulation(_spring, _p.value, to, velocity));
+  /// Glide to [to]. After a flick it eases out from the finger's speed;
+  /// otherwise a full ease-in-out, shorter in proportion to the distance.
+  TickerFuture _run(double to, [double velocity = 0, int fullMs = _openMs]) {
+    final dist = (to - _p.value).abs();
+    final flick = velocity.abs() > 0.6;
+    final ms = flick ? (dist / velocity.abs() * 1000 * 1.8).clamp(240.0, 700.0) : math.max(220.0, fullMs * dist);
+    return _p.animateTo(to, duration: Duration(milliseconds: ms.round()), curve: flick ? Curves.easeOutCubic : Curves.easeInOutCubic);
+  }
 
   void _close([double velocity = 0]) {
     if (_closing) return;
     _closing = true;
     homeFrozen.value = false; // Home shows again as this collapses: refresh it now
     HapticFeedback.selectionClick();
-    _p.animateWith(SpringSimulation(_spring, _p.value, 0, velocity)).whenCompleteOrCancel(() {
+    _run(0, velocity, _closeMs).whenCompleteOrCancel(() {
       // Grabbed mid-collapse? Then it's the finger's again, not closing.
       if (!mounted || !_closing || _p.value > 0.001) return;
       // Hand back to the Home card in the same frame (no blank hole).
@@ -366,11 +380,11 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   Widget _withPreview(Size fromSize, double g, Widget morph) {
     final pic = widget.preview;
     if (pic == null || _kind != widget.kind) return morph;
-    final out = (1 - g / 0.35).clamp(0.0, 1.0);
+    final out = 1 - _smooth(0, 0.5, g);
     return Stack(
       fit: StackFit.expand,
       children: [
-        Opacity(opacity: ((g - 0.15) / 0.45).clamp(0.0, 1.0), child: morph),
+        Opacity(opacity: _smooth(0.15, 0.65, g), child: morph),
         IgnorePointer(
           child: Opacity(
             opacity: out,
@@ -532,8 +546,8 @@ Color _a(Color c, double f) => c.withValues(alpha: c.a * f.clamp(0.0, 1.0));
 
 /// Cross-fades two values of a piece that changes wording (old out by
 /// 50%, new in from 50%).
-double _outHalf(double t) => (1 - t * 2).clamp(0.0, 1.0);
-double _inHalf(double t) => (t * 2 - 1).clamp(0.0, 1.0);
+double _outHalf(double t) => 1 - _smooth(0, 0.6, t);
+double _inHalf(double t) => _smooth(0.4, 1, t);
 
 /// Background: blends the Home look's fill into the fullscreen one.
 Widget _bg(Gradient from, Gradient to, double t) => DecoratedBox(decoration: BoxDecoration(gradient: Gradient.lerp(from, to, t)));
@@ -628,7 +642,7 @@ class _WeatherMorph extends StatelessWidget {
             placeC,
             placeC.shift(const Offset(0, -10)),
             t,
-            _fit(place.toUpperCase(), const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - t * 2.5),
+            _fit(place.toUpperCase(), const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - _smooth(0, 0.5, t)),
           ),
         _at(
           tempC,
@@ -637,7 +651,7 @@ class _WeatherMorph extends StatelessWidget {
           _fit(
             deg(w['temp'] as num),
             TextStyle(color: ink, fontSize: 200, fontWeight: FontWeight.w200, height: 1),
-            align: circle && t < 0.5 ? Alignment.center : Alignment.centerLeft,
+            align: circle ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)! : Alignment.centerLeft,
           ),
         ),
         _at(
@@ -656,7 +670,7 @@ class _WeatherMorph extends StatelessWidget {
           _fit(
             circle ? desc.toUpperCase() : (compact ? desc : '$desc · H ${deg(w['high'] as num)} L ${deg(w['low'] as num)}'),
             TextStyle(color: circle ? ink : Colors.white70, letterSpacing: circle ? 1.2 : 0),
-            align: circle && t < 0.5 ? Alignment.center : Alignment.centerLeft,
+            align: circle ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)! : Alignment.centerLeft,
             fade: _outHalf(t),
           ),
         ),
@@ -856,7 +870,7 @@ class _ClockMorphState extends State<_ClockMorph> {
                   line,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: _a(Colors.white54, 1 - t * 3), fontSize: 14),
+                  style: TextStyle(color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), fontSize: 14),
                 ),
               ),
             ),
@@ -867,7 +881,7 @@ class _ClockMorphState extends State<_ClockMorph> {
             Rect.fromLTWH(F.width - sideW + 30, 14, sideW, F.height - 28),
             t,
             m.side!,
-            opacity: 1 - t * 3,
+            opacity: 1 - _smooth(0, 0.45, t),
           ),
       ]);
     }
@@ -893,7 +907,7 @@ class _FadeIn extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: 0, end: 1),
-    duration: const Duration(milliseconds: 140),
+    duration: const Duration(milliseconds: 320),
     builder: (context, v, child) => Opacity(opacity: v, child: child),
     child: child,
   );
@@ -933,10 +947,10 @@ class _MusicMorph extends StatelessWidget {
         // The art itself becomes the front cover.
         _at(Offset.zero & F, coverF, t, ClipRRect(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art)),
         // Home's controls and labels step out first.
-        if (t < 0.35 && ((m.look == Look.stack && F.height >= 240) || m.look == Look.pill))
+        if (t < 0.45 && ((m.look == Look.stack && F.height >= 240) || m.look == Look.pill))
           Positioned.fill(
             child: Opacity(
-              opacity: (1 - t / 0.35).clamp(0.0, 1.0),
+              opacity: 1 - _smooth(0, 0.45, t),
               // Laid out at the card's size and scaled as one picture (never re-flows).
               child: FittedBox(
                 fit: BoxFit.fill,
@@ -991,11 +1005,11 @@ class _GridMorph extends StatelessWidget {
             const Rect.fromLTWH(20, 18, 80, 15),
             const Rect.fromLTWH(20, 8, 80, 15),
             t,
-            _fit('CORE', const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - t * 3),
+            _fit('CORE', const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4), fade: 1 - _smooth(0, 0.45, t)),
           ),
         if (circle)
           Center(
-            child: Icon(Icons.grid_view_rounded, color: _a(Colors.white54, 1 - t * 3), size: 48),
+            child: Icon(Icons.grid_view_rounded, color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), size: 48),
           ),
         if (!(circle && m.rest))
           _at(

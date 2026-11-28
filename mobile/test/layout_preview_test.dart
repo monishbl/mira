@@ -260,7 +260,7 @@ void main() {
     await tester.longPressAt(const Offset(220, 200));
     // Filmstrip of the expansion (for review), every 60 ms.
     for (var i = 1; i <= 6; i++) {
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump(const Duration(milliseconds: 120));
       if (Platform.environment['FILMSTRIP'] == '1') await expectLater(find.byType(MaterialApp), matchesGoldenFile('../build/film/w$i.png'));
     }
     await settle(24);
@@ -336,7 +336,7 @@ void main() {
     }
     await settle();
     await tester.longPressAt(const Offset(120, 200));
-    await settle();
+    await settle(30);
     expect(tester.takeException(), isNull);
     expect(find.byType(CoverFlowStage), findsOneWidget);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-solo.png'));
