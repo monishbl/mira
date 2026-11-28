@@ -18,6 +18,7 @@ import 'side_menu.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
+import 'wweather.dart' show fxClock, fxUsers;
 import 'wtiles.dart' show Wallpaper, WMusic, statStyles, defaultStatStyle;
 
 Future<void> main() async {
@@ -121,12 +122,21 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   DateTime? _twoAt;
   bool _twoMoved = false;
 
+  final Map<int, DateTime> _downAt = {};
+
   void _pointerDown(PointerDownEvent e) {
+    final now = DateTime.now();
+    // Forget fingers whose lift we missed (a view opened over them).
+    _downAt.removeWhere((k, t) => now.difference(t) > const Duration(seconds: 2));
+    _down.removeWhere((k, _) => !_downAt.containsKey(k));
     _down[e.pointer] = e.position;
-    if (_down.length == 2) {
-      _twoAt = DateTime.now();
+    _downAt[e.pointer] = now;
+    final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+    // Two fingers landing together (not a double tap, not over an open view).
+    if (_down.length == 2 && onTop && _downAt.values.every((t) => now.difference(t) < const Duration(milliseconds: 150))) {
+      _twoAt = now;
       _twoMoved = false;
-    } else if (_down.length > 2) {
+    } else {
       _twoAt = null;
     }
   }
@@ -138,6 +148,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   void _pointerUp(PointerEvent e) {
     _down.remove(e.pointer);
+    _downAt.remove(e.pointer);
     final at = _twoAt;
     if (_down.isEmpty && at != null) {
       _twoAt = null;
@@ -228,7 +239,21 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   });
   String _style = look.style;
 
+  // Widget effects (sky, vinyl, visualizer): one ~30 fps clock, running only
+  // while effects are on and an effect widget is on screen.
+  late final Ticker _fx = createTicker((e) {
+    final t = e.inMilliseconds / 1000;
+    if (!saverOn && t - fxClock.value >= 0.033) fxClock.value = t;
+  });
+
+  void _syncFx() {
+    final on = look.effects && look.gradient != 'off' && fxUsers.value > 0;
+    if (on && !_fx.isActive) _fx.start();
+    if (!on && _fx.isActive) _fx.stop();
+  }
+
   void _syncAmbient() {
+    _syncFx();
     // Flat widgets have no glows to move: the clock stays off.
     final on = look.living && look.gradient != 'off';
     if (on && !_ambient.isActive) _ambient.start();
@@ -240,6 +265,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     super.initState();
     state.addListener(_onState);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncAmbient());
+    fxUsers.addListener(_syncFx);
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -256,6 +282,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void dispose() {
     _idle?.cancel();
     _ambient.dispose();
+    fxUsers.removeListener(_syncFx);
+    _fx.dispose();
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_anyPointer);
     _menu.dispose();
     state.removeListener(_onState);
@@ -515,7 +543,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
             final layout = state.layout;
             final deck = DeckLayout(layout?.form ?? '', layout?.cols ?? 1, layout?.rows ?? 1, _deckPages);
             return _frozen = Padding(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
               child: Column(
                 children: [
                   // Only while editing; otherwise everything lives in the left menu.
@@ -524,7 +552,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                     curve: Curves.easeOutCubic,
                     child: state.editing
                         ? Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
                             child: _TopStrip(
                               state: state,
                               onAdd: () => _gallery(context),
@@ -546,13 +574,18 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                   behavior: ScrollConfiguration.of(context).copyWith(overscroll: false),
                                   child: PageView.builder(
                                     controller: pager,
+                                    // Glows and pressed controls may reach past a screen's edge.
+                                    clipBehavior: Clip.none,
                                     physics: dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
                                     itemCount: _lead + deck.pages.length,
                                     onPageChanged: (i) {
                                       setState(() => page = i);
                                       state.setVisiblePage(i < _lead ? null : deck.pages[i - _lead].id);
                                     },
-                                    itemBuilder: (context, i) => i < _lead
+                                    // 6 px each side: screens sit one grid gap (12) apart.
+                                    itemBuilder: (context, i) => Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                                      child: i < _lead
                                         ? HomeScreen(key: _home, state: state)
                                         : DeckGrid(
                                             layout: deck,
@@ -563,6 +596,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                                 pager.animateToPage(i + _lead, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
                                             onEmptyLongPress: _openMenu,
                                           ),
+                                    ),
                                   ),
                                 ),
                               );

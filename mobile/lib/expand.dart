@@ -24,6 +24,7 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import 'ai_screen.dart';
 import 'deck_state.dart';
@@ -284,6 +285,9 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
 
   /// Closed: the block has moved back to Home (this draws nothing more).
   bool _released = false;
+
+  /// Still growing open: a second tap (of a double tap) is ignored.
+  bool get _settling => !_closing && _p.isAnimating && _p.value < 0.9;
   bool get _card => widget.card != null;
 
   late String _kind = widget.kind;
@@ -437,13 +441,13 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
               animation: _p,
               builder: (context, _) {
                 final p = _p.value;
-                final show = _kind == 'music' && !_saver && p > 0.4 && !(p > 0.999 && !_closing);
+                final show = _kind == 'music' && p > 0.4 && !(p > 0.995 && !_closing);
                 return Positioned.fill(
                   child: IgnorePointer(
                     child: show
                         ? SafeArea(
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 20, 16, 44),
+                              padding: musicStageInsets,
                               child: RepaintBoundary(
                                 child: CoverFlowStage(state: widget.state, entrance: _smooth(0.45, 1, p), hideFront: true),
                               ),
@@ -513,6 +517,18 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                                   saver: _saver,
                                   side: widget.side,
                                   contentKey: widget.contentIsMorph || _kind != widget.kind ? null : widget.content,
+                                  onPull: (dy) {
+                                    _grab();
+                                    _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
+                                  },
+                                  onPullEnd: (vy) {
+                                    final v = -vy / (size.height * 0.9);
+                                    if (_p.value < 0.75 || v < -1.2) {
+                                      _close(v);
+                                    } else {
+                                      _run(1, v);
+                                    }
+                                  },
                                 ),
                               ),
                             ),
@@ -610,7 +626,11 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     onPointerCancel: (e) => _pts.remove(e.pointer),
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _saver ? null : _close,
+      onTap: _saver
+          ? null
+          : () {
+              if (!_settling) _close();
+            },
       onVerticalDragStart: _saver ? null : (_) => _grab(),
       onVerticalDragUpdate: _saver
           ? null
@@ -655,6 +675,8 @@ class MorphView extends StatelessWidget {
     this.saver = false,
     this.side,
     this.contentKey,
+    this.onPull,
+    this.onPullEnd,
   });
 
   /// On Home: the block as it rests (t = 0) at [size].
@@ -672,6 +694,11 @@ class MorphView extends StatelessWidget {
 
   /// The Home element some morphs carry along (the music widget's controls).
   final GlobalKey? contentKey;
+
+  /// A view that scrolls vertically itself hands the pull past its top here
+  /// (drag down to close follows the finger), and the release.
+  final ValueChanged<double>? onPull;
+  final ValueChanged<double>? onPullEnd;
 
   /// Resting on Home: skip pieces that only exist fullscreen (cheaper).
   bool get rest => t == 0 && extra == 0 && !live && !saver && fromSize == fullSize;
@@ -736,7 +763,9 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
           textScaler: TextScaler.noScaling,
           // Its own width (so [align] can centre it), not the box's.
           textWidthBasis: TextWidthBasis.longestLine,
-          style: st.copyWith(fontSize: size),
+          // Letter spacing scales with the size (it's set for the base size),
+          // so the text looks the same at every size and on every path.
+          style: st.copyWith(fontSize: size, letterSpacing: (st.letterSpacing ?? 0) * size / base),
         ),
       ),
     );
@@ -1110,14 +1139,28 @@ class _ClockMorphState extends State<_ClockMorph> {
   DateTime _now = clockNow();
   int _q = 0;
 
+  /// The faces, paged vertically when fully open (this element travels
+  /// between Home and the full view, so the face you leave on stays).
+  late final PageController _faces = PageController(initialPage: widget.m.state.clockFace.clamp(0, 3));
+
+  bool _pulling = false;
+  double _pulled = 0;
+
+  void _pickFace(int i) {
+    widget.m.state.setClockFace(i);
+    HapticFeedback.selectionClick();
+    setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       final n = clockNow();
-      // The analog widget's second hand moves every second.
-      final analogWidget = widget.m.look == Look.widget && _isSmall(widget.m.fromSize);
-      if ((analogWidget || n.minute != _now.minute) && mounted) setState(() => _now = n);
+      // Seconds matter for the analog hand and while open (the hairline).
+      final m = widget.m;
+      final seconds = m.look == Look.widget && (m.state.clockFace == 2 || m.t > 0.01 || m.saver);
+      if ((seconds || n.minute != _now.minute) && mounted) setState(() => _now = n);
     });
     _rotate = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted) setState(() => _q++);
@@ -1128,6 +1171,7 @@ class _ClockMorphState extends State<_ClockMorph> {
   void dispose() {
     _tick?.cancel();
     _rotate?.cancel();
+    _faces.dispose();
     super.dispose();
   }
 
@@ -1235,59 +1279,219 @@ class _ClockMorphState extends State<_ClockMorph> {
 }
 
 extension on _ClockMorphState {
-  /// The Widget style's clock: digital (medium/large) or analog (small).
-  /// At t = 0 this *is* the widget on Home.
+  /// The Widget style's clock: one element from the Home widget to the full
+  /// view and back. It shows the face you picked (digits, flip, analog,
+  /// world); fully open, the faces page vertically, and the Home widget
+  /// takes whichever face you leave it on.
   Widget _widget(MorphView m, double t, Size F, Rect A, Rect dateF, Rect timeF, Rect dialF, List<String> lines) {
-    final analog = _isSmall(F);
-    final children = <Widget>[
-      _wSurface(
-        F,
-        t,
-        to: _solid(Colors.black),
-        glow: analog ? const Color(0xFF2A3A6E) : const Color(0xFF3A2A6E),
-        glowAt: analog ? const Alignment(0, 1.5) : const Alignment(-1.1, 1.4),
-        glowSize: analog ? 1 : 1.3,
-      ),
-    ];
-    if (analog) {
-      final d = F.shortestSide * 0.8;
-      children.add(_at(Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d), dialF, t, CustomPaint(painter: Dial(_now))));
-    } else {
-      final big = F.height >= 260;
-      final pad = F.height * (big ? 0.12 : 0.14);
-      final left = pad * 1.15;
-      final w = F.width - left - pad;
-      final lineH = lines.isEmpty ? 0.0 : 20.0;
-      final dateC = Rect.fromLTWH(left, pad, w, 14);
-      final timeTop = pad + 20;
-      final timeC = Rect.fromLTWH(left - 3, timeTop, w, F.height - pad * 0.9 - lineH - timeTop);
-      final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
-      final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
-      children.addAll([
-        _at(dateC, dateF, t, _fit(widgetDate(_now), widgetDateStyle.copyWith(fontSize: 12), align: align)),
-        _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: align)),
-        if (lines.isNotEmpty)
-          _at(
-            lineC,
-            lineC.shift(const Offset(0, 18)),
-            t,
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 600),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                key: ValueKey(lines.first),
-                child: Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t)))),
+    final face = m.state.clockFace.clamp(0, 3);
+    final glow = switch (face) {
+      2 => const Color(0xFF2A3A6E),
+      3 => const Color(0xFF1F4A5A),
+      _ => const Color(0xFF3A2A6E),
+    };
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _wSurface(F, t, to: _solid(Colors.black), glow: glow, glowAt: const Alignment(-1.1, 1.4), glowSize: 1.3),
+        NotificationListener<ScrollNotification>(
+          onNotification: (n) {
+            if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+              _pulling = true;
+              _pulled += -n.overscroll;
+              m.onPull?.call(-n.overscroll);
+            } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+              _pulled += -(n.scrollDelta ?? 0);
+              m.onPull?.call(-(n.scrollDelta ?? 0));
+            } else if (n is ScrollEndNotification && _pulling) {
+              _pulling = false;
+              // A deliberate pull (or a flick) past the top closes it.
+              final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? 1500.0 : 0.0);
+              _pulled = 0;
+              m.onPullEnd?.call(v);
+            }
+            return false;
+          },
+          child: PageView.builder(
+          controller: _faces,
+          scrollDirection: Axis.vertical,
+          physics: m.live ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
+          itemCount: 4,
+          onPageChanged: _pickFace,
+          itemBuilder: (context, i) => Stack(fit: StackFit.expand, children: _face(i, m, t, F, A, dateF, timeF, dialF, lines)),
+        ),
+        ),
+        // Page dots (vertical, on the right): only fully open.
+        if (!m.saver && t > 0.6)
+          Positioned(
+            right: F.width + (A.right - F.width) * t - A.right + 14,
+            top: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: Opacity(
+                opacity: _smooth(0.7, 1, t),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < 4; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          margin: const EdgeInsets.symmetric(vertical: 3),
+                          width: 6,
+                          height: i == face ? 16 : 6,
+                          decoration: BoxDecoration(color: i == face ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
-      ]);
+      ],
+    );
+  }
+
+  /// Face [i] at morph progress [t] (positions glide from the widget's
+  /// layout on Home to the full view's).
+  List<Widget> _face(int i, MorphView m, double t, Size F, Rect A, Rect dateF, Rect timeF, Rect dialF, List<String> lines) {
+    final small = _isSmall(F);
+    final big = F.height >= 260;
+    final pad = F.height * (big ? 0.12 : 0.14);
+    final left = pad * 1.15;
+    final w = F.width - left - pad;
+    final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
+    final dateStyle = widgetDateStyle.copyWith(fontSize: 12);
+    final dateC = Rect.fromLTWH(left, pad, w, 14);
+    final lineH = lines.isEmpty ? 0.0 : 20.0;
+    final timeTop = pad + 20;
+    final timeC = Rect.fromLTWH(left - 3, timeTop, w, F.height - pad * 0.9 - lineH - timeTop);
+    final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
+    Widget quiet() => _at(
+      lineC,
+      lineC.shift(const Offset(0, 18)),
+      t,
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t)))),
+      ),
+    );
+    switch (i) {
+      case 1: // flip
+        return [
+          _at(dateC, dateF, t, _fit(widgetDate(_now), dateStyle, align: align)),
+          _at(
+            timeC,
+            timeF,
+            t,
+            FittedBox(fit: BoxFit.contain, alignment: align, child: SizedBox(width: 860, height: 250, child: Align(alignment: align, child: FlipClock(now: _now)))),
+          ),
+          if (lines.isNotEmpty) quiet(),
+        ];
+      case 2: // analog
+        final d = small ? F.shortestSide * 0.8 : F.height - pad * 1.4;
+        final dialC = small ? Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d) : Rect.fromLTWH(pad, (F.height - d) / 2, d, d);
+        final textL = dialC.right + pad;
+        return [
+          _at(dialC, dialF, t, CustomPaint(painter: Dial(_now))),
+          if (!small) ...[
+            _at(Rect.fromLTWH(textL, pad, F.width - textL - pad, 14), Rect.fromLTWH(textL + 40, pad, F.width - textL - pad, 14), t, _fit(widgetDate(_now), dateStyle), opacity: 1 - _smooth(0, 0.4, t)),
+            _at(
+              Rect.fromLTWH(textL - 2, pad + 22, F.width - textL - pad, F.height * 0.42),
+              Rect.fromLTWH(textL + 40, pad + 22, F.width - textL - pad, F.height * 0.42),
+              t,
+              _fit(hhmm(_now), widgetTimeStyle),
+              opacity: 1 - _smooth(0, 0.4, t),
+            ),
+            if (lines.isNotEmpty)
+              _at(lineC.shift(Offset(textL - left, 0)), lineC.shift(Offset(textL - left + 40, 0)), t, Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink3)), opacity: 1 - _smooth(0, 0.4, t)),
+          ],
+        ];
+      case 3: // world
+        ensureTz();
+        final here = '${m.state.weather?['place'] ?? 'Here'}'.split(',').first;
+        final cities = m.state.worldCities;
+        final restRows = small ? 1 : 2;
+        final halfF = A.left + A.width * 0.52;
+        final rowsTopF = A.top + (A.height - math.min(cities.length, 5) * 58.0) / 2;
+        final colW = small ? w : w * 0.48;
+        final cityL = small ? left : left + w * 0.52;
+        return [
+          _at(Rect.fromLTWH(left, pad, colW, 14), Rect.fromLTWH(A.left + 40, A.top + A.height * 0.28, A.width * 0.4, 18), t, _fit(here.toUpperCase(), widgetDateStyle.copyWith(fontSize: 12, color: W.ink3))),
+          _at(
+            Rect.fromLTWH(left - 3, timeTop, colW, small ? F.height * 0.32 : timeC.height),
+            Rect.fromLTWH(A.left + 36, A.top + A.height * 0.34, A.width * 0.42, A.height * 0.36),
+            t,
+            _fit(hhmm(_now), widgetTimeStyle),
+          ),
+          for (final (k, id) in cities.take(5).indexed)
+            if (!m.rest || k < restRows)
+              _at(
+                k < restRows
+                    ? (small ? Rect.fromLTWH(left, F.height - pad - 40, w, 40) : Rect.fromLTWH(cityL, timeTop + k * 46.0, F.width - cityL - pad, 40))
+                    : Rect.fromLTWH(halfF + 24, rowsTopF + k * 58.0 + 20, A.right - halfF - 60, 48),
+                Rect.fromLTWH(halfF, rowsTopF + k * 58.0, A.right - halfF - 60, 48),
+                k < restRows ? t : _stagger(m.extra, k - restRows),
+                _CityRow(id: id, now: _now, fade: k < restRows ? 1 : _stagger(m.extra, k - restRows)),
+              ),
+        ];
+      default: // digits
+        return [
+          _at(dateC, dateF, t, _fit(widgetDate(_now), dateStyle, align: align)),
+          _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: align)),
+          if (lines.isNotEmpty) quiet(),
+          // The seconds hairline arrives as it opens.
+          if (t > 0.3)
+            _at(
+              // Travels with the time, from under it in the widget.
+              Rect.fromLTWH(timeC.left + timeC.width * 0.1, timeC.bottom, timeC.width * 0.5, 2),
+              Rect.fromLTWH(A.left + A.width * 0.3, timeF.bottom, A.width * 0.4, 2),
+              t,
+              Container(
+                color: Colors.white12,
+                alignment: Alignment.centerLeft,
+                child: FractionallySizedBox(widthFactor: _now.second / 59, child: const ColoredBox(color: Colors.white70)),
+              ),
+              opacity: _smooth(0.5, 1, t),
+            ),
+        ];
     }
-    return _LiveOver(
-      on: m.live || (m.saver && t > 0.995),
-      // The live faces are drawn exactly like this last frame: no fade.
-      instant: true,
-      under: Stack(fit: StackFit.expand, children: children),
-      live: SafeArea(child: ClockFaces(state: m.state, initialFace: analog && !m.saver ? 2 : null)),
+  }
+}
+
+/// A world-clock row: city, how far ahead/behind, its time.
+class _CityRow extends StatelessWidget {
+  const _CityRow({required this.id, required this.now, this.fade = 1});
+  final String id;
+  final DateTime now;
+  final double fade;
+
+  @override
+  Widget build(BuildContext context) {
+    tz.Location loc;
+    try {
+      loc = tz.getLocation(id);
+    } catch (_) {
+      return const SizedBox.shrink();
+    }
+    final there = tz.TZDateTime.now(loc);
+    final diff = (there.timeZoneOffset - now.timeZoneOffset).inMinutes / 60;
+    final dd = DateTime(there.year, there.month, there.day).difference(DateTime(now.year, now.month, now.day)).inDays;
+    final rel = '${dd == 0 ? 'Today' : (dd > 0 ? 'Tomorrow' : 'Yesterday')}, ${diff >= 0 ? '+' : ''}${diff == diff.roundToDouble() ? diff.round() : diff}h';
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(cityOf(id), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(15, color: _a(W.ink, fade))),
+              Text(rel, maxLines: 1, style: W.body(11.5, color: _a(W.ink3, fade))),
+            ],
+          ),
+        ),
+        FittedBox(child: Text(hhmm(there), style: W.display(30, color: _a(W.ink, fade), weight: FontWeight.w300))),
+      ],
     );
   }
 }
@@ -1371,7 +1575,7 @@ class _MusicMorph extends StatelessWidget {
     final bytes = np?.artKey == null ? null : s.art[np!.artKey];
     final F = m.fromSize, A = m.area;
     // The cover-flow's front cover (same geometry as CoverFlowStage there).
-    final stage = Rect.fromLTRB(A.left + 16, A.top + 20, A.right - 16, A.bottom - 44);
+    final stage = Rect.fromLTRB(A.left + musicStageInsets.left, A.top + musicStageInsets.top, A.right - musicStageInsets.right, A.bottom - musicStageInsets.bottom);
     final panelH = math.min(stage.height, stage.width / 2.2);
     final side = panelH * 0.84;
     final coverF = Rect.fromCenter(center: stage.center, width: side, height: side);
@@ -1409,9 +1613,9 @@ class _MusicMorph extends StatelessWidget {
       ],
     );
     return _LiveOver(
-      on: m.live || m.saver,
+      on: m.live || (m.saver && t > 0.995),
       // Same pixels as the fanned-in covers: take over instantly (no fade).
-      instant: !m.saver,
+      instant: true,
       under: under,
       live: GestureDetector(
         // Taps here belong to the music view (they bring up its bar).
@@ -1449,8 +1653,10 @@ Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, re
           ),
         );
   return _LiveOver(
-    on: m.live || m.saver,
-    instant: !m.saver,
+    // Only once it has fully grown (the screensaver too): never the whole
+    // cover-flow squeezed into the small tile.
+    on: m.live || (m.saver && t > 0.995),
+    instant: true,
     // Medium: the widget's panel is behind the art; large/small: shading over it.
     under: Stack(fit: StackFit.expand, children: medium ? [chrome, moving] : [moving, chrome]),
     live: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () {}, child: SafeArea(child: MusicFull(state: s, saver: m.saver))),

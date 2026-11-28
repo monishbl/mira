@@ -92,7 +92,7 @@ class _ClockFacesState extends State<ClockFaces> {
         },
         children: [
           _digits(),
-          Center(child: _FlipClock(now: _now)),
+          Center(child: FlipClock(now: _now)),
           Center(
             child: AspectRatio(
               aspectRatio: 1,
@@ -206,8 +206,8 @@ class _ClockFacesState extends State<ClockFaces> {
   );
 }
 
-class _FlipClock extends StatelessWidget {
-  const _FlipClock({required this.now});
+class FlipClock extends StatelessWidget {
+  const FlipClock({required this.now});
   final DateTime now;
 
   @override
@@ -353,7 +353,7 @@ class Dial extends CustomPainter {
 }
 
 bool _tzReady = false;
-void _ensureTz() {
+void ensureTz() {
   if (_tzReady) return;
   tzdata.initializeTimeZones();
   _tzReady = true;
@@ -368,7 +368,7 @@ class _World extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    _ensureTz();
+    ensureTz();
     final here = ((state.weather?['place'] as String?) ?? 'Here').split(',').first;
     return Padding(
       padding: const EdgeInsets.fromLTRB(40, 40, 40, 30),
@@ -464,7 +464,7 @@ class _World extends StatelessWidget {
 
 /// Search every time zone city; tap to add it to the world clocks.
 Future<void> pickWorldCity(BuildContext context, DeckState state) {
-  _ensureTz();
+  ensureTz();
   final all = tz.timeZoneDatabase.locations.keys.where((k) => k.contains('/') && !k.startsWith('Etc/')).toList()
     ..sort((a, b) => cityOf(a).compareTo(cityOf(b)));
   var q = '';
@@ -512,6 +512,10 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
 
 // ---- music --------------------------------------------------------------------------
 
+/// Where the cover-flow sits in the music view: edge to edge, top to
+/// bottom (the bar floats over it). The opening morph uses the same.
+const musicStageInsets = EdgeInsets.fromLTRB(12, 0, 12, 0);
+
 class MusicFull extends StatefulWidget {
   const MusicFull({required this.state, required this.saver});
   final DeckState state;
@@ -558,8 +562,24 @@ class _MusicFullState extends State<MusicFull> {
       children: [
         Positioned.fill(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 20, 16, 44),
+            padding: musicStageInsets,
             child: CoverFlowStage(state: widget.state, heroFront: true),
+          ),
+        ),
+        // Legibility for the bar: a soft shade rises from the bottom with it.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: 140,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _bar ? 1 : 0,
+              duration: const Duration(milliseconds: 300),
+              child: const DecoratedBox(
+                decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xB3000000)])),
+              ),
+            ),
           ),
         ),
         // A tiny clock at the bottom; the bar takes its place on touch.

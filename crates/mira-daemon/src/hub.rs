@@ -52,6 +52,7 @@ pub struct Hub {
     /// tiles as `hook:<name>`.
     pub hooks: watch::Sender<HashMap<String, TileState>>,
     pub weather: watch::Sender<Option<mira_proto::WeatherInfo>>,
+    pub forecast: watch::Sender<Option<mira_proto::Forecast>>,
     /// List feeds (calendar, GitHub, queue, streams…) by id.
     pub feeds: watch::Sender<std::collections::BTreeMap<String, mira_proto::Feed>>,
     /// Feed tap handlers by feed id prefix ("queue", "twitch"…).
@@ -186,6 +187,7 @@ impl Hub {
             security,
             hooks: watch::Sender::new(HashMap::new()),
             weather: watch::Sender::new(None),
+            forecast: watch::Sender::new(None),
             feeds: watch::Sender::new(Default::default()),
             feed_taps: Default::default(),
             spotify: crate::feeds::music::Spotify::new(),

@@ -2,6 +2,7 @@
 // PNGs to test/goldens/. Run: flutter test --update-goldens
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import 'package:mira/main.dart';
 import 'package:mira/expand.dart' show fullOpen, saverOn;
 import 'package:mira/glance.dart';
 import 'package:mira/theme.dart';
+import 'package:mira/wweather.dart' show fxUsers;
 import 'package:mira/tiles.dart';
 
 Future<void> _loadFonts() async {
@@ -324,7 +326,7 @@ void main() {
     await tester.pump(const Duration(seconds: 31));
     await settle(30);
     expect(saverOn, isTrue);
-    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_FlipClock'), findsOneWidget, reason: 'saver = picked face');
+    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'FlipClock'), findsOneWidget, reason: 'saver = picked face');
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver-clock.png'));
     await tester.tapAt(const Offset(457, 200));
     await settle(24);
@@ -602,6 +604,22 @@ void main() {
       expect(tester.takeException(), isNull);
       if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'the same element came back');
     }
+    // Clock faces page vertically inside the same element; only one copy
+    // of the time is ever drawn, and Home keeps the face you leave on.
+    await tester.tap(find.text('18:14').first);
+    await frames(70);
+    expect(fullOpen.value, 1);
+    expect(find.text('18:14'), findsOneWidget, reason: 'one clock, not a live copy over a morph copy');
+    await tester.drag(find.text('18:14'), const Offset(0, -300));
+    await frames(40);
+    expect(s.clockFace, 1, reason: 'swiped up to the flip face');
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-clock-flip-open.png'));
+    await tester.tapAt(const Offset(40, 380));
+    await frames(80);
+    expect(fullOpen.value, 0);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-clock-flip-home.png'));
     // A list widget opens as a card holding the widget itself.
     await tester.pumpWidget(const SizedBox());
   });
@@ -738,6 +756,55 @@ void main() {
     s.applyMessage({'Sensors': {'temps': [], 'fans': [], 'gpu': null, 'battery': null, 'cpu_mhz': null}});
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('Not available on'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('weather widgets', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    Map<String, dynamic> v(String id, int x, int y, int w, int h, String view) =>
+        {'id': id, 'x': x, 'y': y, 'w': w, 'h': h, 'label': '', 'icon': null, 'kind': {'WeatherView': {'view': view}}};
+    s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
+      {'id': 'wx', 'name': 'Weather', 'tiles': [
+        v('a', 0, 0, 4, 2, 'sky'), v('b', 4, 0, 2, 2, 'sun'), v('c', 6, 0, 2, 4, 'sky'), v('d', 0, 2, 2, 2, 'text'), v('f', 2, 2, 2, 2, 'sky'), v('e', 4, 2, 2, 2, 'week'),
+      ]},
+    ]}});
+    s.applyMessage({'Weather': {
+      'place': 'Bengaluru, Karnataka, IN', 'unit': '°C', 'temp': 28.4, 'feels': 29, 'code': 1, 'is_day': true,
+      'humidity': 42, 'wind_kmh': 10.0, 'high': 29.0, 'low': 20.1, 'sunrise': '06:24', 'sunset': '17:50',
+      'hourly': [[14, 28, 2], [15, 28, 2], [16, 27, 1], [17, 27, 2], [18, 25, 3], [19, 23, 3]],
+    }});
+    final days = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    s.applyMessage({'Forecast': {
+      'hourly': [for (var i = 0; i < 24; i++) {'hour': (14 + i) % 24, 'temp': 22 + 6 * math.cos((i + 1) / 24 * 2 * math.pi), 'code': i > 8 && i < 13 ? 61 : 2, 'rain_pct': i > 7 && i < 14 ? 60 : (i % 5) * 4, 'is_day': i < 4 || i > 16}],
+      'daily': [for (var i = 0; i < 7; i++) {'day': days[i], 'high': 27 + (i % 3), 'low': 18 + (i % 2), 'code': i == 3 ? 63 : (i == 5 ? 95 : 2), 'rain_pct': i == 3 ? 80 : i * 5, 'sunrise': '06:24', 'sunset': '17:50'}],
+    }});
+    clockNow = () => DateTime(2026, 11, 28, 14, 10);
+    addTearDown(() => clockNow = () => DateTime(2026, 11, 27, 18, 14));
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+    expect(fxUsers.value, 3, reason: 'three animated skies registered');
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/weather-widgets.png'));
+    // Rain at night.
+    s.applyMessage({'Weather': {
+      'place': 'Bengaluru, Karnataka, IN', 'unit': '°C', 'temp': 21.0, 'feels': 21, 'code': 63, 'is_day': false,
+      'humidity': 90, 'wind_kmh': 14.0, 'high': 26.0, 'low': 19.0, 'sunrise': '06:24', 'sunset': '17:50', 'hourly': [],
+    }});
+    clockNow = () => DateTime(2026, 11, 28, 22, 10);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/weather-widgets-rain.png'));
     await tester.pumpWidget(const SizedBox());
   });
 

@@ -13,6 +13,7 @@ import 'expand.dart' show Look, MorphView;
 import 'fullscreen.dart' show skyFor;
 import 'home.dart' show playerKey;
 import 'theme.dart';
+import 'tiles.dart' show EagerPan;
 
 enum Size3 { s, m, l }
 
@@ -1063,4 +1064,376 @@ class _WallpaperState extends State<Wallpaper> {
       ),
     );
   }
+}
+
+// ---- mic / speaker -----------------------------------------------------------------------------
+
+/// The PC audio target a mute control drives, from its icon (mic → the
+/// default input, volume → the default output); null for other toggles.
+String? audioTarget(String? icon) {
+  final i = icon ?? '';
+  if (i.contains('mic')) return 'in:default';
+  if (i.contains('volume') || i.contains('speaker') || i.contains('headphones')) return 'out:default';
+  return null;
+}
+
+/// A mic or speaker control, by size:
+///   • 1×1 circle: tap = mute on/off, drag up/down = volume (a ring fills),
+///     hold = push to talk (or push to mute while live).
+///   • pill: same, dragging sideways (the fill follows).
+///   • tall/large: a volume column with the mute button at its foot.
+/// Holding 0.8 s also brings up quick actions (devices, mixer): slide onto
+/// one and let go to pick it.
+class WAudioControl extends StatefulWidget {
+  const WAudioControl({super.key, required this.state, required this.target, required this.label, required this.round});
+  final DeckState state;
+  final String target; // in:default | out:default
+  final String label;
+  final bool round;
+  @override
+  State<WAudioControl> createState() => _WAudioControlState();
+}
+
+class _WAudioControlState extends State<WAudioControl> {
+  DeckState get s => widget.state;
+  bool get _input => widget.target.startsWith('in:');
+  AudioStream? get _stream => (_input ? s.audio.inputs : s.audio.outputs).where((o) => o.isDefault).firstOrNull;
+
+  Offset? _from;
+  bool _down = false, _dragging = false, _holding = false;
+  double _startVol = 0;
+  double? _vol; // while dragging
+  DateTime _sent = DateTime(0);
+  Timer? _holdT, _menuT;
+  OverlayEntry? _menu;
+  final List<(GlobalKey, VoidCallback)> _menuRows = [];
+
+  @override
+  void dispose() {
+    _holdT?.cancel();
+    _menuT?.cancel();
+    _closeMenu();
+    if (_holding) _flip(); // never leave it flipped
+    super.dispose();
+  }
+
+  void _flip() {
+    final st = _stream;
+    if (st != null) s.setMute(widget.target, !st.mute);
+  }
+
+  void _setVol(double v) {
+    v = v.clamp(0.0, 1.0);
+    setState(() => _vol = v);
+    final now = DateTime.now();
+    if (now.difference(_sent).inMilliseconds > 40) {
+      _sent = now;
+      s.setVolume(widget.target, v);
+    }
+  }
+
+  void _onDown(PointerDownEvent e) {
+    _from = e.position;
+    _startVol = _stream?.volume ?? 0;
+    setState(() => _down = true);
+    HapticFeedback.lightImpact();
+    _holdT = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _dragging) return;
+      _holding = true;
+      HapticFeedback.heavyImpact();
+      _flip(); // push to talk / push to mute
+      setState(() {});
+    });
+    _menuT = Timer(const Duration(milliseconds: 800), () {
+      if (mounted && _holding && !_dragging) _openMenu();
+    });
+  }
+
+  void _onMove(PointerMoveEvent e, Size size) {
+    final from = _from;
+    if (from == null) return;
+    if (_menu != null) {
+      _menu!.markNeedsBuild(); // highlight the row under the finger
+      _hover = e.position;
+      return;
+    }
+    final d = e.position - from;
+    if (!_dragging && !_holding && d.distance > 8) {
+      _dragging = true;
+      _holdT?.cancel();
+      _menuT?.cancel();
+      HapticFeedback.selectionClick();
+    }
+    if (!_dragging) return;
+    final vertical = widget.round || size.height > size.width;
+    final len = vertical ? math.max(size.height, 160.0) : size.width;
+    _setVol(_startVol + (vertical ? -d.dy : d.dx) / len);
+  }
+
+  Offset? _hover;
+
+  void _onUp(PointerEvent e) {
+    _holdT?.cancel();
+    _menuT?.cancel();
+    if (_menu != null) {
+      // Let go over a quick action: do it.
+      for (final (key, action) in _menuRows) {
+        final box = key.currentContext?.findRenderObject() as RenderBox?;
+        if (box != null && (box.localToGlobal(Offset.zero) & box.size).contains(e.position)) {
+          HapticFeedback.selectionClick();
+          action();
+        }
+      }
+      _closeMenu();
+    }
+    if (_dragging) {
+      if (_vol != null) s.setVolume(widget.target, _vol!);
+    } else if (_holding) {
+      _flip(); // back to how it was
+    } else if (e is PointerUpEvent) {
+      _flip(); // a tap: toggle
+    }
+    setState(() {
+      _down = _dragging = _holding = false;
+      _vol = null;
+      _from = null;
+    });
+  }
+
+  void _closeMenu() {
+    _menu?.remove();
+    _menu = null;
+    _menuRows.clear();
+  }
+
+  void _openMenu() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final at = box.localToGlobal(Offset.zero) & box.size;
+    final devices = _input ? s.audio.inputs : s.audio.outputs;
+    _menuRows.clear();
+    final rows = <(String, IconData, bool, VoidCallback)>[
+      for (final d in devices) (d.label, _input ? Icons.mic_rounded : Icons.speaker_rounded, d.isDefault, () => s.setDefaultAudio(d.id)),
+    ];
+    for (final _ in rows) {
+      _menuRows.add((GlobalKey(), () {}));
+    }
+    for (var i = 0; i < rows.length; i++) {
+      _menuRows[i] = (_menuRows[i].$1, rows[i].$4);
+    }
+    _menu = OverlayEntry(
+      builder: (context) {
+        final screen = MediaQuery.sizeOf(context);
+        const w = 260.0;
+        final left = (at.center.dx - w / 2).clamp(8.0, screen.width - w - 8);
+        final above = at.top > screen.height / 2;
+        return Positioned(
+          left: left,
+          top: above ? null : at.bottom + 10,
+          bottom: above ? screen.height - at.top + 10 : null,
+          width: w,
+          child: IgnorePointer(
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                decoration: ShapeDecoration(
+                  color: const Color(0xF2242427),
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: W.hairline)),
+                  shadows: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 10))],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(padding: const EdgeInsets.fromLTRB(16, 6, 16, 6), child: Text(_input ? 'MICROPHONE' : 'PLAY ON', style: W.eyebrow(10.5))),
+                    for (final (i, r) in rows.indexed)
+                      Builder(
+                        builder: (context) {
+                          final key = _menuRows[i].$1;
+                          final b = key.currentContext?.findRenderObject() as RenderBox?;
+                          final hot = _hover != null && b != null && (b.localToGlobal(Offset.zero) & b.size).contains(_hover!);
+                          return Container(
+                            key: key,
+                            height: 44,
+                            color: hot ? W.rowHi : null,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Row(
+                              children: [
+                                Icon(r.$2, size: 18, color: W.ink2),
+                                const SizedBox(width: 10),
+                                Expanded(child: Text(r.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(14.5, color: W.ink))),
+                                if (r.$3) const Icon(Icons.check_rounded, size: 18, color: W.blue),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                      child: Text('Slide onto one and let go', style: W.body(11.5, color: W.ink3)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    Overlay.of(context).insert(_menu!);
+    HapticFeedback.mediumImpact();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = _stream;
+    final muted = st?.mute ?? false;
+    final vol = _vol ?? st?.volume ?? 0;
+    final icon = _input ? (muted ? Icons.mic_off_rounded : Icons.mic_rounded) : (muted || vol == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded);
+    // "On" (white) = muted, like the Control Center mute buttons.
+    final on = muted;
+    final onColor = _input ? W.orange : W.red;
+    return LayoutBuilder(
+      builder: (context, c) {
+        final size = c.biggest;
+        final column = !widget.round && size.height > size.width * 1.2;
+        final body = column ? _column(size, muted, vol, icon) : _button(size, on, onColor, muted, vol, icon);
+        return RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          // Claim the pointer at once (no page swipe from here).
+          gestures: {EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(EagerPan.new, (r) => r.onStart = (_) {})},
+          child: Listener(
+            onPointerDown: _onDown,
+            onPointerMove: (e) => _onMove(e, size),
+            onPointerUp: _onUp,
+            onPointerCancel: _onUp,
+            child: Semantics(label: widget.label, button: true, child: body),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _button(Size size, bool on, Color onColor, bool muted, double vol, IconData icon) {
+    final d = math.min(size.width, size.height);
+    final base = WControl(
+      icon: icon,
+      label: widget.label,
+      on: on,
+      pressed: _down && !_dragging,
+      onColor: onColor,
+      sub: _dragging || !widget.round ? '${(vol * 100).round()}%${muted ? ' · muted' : ''}' : null,
+      round: widget.round,
+    );
+    if (widget.round) {
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          base,
+          // The volume ring (always faint, bright while dragging).
+          IgnorePointer(
+            child: SizedBox.square(
+              dimension: d,
+              child: CustomPaint(painter: _Ring(vol, _dragging ? 1 : 0.35, on ? Colors.black : Colors.white)),
+            ),
+          ),
+          if (_dragging)
+            Positioned(
+              top: 0,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: const ShapeDecoration(color: W.raised, shape: StadiumBorder()),
+                  child: Text('${(vol * 100).round()}%', style: W.body(11, color: W.ink, weight: FontWeight.w600)),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+    // Pill: the level fills from the left behind the content.
+    return Stack(
+      children: [
+        Positioned.fill(child: base),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: ClipRSuperellipse(
+              borderRadius: BorderRadius.circular(d / 2),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: AnimatedFractionallySizedBox(
+                  duration: _dragging ? Duration.zero : W.medium,
+                  widthFactor: vol.clamp(0.0, 1.0),
+                  heightFactor: 1,
+                  child: ColoredBox(color: (on ? Colors.black : Colors.white).withValues(alpha: _dragging ? 0.16 : 0.07)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _column(Size size, bool muted, double vol, IconData icon) {
+    final r = size.width / 2;
+    return ClipRSuperellipse(
+      borderRadius: BorderRadius.circular(r),
+      child: Stack(
+        children: [
+          const Positioned.fill(child: ColoredBox(color: W.control)),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: AnimatedFractionallySizedBox(
+              duration: _dragging ? Duration.zero : W.medium,
+              heightFactor: vol.clamp(0.0, 1.0),
+              widthFactor: 1,
+              child: ColoredBox(color: muted ? Colors.white.withValues(alpha: 0.35) : Colors.white),
+            ),
+          ),
+          Positioned(
+            top: 10,
+            left: 0,
+            right: 0,
+            child: Text('${(vol * 100).round()}%', textAlign: TextAlign.center, style: W.body(12, color: vol > 0.9 ? Colors.black : W.ink2, weight: FontWeight.w600)),
+          ),
+          // The mute button at its foot.
+          Positioned(
+            left: size.width * 0.14,
+            right: size.width * 0.14,
+            bottom: size.width * 0.14,
+            child: AspectRatio(
+              aspectRatio: 1,
+              child: AnimatedContainer(
+                duration: W.medium,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: muted ? (_input ? W.orange : W.red) : Colors.black.withValues(alpha: 0.12)),
+                child: Icon(icon, color: muted ? Colors.white : (vol > 0.25 ? Colors.black : W.ink), size: size.width * 0.32),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Ring extends CustomPainter {
+  _Ring(this.v, this.strength, this.color);
+  final double v, strength;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.shortestSide / 2 - 3;
+    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: r);
+    canvas.drawArc(rect, -math.pi / 2, 2 * math.pi * v.clamp(0.0, 1.0), false, Paint()
+      ..color = color.withValues(alpha: 0.55 * strength)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round);
+  }
+
+  @override
+  bool shouldRepaint(_Ring old) => old.v != v || old.strength != strength || old.color != color;
 }

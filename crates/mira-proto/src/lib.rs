@@ -362,6 +362,36 @@ pub enum ServerMsg {
     Unsupported {
         catalog: Vec<String>,
     },
+    /// The next 24 hours and 7 days (with [`ServerMsg::Weather`]).
+    Forecast(Forecast),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Forecast {
+    pub hourly: Vec<HourForecast>,
+    pub daily: Vec<DayForecast>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct HourForecast {
+    pub hour: u8,
+    pub temp: f32,
+    pub code: u8,
+    /// Chance of rain, %.
+    pub rain_pct: u8,
+    pub is_day: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct DayForecast {
+    /// "Mon", "Tue"… (local).
+    pub day: String,
+    pub high: f32,
+    pub low: f32,
+    pub code: u8,
+    pub rain_pct: u8,
+    pub sunrise: String,
+    pub sunset: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -720,6 +750,15 @@ pub enum TileKind {
     Feed {
         feed: String,
     },
+    /// A weather widget: "sky" (animated), "sun" (sunrise/sunset arc),
+    /// "hourly" (temperature graph), "week" (7-day forecast).
+    WeatherView {
+        view: String,
+    },
+    /// A music widget: "visualizer", "vinyl", "lyrics", "upnext".
+    MusicView {
+        view: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -852,7 +891,7 @@ mod wire_order {
                 "Welcome", "Echo", "Toast", "Layout", "TileState", "NowPlaying", "Players", "Audio", "Stats", "Focus", "ShowPage",
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
-                "Unsupported",
+                "Unsupported", "Forecast",
             ]
         );
     }

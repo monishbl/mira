@@ -12,6 +12,7 @@ import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
 import 'wtiles.dart';
+import 'wweather.dart';
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
 // white for "on".
@@ -96,6 +97,7 @@ Widget _tileOf(TileDef t, DeckState s) => look.widget
         'Clock' => WClock(state: s),
         'Weather' => WWeather(state: s),
         'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
+        'WeatherView' => weatherView(t.metric ?? 'sky', s),
         _ => _classic(t, s),
       }
     : _classic(t, s);
@@ -121,6 +123,7 @@ Widget _classic(TileDef t, DeckState s) => switch (t.kind) {
   'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
   'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
   'Feed' => FeedTile(tile: t, state: s),
+  'WeatherView' => weatherView(t.metric ?? 'sky', s),
   _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
 };
 
@@ -254,6 +257,11 @@ class _PressTileState extends State<PressTile> {
     final label = t.label.isEmpty ? t.id : t.label;
     // Mute toggles light up orange/red like iOS when active.
     final onColor = (t.icon ?? '').contains('mic') ? kOrange : ((t.icon ?? '').contains('volume') ? kRed : Colors.black);
+    // Widget style mic/speaker mutes: tap, drag for volume, hold to push.
+    final target = t.kind == 'Toggle' ? audioTarget(t.icon) : null;
+    if (look.widget && target != null) {
+      return WAudioControl(state: widget.state, target: target, label: label, round: t.w == 1 && t.h == 1);
+    }
     if (look.widget) {
       final icon = t.icon ?? '';
       // Colour by meaning: a muted mic is orange, a muted speaker red.

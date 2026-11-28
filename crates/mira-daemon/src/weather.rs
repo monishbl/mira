@@ -41,7 +41,7 @@ pub async fn geocode(http: &reqwest::Client, name: &str) -> Result<(String, f64,
     ))
 }
 
-pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherInfo> {
+pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<(WeatherInfo, mira_proto::Forecast)> {
     let unit = if cfg.fahrenheit {
         "fahrenheit"
     } else {
@@ -53,9 +53,9 @@ pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherIn
             ("latitude", cfg.lat.to_string()),
             ("longitude", cfg.lon.to_string()),
             ("current", "temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m".into()),
-            ("hourly", "temperature_2m,weather_code".into()),
-            ("daily", "temperature_2m_max,temperature_2m_min,sunrise,sunset".into()),
-            ("forecast_days", "2".into()),
+            ("hourly", "temperature_2m,weather_code,precipitation_probability,is_day".into()),
+            ("daily", "temperature_2m_max,temperature_2m_min,sunrise,sunset,weather_code,precipitation_probability_max".into()),
+            ("forecast_days", "7".into()),
             ("timezone", "auto".into()),
             ("temperature_unit", unit.into()),
         ])
@@ -90,7 +90,38 @@ pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherIn
             ))
         })
         .collect();
-    Ok(WeatherInfo {
+    // The next 24 hours and the week, for the forecast widgets.
+    let arr = |k: &str| v["hourly"][k].as_array().cloned().unwrap_or_default();
+    let (rain, day) = (arr("precipitation_probability"), arr("is_day"));
+    let forecast_hours = (1..=24)
+        .filter_map(|i| {
+            let idx = now_hour + i;
+            Some(mira_proto::HourForecast {
+                hour: ((now_hour + i) % 24) as u8,
+                temp: f(temps.get(idx)?),
+                code: codes.get(idx)?.as_u64()? as u8,
+                rain_pct: rain.get(idx).and_then(|x| x.as_u64()).unwrap_or(0) as u8,
+                is_day: day.get(idx).and_then(|x| x.as_u64()) == Some(1),
+            })
+        })
+        .collect();
+    let d = &v["daily"];
+    let days = d["time"].as_array().cloned().unwrap_or_default();
+    let forecast_days = days
+        .iter()
+        .enumerate()
+        .map(|(i, t)| mira_proto::DayForecast {
+            day: t.as_str().and_then(weekday).unwrap_or_default(),
+            high: f(&d["temperature_2m_max"][i]),
+            low: f(&d["temperature_2m_min"][i]),
+            code: d["weather_code"][i].as_u64().unwrap_or(0) as u8,
+            rain_pct: d["precipitation_probability_max"][i].as_u64().unwrap_or(0) as u8,
+            sunrise: clock(&d["sunrise"][i]),
+            sunset: clock(&d["sunset"][i]),
+        })
+        .collect();
+    let forecast = mira_proto::Forecast { hourly: forecast_hours, daily: forecast_days };
+    Ok((WeatherInfo {
         place: cfg.place.clone(),
         unit: if cfg.fahrenheit { "°F" } else { "°C" }.into(),
         temp: f(&c["temperature_2m"]),
@@ -104,7 +135,27 @@ pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherIn
         hourly,
         sunrise: clock(&v["daily"]["sunrise"][0]),
         sunset: clock(&v["daily"]["sunset"][0]),
-    })
+    }, forecast))
+}
+
+/// "2026-11-28" → "Sat".
+fn weekday(date: &str) -> Option<String> {
+    let mut p = date.split('-').map(|x| x.parse::<i32>().ok());
+    let (y, m, d) = (p.next()??, p.next()??, p.next()??);
+    // Zeller-style day of week (Sakamoto).
+    let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    let w = (y + y / 4 - y / 100 + y / 400 + t[(m - 1) as usize] + d) % 7;
+    Some(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][w as usize].to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn weekdays() {
+        assert_eq!(super::weekday("2026-11-28").as_deref(), Some("Sat"));
+        assert_eq!(super::weekday("2026-12-01").as_deref(), Some("Tue"));
+    }
 }
 
 /// "2026-11-28T06:42" → "06:42" (empty if missing).
@@ -123,7 +174,8 @@ pub fn spawn(hub: Arc<Hub>) {
                     hub.weather.send_replace(None);
                 }
                 Some(w) => match fetch(&hub.http, w).await {
-                    Ok(info) => {
+                    Ok((info, forecast)) => {
+                        hub.forecast.send_replace(Some(forecast));
                         hub.weather.send_replace(Some(info));
                     }
                     Err(e) => warn!("weather: {e:#}"),

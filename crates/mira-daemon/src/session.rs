@@ -78,6 +78,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Audio(hub.audio_state())).await;
     let w = weather_rx.borrow_and_update().clone();
     send(ServerMsg::Weather(w)).await;
+    let f = hub.forecast.borrow().clone();
+    if let Some(f) = f {
+        send(ServerMsg::Forecast(f)).await;
+    }
     let feeds = feeds_rx.borrow_and_update().clone();
     push_feeds(&send, feeds, &mut sent_feeds).await;
     let notes = hub.config.borrow().notes.clone();
@@ -219,6 +223,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = weather_rx.changed() => {
                 let w = weather_rx.borrow_and_update().clone();
+                // The forecast is set just before the weather: send both.
+                let f = hub.forecast.borrow().clone();
+                if let Some(f) = f {
+                    send(ServerMsg::Forecast(f)).await;
+                }
                 send(ServerMsg::Weather(w)).await;
             }
             Ok(()) = hooks_rx.changed() => {

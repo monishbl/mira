@@ -33,7 +33,7 @@ class TileDef {
     final kind = k is String ? k : (k as Map).keys.first as String;
     // Kind arguments: Stat{metric}, Notes{note} (reuses the same slot).
     final args = k is Map ? k.values.first as Map : const {};
-    final metric = (args['metric'] ?? args['note'] ?? args['feed']) as String?;
+    final metric = (args['metric'] ?? args['note'] ?? args['feed'] ?? args['view']) as String?;
     return TileDef(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], kind, metric);
   }
 
@@ -166,6 +166,9 @@ class DeckState extends ChangeNotifier {
   final List<double> memHistory = [];
   final List<double> cpuTempHistory = [];
   final List<double> gpuHistory = [];
+
+  /// Next 24 hours and 7 days: {hourly: [...], daily: [...]}.
+  Map<String, dynamic>? forecast;
 
   /// Hardware sensors from the PC: temps, fans, gpu, battery (null = none yet).
   Map<String, dynamic>? sensors;
@@ -907,6 +910,8 @@ class DeckState extends ChangeNotifier {
         feeds = {...feeds, body['id'] as String: Map<String, dynamic>.from(body['feed'])};
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
+      case 'Forecast':
+        forecast = Map<String, dynamic>.from(body);
       case 'Unsupported':
         unsupported = {for (final c in (body['catalog'] as List)) c as String};
       case 'Sensors':

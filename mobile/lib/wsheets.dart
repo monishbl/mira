@@ -10,8 +10,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
-import 'main.dart' show DeckGrid;
-import 'wtiles.dart' show Wallpaper;
 import 'theme.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show playerName;
@@ -324,7 +322,7 @@ class WSegments<T> extends StatelessWidget {
 
 /// A row holding a title and, under it, a full-width segmented control.
 class WChoiceRow<T> extends StatelessWidget {
-  const WChoiceRow({super.key, required this.icon, required this.iconColor, required this.title, this.sub, required this.value, required this.options, required this.onChanged});
+  const WChoiceRow({super.key, required this.icon, required this.iconColor, required this.title, this.sub, required this.value, required this.options, required this.onChanged, this.swatch});
   final IconData icon;
   final Color iconColor;
   final String title;
@@ -333,6 +331,10 @@ class WChoiceRow<T> extends StatelessWidget {
   final Map<T, String> options;
   final ValueChanged<T> onChanged;
 
+  /// Draw each option as a small picture (the setting's name, e.g.
+  /// 'gradient'), picked by tapping it, instead of a segmented control.
+  final String? swatch;
+
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
@@ -340,10 +342,181 @@ class WChoiceRow<T> extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         WRow(icon: icon, iconColor: iconColor, title: title, sub: sub),
-        Padding(padding: const EdgeInsets.fromLTRB(56, 0, 14, 0), child: WSegments<T>(value: value, options: options, onChanged: onChanged)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(56, 0, 14, 0),
+          child: swatch == null
+              ? WSegments<T>(value: value, options: options, onChanged: onChanged)
+              : Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final e in options.entries)
+                      _OptionTile(
+                        label: e.value,
+                        selected: e.key == value,
+                        onTap: () => onChanged(e.key),
+                        painter: _Swatch(swatch!, '${e.key}'),
+                      ),
+                  ],
+                ),
+        ),
       ],
     ),
   );
+}
+
+class _OptionTile extends StatelessWidget {
+  const _OptionTile({required this.label, required this.selected, required this.onTap, required this.painter});
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final CustomPainter painter;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedContainer(
+          duration: W.quick,
+          width: 76,
+          height: 52,
+          padding: const EdgeInsets.all(2),
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(14), side: BorderSide(color: selected ? Colors.white : W.hairline, width: selected ? 2 : 1)),
+          ),
+          child: ClipRSuperellipse(borderRadius: BorderRadius.circular(11), child: CustomPaint(painter: painter, child: const SizedBox.expand())),
+        ),
+        const SizedBox(height: 5),
+        Text(label, style: W.body(12, color: selected ? W.ink : W.ink3, weight: selected ? FontWeight.w600 : FontWeight.w500)),
+      ],
+    ),
+  );
+}
+
+/// Little drawings of what each Look option does.
+class _Swatch extends CustomPainter {
+  _Swatch(this.kind, this.option);
+  final String kind, option;
+
+  static void _card(Canvas c, Rect r, {Color fill = const Color(0xFF1C1C1F), double radius = 7}) =>
+      c.drawRRect(RRect.fromRectAndRadius(r, Radius.circular(radius)), Paint()..color = fill);
+
+  static void _glow(Canvas c, Rect r, Color col, double a, {Alignment at = const Alignment(0, 1.2), double radius = 1.1}) => c.drawRRect(
+    RRect.fromRectAndRadius(r, const Radius.circular(7)),
+    Paint()..shader = RadialGradient(center: at, radius: radius, colors: [col.withValues(alpha: a), col.withValues(alpha: 0)]).createShader(r),
+  );
+
+  @override
+  void paint(Canvas c, Size s) {
+    final w = s.width, h = s.height;
+    c.drawRect(Offset.zero & s, Paint()..color = const Color(0xFF0A0A0B));
+    final a = Rect.fromLTWH(w * 0.08, h * 0.14, w * 0.4, h * 0.72), b = Rect.fromLTWH(w * 0.52, h * 0.14, w * 0.4, h * 0.72);
+    switch (kind) {
+      case 'style':
+        if (option == 'widget') {
+          _card(c, a);
+          _glow(c, a, W.indigo, 0.6);
+          _card(c, b, fill: const Color(0xFF3B6FB0));
+        } else {
+          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.3, Paint()..color = const Color(0xFFE3B47C));
+          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), Paint()..color = const Color(0xFF8AB4F8));
+        }
+      case 'gradient':
+        _card(c, a);
+        _card(c, b);
+        final k = switch (option) { 'subtle' => 0.35, 'vivid' => 0.75, 'full' => 0.95, _ => 0.0 };
+        if (option == 'full') {
+          for (final (r, col) in [(a, W.indigo), (b, W.orange)]) {
+            _glow(c, r, col, k, at: const Alignment(-0.6, -0.4), radius: 1.2);
+            _glow(c, r, HSLColor.fromColor(col).withHue((HSLColor.fromColor(col).hue + 40) % 360).toColor(), k * 0.7, at: const Alignment(0.7, 0.8));
+          }
+        } else if (k > 0) {
+          _glow(c, a, W.indigo, k);
+          _glow(c, b, W.orange, k);
+        }
+      case 'mode':
+        _card(c, a);
+        _card(c, b);
+        _glow(c, a, W.indigo, 0.7);
+        if (option == 'dynamic') {
+          _glow(c, b, const Color(0xFFFF9F43), 0.85, at: const Alignment(-0.6, -0.4), radius: 1.3);
+          _glow(c, b, const Color(0xFF5AC8FA), 0.6, at: const Alignment(0.7, 0.8));
+        } else {
+          _glow(c, b, W.indigo, 0.7);
+        }
+      case 'canvas':
+        if (option == 'wallpaper') {
+          c.drawRect(Offset.zero & s, Paint()..shader = RadialGradient(center: const Alignment(-0.8, -1), radius: 1.4, colors: [const Color(0x889B5DE5), const Color(0x009B5DE5)]).createShader(Offset.zero & s));
+        }
+        _card(c, a.deflate(3));
+        _card(c, b.deflate(3));
+      case 'glass':
+        // Album art with a control on it.
+        c.drawRect(Offset.zero & s, Paint()..shader = const LinearGradient(colors: [Color(0xFFE85D75), Color(0xFF6A4CFF)]).createShader(Offset.zero & s));
+        final pill = RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.15, h * 0.32, w * 0.7, h * 0.36), Radius.circular(h));
+        if (option == 'never') {
+          c.drawRRect(pill, Paint()..color = const Color(0xCC1C1C1F));
+        } else {
+          c.drawRRect(pill, Paint()..color = const Color(0x55FFFFFF));
+          c.drawRRect(pill.deflate(1), Paint()
+            ..color = const Color(0x33FFFFFF)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3));
+          if (option == 'all') _card(c, Rect.fromLTWH(w * 0.62, 0, w * 0.38, h), fill: const Color(0x66FFFFFF), radius: 0);
+        }
+      case 'motion':
+        _card(c, a);
+        _glow(c, a, W.indigo, 0.8);
+        _card(c, b);
+        _glow(c, b, W.orange, 0.8, at: option == 'living' ? const Alignment(0.6, 0.6) : const Alignment(0, 1.2));
+        if (option == 'living') {
+          final p = Paint()
+            ..color = Colors.white70
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2;
+          c.drawArc(Rect.fromCircle(center: b.center, radius: h * 0.18), -2.4, 2.2, false, p);
+          c.drawArc(Rect.fromCircle(center: a.center, radius: h * 0.18), 0.6, 2.2, false, p);
+        }
+      case 'effects':
+        _card(c, Rect.fromLTWH(w * 0.08, h * 0.14, w * 0.84, h * 0.72), fill: const Color(0xFF26364D));
+        final cloud = Paint()..color = option == 'true' ? Colors.white : Colors.white54;
+        for (final (x, y, r) in [(0.4, 0.42, 0.13), (0.52, 0.36, 0.16), (0.63, 0.44, 0.12)]) {
+          c.drawCircle(Offset(w * x, h * y), h * r, cloud);
+        }
+        if (option == 'true') {
+          final rain = Paint()
+            ..color = const Color(0xFF9CC9FF)
+            ..strokeWidth = 1.3
+            ..strokeCap = StrokeCap.round;
+          for (var i = 0; i < 5; i++) {
+            final x = w * (0.36 + i * 0.07);
+            c.drawLine(Offset(x, h * 0.6), Offset(x - 2, h * 0.74), rain);
+          }
+        }
+      case 'saver':
+        final secs = int.tryParse(option) ?? 0;
+        // A dimmer screen the sooner it sleeps; "Never" stays bright.
+        final dim = secs == 0 ? 0.0 : (0.75 - secs / 300).clamp(0.3, 0.7);
+        _card(c, a);
+        _card(c, b);
+        c.drawRect(Offset.zero & s, Paint()..color = Colors.black.withValues(alpha: dim));
+        final tp = TextPainter(text: TextSpan(text: secs == 0 ? '☀' : '☾', style: TextStyle(fontSize: h * 0.42, color: secs == 0 ? W.yellow : Colors.white70)), textDirection: TextDirection.ltr)..layout();
+        tp.paint(c, Offset((w - tp.width) / 2, (h - tp.height) / 2));
+        tp.dispose();
+      case 'night':
+        final col = option == 'off' ? Colors.white : const Color(0xFFFF4A3A);
+        final tp = TextPainter(text: TextSpan(text: '22:40', style: TextStyle(fontFamily: W.sans, fontSize: h * 0.4, fontWeight: FontWeight.w300, color: col.withValues(alpha: option == 'off' ? 0.9 : 0.75))), textDirection: TextDirection.ltr)..layout();
+        tp.paint(c, Offset((w - tp.width) / 2, (h - tp.height) / 2));
+        tp.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Swatch old) => old.kind != kind || old.option != option;
 }
 
 // ---- sound -----------------------------------------------------------------------------------
@@ -396,7 +569,7 @@ void showSoundSheet(BuildContext context, DeckState s) {
 // ---- widget gallery -----------------------------------------------------------------------------
 
 /// Kinds that draw well as a live preview in the gallery.
-const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
+const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'WeatherView', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
 
 /// Add a widget or control to [pageId]: live previews, by category.
 void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) => showCard<void>(
@@ -506,6 +679,15 @@ class _GalleryState extends State<_Gallery> {
   }
 }
 
+/// Gallery id → the weather view it shows.
+String _viewOf(String id) => switch (id) {
+  'weather_sun' => 'sun',
+  'weather_hourly' => 'hourly',
+  'weather_week' || 'weather_week_l' => 'week',
+  'weather_text' => 'text',
+  _ => 'sky',
+};
+
 /// Gallery id → the stat it shows.
 String _metricOf(String id) => switch (id) {
   'memory' => 'mem',
@@ -533,7 +715,7 @@ class _GalleryItem extends StatelessWidget {
               child: SizedBox(
                 width: w * 2,
                 height: h * 2,
-                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : null), state),
+                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : (entry.kind == 'WeatherView' ? _viewOf(entry.id) : null)), state),
               ),
             ),
           )
@@ -875,19 +1057,19 @@ class _SettingsState extends State<_Settings> {
                 if (!s.canReopen) WRow(icon: Icons.open_in_new_rounded, iconColor: W.blue, title: 'Reopen Mira by itself after updating', chevron: true, onTap: s.allowReopen),
               ],
             ),
-          if (s.widgetStyle) _LivePreview(state: s),
           WGroup(
             title: 'Look',
             children: [
-              WChoiceRow(icon: Icons.palette_rounded, iconColor: W.purple, title: 'Style', value: s.style, options: const {'widget': 'Widget', 'pebble': 'Pebble'}, onChanged: (v) => s.setLook(style: v)),
+              WChoiceRow(icon: Icons.palette_rounded, iconColor: W.purple, title: 'Style', value: s.style, options: const {'widget': 'Widget', 'pebble': 'Pebble'}, onChanged: (v) => s.setLook(style: v), swatch: 'style'),
               WChoiceRow(
                 icon: Icons.blur_on_rounded,
                 iconColor: W.indigo,
                 title: 'Motion',
                 sub: 'Gentle living: glows drift and breathe slowly',
                 value: s.motion,
-                options: const {'static': 'Only on touch', 'living': 'Gentle living'},
+                options: const {'static': 'Still', 'living': 'Gentle living'},
                 onChanged: (v) => s.setLook(motion: v),
+                swatch: 'motion',
               ),
               WChoiceRow(
                 icon: Icons.gradient_rounded,
@@ -897,6 +1079,7 @@ class _SettingsState extends State<_Settings> {
                 value: s.gradient,
                 options: const {'off': 'Off', 'subtle': 'Subtle', 'vivid': 'Vivid', 'full': 'Full'},
                 onChanged: (v) => s.setLook(gradient: v),
+                swatch: 'gradient',
               ),
               WChoiceRow(
                 icon: Icons.auto_awesome_mosaic_rounded,
@@ -906,15 +1089,19 @@ class _SettingsState extends State<_Settings> {
                 value: s.gradientMode,
                 options: const {'uniform': 'Uniform', 'dynamic': 'Dynamic'},
                 onChanged: (v) => s.setLook(gradientMode: v),
+                swatch: 'mode',
               ),
-              WRow(
+              WChoiceRow<bool>(
                 icon: Icons.cloudy_snowing,
                 iconColor: W.teal,
                 title: 'Widget effects',
                 sub: 'Animated sky, spinning vinyl, visualizer',
-                trailing: wSwitch(s.effects, (v) => s.setLook(effects: v)),
+                value: s.effects,
+                options: const {true: 'On', false: 'Off'},
+                onChanged: (v) => s.setLook(effects: v),
+                swatch: 'effects',
               ),
-              WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v)),
+              WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v), swatch: 'canvas'),
               WChoiceRow(
                 icon: Icons.lens_blur_rounded,
                 iconColor: W.blue,
@@ -923,6 +1110,7 @@ class _SettingsState extends State<_Settings> {
                 value: s.glass,
                 options: const {'never': 'Never', 'imagery': 'Over art', 'all': 'Everywhere'},
                 onChanged: (v) => s.setLook(glass: v),
+                swatch: 'glass',
               ),
             ],
           ),
@@ -937,6 +1125,7 @@ class _SettingsState extends State<_Settings> {
                 value: s.dimAfter,
                 options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
                 onChanged: s.setDimAfter,
+                swatch: 'saver',
               ),
               WRow(
                 icon: Icons.screen_rotation_rounded,
@@ -1036,51 +1225,4 @@ class _SettingsState extends State<_Settings> {
       );
     },
   );
-}
-
-/// A live, scaled-down Home screen: changes in Look show here at once.
-class _LivePreview extends StatelessWidget {
-  const _LivePreview({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = state.layout;
-    final home = l?.pages.where((p) => p.id == 'home').firstOrNull ?? l?.pages.firstOrNull;
-    if (l == null || home == null) return const SizedBox.shrink();
-    const w = 880.0, h = 380.0;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 22),
-      child: AspectRatio(
-        aspectRatio: w / h,
-        child: DecoratedBox(
-          decoration: ShapeDecoration(
-            color: Colors.black,
-            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(22), side: const BorderSide(color: W.hairline)),
-          ),
-          child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(22),
-            child: IgnorePointer(
-              child: FittedBox(
-                child: SizedBox(
-                  width: w,
-                  height: h,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (look.canvas == 'wallpaper') Wallpaper(state: state),
-                      Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: DeckGrid(layout: l, page: home, state: state, onDragging: (_) {}, onMoveTo: (_) {}, preview: true),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
