@@ -37,6 +37,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
     let mut dnd_rx = hub.dnd.subscribe();
+    let mut apk_rx = hub.apk.subscribe();
+    apk_rx.borrow_and_update(); // offered after Hello
     let mut ha_rx = hub.ha.entities.subscribe();
     let mut mqtt_rx = hub.mqtt.values.subscribe();
     let mut radio_rx = hub.radio.playing.subscribe();
@@ -145,6 +147,12 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
             }
+            Ok(()) = apk_rx.changed() => {
+                let offer = apk_rx.borrow_and_update().clone();
+                if let Some(a) = offer {
+                    send(offer_of(&a)).await;
+                }
+            }
             Ok(()) = dnd_rx.changed() => {
                 let on = *dnd_rx.borrow_and_update();
                 send(ServerMsg::Dnd { on }).await;
@@ -241,6 +249,14 @@ struct Media {
     session: mira_link::SessionHandle,
 }
 
+fn offer_of(a: &crate::update::Apk) -> ServerMsg {
+    ServerMsg::AppUpdate {
+        version: a.version.clone(),
+        size: a.bytes.len() as u64,
+        sha256: a.sha256.clone(),
+    }
+}
+
 async fn handle<F, Fut>(
     hub: &Arc<Hub>,
     send: &F,
@@ -281,6 +297,10 @@ async fn handle<F, Fut>(
             send(ServerMsg::Catalog(catalog)).await;
             let on = *hub.dnd.borrow();
             send(ServerMsg::Dnd { on }).await;
+            let offer = hub.apk.borrow().clone();
+            if let Some(a) = offer {
+                send(offer_of(&a)).await;
+            }
             *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {
@@ -305,6 +325,20 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::System { cmd } => crate::system::run(cmd),
+        ClientMsg::ApkChunk { offset } => {
+            let apk = hub.apk.borrow().clone();
+            if let Some(a) = apk {
+                let total = a.bytes.len() as u64;
+                let start = offset.min(total) as usize;
+                let end = (start + crate::update::APK_CHUNK).min(a.bytes.len());
+                send(ServerMsg::ApkChunk {
+                    offset: start as u64,
+                    total,
+                    bytes: a.bytes[start..end].to_vec(),
+                })
+                .await;
+            }
+        }
         ClientMsg::SetWorldCities { cities } => {
             let mut cfg = (**hub.config.borrow()).clone();
             cfg.integrations.world_cities = cities;

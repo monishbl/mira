@@ -1,0 +1,27 @@
+# Mira: let the person logged in at this PC talk to their Android phone over
+# USB (accessory mode: no USB debugging needed on the phone). `uaccess` gives
+# access to the active local session only, like adb's own rules.
+#
+#   sudo install -m 644 packaging/linux/51-mira-android.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+#
+# Then re-plug the phone. Same vendor ids as mirad's aoa.rs.
+
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", TAG+="uaccess"  # Google (also the accessory device itself)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04e8", TAG+="uaccess"  # Samsung
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22d9", TAG+="uaccess"  # OPPO / realme / OnePlus
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a70", TAG+="uaccess"  # OnePlus
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2717", TAG+="uaccess"  # Xiaomi
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="12d1", TAG+="uaccess"  # Huawei / Honor
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bb4", TAG+="uaccess"  # HTC
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1004", TAG+="uaccess"  # LG
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fce", TAG+="uaccess"  # Sony
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22b8", TAG+="uaccess"  # Motorola
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="05c6", TAG+="uaccess"  # Qualcomm reference
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0e8d", TAG+="uaccess"  # MediaTek reference
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="19d2", TAG+="uaccess"  # ZTE / nubia
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2ae5", TAG+="uaccess"  # Fairphone
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1949", TAG+="uaccess"  # Amazon
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2d95", TAG+="uaccess"  # vivo
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2970", TAG+="uaccess"  # Nothing / Wileyfox
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="29a9", TAG+="uaccess"  # Nothing

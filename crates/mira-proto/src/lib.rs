@@ -67,6 +67,10 @@ pub enum ClientMsg {
         target: String,
     },
     /// Replace the world clock cities (saved on the PC, sent to every phone).
+    /// A piece of the offered app update (see [`ServerMsg::AppUpdate`]).
+    ApkChunk {
+        offset: u64,
+    },
     SetWorldCities {
         cities: Vec<String>,
     },
@@ -260,6 +264,19 @@ pub enum ServerMsg {
     /// World clock cities (IANA names), from the PC's config.
     WorldCities {
         cities: Vec<String>,
+    },
+    /// A new version of the app is ready on the PC (installs without adb;
+    /// the phone asks for it piece by piece with [`ClientMsg::ApkChunk`]).
+    AppUpdate {
+        version: String,
+        size: u64,
+        sha256: String,
+    },
+    /// Part of the update: `bytes` at `offset` of `total`.
+    ApkChunk {
+        offset: u64,
+        total: u64,
+        bytes: Vec<u8>,
     },
     /// The PC's do-not-disturb (None: this PC has no way to toggle it).
     Dnd {

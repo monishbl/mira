@@ -1,4 +1,6 @@
 mod adb;
+#[cfg(not(windows))]
+mod aoa;
 mod admin;
 mod ai;
 mod autostart;
@@ -51,6 +53,10 @@ struct Args {
     /// Don't manage `adb reverse` for Android USB.
     #[arg(long)]
     no_adb: bool,
+    /// Don't switch plugged-in Android phones to accessory mode (USB
+    /// without USB debugging).
+    #[arg(long)]
+    no_accessory: bool,
     /// Config file (default: ~/.config/mira/config.json).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -177,6 +183,10 @@ async fn main() -> anyhow::Result<()> {
 
     if !args.no_adb {
         tokio::spawn(adb::watch(args.port));
+    }
+    #[cfg(not(windows))]
+    if !args.no_accessory {
+        aoa::spawn(args.port);
     }
 
     let device_addr: SocketAddr = if lan_on {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PC's Mira daemon (USB accessory mode, no USB debugging needed). -->
+<resources>
+    <usb-accessory manufacturer="Mira" model="Mira Link" />
+</resources>

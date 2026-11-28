@@ -26,6 +26,7 @@ Selected features (IDs from the original catalog). *Later* = after v1.
 | F5 several PCs | ✅ phone remembers PCs, switches in Settings, follows the USB cable |
 | Windows phone mic / PC audio | ☑️ built and type-checked; needs testing on a Windows PC |
 | Windows player switching + default output/input | ☑️ built and type-checked (media sessions; IPolicyConfig); needs testing on a Windows PC |
+| Phones without developer mode | ✅ USB via Android accessory mode (Linux/macOS; udev rule on Linux), in-app updates from the PC; adb stays as a fallback |
 | PC do-not-disturb | ✅ Tessera focus, dunst, swaync, mako; live state on the phone. Windows: no public API |
 | World clock cities | ✅ saved on the PC, editable in the admin panel and on the phone |
 | Sunrise / sunset | ✅ in the full weather view |

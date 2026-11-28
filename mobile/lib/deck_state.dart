@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
@@ -270,6 +273,116 @@ class DeckState extends ChangeNotifier {
   /// The PC's do-not-disturb (null: the PC can't toggle it).
   bool? pcDnd;
 
+  // ---- app updates from the PC (no adb needed) ----
+
+  static const _native = MethodChannel('mira/native');
+
+  /// This app's version (versionName).
+  String appVersion = '0.1.0';
+
+  /// The PC offers this update: {version, size, sha256}; null: up to date.
+  Map<String, dynamic>? appUpdate;
+
+  /// 0..1 while the update downloads; null otherwise.
+  double? updateProgress;
+  String? updateError;
+  RandomAccessFile? _apk;
+  String? _apkPath;
+  int _apkNext = 0;
+  DateTime _apkLast = DateTime(0);
+  Timer? _apkWatch;
+
+  /// Ask for the next piece; again if it doesn't come (path switch, re-plug).
+  void _askApk(int offset) {
+    _apkNext = offset;
+    _apkLast = DateTime.now();
+    _sendMsg({'ApkChunk': {'offset': offset}});
+    _apkWatch ??= Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_apk == null) {
+        _apkWatch?.cancel();
+        _apkWatch = null;
+      } else if (_apkNext >= 0 && DateTime.now().difference(_apkLast) > const Duration(seconds: 5)) {
+        _askApk(_apkNext);
+      }
+    });
+  }
+
+  void _offer(Map<String, dynamic> u) {
+    final sha = '${u['sha256']}';
+    // Same version, or this exact file was installed already: nothing to do.
+    if (u['version'] == appVersion || _prefs?.getString('apk_installed') == sha) return;
+    final fresh = appUpdate?['sha256'] != sha;
+    appUpdate = u;
+    if (fresh) {
+      lastToast = 'Mira ${u['version']} is ready: Settings → Update';
+      toastSeq++;
+    }
+  }
+
+  /// Download the offered update from the PC, then hand it to Android's installer.
+  Future<void> installUpdate() async {
+    final u = appUpdate;
+    if (u == null || updateProgress != null) return;
+    updateError = null;
+    try {
+      if (await _native.invokeMethod<bool>('canInstall') != true) {
+        updateError = 'Allow Mira to install apps, then tap Update again';
+        notifyListeners();
+        return;
+      }
+      _apkPath = await _native.invokeMethod<String>('apkPath');
+      _apk = await File(_apkPath!).open(mode: FileMode.write);
+      updateProgress = 0;
+      notifyListeners();
+      _askApk(0);
+    } catch (e) {
+      _updateFailed('$e');
+    }
+  }
+
+  Future<void> _apkChunk(int offset, int total, Uint8List bytes) async {
+    final f = _apk;
+    if (f == null || offset != _apkNext) return; // a repeat: already have it
+    _apkNext = -2; // writing: ignore repeats meanwhile
+    _apkLast = DateTime.now();
+    try {
+      await f.setPosition(offset);
+      await f.writeFrom(bytes);
+      final next = offset + bytes.length;
+      updateProgress = total == 0 ? 1 : next / total;
+      notifyListeners();
+      if (next < total && bytes.isNotEmpty) {
+        _askApk(next);
+        return;
+      }
+      _apkNext = -1;
+      await f.close();
+      _apk = null;
+      final sha = '${appUpdate?['sha256']}';
+      final r = await _native.invokeMethod<String>('install', {'path': _apkPath, 'sha256': sha});
+      updateProgress = null;
+      switch (r) {
+        case 'started':
+          await _prefs?.setString('apk_installed', sha);
+        case 'allow':
+          updateError = 'Allow Mira to install apps, then tap Update again';
+        case 'bad-hash':
+          updateError = 'The download was damaged; try again';
+      }
+      notifyListeners();
+    } catch (e) {
+      _updateFailed('$e');
+    }
+  }
+
+  void _updateFailed(String e) {
+    _apk?.close();
+    _apk = null;
+    updateProgress = null;
+    updateError = 'Update failed: $e';
+    notifyListeners();
+  }
+
   /// PC quick action: Lock, DisplayOff, DisplayOn.
   void system(String cmd) {
     if (cmd == 'DisplayOff' || cmd == 'DisplayOn') {
@@ -326,6 +439,9 @@ class DeckState extends ChangeNotifier {
     };
     phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
+    if (pressSink == null) {
+      appVersion = await _native.invokeMethod<String>('version').catchError((_) => null) ?? appVersion;
+    }
     _loadPcs();
     deviceName = _prefs!.getString('device_name') ?? deviceName;
     stayConnected = _prefs!.getBool('stay_connected') ?? true;
@@ -349,11 +465,11 @@ class DeckState extends ChangeNotifier {
     _sub = link
         .start(
           cfg: link.ClientConfig(
-            usbUrl: 'ws://127.0.0.1:7701/link',
+            usbUrl: 'unix:@mira-usb|ws://127.0.0.1:7701/link',
             lanUrls: lanUrls,
             deviceName: deviceName,
             platform: defaultTargetPlatform.name,
-            appVersion: '0.1.0',
+            appVersion: appVersion,
             screenW: screenW,
             screenH: screenH,
             form: form,
@@ -483,6 +599,9 @@ class DeckState extends ChangeNotifier {
         // Routine ticks (song position, PC stats) don't rebuild the deck.
         final msg = jsonDecode(json) as Map<String, dynamic>;
         if (!_onMessage(msg)) return;
+      case link.LinkEvent_Art(:final key, :final bytes) when key.startsWith('apk:'):
+        final p = key.split(':');
+        unawaited(_apkChunk(int.parse(p[1]), int.parse(p[2]), bytes));
       case link.LinkEvent_Art(:final key, :final bytes):
         if (art.length > 40) art.clear();
         art[key] = bytes;
@@ -555,6 +674,8 @@ class DeckState extends ChangeNotifier {
           'Card' => Map<String, dynamic>.from(v as Map),
           _ => v.toString(),
         };
+      case 'AppUpdate':
+        _offer(Map<String, dynamic>.from(body));
       case 'WorldCities':
         final pc = [for (final c in body['cities'] as List) '$c'];
         // First connect after cities moved to the PC: hand it the phone's own.

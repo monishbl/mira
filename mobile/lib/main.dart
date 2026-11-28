@@ -1570,12 +1570,14 @@ class _SettingsState extends State<_Settings> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (s.appUpdate != null) _UpdateCard(state: s),
               const Text(
                 'Connection',
                 style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 12),
               _kv('PC', s.host ?? '—'),
+              _kv('App', s.appVersion),
               _kv('USB', s.usbUp ? (s.path == LinkPath.usb ? 'connected · active' : 'connected') : 'not connected'),
               _kv('Wi-Fi', s.wifiUp ? (s.path == LinkPath.wifi ? 'connected · active' : 'connected · standby') : 'not connected'),
               _kv('Layout', s.layout == null ? '—' : '${s.layout!.form} · ${s.layout!.cols}×${s.layout!.rows}'),
@@ -1775,4 +1777,46 @@ class _SettingsState extends State<_Settings> {
       ],
     ),
   );
+}
+
+/// Settings: the app update the PC offers (installs without USB debugging).
+class _UpdateCard extends StatelessWidget {
+  const _UpdateCard({required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state, u = s.appUpdate!, p = s.updateProgress;
+    final mb = ((u['size'] as num) / 1e6).toStringAsFixed(1);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: const Color(0xFF1E1E21), borderRadius: BorderRadius.circular(16)),
+      child: Row(
+        children: [
+          const Icon(Icons.system_update_rounded, color: kGreen),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Mira ${u['version']} is ready', style: const TextStyle(color: kText, fontWeight: FontWeight.w600)),
+                Text(
+                  s.updateError ?? (p != null ? 'Getting it from your PC… ${(p * 100).round()}%' : 'From your PC · $mb MB · you confirm the install'),
+                  style: TextStyle(color: s.updateError != null ? kOrange : kMuted, fontSize: 13),
+                ),
+                if (p != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: LinearProgressIndicator(value: p, color: kGreen, backgroundColor: Colors.white12),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          FilledButton(onPressed: p == null ? s.installUpdate : null, child: const Text('Update')),
+        ],
+      ),
+    );
+  }
 }

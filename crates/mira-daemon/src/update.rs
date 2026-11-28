@@ -144,16 +144,37 @@ pub fn restart(exe: &Path) -> ! {
     std::process::exit(75);
 }
 
-/// Installs the release APK on every phone connected over USB.
-pub async fn update_phones(http: &reqwest::Client, m: &Manifest) -> Result<Vec<String>> {
+/// A phone app update, downloaded and checked, offered to the phones.
+pub struct Apk {
+    pub version: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Bytes per [`mira_proto::ServerMsg::ApkChunk`].
+pub const APK_CHUNK: usize = 48 * 1024; // stays under the link's 64 KiB message size
+
+/// Gets the release APK, offers it to every connected phone (they install
+/// it themselves: no USB debugging needed) and, where adb is available,
+/// installs it right away too.
+pub async fn update_phones(hub: &crate::hub::Hub, m: &Manifest) -> Result<Vec<String>> {
     let a = m
         .android
         .as_ref()
         .ok_or_else(|| anyhow!("this release has no Android app"))?;
-    let bytes = download_verified(http, a).await?;
+    let bytes = download_verified(&hub.http, a).await?;
     let apk = std::env::temp_dir().join(format!("mira-{}.apk", m.version));
-    std::fs::write(&apk, bytes)?;
-    install_apk(&apk).await
+    std::fs::write(&apk, &bytes)?;
+    hub.apk.send_replace(Some(std::sync::Arc::new(Apk {
+        version: m.version.clone(),
+        sha256: a.sha256.to_ascii_lowercase(),
+        bytes,
+    })));
+    let mut results = vec!["offered to connected phones (they ask before installing)".to_string()];
+    if let Ok(r) = install_apk(&apk).await {
+        results.extend(r);
+    }
+    Ok(results)
 }
 
 pub async fn install_apk(apk: &Path) -> Result<Vec<String>> {

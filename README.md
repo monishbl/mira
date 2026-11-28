@@ -12,8 +12,9 @@ system stats and integrations. Runs locally, free and open source.
 - `mira-link`: one session over USB and Wi-Fi at the same time. Unplugging USB
   moves traffic to Wi-Fi with no lost, duplicated or reordered messages.
   Re-plugging moves it back. Sessions survive a full disconnect for 60 s.
-- `mirad`: daemon with the device link (`:7701/link`), automatic
-  `adb reverse` for Android USB, and a status API (`127.0.0.1:7700/api/status`).
+- `mirad`: daemon with the device link (`:7701/link`), Android USB without
+  USB debugging (accessory mode; `adb reverse` as a fallback), and a status
+  API (`127.0.0.1:7700/api/status`). See *Phones without developer mode*.
 - `mira-sim`: a fake phone for testing failover without hardware.
 - `mira-platform` (Linux tested, Windows type-checked):
   hotkeys/macros/typing (uinput / SendInput), launch apps/files/URLs,
@@ -58,3 +59,24 @@ curl -XPOST -H 'content-type: application/json' 127.0.0.1:7700/api/run \
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+## Phones without developer mode
+
+Nothing on the phone needs developer options or USB debugging:
+
+- **USB**: plug the phone in. mirad switches it to Android accessory mode and
+  Mira opens (Android asks once: tick "Always" for this accessory). The cable
+  pairs the phone, like before. A phone set to "File transfer" is left alone.
+  On Linux, the user needs access to the phone's USB device once:
+
+  ```sh
+  sudo install -m 644 packaging/linux/51-mira-android.rules /etc/udev/rules.d/
+  sudo udevadm control --reload && sudo udevadm trigger   # then re-plug
+  ```
+
+  (Windows keeps using adb for USB; Wi-Fi works everywhere.)
+- **Wi-Fi**: pair with a code from the admin panel (Devices).
+- **Updates**: Admin → Update phones (or `curl --data-binary @app.apk
+  'localhost:7700/api/update/phone-apk?version=X'`) offers the app to every
+  connected phone; it downloads over the link and Android asks to install.
+  The first time, Android asks to allow installs from Mira.

@@ -58,6 +58,10 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/update/phones", post(update_phones))
+        .route(
+            "/api/update/phone-apk",
+            post(offer_apk).layer(axum::extract::DefaultBodyLimit::max(200 << 20)),
+        )
         .route("/api/radio/search", get(radio_search))
         .route(
             "/api/integrations/home-assistant",
@@ -733,10 +737,35 @@ async fn update_phones(State(st): St) -> Response {
         Ok(m) => m,
         Err(e) => return err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     };
-    match crate::update::update_phones(&st.hub.http, &m).await {
+    match crate::update::update_phones(&st.hub, &m).await {
         Ok(r) => Json(json!({ "ok": true, "results": r })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ApkQuery {
+    version: String,
+}
+
+/// Offers a local APK (the request body) to connected phones, e.g.
+/// `curl --data-binary @app.apk 'localhost:7700/api/update/phone-apk?version=1.2.0'`.
+async fn offer_apk(
+    State(st): St,
+    axum::extract::Query(q): axum::extract::Query<ApkQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    use sha2::Digest;
+    if body.len() < 4 || &body[..4] != b"PK\x03\x04" {
+        return err(StatusCode::BAD_REQUEST, "not an APK");
+    }
+    let sha256: String = sha2::Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+    st.hub.apk.send_replace(Some(Arc::new(crate::update::Apk {
+        version: q.version,
+        sha256: sha256.clone(),
+        bytes: body.to_vec(),
+    })));
+    Json(json!({ "ok": true, "sha256": sha256 })).into_response()
 }
 
 /// Starts Spotify sign-in (PKCE) with the client id saved in the config.

@@ -62,6 +62,8 @@ pub struct Hub {
     pub events: tokio::sync::broadcast::Sender<HubEvent>,
     /// A newer release, if the update manifest has one.
     pub update: watch::Sender<Option<crate::update::Manifest>>,
+    /// The phone app update on offer (downloaded and checked).
+    pub apk: watch::Sender<Option<Arc<crate::update::Apk>>>,
     /// The PC's do-not-disturb, kept fresh (None: no way to toggle it here).
     pub dnd: watch::Sender<Option<bool>>,
 }
@@ -153,6 +155,7 @@ impl Hub {
             events: tokio::sync::broadcast::channel(64).0,
             update: watch::Sender::new(None),
             dnd: crate::system::watch_dnd(),
+            apk: watch::Sender::new(None),
         }))
     }
 

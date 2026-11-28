@@ -284,12 +284,23 @@ struct Dialer {
 }
 
 impl Dialer {
-    /// USB: loopback through adb reverse, no encryption needed.
-    async fn usb(&self, url: &str) -> Result<mira_link::PathHandle, String> {
-        let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192))
-            .await
-            .map_err(|_| "timeout".to_string())?
-            .map_err(|e| e.to_string())?;
+    /// USB, no encryption needed (it never leaves the cable): `urls` is
+    /// "a|b", tried in order — the accessory bridge (`unix:@mira-usb`, no
+    /// USB debugging needed), then adb reverse on loopback.
+    async fn usb(&self, urls: &str) -> Result<mira_link::PathHandle, String> {
+        let mut last = "no USB address".to_string();
+        let mut io = None;
+        for url in urls.split('|').filter(|u| !u.is_empty()) {
+            match tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192)).await {
+                Ok(Ok(x)) => {
+                    io = Some(x);
+                    break;
+                }
+                Ok(Err(e)) => last = e.to_string(),
+                Err(_) => last = "timeout".to_string(),
+            }
+        }
+        let io = io.ok_or(last)?;
         let (p, _) = secure::client(io, secure::ClientMode::Plain, 8192)
             .await
             .map_err(|e| e.to_string())?;
@@ -438,6 +449,10 @@ async fn run(
                         Event::Message(b) => match decode::<ServerMsg>(&b) {
                             Ok(ServerMsg::Art { key, bytes }) => {
                                 let _ = sink.add(LinkEvent::Art { key, bytes });
+                            }
+                            // App update pieces: binary too ("apk:<offset>:<total>").
+                            Ok(ServerMsg::ApkChunk { offset, total, bytes }) => {
+                                let _ = sink.add(LinkEvent::Art { key: format!("apk:{offset}:{total}"), bytes });
                             }
                             Ok(msg) => {
                                 if let ServerMsg::Welcome { host: h, lan_urls, pubkey, .. } = &msg {

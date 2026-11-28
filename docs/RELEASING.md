@@ -24,6 +24,11 @@ encrypted drive). Losing it means users must uninstall to update.
 Switching a phone from a debug build to a release build needs an uninstall
 first (different signature); the app re-learns the PC over USB.
 
+Phones update from the PC without adb: "Update phones" in the admin panel
+downloads the release APK, offers it to every connected phone, and each
+phone installs it after the user confirms (adb installs it silently too
+when a phone has USB debugging on).
+
 ## Windows
 
 `mirad.exe` is built on Windows (`cargo build --release -p mira-daemon`).

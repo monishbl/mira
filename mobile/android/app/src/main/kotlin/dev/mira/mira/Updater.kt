@@ -1,0 +1,117 @@
+package dev.mira.mira
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * App updates from the PC without adb: Dart saves the APK the PC sent over
+ * the link; this checks its SHA-256 and hands it to Android's installer
+ * (the user confirms once per update). Same signing key only, as always.
+ *
+ * Channel "mira/native":
+ *   install {path, sha256} → "started" | "allow" (opened the "install unknown
+ *     apps" setting; try again after) | "bad-hash" | error
+ *   usb → whether the USB accessory link is open
+ *   canInstall → may it install updates (else opens that setting)
+ *   version → this app's versionName;  apkPath → where to save the download
+ */
+class Updater(private val activity: Activity, messenger: BinaryMessenger) {
+    private val channel = MethodChannel(messenger, "mira/native")
+
+    init {
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "usb" -> result.success(UsbLink.connected)
+                "canInstall" -> result.success(canInstall())
+                "version" -> result.success(activity.packageManager.getPackageInfo(activity.packageName, 0).versionName)
+                "apkPath" -> result.success(File(activity.cacheDir, "update.apk").absolutePath)
+                "install" -> {
+                    val path = call.argument<String>("path")!!
+                    val sha = call.argument<String>("sha256")!!
+                    try {
+                        result.success(install(File(path), sha))
+                    } catch (e: Exception) {
+                        result.error("install", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun install(apk: File, sha: String): String {
+        if (!hash(apk).equals(sha, ignoreCase = true)) {
+            apk.delete()
+            return "bad-hash"
+        }
+        val pm = activity.packageManager
+        if (!canInstall()) return "allow"
+        val installer = pm.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(activity.packageName)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { s ->
+            s.openWrite("mira.apk", 0, apk.length()).use { out -> apk.inputStream().use { it.copyTo(out) }; s.fsync(out) }
+            val action = "dev.mira.mira.INSTALL_STATUS"
+            activity.applicationContext.registerReceiverCompat(StatusReceiver(), IntentFilter(action))
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val pi = PendingIntent.getBroadcast(activity, id, Intent(action).setPackage(activity.packageName), flags)
+            s.commit(pi.intentSender)
+        }
+        return "started"
+    }
+
+    /** May this app install updates? If not, opens the setting (one switch) and says no. */
+    private fun canInstall(): Boolean {
+        if (Build.VERSION.SDK_INT < 26 || activity.packageManager.canRequestPackageInstalls()) return true
+        activity.startActivity(
+            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return false
+    }
+
+    /** Android asks the user to confirm: show its prompt. */
+    private class StatusReceiver : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -99) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                @Suppress("DEPRECATION")
+                val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+                c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            runCatching { c.unregisterReceiver(this) }
+        }
+    }
+
+    private fun hash(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
+private fun Context.registerReceiverCompat(r: BroadcastReceiver, f: IntentFilter) {
+    if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED)
+    else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(r, f)
+}
