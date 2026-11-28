@@ -141,9 +141,9 @@ class _PageFade extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: pager,
     builder: (context, child) {
-      final p = pager.hasClients && pager.position.haveDimensions
-          ? (pager.page ?? index.toDouble())
-          : index.toDouble();
+      // Exactly one attached view (a rebuild can briefly attach two).
+      final ok = pager.positions.length == 1 && pager.position.haveDimensions;
+      final p = ok ? (pager.page ?? index.toDouble()) : index.toDouble();
       final d = ((p - index).abs() - 0.6) / 0.4;
       final t = d.clamp(0.0, 1.0);
       return Opacity(opacity: 1 - t * t * (3 - 2 * t), child: child);
@@ -808,10 +808,13 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   }
 
   Widget _scaffold(BuildContext context) {
-    final wallpaper =
-        look.widget && look.canvas == 'wallpaper' && look.gradient != 'off';
+    // The canvas (black or the living wallpaper) is always its own layer
+    // under a see-through scaffold: switching canvas or gradients only
+    // changes that layer. (Wrapping/unwrapping the scaffold used to rebuild
+    // the whole deck, attaching the pager twice for a frame — a crash that
+    // showed as a grey/white screen.)
     final scaffold = Scaffold(
-      backgroundColor: wallpaper ? Colors.transparent : null,
+      backgroundColor: Colors.transparent,
       body: SafeArea(
         child: ListenableBuilder(
           listenable: Listenable.merge([state, homeFrozen]),
@@ -936,13 +939,17 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
         ),
       ),
     );
-    if (!wallpaper) return scaffold;
     return Stack(
       fit: StackFit.expand,
       children: [
         ListenableBuilder(
           listenable: state,
-          builder: (context, _) => Wallpaper(state: state),
+          builder: (context, _) =>
+              look.widget &&
+                  look.canvas == 'wallpaper' &&
+                  look.gradient != 'off'
+              ? Wallpaper(state: state)
+              : ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
         ),
         scaffold,
       ],

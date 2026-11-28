@@ -939,6 +939,38 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // Changing canvas or gradients and closing Settings right away used to
+  // rebuild the deck with its pager attached twice (a grey/white screen).
+  testWidgets('canvas and gradient changes never break the deck', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'), home: DeckScreen(state: s, autoStart: false)));
+    Future<void> frames([int n = 30]) async { for (var i = 0; i < n; i++) { await tester.pump(const Duration(milliseconds: 20)); } }
+    await frames();
+    await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
+    await frames();
+    await tester.tap(find.text('Settings'));
+    await frames(40);
+    for (final (c, g) in [('wallpaper', 'vivid'), ('black', 'vivid'), ('wallpaper', 'off'), ('wallpaper', 'full'), ('black', 'off'), ('black', 'subtle')]) {
+      if (find.text('Settings').evaluate().isEmpty) {
+        await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
+        await frames();
+        await tester.tap(find.text('Settings'));
+        await frames(40);
+      }
+      await s.setLook(canvas: c, gradient: g);
+      // Close right away (the user's path).
+      Navigator.of(tester.element(find.text('Settings').last)).pop();
+      await frames(30);
+      expect(tester.takeException(), isNull, reason: 'canvas $c, gradients $g');
+      expect(find.text('18:14'), findsWidgets, reason: 'the deck still shows (canvas $c, gradients $g)');
+    }
+    await s.setLook(canvas: 'black', gradient: 'vivid'); // the defaults, for the tests after this one
+    await tester.pumpWidget(const SizedBox());
+  });
+
   // A slow pull down (like a real finger) closes the clock; so does a
   // pull that starts while it is still opening.
   testWidgets('slow pull closes a view', (tester) async {
