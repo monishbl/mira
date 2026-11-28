@@ -23,6 +23,59 @@ Future<T?> showCard<T>(BuildContext context, {required WidgetBuilder builder, do
   return Navigator.of(context).push<T>(_CardRoute<T>(builder: builder, maxWidth: maxWidth));
 }
 
+/// A near-fullscreen popup: centred over the dimmed deck with a small
+/// margin, grows in and fades out; tap outside or swipe it right to close.
+Future<T?> showBigCard<T>(BuildContext context, {required WidgetBuilder builder}) {
+  HapticFeedback.selectionClick();
+  return Navigator.of(context).push<T>(_BigCardRoute<T>(builder: builder));
+}
+
+class _BigCardRoute<T> extends PopupRoute<T> {
+  _BigCardRoute({required this.builder});
+  final WidgetBuilder builder;
+
+  @override
+  Color? get barrierColor => Colors.black.withValues(alpha: 0.6);
+  @override
+  bool get barrierDismissible => true;
+  @override
+  String? get barrierLabel => 'Close';
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 380);
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 240);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
+    final mq = MediaQuery.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16 + mq.padding.left, 12 + mq.padding.top, 16 + mq.padding.right, 12 + mq.padding.bottom),
+      child: _Draggable(
+        route: this,
+        child: Glass(
+          tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
+          overImagery: false,
+          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+          child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> a, Animation<double> s, Widget child) {
+    final t = CurvedAnimation(parent: a, curve: W.ease, reverseCurve: Curves.easeInCubic);
+    return AnimatedBuilder(
+      animation: t,
+      child: child,
+      builder: (context, child) => Transform.scale(
+        scale: 0.94 + 0.06 * t.value,
+        child: Opacity(opacity: t.value.clamp(0.0, 1.0), child: child),
+      ),
+    );
+  }
+}
+
 class _CardRoute<T> extends PopupRoute<T> {
   _CardRoute({required this.builder, required this.maxWidth});
   final WidgetBuilder builder;

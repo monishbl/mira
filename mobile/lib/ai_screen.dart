@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'deck_state.dart';
 import 'theme.dart';
 import 'tiles.dart';
-import 'wsheets.dart' show showCard;
+import 'wsheets.dart' show showBigCard;
 
 String tokens(num n) => n >= 1e9
     ? '${(n / 1e9).toStringAsFixed(1)}B'
@@ -53,10 +53,10 @@ Widget chip(String text, Color color) => Container(
 
 // ---- session detail ------------------------------------------------------------
 
-/// A session's details: a floating card in the Widget style (a popup over
+/// A session's details: a near-fullscreen popup in the Widget style (over
 /// the deck), its own page in Pebble.
 Future<void> openAiSession(BuildContext context, DeckState state, String id) => look.widget
-    ? showCard<void>(context, maxWidth: 760, builder: (_) => AiSessionScreen(state: state, id: id, inCard: true))
+    ? showBigCard<void>(context, builder: (_) => AiSessionScreen(state: state, id: id, inCard: true))
     : Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSessionScreen(state: state, id: id)));
 
 class AiSessionScreen extends StatefulWidget {
