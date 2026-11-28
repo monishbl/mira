@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'deck_state.dart';
+import 'theme.dart';
 import 'tiles.dart';
 
 String tokens(num n) => n >= 1e9
@@ -337,6 +338,9 @@ class AiUsageTile extends StatelessWidget {
       child: LayoutBuilder(builder: (context, c) {
         final tall = c.maxHeight > 260;
         return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (look.widget)
+            WHeader(icon: Icons.data_usage_rounded, title: 'Claude limits', trailing: '${tokens((state.ai?['tokens_today'] as num?) ?? 0)} today')
+          else
           Row(children: [
             const Icon(Icons.data_usage_rounded, color: kAccent, size: 18),
             const SizedBox(width: 8),
@@ -416,7 +420,7 @@ class AiUsageTile extends StatelessWidget {
         const SizedBox(height: 4),
         ClipRRect(
           borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(value: frac.clamp(0.0, 1.0), minHeight: 7, color: color, backgroundColor: kTileHi),
+          child: LinearProgressIndicator(value: frac.clamp(0.0, 1.0), minHeight: 7, color: color, backgroundColor: rowFill),
         ),
       ]),
     );

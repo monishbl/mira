@@ -396,12 +396,39 @@ impl Config {
                     cfg
                 }
             };
+            let mut cfg = cfg;
+            if cfg.add_widget_home() {
+                tracing::info!("added the Widget Home screen");
+                cfg.save(path)?;
+            }
             cfg.validate().map_err(anyhow::Error::msg)?;
             return Ok(cfg);
         }
         let cfg = Self::starter();
         cfg.save(path)?;
         Ok(cfg)
+    }
+
+    /// The phone app's Widget style shows the page with id `home` first.
+    /// Configs from before it existed get the default one (when it fits).
+    pub fn add_widget_home(&mut self) -> bool {
+        let Some(l) = self.layouts.get_mut("phone") else { return false };
+        if l.cols < 8 || l.rows < 4 || l.pages.iter().any(|p| p.id == "home") {
+            return false;
+        }
+        let mut page: PageCfg = serde_json::from_str(include_str!("widget-home.json")).expect("widget home is valid");
+        // Tile ids are unique per layout.
+        let taken: std::collections::HashSet<String> = l.tiles().map(|t| t.id.clone()).collect();
+        for t in &mut page.tiles {
+            let mut n = 2;
+            let base = t.id.clone();
+            while taken.contains(&t.id) {
+                t.id = format!("{base}-{n}");
+                n += 1;
+            }
+        }
+        l.pages.insert(0, page);
+        true
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -618,6 +645,17 @@ mod tests {
         p.tiles[1].x = x;
         p.tiles[1].y = y;
         assert!(c.validate().unwrap_err().contains("overlaps"));
+    }
+
+    #[test]
+    fn adds_widget_home_once() {
+        let mut c = Config::starter();
+        assert!(!c.add_widget_home(), "the starter already has it");
+        c.layouts.get_mut("phone").unwrap().pages.retain(|p| p.id != "home");
+        assert!(c.add_widget_home());
+        assert_eq!(c.layouts["phone"].pages[0].id, "home");
+        assert!(c.validate().is_ok());
+        assert!(!c.add_widget_home());
     }
 
     #[test]

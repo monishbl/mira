@@ -5,3 +5,4 @@
 .DS_Store
 /admin/.svelte-kit
 /dist
+mobile/test/failures/

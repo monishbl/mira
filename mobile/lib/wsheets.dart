@@ -1,0 +1,981 @@
+// Widget style sheets: a floating card that slides in from the right (the
+// landscape take on iOS sheets), with grouped inset lists like iOS
+// Settings. Used for Settings, sound, the widget gallery, screens and the
+// edit-a-tile sheet.
+
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'deck_state.dart';
+import 'theme.dart';
+import 'tiles.dart' show kindIcon, buildTile;
+import 'wtiles.dart' show playerName;
+
+// ---- the card --------------------------------------------------------------------------------
+
+/// Shows [builder] in a card on the right; drag it right or tap outside to close.
+Future<T?> showCard<T>(BuildContext context, {required WidgetBuilder builder, double maxWidth = 520}) {
+  HapticFeedback.selectionClick();
+  return Navigator.of(context).push<T>(_CardRoute<T>(builder: builder, maxWidth: maxWidth));
+}
+
+class _CardRoute<T> extends PopupRoute<T> {
+  _CardRoute({required this.builder, required this.maxWidth});
+  final WidgetBuilder builder;
+  final double maxWidth;
+
+  @override
+  Color? get barrierColor => Colors.black.withValues(alpha: 0.5);
+  @override
+  bool get barrierDismissible => true;
+  @override
+  String? get barrierLabel => 'Close';
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 420);
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 280);
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
+    final mq = MediaQuery.of(context);
+    final w = math.min(mq.size.width * 0.5, maxWidth);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(0, 10 + mq.padding.top, 10 + mq.padding.right, 10 + mq.padding.bottom),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: SizedBox(
+          width: w,
+          child: _Draggable(
+            route: this,
+            child: Glass(
+              // Solid unless real blur is on (a see-through card without blur is just noise).
+              tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
+              overImagery: false,
+              shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+              child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> a, Animation<double> s, Widget child) {
+    final t = CurvedAnimation(parent: a, curve: W.ease, reverseCurve: Curves.easeInCubic);
+    return AnimatedBuilder(
+      animation: t,
+      child: child,
+      builder: (context, child) => FractionalTranslation(
+        translation: Offset((1 - t.value) * 0.6, 0),
+        child: Opacity(opacity: t.value.clamp(0.0, 1.0), child: child),
+      ),
+    );
+  }
+}
+
+/// Drag the card to the right to dismiss it (follows the finger).
+class _Draggable extends StatefulWidget {
+  const _Draggable({required this.route, required this.child});
+  final ModalRoute route;
+  final Widget child;
+  @override
+  State<_Draggable> createState() => _DraggableState();
+}
+
+class _DraggableState extends State<_Draggable> {
+  double _dx = 0;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onHorizontalDragUpdate: (d) => setState(() => _dx = math.max(0, _dx + d.delta.dx)),
+    onHorizontalDragEnd: (d) {
+      if (_dx > 120 || (d.primaryVelocity ?? 0) > 600) {
+        Navigator.of(context).pop();
+      } else {
+        setState(() => _dx = 0);
+      }
+    },
+    child: AnimatedContainer(
+      duration: _dx == 0 ? W.medium : Duration.zero,
+      curve: W.spring,
+      transform: Matrix4.translationValues(_dx, 0, 0),
+      child: widget.child,
+    ),
+  );
+}
+
+/// A sheet's body: a title (and close button), then scrolling content.
+class WSheet extends StatelessWidget {
+  const WSheet({super.key, required this.title, this.subtitle, required this.children, this.action});
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(22, 18, 14, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: W.title(24, weight: FontWeight.w700)),
+                  if (subtitle != null) Padding(padding: const EdgeInsets.only(top: 2), child: Text(subtitle!, style: W.body(13, color: W.ink3))),
+                ],
+              ),
+            ),
+            ?action,
+            const SizedBox(width: 6),
+            _RoundButton(icon: Icons.close_rounded, onTap: () => Navigator.of(context).pop()),
+          ],
+        ),
+      ),
+      Expanded(
+        child: ListView(padding: const EdgeInsets.fromLTRB(16, 6, 16, 24), children: children),
+      ),
+    ],
+  );
+}
+
+class _RoundButton extends StatelessWidget {
+  const _RoundButton({required this.icon, required this.onTap});
+  final IconData icon;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: Container(
+      width: 34,
+      height: 34,
+      decoration: const BoxDecoration(color: W.raised, shape: BoxShape.circle),
+      child: Icon(icon, size: 19, color: W.ink2),
+    ),
+  );
+}
+
+// ---- grouped lists ----------------------------------------------------------------------------
+
+/// An inset group of rows, with an optional caps title above and a note below.
+class WGroup extends StatelessWidget {
+  const WGroup({super.key, this.title, this.footer, required this.children});
+  final String? title, footer;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 22),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (title != null) Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: Text(title!.toUpperCase(), style: W.eyebrow(11))),
+        DecoratedBox(
+          decoration: ShapeDecoration(color: const Color(0xFF222225), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18))),
+          child: Column(
+            children: [
+              for (final (i, c) in children.indexed) ...[
+                if (i > 0) const Padding(padding: EdgeInsets.only(left: 56), child: Divider(height: 0.5, thickness: 0.5, color: W.hairline)),
+                c,
+              ],
+            ],
+          ),
+        ),
+        if (footer != null) Padding(padding: const EdgeInsets.fromLTRB(14, 8, 14, 0), child: Text(footer!, style: W.body(12.5, color: W.ink3))),
+      ],
+    ),
+  );
+}
+
+/// An iOS Settings row: a coloured icon tile, title (+ subtitle), and a
+/// trailing control or value.
+class WRow extends StatelessWidget {
+  const WRow({super.key, this.icon, this.iconColor = W.raised, required this.title, this.sub, this.trailing, this.value, this.onTap, this.danger = false, this.chevron = false});
+  final IconData? icon;
+  final Color iconColor;
+  final String title;
+  final String? sub, value;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool danger, chevron;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+    onTap: onTap == null
+        ? null
+        : () {
+            HapticFeedback.selectionClick();
+            onTap!();
+          },
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 50),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        child: Row(
+          children: [
+            if (icon != null) ...[
+              Container(
+                width: 30,
+                height: 30,
+                decoration: ShapeDecoration(color: iconColor, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(8))),
+                child: Icon(icon, size: 18, color: Colors.white),
+              ),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(title, style: W.body(15.5, color: danger ? W.red : W.ink, weight: FontWeight.w500)),
+                  if (sub != null && sub!.isNotEmpty) Text(sub!, style: W.body(12.5, color: W.ink3)),
+                ],
+              ),
+            ),
+            if (value != null) Padding(padding: const EdgeInsets.only(left: 8), child: Text(value!, style: W.body(14.5, color: W.ink3))),
+            if (trailing != null) Padding(padding: const EdgeInsets.only(left: 10), child: trailing),
+            if (chevron) const Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.chevron_right_rounded, color: W.ink4)),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// An Apple-style switch.
+Widget wSwitch(bool value, ValueChanged<bool> onChanged) => CupertinoSwitch(value: value, onChanged: onChanged, activeTrackColor: W.green);
+
+/// A segmented control: a white pill slides to the chosen option.
+class WSegments<T> extends StatelessWidget {
+  const WSegments({super.key, required this.value, required this.options, required this.onChanged});
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final keys = options.keys.toList();
+    final i = math.max(0, keys.indexOf(value));
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.all(3),
+      decoration: ShapeDecoration(color: const Color(0xFF151517), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(12))),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final w = c.maxWidth / keys.length;
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                duration: W.medium,
+                curve: W.spring,
+                left: w * i,
+                top: 0,
+                bottom: 0,
+                width: w,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: W.raised,
+                    shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(9)),
+                    shadows: const [BoxShadow(color: Color(0x66000000), blurRadius: 6, offset: Offset(0, 2))],
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  for (final k in keys)
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onChanged(k);
+                        },
+                        child: Center(
+                          child: Text(
+                            options[k]!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: W.body(13, color: k == value ? W.ink : W.ink3, weight: k == value ? FontWeight.w600 : FontWeight.w500),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// A row holding a title and, under it, a full-width segmented control.
+class WChoiceRow<T> extends StatelessWidget {
+  const WChoiceRow({super.key, required this.icon, required this.iconColor, required this.title, this.sub, required this.value, required this.options, required this.onChanged});
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String? sub;
+  final T value;
+  final Map<T, String> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        WRow(icon: icon, iconColor: iconColor, title: title, sub: sub),
+        Padding(padding: const EdgeInsets.fromLTRB(56, 0, 14, 0), child: WSegments<T>(value: value, options: options, onChanged: onChanged)),
+      ],
+    ),
+  );
+}
+
+// ---- sound -----------------------------------------------------------------------------------
+
+/// Which player the deck controls, and where the PC plays it.
+void showSoundSheet(BuildContext context, DeckState s) {
+  s.requestPlayers();
+  showCard<void>(
+    context,
+    builder: (context) => ListenableBuilder(
+      listenable: s,
+      builder: (context, _) => WSheet(
+        title: 'Sound',
+        children: [
+          WGroup(
+            title: 'Playing from',
+            children: [
+              for (final p in s.players)
+                WRow(
+                  icon: p['playing'] == true ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
+                  iconColor: p['playing'] == true ? W.green : W.raised,
+                  title: playerName(p['id'] as String),
+                  sub: [p['title'], p['artist']].where((x) => (x as String).isNotEmpty).join(' · '),
+                  trailing: p['id'] == s.currentPlayer ? const Icon(Icons.check_rounded, color: W.blue) : null,
+                  onTap: () => s.selectPlayer(p['id'] as String),
+                ),
+              if (s.players.isEmpty) const WRow(title: 'Looking for players…'),
+            ],
+          ),
+          WGroup(
+            title: 'Output',
+            children: [
+              for (final o in s.audio.outputs)
+                WRow(
+                  icon: o.label.toLowerCase().contains('head') ? Icons.headphones_rounded : Icons.speaker_rounded,
+                  iconColor: W.indigo,
+                  title: o.label,
+                  trailing: o.isDefault ? const Icon(Icons.check_rounded, color: W.blue) : null,
+                  onTap: () => s.setDefaultAudio(o.id),
+                ),
+              if (s.audio.outputs.isEmpty) const WRow(title: 'No outputs reported by the PC'),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// ---- widget gallery -----------------------------------------------------------------------------
+
+/// Kinds that draw well as a live preview in the gallery.
+const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
+
+/// Add a widget or control to [pageId]: live previews, by category.
+void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) => showCard<void>(
+  context,
+  maxWidth: 620,
+  builder: (context) => _Gallery(state: state, pageId: pageId, at: at, fits: fits),
+);
+
+class _Gallery extends StatefulWidget {
+  const _Gallery({required this.state, required this.pageId, this.at, this.fits});
+  final DeckState state;
+  final String pageId;
+  final (int, int)? at;
+  final bool Function(CatalogEntry)? fits;
+  @override
+  State<_Gallery> createState() => _GalleryState();
+}
+
+class _GalleryState extends State<_Gallery> {
+  String cat = 'All';
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    final cats = ['All', ...{for (final c in s.catalog) c.category}];
+    final items = s.catalog.where((c) => cat == 'All' || c.category == cat).toList();
+    final page = s.layout?.pages.where((p) => p.id == widget.pageId).firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: WSheet(
+            title: 'Add a widget',
+            subtitle: page == null ? null : 'To “${page.name}”. Custom buttons are made in the admin panel.',
+            children: [
+              SizedBox(
+                height: 34,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final c in cats)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: GestureDetector(
+                          onTap: () => setState(() => cat = c),
+                          child: AnimatedContainer(
+                            duration: W.quick,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            alignment: Alignment.center,
+                            decoration: ShapeDecoration(color: c == cat ? Colors.white : W.raised, shape: const StadiumBorder()),
+                            child: Text(c, style: W.body(13, color: c == cat ? Colors.black : W.ink2, weight: FontWeight.w600)),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 12,
+                runSpacing: 16,
+                children: [
+                  for (final c in items)
+                    _GalleryItem(
+                      entry: c,
+                      state: s,
+                      fits: widget.fits?.call(c) ?? true,
+                      onTap: () {
+                        if (!(widget.fits?.call(c) ?? true)) {
+                          HapticFeedback.heavyImpact();
+                          return;
+                        }
+                        HapticFeedback.lightImpact();
+                        s.addControl(widget.pageId, c.id, at: widget.at);
+                        Navigator.pop(context);
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _GalleryItem extends StatelessWidget {
+  const _GalleryItem({required this.entry, required this.state, required this.onTap, this.fits = true});
+  final CatalogEntry entry;
+  final DeckState state;
+  final VoidCallback onTap;
+  final bool fits;
+
+  @override
+  Widget build(BuildContext context) {
+    // One grid cell ≈ 44 px here; the preview is the real widget, scaled.
+    const cell = 44.0, gap = 6.0;
+    final w = entry.w * cell + (entry.w - 1) * gap, h = entry.h * cell + (entry.h - 1) * gap;
+    final shown = math.min(1.0, 172 / math.max(w, h));
+    final preview = _livePreview.contains(entry.kind)
+        ? IgnorePointer(
+            child: FittedBox(
+              child: SizedBox(
+                width: w * 2,
+                height: h * 2,
+                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? 'cpu' : null), state),
+              ),
+            ),
+          )
+        : Surface(child: Center(child: Icon(kindIcon(entry.kind, entry.icon), color: W.ink2, size: 26)));
+    return Opacity(
+      opacity: fits ? 1 : 0.55,
+      child: GestureDetector(
+        onTap: onTap,
+        child: SizedBox(
+          width: math.max(w * shown, 96),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: w * shown, height: h * shown, child: preview),
+              const SizedBox(height: 6),
+              Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink, weight: FontWeight.w600)),
+              Text(fits ? '${entry.w}×${entry.h}' : 'No room here', style: W.body(11.5, color: fits ? W.ink3 : W.orange)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---- edit a tile ----------------------------------------------------------------------------------
+
+/// Tap a tile in edit mode: name, size, screen, remove.
+void showTileCard(
+  BuildContext context, {
+  required DeckState state,
+  required TileDef tile,
+  required PageDef page,
+  required DeckLayout layout,
+  required bool Function(int w, int h) onResize,
+  required VoidCallback onRemove,
+}) => showCard<void>(
+  context,
+  builder: (context) => _TileCard(state: state, tile: tile, page: page, layout: layout, onResize: onResize, onRemove: onRemove),
+);
+
+class _TileCard extends StatefulWidget {
+  const _TileCard({required this.state, required this.tile, required this.page, required this.layout, required this.onResize, required this.onRemove});
+  final DeckState state;
+  final TileDef tile;
+  final PageDef page;
+  final DeckLayout layout;
+  final bool Function(int w, int h) onResize;
+  final VoidCallback onRemove;
+  @override
+  State<_TileCard> createState() => _TileCardState();
+}
+
+class _TileCardState extends State<_TileCard> {
+  late final name = TextEditingController(text: widget.tile.label);
+  String? error;
+
+  @override
+  void dispose() {
+    _save();
+    name.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final v = name.text.trim();
+    if (v != widget.tile.label) widget.state.setTileLabel(widget.tile.id, v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.tile, l = widget.layout;
+    const controls = {'Button', 'Toggle', 'Slider', 'Touchpad', 'PhoneMic', 'PhoneCamera', 'PcAudioHere'};
+    final sizes = controls.contains(t.kind)
+        ? const [('1×1', 1, 1), ('2×1', 2, 1), ('1×2', 1, 2), ('2×2', 2, 2)]
+        : const [('Small', 2, 2), ('Medium', 4, 2), ('Large', 4, 4), ('Wide', 8, 4)];
+    final others = l.pages.where((p) => p.id != widget.page.id).toList();
+    return WSheet(
+      title: t.label.isEmpty ? t.kind : t.label,
+      subtitle: 'Actions are set in the admin panel',
+      children: [
+        WGroup(
+          title: 'Name',
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              child: TextField(
+                controller: name,
+                style: W.body(15.5, color: W.ink),
+                decoration: const InputDecoration(border: InputBorder.none, hintText: 'Name'),
+                onSubmitted: (_) => _save(),
+              ),
+            ),
+          ],
+        ),
+        WGroup(
+          title: 'Size',
+          footer: error,
+          children: [
+            for (final (label, w, h) in sizes)
+              if (w <= l.cols && h <= l.rows)
+                WRow(
+                  icon: Icons.crop_free_rounded,
+                  iconColor: W.indigo,
+                  title: label,
+                  value: '$w×$h',
+                  trailing: t.w == w && t.h == h ? const Icon(Icons.check_rounded, color: W.blue) : null,
+                  onTap: () {
+                    if (widget.onResize(w, h)) {
+                      Navigator.pop(context);
+                    } else {
+                      HapticFeedback.heavyImpact();
+                      setState(() => error = 'No room for $label on this screen.');
+                    }
+                  },
+                ),
+          ],
+        ),
+        if (others.isNotEmpty)
+          WGroup(
+            title: 'Move to screen',
+            children: [
+              for (final p in others)
+                WRow(
+                  icon: Icons.arrow_forward_rounded,
+                  iconColor: W.teal,
+                  title: p.name,
+                  chevron: true,
+                  onTap: () {
+                    widget.state.moveTileToPage(t.id, p.id);
+                    Navigator.pop(context);
+                  },
+                ),
+            ],
+          ),
+        WGroup(
+          children: [
+            WRow(
+              icon: Icons.delete_rounded,
+              iconColor: W.red,
+              title: 'Remove',
+              danger: true,
+              onTap: () {
+                Navigator.pop(context);
+                widget.onRemove();
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+// ---- screens -------------------------------------------------------------------------------------
+
+Future<String?> askText(BuildContext context, String title, String initial) => showCard<String>(
+  context,
+  builder: (context) {
+    final ctl = TextEditingController(text: initial);
+    return WSheet(
+      title: title,
+      action: FilledButton(
+        onPressed: () => Navigator.pop(context, ctl.text),
+        style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+        child: const Text('Save'),
+      ),
+      children: [
+        WGroup(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              child: TextField(
+                controller: ctl,
+                autofocus: true,
+                style: W.body(15.5, color: W.ink),
+                decoration: const InputDecoration(border: InputBorder.none),
+                onSubmitted: (v) => Navigator.pop(context, v),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  },
+);
+
+void showScreensCard(BuildContext context, DeckState state) => showCard<void>(
+  context,
+  builder: (context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final pages = state.layout?.pages.where((p) => p.name.toLowerCase() != 'core' && !(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance'))).toList() ?? const <PageDef>[];
+      return WSheet(
+        title: 'Screens',
+        subtitle: state.focusedApp == null ? 'Link a screen to a PC app and it shows up when you switch to it.' : 'Focused on your PC: ${state.focusedApp}',
+        children: [
+          WGroup(
+            children: [
+              for (final (i, p) in pages.indexed)
+                WRow(
+                  icon: p.id == 'home' ? Icons.home_rounded : Icons.dashboard_rounded,
+                  iconColor: p.id == 'home' ? W.blue : W.raised,
+                  title: p.name,
+                  sub: ['${p.tiles.length} items', if (p.apps.isNotEmpty) 'follows ${p.apps.join(', ')}'].join(' · '),
+                  onTap: () async {
+                    final n = await askText(context, 'Rename screen', p.name);
+                    if (n != null && n.trim().isNotEmpty) state.renamePage(p.id, n.trim());
+                  },
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _Mini(
+                        icon: p.apps.isNotEmpty ? Icons.link_off_rounded : Icons.app_shortcut_rounded,
+                        color: p.apps.isNotEmpty ? W.orange : null,
+                        onTap: p.apps.isNotEmpty
+                            ? () => state.setPageApps(p.id, [])
+                            : (state.focusedApp == null ? null : () => state.setPageApps(p.id, [state.focusedApp!])),
+                      ),
+                      _Mini(icon: Icons.chevron_left_rounded, onTap: i == 0 ? null : () => state.movePage(p.id, i - 1)),
+                      _Mini(icon: Icons.chevron_right_rounded, onTap: i == pages.length - 1 ? null : () => state.movePage(p.id, i + 1)),
+                      _Mini(icon: Icons.delete_outline_rounded, color: W.red, onTap: pages.length <= 1 ? null : () => state.removePage(p.id)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          WGroup(
+            children: [
+              WRow(
+                icon: Icons.add_rounded,
+                iconColor: W.green,
+                title: 'Add screen',
+                onTap: () async {
+                  final n = await askText(context, 'New screen', 'Screen ${pages.length + 1}');
+                  if (n != null && n.trim().isNotEmpty) state.addPage(n.trim());
+                },
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  ),
+);
+
+class _Mini extends StatelessWidget {
+  const _Mini({required this.icon, this.onTap, this.color});
+  final IconData icon;
+  final VoidCallback? onTap;
+  final Color? color;
+  @override
+  Widget build(BuildContext context) => IconButton(
+    visualDensity: VisualDensity.compact,
+    onPressed: onTap,
+    icon: Icon(icon, size: 20, color: onTap == null ? W.ink4 : (color ?? W.ink2)),
+  );
+}
+
+// ---- settings -------------------------------------------------------------------------------------
+
+void showWidgetSettings(BuildContext context, DeckState state, {required void Function(bool) onPortrait}) => showCard<void>(
+  context,
+  maxWidth: 560,
+  builder: (context) => _Settings(state: state, onPortrait: onPortrait),
+);
+
+class _Settings extends StatefulWidget {
+  const _Settings({required this.state, required this.onPortrait});
+  final DeckState state;
+  final void Function(bool) onPortrait;
+  @override
+  State<_Settings> createState() => _SettingsState();
+}
+
+class _SettingsState extends State<_Settings> {
+  final addr = TextEditingController();
+  final pairAddr = TextEditingController();
+  final pairCode = TextEditingController();
+  String? pairMsg;
+  bool pairing = false, showPair = false;
+  late final AppLifecycleListener _life;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.checkReopen();
+    _life = AppLifecycleListener(onResume: widget.state.checkReopen);
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    addr.dispose();
+    pairAddr.dispose();
+    pairCode.dispose();
+    super.dispose();
+  }
+
+  Widget _field(TextEditingController c, String hint, {TextInputType? type, double? width}) => SizedBox(
+    width: width,
+    child: TextField(
+      controller: c,
+      keyboardType: type,
+      style: W.body(15, color: W.ink),
+      decoration: InputDecoration(border: InputBorder.none, hintText: hint, hintStyle: W.body(15, color: W.ink4), isDense: true),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.state,
+    builder: (context, _) {
+      final s = widget.state;
+      final u = s.appUpdate;
+      return WSheet(
+        title: 'Settings',
+        subtitle: 'Mira ${s.appVersion}',
+        children: [
+          if (u != null)
+            WGroup(
+              title: 'Update',
+              footer: s.canReopen ? null : 'Tip: allow Mira to reopen itself after updating (tap the row below).',
+              children: [
+                WRow(
+                  icon: Icons.system_update_rounded,
+                  iconColor: W.green,
+                  title: 'Mira ${u['version']} is ready',
+                  sub: s.updateError ??
+                      (s.updateProgress != null
+                          ? 'Getting it from your PC… ${(s.updateProgress! * 100).round()}%'
+                          : 'From your PC · ${((u['size'] as num) / 1e6).toStringAsFixed(1)} MB'),
+                  trailing: FilledButton(
+                    onPressed: s.updateProgress == null ? s.installUpdate : null,
+                    style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
+                    child: const Text('Update'),
+                  ),
+                ),
+                if (!s.canReopen) WRow(icon: Icons.open_in_new_rounded, iconColor: W.blue, title: 'Reopen Mira by itself after updating', chevron: true, onTap: s.allowReopen),
+              ],
+            ),
+          WGroup(
+            title: 'Look',
+            children: [
+              WChoiceRow(icon: Icons.palette_rounded, iconColor: W.purple, title: 'Style', value: s.style, options: const {'widget': 'Widget', 'pebble': 'Pebble'}, onChanged: (v) => s.setLook(style: v)),
+              WChoiceRow(
+                icon: Icons.blur_on_rounded,
+                iconColor: W.indigo,
+                title: 'Motion',
+                sub: 'Gentle living: glows drift and breathe slowly',
+                value: s.motion,
+                options: const {'static': 'Only on touch', 'living': 'Gentle living'},
+                onChanged: (v) => s.setLook(motion: v),
+              ),
+              WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v)),
+              WChoiceRow(
+                icon: Icons.lens_blur_rounded,
+                iconColor: W.blue,
+                title: 'Glass',
+                sub: 'Real blur uses more battery',
+                value: s.glass,
+                options: const {'never': 'Never', 'imagery': 'Over art', 'all': 'Everywhere'},
+                onChanged: (v) => s.setLook(glass: v),
+              ),
+            ],
+          ),
+          WGroup(
+            title: 'Screen',
+            children: [
+              WChoiceRow(
+                icon: Icons.bedtime_rounded,
+                iconColor: W.orange,
+                title: 'Screensaver',
+                sub: 'Cover-flow while music plays, else the clock',
+                value: s.dimAfter,
+                options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
+                onChanged: s.setDimAfter,
+              ),
+              WRow(
+                icon: Icons.screen_rotation_rounded,
+                iconColor: W.raised,
+                title: 'Allow portrait',
+                sub: 'Mira is designed for landscape',
+                trailing: wSwitch(s.allowPortrait, (v) {
+                  s.setAllowPortrait(v);
+                  widget.onPortrait(v);
+                }),
+              ),
+              WRow(
+                icon: Icons.power_rounded,
+                iconColor: W.green,
+                title: 'Stay connected with the screen off',
+                sub: 'Shows a quiet notification',
+                trailing: wSwitch(s.stayConnected, s.setStayConnected),
+              ),
+            ],
+          ),
+          WGroup(
+            title: 'Connection',
+            footer: s.pcs.length > 1 ? 'Tap a PC to switch. Plugging in USB switches to that PC.' : null,
+            children: [
+              WRow(icon: Icons.usb_rounded, iconColor: s.usbUp ? W.green : W.raised, title: 'USB', value: s.usbUp ? (s.path == LinkPath.usb ? 'Active' : 'Connected') : 'Not connected'),
+              WRow(icon: Icons.wifi_rounded, iconColor: s.wifiUp ? W.blue : W.raised, title: 'Wi‑Fi', value: s.wifiUp ? (s.path == LinkPath.wifi ? 'Active' : 'Standby') : 'Not connected'),
+              WRow(icon: Icons.lock_rounded, iconColor: s.pcKey == null ? W.orange : W.green, title: 'Security', value: s.pcKey == null ? 'Not paired' : 'Encrypted'),
+              for (final pc in s.pcs)
+                WRow(
+                  icon: Icons.computer_rounded,
+                  iconColor: pc.key == s.activePc ? W.blue : W.raised,
+                  title: pc.name,
+                  sub: pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', ''),
+                  trailing: pc.key == s.activePc ? const Icon(Icons.check_rounded, color: W.blue) : _Mini(icon: Icons.close_rounded, onTap: () => s.forgetPc(pc.key)),
+                  onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
+                ),
+            ],
+          ),
+          WGroup(
+            title: 'Add a PC',
+            footer: 'Plug in USB once, or pair with the code from the admin panel (Devices). Wi‑Fi is encrypted; only paired phones get in.',
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+                child: Row(
+                  children: [
+                    Expanded(child: _field(addr, 'PC address, e.g. 192.168.1.20')),
+                    TextButton(
+                      onPressed: () {
+                        if (addr.text.trim().isNotEmpty) s.addPcAddress(addr.text.trim());
+                        addr.clear();
+                      },
+                      child: const Text('Add'),
+                    ),
+                  ],
+                ),
+              ),
+              WRow(icon: Icons.pin_rounded, iconColor: W.purple, title: 'Pair with a code', chevron: !showPair, onTap: () => setState(() => showPair = !showPair)),
+              if (showPair)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 8, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: _field(pairAddr, 'PC address')),
+                          _field(pairCode, 'Code', type: TextInputType.number, width: 90),
+                          TextButton(
+                            onPressed: pairing
+                                ? null
+                                : () async {
+                                    setState(() {
+                                      pairing = true;
+                                      pairMsg = null;
+                                    });
+                                    final e = await s.pairWithCode(pairAddr.text.trim(), pairCode.text.trim());
+                                    if (mounted) {
+                                      setState(() {
+                                        pairing = false;
+                                        pairMsg = e ?? 'Paired. Connected over encrypted Wi‑Fi.';
+                                      });
+                                    }
+                                  },
+                            child: Text(pairing ? '…' : 'Pair'),
+                          ),
+                        ],
+                      ),
+                      if (pairMsg != null) Text(pairMsg!, style: W.body(12.5, color: W.ink3)),
+                    ],
+                  ),
+                ),
+              if (s.lanUrls.isNotEmpty) WRow(icon: Icons.delete_sweep_rounded, iconColor: W.red, title: 'Forget saved addresses', sub: s.lanUrls.join('\n'), onTap: s.forgetPcAddresses),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}

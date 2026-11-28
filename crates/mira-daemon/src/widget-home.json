@@ -1,0 +1,12 @@
+{
+  "id": "home",
+  "name": "Home",
+  "tiles": [
+    { "id": "home-np", "x": 0, "y": 0, "w": 4, "h": 4, "kind": "NowPlaying" },
+    { "id": "home-clock", "x": 4, "y": 0, "w": 4, "h": 2, "kind": "Clock" },
+    { "id": "home-weather", "x": 4, "y": 2, "w": 2, "h": 2, "label": "Weather", "kind": "Weather" },
+    { "id": "home-mic", "x": 6, "y": 2, "label": "Mic", "icon": "mic_off", "kind": "Toggle", "bind": "mute:in:default", "on_press": { "type": "mute", "target": "in:default" } },
+    { "id": "home-speaker", "x": 7, "y": 2, "label": "Speakers", "icon": "volume_off", "kind": "Toggle", "bind": "mute:out:default", "on_press": { "type": "mute", "target": "out:default" } },
+    { "id": "home-vol", "x": 6, "y": 3, "w": 2, "label": "Volume", "kind": "Slider", "bind": "volume:out:default" }
+  ]
+}

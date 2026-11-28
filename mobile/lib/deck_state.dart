@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
 import 'media.dart';
+import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
 
@@ -237,6 +238,40 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The look of the whole app: 'widget' (Apple-like widgets on one grid,
+  /// Home is the first screen) or 'pebble' (Material Expressive pebbles).
+  String style = 'widget';
+
+  /// Ambient motion at rest: 'static' (only when touched) or 'living'.
+  String motion = 'static';
+
+  /// Behind the widgets: 'black' or 'wallpaper' (dark, follows the art/sky).
+  String canvas = 'black';
+
+  /// Real background blur: 'never', 'imagery' (over art/gradients) or 'all'.
+  String glass = 'never';
+
+  Future<void> setLook({String? style, String? motion, String? canvas, String? glass}) async {
+    if (style != null) this.style = style;
+    if (motion != null) this.motion = motion;
+    if (canvas != null) this.canvas = canvas;
+    if (glass != null) this.glass = glass;
+    _syncLook();
+    await _prefs?.setString('style', this.style);
+    await _prefs?.setString('motion', this.motion);
+    await _prefs?.setString('canvas', this.canvas);
+    await _prefs?.setString('glass', this.glass);
+    notifyListeners();
+  }
+
+  bool get widgetStyle => style == 'widget';
+
+  void _syncLook() => look
+    ..style = style
+    ..motion = motion
+    ..canvas = canvas
+    ..glass = glass;
+
   /// Home: the four controls on the right.
   List<String> homeControls = ['mic', 'mute', 'ptt', 'pcaudio'];
 
@@ -297,19 +332,19 @@ class DeckState extends ChangeNotifier {
   double? updateProgress;
   String? updateError;
 
-  /// The screen on show (0 = Home, n = layout page n-1).
-  int _visible = 0;
+  /// The screen on show (its page id; null = the built-in Home).
+  String? _visible;
   bool? _statsSent;
 
-  void setVisiblePage(int i) {
-    _visible = i;
+  void setVisiblePage(String? pageId) {
+    _visible = pageId;
     if (_vitals != null) _syncStats(); // only with a real link (not in tests)
   }
 
   /// PC stats are sampled and sent only while a screen showing them is up.
   void _syncStats({bool force = false}) {
     final pages = layout?.pages ?? const [];
-    final on = _visible > 0 && _visible <= pages.length && pages[_visible - 1].tiles.any((t) => t.kind == 'Stat');
+    final on = pages.any((p) => p.id == _visible && p.tiles.any((t) => t.kind == 'Stat'));
     if (on == _statsSent && !force) return;
     _statsSent = on;
     _sendMsg({'WatchStats': {'on': on}});
@@ -480,6 +515,12 @@ class DeckState extends ChangeNotifier {
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
     homeLayout = _prefs!.getString('home_layout') ?? 'd';
     if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → Pebbles
+    style = _prefs!.getString('style') ?? 'widget';
+    if (!const {'widget', 'pebble'}.contains(style)) style = 'widget';
+    motion = _prefs!.getString('motion') ?? 'static';
+    canvas = _prefs!.getString('canvas') ?? 'black';
+    glass = _prefs!.getString('glass') ?? 'never';
+    _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     clockFace = _prefs!.getInt('clock_face') ?? 0;
   }

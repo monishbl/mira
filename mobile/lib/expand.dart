@@ -22,6 +22,7 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'ai_screen.dart';
@@ -29,7 +30,9 @@ import 'deck_state.dart';
 import 'fullscreen.dart';
 import 'glance.dart';
 import 'home.dart';
+import 'theme.dart';
 import 'tiles.dart';
+import 'wtiles.dart' show WMusic;
 
 // ---- shared state ------------------------------------------------------------------------
 
@@ -49,6 +52,20 @@ final homeOut = ValueNotifier<double>(0);
 
 /// The block that is expanded right now (hidden on Home meanwhile).
 final expandedSource = ValueNotifier<Object?>(null);
+
+/// Widget style: where each openable widget on the Home screen is (kind →
+/// key), so the screensaver can grow out of it.
+final widgetAnchors = <String, GlobalKey>{};
+
+/// The fullscreen view a widget-style tile opens into, if any.
+String? openKind(String tileKind) => switch (tileKind) {
+  'NowPlaying' => 'music',
+  'Clock' => 'clock',
+  'Weather' => 'weather',
+  'AiSessions' => 'ai',
+  'Notifications' => 'notifs',
+  _ => null,
+};
 
 /// What the screensaver shows: the cover-flow while music plays, else the
 /// open view (if any), else the clock.
@@ -80,7 +97,13 @@ enum Look {
 
   /// A chip or other small trigger: everything grows in from it.
   chip,
+
+  /// A widget of the Widget style (squircle surface, its own layout).
+  widget,
 }
+
+/// A Widget-style widget of [f] is the small size class (about 2×2).
+bool _isSmall(Size f) => f.width <= f.height * 1.45 && f.shortestSide <= 260;
 
 const kRadius = 26.0;
 
@@ -88,6 +111,7 @@ double _radiusOf(Look look, Size s) => switch (look) {
   Look.circle => s.shortestSide / 2,
   Look.pill => s.width / 2,
   Look.chip => math.min(20, s.height / 2),
+  Look.widget => W.radius(s),
   _ => kRadius,
 };
 
@@ -131,15 +155,44 @@ Future<void> expand(
   bool saver = false,
   Widget? side,
   Widget? preview,
+  GlobalKey? content,
+  bool contentIsMorph = true,
+  Widget? card,
 }) {
   if (!saver) HapticFeedback.mediumImpact();
-  return Navigator.of(context).push(_ExpandRoute(state: state, kind: kind, from: from, look: look, source: source, saver: saver, side: side, preview: preview));
+  return Navigator.of(context).push(
+    _ExpandRoute(
+      state: state,
+      kind: kind,
+      from: from,
+      look: look,
+      source: source,
+      saver: saver,
+      side: side,
+      preview: preview,
+      content: content,
+      contentIsMorph: contentIsMorph,
+      card: card,
+    ),
+  );
 }
 
 /// A see-through route that draws nothing by itself: the expansion runs
 /// its own spring. (A route, so sheets opened from it appear above it.)
 class _ExpandRoute extends PageRoute<void> {
-  _ExpandRoute({required this.state, required this.kind, required this.from, required this.look, this.source, this.saver = false, this.side, this.preview});
+  _ExpandRoute({
+    required this.state,
+    required this.kind,
+    required this.from,
+    required this.look,
+    this.source,
+    this.saver = false,
+    this.side,
+    this.preview,
+    this.content,
+    this.contentIsMorph = true,
+    this.card,
+  });
   final DeckState state;
   final String kind;
   final Rect? from;
@@ -148,6 +201,9 @@ class _ExpandRoute extends PageRoute<void> {
   final bool saver;
   final Widget? side;
   final Widget? preview;
+  final GlobalKey? content;
+  final bool contentIsMorph;
+  final Widget? card;
 
   @override
   bool get opaque => false;
@@ -164,11 +220,35 @@ class _ExpandRoute extends PageRoute<void> {
 
   @override
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) =>
-      _Expanded(state: state, kind: kind, from: from, look: look, source: source, saver: saver, side: side, preview: preview);
+      _Expanded(
+        state: state,
+        kind: kind,
+        from: from,
+        look: look,
+        source: source,
+        saver: saver,
+        side: side,
+        preview: preview,
+        content: content,
+        contentIsMorph: contentIsMorph,
+        card: card,
+      );
 }
 
 class _Expanded extends StatefulWidget {
-  const _Expanded({required this.state, required this.kind, required this.from, required this.look, this.source, this.saver = false, this.side, this.preview});
+  const _Expanded({
+    required this.state,
+    required this.kind,
+    required this.from,
+    required this.look,
+    this.source,
+    this.saver = false,
+    this.side,
+    this.preview,
+    this.content,
+    this.contentIsMorph = true,
+    this.card,
+  });
   final DeckState state;
   final String kind;
   final Rect? from;
@@ -181,15 +261,30 @@ class _Expanded extends StatefulWidget {
   /// dissolves into the view, instead of borrowing another block's picture.
   final Widget? preview;
 
+  /// The block's own element on Home: it *moves* in here (state, timers,
+  /// scroll position and all) for as long as this is open, and moves back
+  /// when it closes. One element, never a copy.
+  final GlobalKey? content;
+
+  /// [content] is the block's MorphView (else something the morph places,
+  /// like the music widget's controls).
+  final bool contentIsMorph;
+
+  /// Opens as a floating card holding [card] (the widget itself), not a
+  /// fullscreen view.
+  final Widget? card;
+
   @override
   State<_Expanded> createState() => _ExpandedState();
 }
 
 class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixin {
-  // Movie pacing: ease in and out over ~0.85 s opening, ~0.75 s closing.
-  static const _openMs = 650, _closeMs = 560;
   late final AnimationController _p = AnimationController(vsync: this);
   bool _closing = false;
+
+  /// Closed: the block has moved back to Home (this draws nothing more).
+  bool _released = false;
+  bool get _card => widget.card != null;
 
   late String _kind = widget.kind;
   late bool _saver = widget.saver;
@@ -205,19 +300,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   @override
   void initState() {
     super.initState();
-    // After this frame: the card is drawn identically here, so the swap is invisible.
+    // The block left Home in this same frame (its Expandable set this before
+    // pushing); only blocks opened from elsewhere set it here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       fullOpen.value++;
-      expandedSource.value = widget.source;
+      if (widget.source != null && expandedSource.value != widget.source) expandedSource.value = widget.source;
     });
     saverRequest.addListener(_onSaverRequest);
-    _p.addListener(() => homeOut.value = _out(_p.value));
+    // A card leaves Home visible behind it, dimmed.
+    _p.addListener(() => homeOut.value = _out(_p.value) * (_card ? 0.6 : 1));
     _p.addStatusListener((st) {
       // Fully open: Home is hidden, it can stop rebuilding.
-      if (st == AnimationStatus.completed && _p.value >= 0.999 && !_closing) homeFrozen.value = true;
+      if (st == AnimationStatus.completed && _p.value >= 0.999 && !_closing && !_card) homeFrozen.value = true;
     });
     if (_saver) _startSaver();
-    _run(1, 0, _saver ? 1000 : _openMs);
+    _run(1, 0, _saver ? 0.8 : 0.48);
   }
 
   @override
@@ -236,17 +333,16 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     super.dispose();
   }
 
-  /// Glide to [to]. After a flick it eases out from the finger's speed;
-  /// otherwise a full ease-in-out, shorter in proportion to the distance.
-  TickerFuture _run(double to, [double velocity = 0, int fullMs = _openMs]) {
-    final dist = (to - _p.value).abs();
-    final flick = velocity.abs() > 0.6;
-    final ms = flick ? (dist / velocity.abs() * 1000 * 1.8).clamp(240.0, 700.0) : math.max(220.0, fullMs * dist);
-    return _p.animateTo(
-      to,
-      duration: Duration(milliseconds: ms.round()),
-      curve: flick ? Curves.easeOutCubic : kTake,
-    );
+  /// Springs to [to], starting at the finger's [velocity] (progress per
+  /// second), so a release carries straight on without a seam. Critically
+  /// damped: no bounce, settles in about [response] seconds.
+  TickerFuture _run(double to, [double velocity = 0, double response = 0.48]) {
+    final k = math.pow(2 * math.pi / response, 2).toDouble();
+    final spring = SpringDescription.withDampingRatio(mass: 1, stiffness: k, ratio: 1);
+    final sim = SpringSimulation(spring, _p.value, to, velocity, tolerance: const Tolerance(distance: 0.002, velocity: 0.02));
+    return _p.animateWith(sim)..whenCompleteOrCancel(() {
+      if (mounted && (_p.value - to).abs() < 0.002 && !_p.isAnimating) _p.value = to;
+    });
   }
 
   void _close([double velocity = 0]) {
@@ -254,12 +350,16 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     _closing = true;
     homeFrozen.value = false; // Home shows again as this collapses: refresh it now
     HapticFeedback.selectionClick();
-    _run(0, velocity, _closeMs).whenCompleteOrCancel(() {
+    _run(0, velocity, 0.44).whenCompleteOrCancel(() {
       // Grabbed mid-collapse? Then it's the finger's again, not closing.
-      if (!mounted || !_closing || _p.value > 0.001) return;
-      // Hand back to the Home card in the same frame (no blank hole).
+      if (!mounted || !_closing || _p.value > 0.003) return;
+      // Hand the block back to Home: in one frame it leaves here and is
+      // placed back in its slot. Then this empty route goes.
+      setState(() => _released = true);
       if (expandedSource.value == widget.source) expandedSource.value = null;
-      Navigator.of(context).pop();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).pop();
+      });
     });
   }
 
@@ -309,8 +409,17 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
 
   @override
   Widget build(BuildContext context) {
+    if (_released) return const SizedBox.shrink();
     final size = MediaQuery.sizeOf(context);
-    final full = Offset.zero & size;
+    final pad = MediaQuery.paddingOf(context);
+    // A card: centred, big enough to read a list, Home showing around it.
+    final full = _card
+        ? Rect.fromCenter(
+            center: Offset(size.width / 2, (pad.top + size.height - pad.bottom) / 2),
+            width: math.min(size.width * 0.62, 760),
+            height: (size.height - pad.vertical) * 0.88,
+          )
+        : Offset.zero & size;
     final from = widget.from ?? Rect.fromCenter(center: full.center, width: size.width * 0.4, height: size.height * 0.4);
     final night = _night;
     return PopScope(
@@ -345,6 +454,10 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 );
               },
             ),
+            if (_card)
+              Positioned.fill(
+                child: _gestures(size, const SizedBox.expand()),
+              ),
             AnimatedBuilder(
               // Progress and live data (track changes, edits, new rows…).
               animation: Listenable.merge([_p, widget.state]),
@@ -354,14 +467,25 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 // First to the centre at its own size, then out to the view.
                 final c = Offset(lerpDouble(from.center.dx, full.center.dx, _moveX(p))!, lerpDouble(from.center.dy, full.center.dy, _moveY(p))!);
                 final r = Rect.lerp(Rect.fromCenter(center: c, width: from.width, height: from.height), full, g)!;
-                final radius = lerpDouble(_radiusOf(widget.look, from.size), 0, g)!;
-                final settled = p > 0.999 && !_closing;
+                final radius = lerpDouble(_radiusOf(widget.look, from.size), _card ? 34 : 0, g)!;
+                final settled = p > 0.995 && !_closing;
+                if (_card) {
+                  return Positioned.fromRect(
+                    rect: r,
+                    child: ClipRSuperellipse(
+                      borderRadius: BorderRadius.circular(radius),
+                      // The widget itself, laid out at the card's size as it grows.
+                      child: KeyedSubtree(key: widget.content, child: widget.card!),
+                    ),
+                  );
+                }
                 return Positioned.fromRect(
                   rect: r,
                   child: _gestures(
                     size,
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(radius),
+                    _clip(
+                      widget.look == Look.widget,
+                      radius,
                       child: TweenAnimationBuilder<Offset>(
                         tween: Tween(end: _saver ? _shifts[_shift] : Offset.zero),
                         duration: const Duration(seconds: 3),
@@ -375,18 +499,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                             child: _withPreview(
                               from.size,
                               g,
-                              MorphView(
-                                kind: _kind,
-                                state: widget.state,
-                                look: _kind == widget.kind ? widget.look : Look.chip,
-                                t: g,
-                                extra: _extra(p),
-                                fromSize: from.size,
-                                fullSize: size,
-                                pad: MediaQuery.paddingOf(context),
-                                live: settled && !_saver,
-                                saver: _saver,
-                                side: widget.side,
+                              _keyed(
+                                MorphView(
+                                  kind: _kind,
+                                  state: widget.state,
+                                  look: _kind == widget.kind ? widget.look : Look.chip,
+                                  t: g,
+                                  extra: _extra(p),
+                                  fromSize: from.size,
+                                  fullSize: size,
+                                  pad: MediaQuery.paddingOf(context),
+                                  live: settled && !_saver,
+                                  saver: _saver,
+                                  side: widget.side,
+                                  contentKey: widget.contentIsMorph || _kind != widget.kind ? null : widget.content,
+                                ),
                               ),
                             ),
                           ),
@@ -420,6 +547,13 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
       ),
     );
   }
+
+  /// The block's own MorphView element, moved here from Home.
+  Widget _keyed(Widget morph) => widget.contentIsMorph && widget.content != null && _kind == widget.kind ? KeyedSubtree(key: widget.content, child: morph) : morph;
+
+  Widget _clip(bool squircle, double radius, {required Widget child}) => squircle
+      ? ClipRSuperellipse(borderRadius: BorderRadius.circular(radius), child: child)
+      : ClipRRect(borderRadius: BorderRadius.circular(radius), child: child);
 
   /// A custom-looking block: its own picture, grown with the box, fades
   /// out over the first third while the view fades in.
@@ -520,6 +654,7 @@ class MorphView extends StatelessWidget {
     this.live = false,
     this.saver = false,
     this.side,
+    this.contentKey,
   });
 
   /// On Home: the block as it rests (t = 0) at [size].
@@ -534,6 +669,9 @@ class MorphView extends StatelessWidget {
   final EdgeInsets pad;
   final bool live, saver;
   final Widget? side;
+
+  /// The Home element some morphs carry along (the music widget's controls).
+  final GlobalKey? contentKey;
 
   /// Resting on Home: skip pieces that only exist fullscreen (cheaper).
   bool get rest => t == 0 && extra == 0 && !live && !saver && fromSize == fullSize;
@@ -561,6 +699,9 @@ Widget _at(Rect a, Rect b, double t, Widget child, {double opacity = 1}) {
   );
 }
 
+/// [_fit] for other files (the live clock face uses it so it matches the morph).
+Widget fitText(String s, TextStyle style, {Alignment align = Alignment.centerLeft}) => _fit(s, style, align: align);
+
 /// Text sized to its box (never re-wraps mid-flight). The size moves in
 /// whole pixels, not as a smooth transform: the renderer then reuses its
 /// drawn letters instead of re-rasterising them every frame (the biggest
@@ -584,6 +725,8 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
     return ClipRect(
       child: OverflowBox(
         alignment: align,
+        minWidth: 0,
+        minHeight: 0,
         maxWidth: double.infinity,
         maxHeight: double.infinity,
         child: Text(
@@ -591,6 +734,8 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
           maxLines: 1,
           softWrap: false,
           textScaler: TextScaler.noScaling,
+          // Its own width (so [align] can centre it), not the box's.
+          textWidthBasis: TextWidthBasis.longestLine,
           style: st.copyWith(fontSize: size),
         ),
       ),
@@ -613,6 +758,29 @@ double _inHalf(double t) => _smooth(0.4, 1, t);
 Widget _bg(Gradient from, Gradient to, double t) => DecoratedBox(decoration: BoxDecoration(gradient: Gradient.lerp(from, to, t)));
 
 LinearGradient _solid(Color c) => LinearGradient(colors: [c, c]);
+
+/// A Widget-style surface at morph progress [t]: its fill blends into [to],
+/// its glow, sheen and edge fade, its corners follow the route's clip.
+Widget _wSurface(Size f, double t, {Gradient? fill, required Gradient to, Color? glow, Alignment glowAt = const Alignment(0, 1.25), double glowSize = 1, double strength = 1}) =>
+    Surface(
+      gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
+      glow: glow,
+      glowAt: glowAt,
+      glowSize: glowSize,
+      glowStrength: strength * (1 - _smooth(0, 0.7, t)),
+      radius: lerpDouble(W.radius(f), 0, t),
+      edge: 1 - _smooth(0, 0.5, t),
+    );
+
+/// The clock's date line in the Widget style ("FRIDAY 27 NOV").
+String widgetDate(DateTime n) {
+  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]}'.toUpperCase();
+}
+
+const widgetDateStyle = TextStyle(fontFamily: W.mono, fontWeight: FontWeight.w500, color: Color(0xFFFF6B5E), letterSpacing: 1.4, height: 1.2);
+final widgetTimeStyle = W.display(200, weight: FontWeight.w200);
 const _panelColor = Color(0xFF141416);
 
 Gradient _homeFill(Look look, {List<Color>? sky}) => switch (look) {
@@ -666,6 +834,7 @@ class _WeatherMorph extends StatelessWidget {
     final hourly = ((w['hourly'] as List?) ?? const []).cast<List>().take(12).toList();
     final place = '${w['place']}'.split(',').first;
     final F = m.fromSize, A = m.area;
+    if (m.look == Look.widget) return _widgetWeather(m, w, sky, toFill, deg, icon, desc, hourly, place);
     final ink = circle ? Color.lerp(const Color(0xFF5A3A1C), Colors.white, t)! : Colors.white;
 
     // Where things sit on Home …
@@ -801,8 +970,88 @@ class _WeatherMorph extends StatelessWidget {
   }
 }
 
+/// The Widget style's weather: sky widget on Home (t = 0), full sky view at 1.
+Widget _widgetWeather(
+  MorphView m,
+  Map<String, dynamic> w,
+  List<Color> sky,
+  Gradient toFill,
+  String Function(num) deg,
+  IconData icon,
+  String desc,
+  List<List> hourly,
+  String place,
+) {
+  final t = m.t, x = m.extra;
+  final F = m.fromSize, A = m.area;
+  final medium = F.width > F.height * 1.45;
+  final pad = F.shortestSide * 0.11;
+  final leftW = medium ? (F.width - 3 * pad) * 5 / 11 : F.width - 2 * pad;
+  // On Home …
+  final headY = pad * 0.95;
+  final iconC = Rect.fromLTWH(pad, headY, 17, 17);
+  final descC = Rect.fromLTWH(pad + 23, headY, leftW - 23, 17);
+  final footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
+  final tempTop = headY + 26, tempBottom = footC.top - 6;
+  final th = math.min(tempBottom - tempTop, F.height * 0.42);
+  final tempC = Rect.fromLTWH(pad - 2, tempTop + (tempBottom - tempTop - th) / 2, leftW, th);
+  final hx = pad * 2 + leftW, hw = F.width - hx - pad;
+  // … and fullscreen.
+  final L = A.left + 36;
+  final tempF = Rect.fromLTWH(L, A.top + A.height * 0.12, A.width * 0.3, A.height * 0.46);
+  final iconF = Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.2, 34, 34);
+  final descF = Rect.fromLTWH(L + A.width * 0.33 + 44, A.top + A.height * 0.19, A.width * 0.45, 36);
+  final infoF = Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.33, A.width * 0.55, 20.8);
+  final chips = Rect.fromLTWH(L, A.bottom - 22 - 86, A.width - 72, 86);
+  final chipW = chips.width / 12;
+  final white70 = Colors.white.withValues(alpha: 0.78);
+  final fill = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [sky[0], sky[1], sky[2]], stops: const [0, 0.55, 1]);
+  final day = w['is_day'] == true;
+  final more = [
+    'Feels ${deg(w['feels'] as num)} · Humidity ${w['humidity']}% · Wind ${(w['wind_kmh'] as num).round()} km/h',
+    if ('${w['sunrise'] ?? ''}'.isNotEmpty) 'Sunrise ${w['sunrise']} · Sunset ${w['sunset']}',
+  ];
+  return Stack(
+    fit: StackFit.expand,
+    children: [
+      _wSurface(F, t, fill: fill, to: toFill, glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF), glowAt: const Alignment(0.9, -1.2), glowSize: 0.9),
+      _at(iconC, iconF, t, LayoutBuilder(builder: (context, c) => Icon(icon, color: Colors.white, size: c.biggest.shortestSide.floorToDouble()))),
+      _at(descC, descF, t, _fit(desc, W.title(14))),
+      _at(tempC, tempF, t, _fit(deg(w['temp'] as num), W.display(200))),
+      // The footer becomes the first details line; the rest arrive under it.
+      _at(footC, infoF, t, _fit('$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}', W.body(14, color: white70))),
+      if (!m.rest)
+        for (final (i, line) in more.indexed)
+          _at(
+            infoF.shift(Offset(0, 26.0 * (i + 1) + 14)),
+            infoF.shift(Offset(0, 26.0 * (i + 1))),
+            x,
+            Text(line, maxLines: 1, style: W.body(16, color: _a(white70, x))),
+          ),
+      for (final (i, h) in hourly.indexed)
+        if (!m.rest || (medium && i < 5))
+          _at(
+            medium && i < 5
+                ? Rect.fromLTWH(hx + i * hw / 5, pad, hw / 5, F.height - 2 * pad)
+                : Rect.fromLTWH(chips.left + i * chipW + 3 + 24, chips.top + 12, chipW - 6, chips.height),
+            Rect.fromLTWH(chips.left + i * chipW + 3, chips.top, chipW - 6, chips.height),
+            medium && i < 5 ? t : _stagger(x, medium ? i - 5 : i),
+            _HourChip(
+              hour: (h[0] as num).toInt(),
+              temp: deg(h[1] as num),
+              icon: wmo((h[2] as num).toInt(), true).$1,
+              chip: t,
+              iconAlways: true,
+              fade: medium && i < 5 ? 1 : _stagger(x, medium ? i - 5 : i),
+            ),
+          ),
+    ],
+  );
+}
+
 class _HourChip extends StatelessWidget {
-  const _HourChip({required this.hour, required this.temp, required this.icon, required this.chip, this.fade = 1});
+  const _HourChip({required this.hour, required this.temp, required this.icon, required this.chip, this.fade = 1, this.iconAlways = false});
+  final bool iconAlways;
   final int hour;
   final String temp;
   final IconData icon;
@@ -829,9 +1078,9 @@ class _HourChip extends StatelessWidget {
               style: TextStyle(color: _a(Colors.white60, fade), fontSize: 11.5),
             ),
             SizedBox(
-              height: 24 * chip,
+              height: iconAlways ? 24 : 24 * chip,
               child: ClipRect(
-                child: OverflowBox(maxHeight: 24, child: Icon(icon, color: _a(Colors.white, chip * fade), size: 18)),
+                child: OverflowBox(maxHeight: 24, child: Icon(icon, color: _a(Colors.white, (iconAlways ? 1 : chip) * fade), size: 18)),
               ),
             ),
             Text(
@@ -865,7 +1114,9 @@ class _ClockMorphState extends State<_ClockMorph> {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       final n = clockNow();
-      if (n.minute != _now.minute && mounted) setState(() => _now = n);
+      // The analog widget's second hand moves every second.
+      final analogWidget = widget.m.look == Look.widget && _isSmall(widget.m.fromSize);
+      if ((analogWidget || n.minute != _now.minute) && mounted) setState(() => _now = n);
     });
     _rotate = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted) setState(() => _q++);
@@ -896,6 +1147,7 @@ class _ClockMorphState extends State<_ClockMorph> {
     final lines = quietLines(m.state);
     // From the clock, so Home and the expanding copy always show the same line.
     final line = lines.isEmpty ? '' : lines[(clockNow().millisecondsSinceEpoch ~/ 4000) % lines.length];
+    if (m.look == Look.widget) return _widget(m, t, F, A, dateF, timeF, dialF, lines);
     final children = <Widget>[_bg(_homeFill(m.look), _solid(Colors.black), t)];
     if (analog) {
       children.addAll([
@@ -976,6 +1228,64 @@ class _ClockMorphState extends State<_ClockMorph> {
       under: Stack(fit: StackFit.expand, children: children),
       // The screensaver is always the face you picked; opening the round
       // (analog) clock shows the analog face.
+      live: SafeArea(child: ClockFaces(state: m.state, initialFace: analog && !m.saver ? 2 : null)),
+    );
+  }
+}
+
+extension on _ClockMorphState {
+  /// The Widget style's clock: digital (medium/large) or analog (small).
+  /// At t = 0 this *is* the widget on Home.
+  Widget _widget(MorphView m, double t, Size F, Rect A, Rect dateF, Rect timeF, Rect dialF, List<String> lines) {
+    final analog = _isSmall(F);
+    final children = <Widget>[
+      _wSurface(
+        F,
+        t,
+        to: _solid(Colors.black),
+        glow: analog ? const Color(0xFF2A3A6E) : const Color(0xFF3A2A6E),
+        glowAt: analog ? const Alignment(0, 1.5) : const Alignment(-1.1, 1.4),
+        glowSize: analog ? 1 : 1.3,
+      ),
+    ];
+    if (analog) {
+      final d = F.shortestSide * 0.8;
+      children.add(_at(Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d), dialF, t, CustomPaint(painter: Dial(_now))));
+    } else {
+      final big = F.height >= 260;
+      final pad = F.height * (big ? 0.12 : 0.14);
+      final left = pad * 1.15;
+      final w = F.width - left - pad;
+      final lineH = lines.isEmpty ? 0.0 : 20.0;
+      final dateC = Rect.fromLTWH(left, pad, w, 14);
+      final timeTop = pad + 20;
+      final timeC = Rect.fromLTWH(left - 3, timeTop, w, F.height - pad * 0.9 - lineH - timeTop);
+      final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
+      final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
+      children.addAll([
+        _at(dateC, dateF, t, _fit(widgetDate(_now), widgetDateStyle.copyWith(fontSize: 12), align: align)),
+        _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: align)),
+        if (lines.isNotEmpty)
+          _at(
+            lineC,
+            lineC.shift(const Offset(0, 18)),
+            t,
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 600),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                key: ValueKey(lines.first),
+                child: Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t)))),
+              ),
+            ),
+          ),
+      ]);
+    }
+    return _LiveOver(
+      on: m.live || (m.saver && t > 0.995),
+      // The live faces are drawn exactly like this last frame: no fade.
+      instant: true,
+      under: Stack(fit: StackFit.expand, children: children),
       live: SafeArea(child: ClockFaces(state: m.state, initialFace: analog && !m.saver ? 2 : null)),
     );
   }
@@ -1073,6 +1383,7 @@ class _MusicMorph extends StatelessWidget {
             child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 56)),
           );
     final r0 = _radiusOf(m.look, F);
+    if (m.look == Look.widget) return _widgetMusic(m, art: bytes == null ? null : art, coverF: coverF, side: side);
     final under = Stack(
       fit: StackFit.expand,
       children: [
@@ -1109,6 +1420,40 @@ class _MusicMorph extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The Widget style's music: the album art itself glides and becomes the
+/// cover-flow's front cover; the widget's controls step out around it.
+Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, required double side}) {
+  final t = m.t, F = m.fromSize, s = m.state;
+  final medium = F.width > F.height * 1.45;
+  final pad = F.shortestSide * 0.09;
+  final artC = medium ? Rect.fromLTWH(pad, pad, F.height - 2 * pad, F.height - 2 * pad) : Offset.zero & F;
+  final r0 = medium ? 16.0 : W.radius(F);
+  final moving = art == null
+      ? const SizedBox.shrink()
+      : _at(artC, coverF, t, ClipRSuperellipse(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art));
+  // While the controls are away (t ≥ 0.5) they stay mounted, invisible, so
+  // the widget's element comes back home whole.
+  final chrome = t >= 0.5 && m.contentKey == null
+      ? const SizedBox.shrink()
+      : Positioned.fill(
+          child: Opacity(
+            opacity: 1 - _smooth(0, 0.45, t),
+            // Laid out at the widget's size and scaled as one picture (never re-flows).
+            child: FittedBox(
+              fit: BoxFit.fill,
+              child: SizedBox.fromSize(size: F, child: KeyedSubtree(key: m.contentKey, child: WMusic(state: s, artless: true))),
+            ),
+          ),
+        );
+  return _LiveOver(
+    on: m.live || m.saver,
+    instant: !m.saver,
+    // Medium: the widget's panel is behind the art; large/small: shading over it.
+    under: Stack(fit: StackFit.expand, children: medium ? [chrome, moving] : [moving, chrome]),
+    live: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () {}, child: SafeArea(child: MusicFull(state: s, saver: m.saver))),
+  );
 }
 
 // ---- core grid ----------------------------------------------------------------------------------
@@ -1340,7 +1685,18 @@ class _RowTile extends StatelessWidget {
 /// expands on long-press (or tap, for pebbles and chips). While expanded
 /// it hides here, since the expansion *is* this block.
 class Expandable extends StatefulWidget {
-  const Expandable({super.key, required this.kind, required this.state, required this.look, this.tapOpens = false, this.child, this.side, this.anchor});
+  const Expandable({
+    super.key,
+    required this.kind,
+    required this.state,
+    required this.look,
+    this.tapOpens = false,
+    this.child,
+    this.side,
+    this.anchor,
+    this.onHold,
+    this.card = false,
+  });
   final String kind;
   final DeckState state;
   final Look look;
@@ -1353,8 +1709,24 @@ class Expandable extends StatefulWidget {
   final Widget? side;
   final GlobalKey? anchor;
 
+  /// Long-press: this instead of opening (e.g. a context menu); gets the
+  /// block's rect on screen.
+  final void Function(Rect)? onHold;
+
+  /// Opens [child] as a floating card (the widget itself, larger).
+  final bool card;
+
   @override
   State<Expandable> createState() => _ExpandableState();
+}
+
+/// Widget style: the screensaver grows out of the Home widget at [anchor]
+/// (the widget itself moves into it, like any opening). False if it's gone.
+bool openSaverFrom(GlobalKey anchor) {
+  final st = anchor.currentContext?.findAncestorStateOfType<_ExpandableState>();
+  if (st == null || !st.mounted) return false;
+  st._open(saver: true);
+  return true;
 }
 
 class _ExpandableState extends State<Expandable> {
@@ -1362,11 +1734,31 @@ class _ExpandableState extends State<Expandable> {
   final _token = Object();
   final _drawn = GlobalKey(); // the card as drawn (inside the press dip)
 
-  void _open() {
+  /// The block's own element: it moves into the open view and back.
+  final _content = GlobalKey();
+  bool get _moves => widget.look == Look.widget;
+
+  void _open({bool saver = false}) {
+    if (expandedSource.value == _token) return;
     // Grow from exactly where it looks right now (dipped under the finger).
     final from = rectOf(_drawn.currentContext ?? context);
     setState(() => _down = false);
-    expand(context, widget.state, widget.kind, from: from, look: widget.look, source: _token, side: widget.side, preview: widget.child);
+    // It leaves its slot in the same frame the open view takes it.
+    if (_moves) expandedSource.value = _token;
+    expand(
+      context,
+      widget.state,
+      widget.kind,
+      from: from,
+      look: widget.look,
+      source: _token,
+      saver: saver,
+      side: widget.side,
+      preview: _moves ? null : widget.child,
+      content: _moves ? _content : null,
+      contentIsMorph: widget.child == null,
+      card: widget.card ? widget.child : null,
+    );
   }
 
   @override
@@ -1378,23 +1770,47 @@ class _ExpandableState extends State<Expandable> {
       onPointerCancel: (_) => setState(() => _down = false),
       child: GestureDetector(
         onTap: widget.tapOpens ? _open : null,
-        onLongPress: _open,
+        onLongPress: widget.onHold == null
+            ? _open
+            : () {
+                setState(() => _down = false);
+                final r = rectOf(_drawn.currentContext ?? context);
+                if (r != null) widget.onHold!(r);
+              },
         child: AnimatedScale(
           scale: _down ? 0.97 : 1,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
+          duration: _down ? W.quick : W.medium,
+          curve: _down ? Curves.easeOut : W.spring,
           child: ValueListenableBuilder<Object?>(
             key: _drawn,
             valueListenable: expandedSource,
-            builder: (context, src, child) => Opacity(opacity: src == _token ? 0 : 1, child: child!),
-            child:
-                widget.child ??
-                LayoutBuilder(
-                  builder: (context, c) => ClipRRect(
-                    borderRadius: BorderRadius.circular(_radiusOf(widget.look, c.biggest)),
-                    child: MorphView.rest(kind: widget.kind, state: widget.state, look: widget.look, size: c.biggest, side: widget.side),
-                  ),
-                ),
+            builder: (context, src, _) {
+              final away = src == _token;
+              if (_moves) {
+                // While open, the slot keeps its size and nothing else.
+                if (away) return const SizedBox.expand();
+                return widget.child != null
+                    ? KeyedSubtree(key: _content, child: widget.child!)
+                    : LayoutBuilder(
+                        builder: (context, c) => ClipRSuperellipse(
+                          borderRadius: BorderRadius.circular(_radiusOf(widget.look, c.biggest)),
+                          child: KeyedSubtree(
+                            key: _content,
+                            child: MorphView.rest(kind: widget.kind, state: widget.state, look: widget.look, size: c.biggest, side: widget.side),
+                          ),
+                        ),
+                      );
+              }
+              final body =
+                  widget.child ??
+                  LayoutBuilder(
+                    builder: (context, c) => ClipRRect(
+                      borderRadius: BorderRadius.circular(_radiusOf(widget.look, c.biggest)),
+                      child: MorphView.rest(kind: widget.kind, state: widget.state, look: widget.look, size: c.biggest, side: widget.side),
+                    ),
+                  );
+              return Opacity(opacity: away ? 0 : 1, child: body);
+            },
           ),
         ),
       ),

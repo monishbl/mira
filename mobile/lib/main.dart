@@ -4,16 +4,21 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderMetaData;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'context_menu.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'expand.dart' show fullOpen, homeFrozen, homeOut, saverOn, saverRequest;
+import 'expand.dart' show Expandable, Look, expand, openSaverFrom, fullOpen, homeFrozen, homeOut, openKind, rectOf, saverKind, saverOn, saverRequest, widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
+import 'theme.dart';
 import 'tiles.dart';
+import 'wsheets.dart';
+import 'wtiles.dart' show Wallpaper, WMusic;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,7 +38,7 @@ class MiraApp extends StatelessWidget {
       brightness: Brightness.dark,
       scaffoldBackgroundColor: kBg,
       colorScheme: const ColorScheme.dark(primary: Colors.white, secondary: kAccent, surface: kTile),
-      fontFamily: 'Roboto',
+      fontFamily: W.sans,
       snackBarTheme: const SnackBarThemeData(
         backgroundColor: kTileHi,
         contentTextStyle: TextStyle(color: kText, fontSize: 15),
@@ -52,10 +57,16 @@ void showToast(BuildContext context, String text, {String? action, VoidCallback?
   m.hideCurrentSnackBar();
   m.showSnackBar(
     SnackBar(
-      content: Text(text),
+      content: Text(text, style: look.widget ? W.body(14.5, color: W.ink, weight: FontWeight.w500) : null),
       duration: Duration(seconds: seconds),
       persist: false,
-      action: action == null ? null : SnackBarAction(label: action, onPressed: onAction ?? () {}),
+      // Widget style: a floating capsule, like an iOS banner.
+      width: look.widget ? 460 : null,
+      behavior: look.widget ? SnackBarBehavior.floating : null,
+      backgroundColor: look.widget ? const Color(0xF2262629) : null,
+      elevation: look.widget ? 0 : null,
+      shape: look.widget ? const StadiumBorder(side: BorderSide(color: W.hairline)) : null,
+      action: action == null ? null : SnackBarAction(label: action, onPressed: onAction ?? () {}, textColor: look.widget ? W.blue : null),
     ),
   );
 }
@@ -76,7 +87,7 @@ class DeckScreen extends StatefulWidget {
   State<DeckScreen> createState() => _DeckScreenState();
 }
 
-class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateMixin {
+class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   late final DeckState state = widget.state ?? DeckState();
   late final pager = PageController(initialPage: widget.startPage);
   late int page = widget.startPage;
@@ -172,9 +183,24 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
         await pager.animateToPage(0, duration: const Duration(milliseconds: 600), curve: Curves.easeInOutCubic);
       }
       // Touched while it slid back to Home: not idle any more.
-      if (mounted && !saverOn && touches == _touches) _home.currentState?.startSaver();
+      if (mounted && !saverOn && touches == _touches) look.widget ? _widgetSaver() : _home.currentState?.startSaver();
     });
   }
+
+  /// Widget style: the screensaver grows out of its widget on Home (or the
+  /// middle of the screen if Home doesn't have one).
+  void _widgetSaver() {
+    if (!mounted || saverOn) return;
+    final kind = saverKind(state);
+    final anchor = widgetAnchors[kind];
+    // The widget itself becomes the screensaver (else it grows from the middle).
+    if (anchor != null && openSaverFrom(anchor)) return;
+    expand(context, state, kind, saver: true, look: Look.chip);
+  }
+
+  /// Screens before your own: the built-in Pebble Home, or none (the
+  /// Widget style's Home is your first screen).
+  int get _lead => look.widget ? 0 : 1;
 
   // Touches anywhere, including fullscreen views above the deck.
   int _fingers = 0, _touches = 0;
@@ -191,13 +217,27 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   /// Your screens, minus any that only hold a Glance (Home replaces it).
   List<PageDef> get _deckPages => [
     for (final p in state.layout?.pages ?? const <PageDef>[])
-      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) && p.name.toLowerCase() != 'core') p,
+      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) && p.name.toLowerCase() != 'core' && (look.widget || p.id != 'home')) p,
   ];
+
+  // "Gentle living" motion: one clock for every ambient animation, ~20 fps,
+  // only while it's on and the screensaver isn't.
+  late final Ticker _ambient = createTicker((e) {
+    final t = e.inMilliseconds / 1000;
+    if (!saverOn && t - ambient.value >= 0.05) ambient.value = t;
+  });
+  String _style = look.style;
+
+  void _syncAmbient() {
+    if (look.living && !_ambient.isActive) _ambient.start();
+    if (!look.living && _ambient.isActive) _ambient.stop();
+  }
 
   @override
   void initState() {
     super.initState();
     state.addListener(_onState);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncAmbient());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -213,6 +253,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   @override
   void dispose() {
     _idle?.cancel();
+    _ambient.dispose();
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_anyPointer);
     _menu.dispose();
     state.removeListener(_onState);
@@ -220,6 +261,13 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   }
 
   void _onState() {
+    _syncAmbient();
+    // The style switched: Home moves (built-in Pebble Home vs your first screen).
+    if (look.style != _style) {
+      _style = look.style;
+      page = 0;
+      if (pager.hasClients) pager.jumpToPage(0);
+    }
     if (state.errorSeq != _errorSeen && mounted) {
       _errorSeen = state.errorSeq;
       HapticFeedback.heavyImpact();
@@ -232,6 +280,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;
       final n = state.banner!;
+      if (look.widget) {
+        _pill(n);
+        return;
+      }
       final m = ScaffoldMessenger.of(context);
       m.hideCurrentMaterialBanner();
       m.showMaterialBanner(
@@ -264,26 +316,50 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
         if (mounted && state.bannerSeq == _bannerSeen) m.hideCurrentMaterialBanner();
       });
     }
-    final pages = 1 + _deckPages.length; // Home + yours
-    if (page >= pages) setState(() => page = pages - 1);
-    // Home isn't editable: editing starts on your first screen.
-    if (state.editing && page == 0 && pages > 1 && pager.hasClients) {
+    final pages = _lead + _deckPages.length; // (Pebble Home) + yours
+    if (pages > 0 && page >= pages) setState(() => page = pages - 1);
+    // Pebble Home isn't editable: editing starts on your first screen.
+    if (state.editing && page < _lead && pages > 1 && pager.hasClients) {
       pager.animateToPage(1, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
     }
     // The PC switched apps and a screen follows that app.
     if (state.showSeq != _showSeen) {
       _showSeen = state.showSeq;
-      final i = _deckPages.indexWhere((p) => p.id == state.showPageId) + 1;
-      if (i > 0 && i != page && !state.editing && !dragging && pager.hasClients) {
+      final j = _deckPages.indexWhere((p) => p.id == state.showPageId);
+      final i = j + _lead;
+      if (j >= 0 && i != page && !state.editing && !dragging && pager.hasClients) {
         pager.animateToPage(i, duration: const Duration(milliseconds: 380), curve: Curves.easeInOutCubic);
       }
     }
   }
 
+  // Widget style: a PC notification drops in as a capsule at the top.
+  OverlayEntry? _pillEntry;
+  void _pill(Map<String, dynamic> n) {
+    _pillEntry?.remove();
+    final seq = state.bannerSeq;
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (context) => _NotificationPill(
+        app: '${n['app']}',
+        title: '${n['title']}',
+        body: '${n['body'] ?? ''}',
+        onGone: () {
+          if (_pillEntry == entry) _pillEntry = null;
+          entry.remove();
+        },
+        hideAfter: const Duration(seconds: 5),
+        stillCurrent: () => state.bannerSeq == seq,
+      ),
+    );
+    _pillEntry = entry;
+    Overlay.of(context).insert(entry);
+  }
+
   String? get _pageId {
     final pages = _deckPages;
     if (pages.isEmpty) return null;
-    return pages[(page - 1).clamp(0, pages.length - 1)].id;
+    return pages[(page - _lead).clamp(0, pages.length - 1)].id;
   }
 
   @override
@@ -332,6 +408,19 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
               child: RepaintBoundary(child: _scaffold(context)),
             ),
           ),
+          // The menu's always-visible hint: a faint grabber on the left edge.
+          if (!state.editing)
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 26,
+              child: _Grabber(
+                onTap: _openMenu,
+                onDrag: (dx) => _menu.value = (_menu.value + dx / _menuW).clamp(0.0, 1.0),
+                onEnd: _settleMenu,
+              ),
+            ),
           // The left menu: half the screen, over the deck.
           AnimatedBuilder(
             animation: _menu,
@@ -377,6 +466,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                   state: state,
                                   deck: deck,
                                   page: page,
+                                  lead: _lead,
                                   deckSize: _deckSize,
                                   onClose: _closeMenu,
                                   onPage: (i) {
@@ -386,7 +476,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                   onEdit: () {
                                     _closeMenu();
                                     HapticFeedback.mediumImpact();
-                                    page == 0 ? showEditHome(context, state) : state.setEditing(true);
+                                    page < _lead ? showEditHome(context, state) : state.setEditing(true);
                                   },
                                   onSettings: () {
                                     _closeMenu();
@@ -410,7 +500,9 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   }
 
   Widget _scaffold(BuildContext context) {
-    return Scaffold(
+    final wallpaper = look.widget && look.canvas == 'wallpaper';
+    final scaffold = Scaffold(
+      backgroundColor: wallpaper ? Colors.transparent : null,
       body: SafeArea(
         child: ListenableBuilder(
           listenable: Listenable.merge([state, homeFrozen]),
@@ -453,20 +545,20 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                   child: PageView.builder(
                                     controller: pager,
                                     physics: dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
-                                    itemCount: 1 + deck.pages.length,
+                                    itemCount: _lead + deck.pages.length,
                                     onPageChanged: (i) {
                                       setState(() => page = i);
-                                      state.setVisiblePage(i);
+                                      state.setVisiblePage(i < _lead ? null : deck.pages[i - _lead].id);
                                     },
-                                    itemBuilder: (context, i) => i == 0
+                                    itemBuilder: (context, i) => i < _lead
                                         ? HomeScreen(key: _home, state: state)
                                         : DeckGrid(
                                             layout: deck,
-                                            page: deck.pages[i - 1],
+                                            page: deck.pages[i - _lead],
                                             state: state,
                                             onDragging: (d) => setState(() => dragging = d),
                                             onMoveTo: (i) =>
-                                                pager.animateToPage(i + 1, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                                                pager.animateToPage(i + _lead, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
                                             onEmptyLongPress: _openMenu,
                                           ),
                                   ),
@@ -475,9 +567,9 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                             },
                           ),
                   ),
-                  if (layout != null && deck.pages.isNotEmpty)
+                  if (layout != null && _lead + deck.pages.length > 1)
                     _Dots(
-                      count: 1 + deck.pages.length,
+                      count: _lead + deck.pages.length,
                       index: page,
                       onTap: (i) => pager.animateToPage(i, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
                     ),
@@ -487,6 +579,14 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
           },
         ),
       ),
+    );
+    if (!wallpaper) return scaffold;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ListenableBuilder(listenable: state, builder: (context, _) => Wallpaper(state: state)),
+        scaffold,
+      ],
     );
   }
 
@@ -509,6 +609,17 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   void _gallery(BuildContext context) {
     final pageId = _pageId;
     if (pageId == null) return;
+    if (look.widget) {
+      final l = state.layout!;
+      final page = l.pages.firstWhere((p) => p.id == pageId, orElse: () => l.pages.first);
+      showWidgetGallery(
+        context,
+        state,
+        pageId,
+        fits: (c) => freeSpot(page.tiles, c.w.clamp(1, l.cols), c.h.clamp(1, l.rows), l.cols, l.rows) != null,
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       backgroundColor: kTile,
@@ -519,7 +630,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     );
   }
 
-  void _screens(BuildContext context) => showModalBottomSheet(
+  void _screens(BuildContext context) => look.widget ? showScreensCard(context, state) : showModalBottomSheet(
     context: context,
     backgroundColor: kTile,
     showDragHandle: true,
@@ -527,7 +638,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     builder: (_) => _ScreensSheet(state: state),
   );
 
-  void _settings(BuildContext context) => showModalBottomSheet(
+  void _settings(BuildContext context) => look.widget ? showWidgetSettings(context, state, onPortrait: applyOrientation) : showModalBottomSheet(
     context: context,
     backgroundColor: kTile,
     isScrollControlled: true,
@@ -543,8 +654,49 @@ class _TopStrip extends StatelessWidget {
   final DeckState state;
   final VoidCallback onAdd, onScreens, onSettings;
 
+  Widget _pillButton(IconData icon, String label, VoidCallback onTap, {bool primary = false}) => GestureDetector(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: ShapeDecoration(color: primary ? Colors.white : W.raised, shape: const StadiumBorder()),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!primary) ...[Icon(icon, size: 18, color: W.ink), const SizedBox(width: 6)],
+          Text(label, style: W.body(14, color: primary ? Colors.black : W.ink, weight: FontWeight.w600)),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    if (state.editing && look.widget) {
+      return SizedBox(
+        height: 40,
+        child: Row(
+          children: [
+            _pillButton(Icons.add_rounded, 'Add widget', onAdd),
+            const SizedBox(width: 8),
+            _pillButton(Icons.view_carousel_rounded, 'Screens', onScreens),
+            Expanded(
+              child: Text(
+                'DRAG TO MOVE  ·  TAP TO EDIT  ·  HOLD AT AN EDGE FOR THE NEXT SCREEN',
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: W.eyebrow(10),
+              ),
+            ),
+            _pillButton(Icons.check_rounded, 'Done', () => state.setEditing(false), primary: true),
+          ],
+        ),
+      );
+    }
     if (state.editing) {
       return SizedBox(
         height: 40,
@@ -589,6 +741,53 @@ class _TopStrip extends StatelessWidget {
   }
 }
 
+/// A thin rounded bar on the left edge (the iOS home indicator, turned
+/// sideways): tap or drag it to bring in the menu.
+class _Grabber extends StatefulWidget {
+  const _Grabber({required this.onTap, required this.onDrag, required this.onEnd});
+  final VoidCallback onTap;
+  final ValueChanged<double> onDrag;
+  final void Function(double velocity) onEnd;
+  @override
+  State<_Grabber> createState() => _GrabberState();
+}
+
+class _GrabberState extends State<_Grabber> {
+  bool _on = false;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.translucent,
+    onTapDown: (_) => setState(() => _on = true),
+    onTapCancel: () => setState(() => _on = false),
+    onTap: () {
+      setState(() => _on = false);
+      widget.onTap();
+    },
+    onHorizontalDragStart: (_) => setState(() => _on = true),
+    onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
+    onHorizontalDragEnd: (d) {
+      setState(() => _on = false);
+      widget.onEnd(d.primaryVelocity ?? 0);
+    },
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.only(left: 5),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: AnimatedContainer(
+            duration: W.medium,
+            curve: W.spring,
+            width: _on ? 6 : 4,
+            height: _on ? 64 : 44,
+            decoration: BoxDecoration(color: Colors.white.withValues(alpha: _on ? 0.6 : 0.2), borderRadius: BorderRadius.circular(3)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _Dots extends StatelessWidget {
   const _Dots({required this.count, required this.index, required this.onTap});
   final int count, index;
@@ -629,6 +828,7 @@ class DeckGrid extends StatefulWidget {
     required this.onDragging,
     required this.onMoveTo,
     this.onEmptyLongPress,
+    this.preview = false,
   });
   final DeckLayout layout;
   final PageDef page;
@@ -640,6 +840,9 @@ class DeckGrid extends StatefulWidget {
 
   /// Long press on empty space (opens the menu).
   final VoidCallback? onEmptyLongPress;
+
+  /// A picture of the screen (side menu): nothing registers or reacts.
+  final bool preview;
   @override
   State<DeckGrid> createState() => _DeckGridState();
 }
@@ -805,8 +1008,109 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     showToast(context, 'Removed ${t.label.isEmpty ? 'control' : t.label}', action: 'Undo', onAction: widget.state.undoRemove, seconds: 5);
   }
 
+  /// Resizes [t] in place (or to the nearest spot it fits); false: no room.
+  bool _resizeTo(TileDef t, int w, int h) {
+    final l = widget.layout;
+    var p = placeTile(widget.page.tiles, t.id, t.x.clamp(0, l.cols - w), t.y.clamp(0, l.rows - h), w, h, l.cols, l.rows);
+    if (p == null) {
+      final others = widget.page.tiles.where((e) => e.id != t.id).toList();
+      final spot = freeSpot(others, w, h, l.cols, l.rows, near: (t.x, t.y));
+      if (spot != null) p = placeTile(widget.page.tiles, t.id, spot.$1, spot.$2, w, h, l.cols, l.rows);
+    }
+    if (p == null) return false;
+    _commit(p);
+    setState(() {});
+    return true;
+  }
+
+  static const _controlKinds = {'Button', 'Toggle', 'Slider', 'Touchpad', 'PhoneMic', 'PhoneCamera', 'PcAudioHere'};
+
+  /// Widget style: the long-press menu of a widget.
+  void _menu(TileDef t, Rect at) {
+    final l = widget.layout;
+    const sizes = [('Small', 2, 2, Icons.crop_square_rounded), ('Medium', 4, 2, Icons.crop_16_9_rounded), ('Large', 4, 4, Icons.crop_din_rounded)];
+    showContextMenu(context, at, [
+      MenuItem('Edit screen', Icons.apps_rounded, () => widget.state.setEditing(true)),
+      for (final (name, w, h, icon) in sizes)
+        MenuItem(
+          name,
+          icon,
+          () {
+            if (!_resizeTo(t, w, h)) {
+              HapticFeedback.heavyImpact();
+              showToast(context, 'No room for a ${name.toLowerCase()} widget here');
+            }
+          },
+          selected: t.w == w && t.h == h,
+          enabled: w <= l.cols && h <= l.rows,
+        ),
+      MenuItem('Remove', Icons.remove_circle_outline_rounded, () => _remove(t), danger: true),
+    ]);
+  }
+
+  /// Widget style, at rest: widgets open on tap and show their menu on a
+  /// long press; controls keep their own touches.
+  Widget _widgetGestures(TileDef t, Widget child) {
+    if (_controlKinds.contains(t.kind)) return child;
+    final open = openKind(t.kind);
+    // Timers act on a tap: they don't open.
+    if (const {'Timer', 'Pomodoro', 'Stopwatch'}.contains(t.kind)) {
+      return Builder(
+        builder: (context) => GestureDetector(
+          onLongPress: () {
+            final r = rectOf(context);
+            if (r != null) _menu(t, r);
+          },
+          child: child,
+        ),
+      );
+    }
+    if (open == null || open == 'ai' || open == 'notifs') {
+      // Small widgets open as a floating card: the widget itself, larger.
+      return Expandable(
+        kind: 'card',
+        state: widget.state,
+        look: Look.widget,
+        tapOpens: true,
+        card: true,
+        onHold: (r) => _menu(t, r),
+        child: child,
+      );
+    }
+    // The Home screen's first widget of each kind is where the screensaver grows from.
+    final first = widget.page.tiles.firstWhere((e) => e.kind == t.kind).id == t.id;
+    // (Marked as a tile from outside, so the element that travels is the widget itself.)
+    return MetaData(
+      metaData: kTileTag,
+      behavior: HitTestBehavior.translucent,
+      child: Expandable(
+      kind: open,
+      state: widget.state,
+      look: Look.widget,
+      tapOpens: true,
+      anchor: widget.page.id == 'home' && first ? widgetAnchors.putIfAbsent(open, GlobalKey.new) : null,
+      onHold: (r) => _menu(t, r),
+      // Clock and weather are their own morph (drawn by Expandable); music
+      // keeps its widget, whose art the morph moves.
+      child: open == 'music' ? WMusic(state: widget.state, onSound: () => showSoundSheet(context, widget.state)) : null,
+      ),
+    );
+  }
+
   void _openTile(TileDef t) {
     HapticFeedback.selectionClick();
+    if (look.widget) {
+      showTileCard(
+        context,
+        state: widget.state,
+        tile: t,
+        page: widget.page,
+        layout: widget.layout,
+        onResize: (w, h) => _resizeTo(t, w, h),
+        onRemove: () => _remove(t),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       backgroundColor: kTile,
@@ -817,19 +1121,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
         page: widget.page,
         layout: widget.layout,
         state: widget.state,
-        onResize: (w, h) {
-          final l = widget.layout;
-          var p = placeTile(widget.page.tiles, t.id, t.x.clamp(0, l.cols - w), t.y.clamp(0, l.rows - h), w, h, l.cols, l.rows);
-          if (p == null) {
-            final others = widget.page.tiles.where((e) => e.id != t.id).toList();
-            final spot = freeSpot(others, w, h, l.cols, l.rows, near: (t.x, t.y));
-            if (spot != null) p = placeTile(widget.page.tiles, t.id, spot.$1, spot.$2, w, h, l.cols, l.rows);
-          }
-          if (p == null) return false;
-          _commit(p);
-          setState(() {});
-          return true;
-        },
+        onResize: (w, h) => _resizeTo(t, w, h),
         onRemove: () => _remove(t),
       ),
     );
@@ -1042,6 +1334,7 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
       );
     }
     if (!canEdit) {
+      if (look.widget && !widget.preview) child = _widgetGestures(t, child);
       // Tiles always own their touches (nothing falls through to the
       // long-press-to-edit layer behind them).
       child = Listener(behavior: HitTestBehavior.opaque, child: child);
@@ -1537,12 +1830,106 @@ class _Waiting extends StatelessWidget {
         const SizedBox(height: 6),
         Text(
           state.lanUrls.isEmpty
-              ? 'Connect over USB once (USB debugging on) and Mira\nremembers your PC for Wi-Fi.'
-              : 'Trying USB and ${state.lanUrls.length} Wi-Fi address(es).',
+              ? 'Plug the phone into your PC once and Mira\nremembers it for Wi‑Fi. Or pair with a code in Settings.'
+              : 'Trying USB and ${state.lanUrls.length} Wi‑Fi address${state.lanUrls.length == 1 ? '' : 'es'}.',
           textAlign: TextAlign.center,
           style: const TextStyle(color: kMuted),
         ),
       ],
+    ),
+  );
+}
+
+/// A PC notification as a capsule that drops in at the top and leaves.
+class _NotificationPill extends StatefulWidget {
+  const _NotificationPill({required this.app, required this.title, required this.body, required this.onGone, required this.hideAfter, required this.stillCurrent});
+  final String app, title, body;
+  final VoidCallback onGone;
+  final Duration hideAfter;
+  final bool Function() stillCurrent;
+  @override
+  State<_NotificationPill> createState() => _NotificationPillState();
+}
+
+class _NotificationPillState extends State<_NotificationPill> with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(vsync: this, duration: const Duration(milliseconds: 520), reverseDuration: const Duration(milliseconds: 300));
+  Timer? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    _a.forward();
+    _t = Timer(widget.hideAfter, _hide);
+  }
+
+  void _hide() {
+    if (!mounted) return;
+    _a.reverse().whenComplete(() {
+      if (mounted) widget.onGone();
+    });
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+    top: MediaQuery.paddingOf(context).top + 10,
+    left: 0,
+    right: 0,
+    child: Center(
+      child: AnimatedBuilder(
+        animation: _a,
+        builder: (context, child) {
+          final t = (_a.status == AnimationStatus.reverse ? Curves.easeIn : W.spring).transform(_a.value);
+          return Transform.translate(
+            offset: Offset(0, -70 * (1 - t)),
+            child: Opacity(opacity: _a.value.clamp(0.0, 1.0), child: Transform.scale(scale: 0.9 + 0.1 * t, child: child)),
+          );
+        },
+        child: GestureDetector(
+          onTap: _hide,
+          onVerticalDragEnd: (_) => _hide(),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 520, minWidth: 260),
+            padding: const EdgeInsets.fromLTRB(8, 8, 20, 8),
+            decoration: const ShapeDecoration(
+              color: Color(0xF5232326),
+              shape: StadiumBorder(side: BorderSide(color: W.hairline)),
+              shadows: [BoxShadow(color: Color(0x99000000), blurRadius: 24, offset: Offset(0, 8))],
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: const BoxDecoration(color: W.orange, shape: BoxShape.circle),
+                    child: const Icon(Icons.notifications_rounded, color: Colors.white, size: 20),
+                  ),
+                  const SizedBox(width: 12),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('${widget.app.toUpperCase()}  ·  ${widget.title}', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14)),
+                        if (widget.body.isNotEmpty) Text(widget.body, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink3)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -1589,6 +1976,18 @@ class _SettingsState extends State<_Settings> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (s.appUpdate != null) _UpdateCard(state: s),
+              const Text(
+                'Look',
+                style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 10),
+              _choice('Style', 'Widget: Apple-like widgets. Pebble: Material Expressive.', s.style, const {'widget': 'Widget', 'pebble': 'Pebble'}, (v) => s.setLook(style: v)),
+              _choice('Motion', 'Gentle living: glows drift and breathe slowly.', s.motion, const {'static': 'Only on touch', 'living': 'Gentle living'}, (v) => s.setLook(motion: v)),
+              if (s.widgetStyle) ...[
+                _choice('Canvas', 'Behind the widgets.', s.canvas, const {'black': 'Black', 'wallpaper': 'Dynamic'}, (v) => s.setLook(canvas: v)),
+                _choice('Glass', 'Real blur costs battery and GPU.', s.glass, const {'never': 'Never', 'imagery': 'Over art', 'all': 'Everywhere'}, (v) => s.setLook(glass: v)),
+              ],
+              const Divider(color: kLine, height: 28),
               const Text(
                 'Connection',
                 style: TextStyle(color: kText, fontSize: 18, fontWeight: FontWeight.w700),
@@ -1720,6 +2119,7 @@ class _SettingsState extends State<_Settings> {
                 title: const Text('Stay connected with the screen off', style: TextStyle(color: kText)),
                 subtitle: const Text('Shows a quiet notification while Mira runs in the background.', style: TextStyle(color: kMuted)),
               ),
+              if (!s.widgetStyle)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Column(
@@ -1780,6 +2180,29 @@ class _SettingsState extends State<_Settings> {
       ),
     );
   }
+
+  Widget _choice(String title, String sub, String value, Map<String, String> options, ValueChanged<String> onPick) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: const TextStyle(color: kText, fontSize: 16)),
+              Text(sub, style: const TextStyle(color: kMuted, fontSize: 12.5)),
+            ],
+          ),
+        ),
+        SegmentedButton<String>(
+          showSelectedIcon: false,
+          segments: [for (final e in options.entries) ButtonSegment(value: e.key, label: Text(e.value))],
+          selected: {value},
+          onSelectionChanged: (v) => onPick(v.first),
+        ),
+      ],
+    ),
+  );
 
   Widget _kv(String k, String v) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 3),

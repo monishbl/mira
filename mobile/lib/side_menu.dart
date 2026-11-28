@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'main.dart' show DeckGrid;
+import 'theme.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
 
@@ -19,6 +20,7 @@ class SideMenu extends StatefulWidget {
     required this.state,
     required this.deck,
     required this.page,
+    this.lead = 1,
     required this.deckSize,
     required this.onPage,
     required this.onEdit,
@@ -27,7 +29,10 @@ class SideMenu extends StatefulWidget {
   });
   final DeckState state;
   final DeckLayout deck;
-  final int page; // 0 = Home
+  final int page; // the pager's index
+
+  /// 1 if the built-in (Pebble) Home comes before your screens, else 0.
+  final int lead;
   final Size deckSize; // the page area, for true-to-shape previews
   final ValueChanged<int> onPage;
   final VoidCallback onEdit, onSettings, onClose;
@@ -62,8 +67,10 @@ class _SideMenuState extends State<SideMenu> {
     };
     final now = clockNow();
     final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
-    final count = 1 + widget.deck.pages.length;
+    final lead = widget.lead;
+    final count = lead + widget.deck.pages.length;
     final aspect = widget.deckSize.width / widget.deckSize.height.clamp(1, double.infinity);
+    if (look.widget) return _widgetMenu(context, s, icon, color, how, now, np, count, lead, aspect);
     return Material(
       color: const Color(0xFF0E0E10),
       child: SafeArea(
@@ -121,14 +128,14 @@ class _SideMenuState extends State<SideMenu> {
                   ),
                   itemCount: count,
                   itemBuilder: (context, i) => _Thumb(
-                    label: i == 0 ? 'Home' : widget.deck.pages[i - 1].name,
+                    label: i < lead ? 'Home' : widget.deck.pages[i - lead].name,
                     current: i == widget.page,
                     aspect: aspect,
                     onTap: () {
                       HapticFeedback.selectionClick();
                       widget.onPage(i);
                     },
-                    child: i == 0 ? _HomeThumb(state: s) : _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i - 1], size: widget.deckSize),
+                    child: i < lead ? _HomeThumb(state: s) : _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i - lead], size: widget.deckSize),
                   ),
                 ),
               ),
@@ -194,6 +201,171 @@ class _SideMenuState extends State<SideMenu> {
   }
 }
 
+extension on _SideMenuState {
+  /// Widget style: a dark glass panel with rounded inner edge, screen
+  /// previews as squircles, Control Center-like actions and a mini player.
+  Widget _widgetMenu(BuildContext context, DeckState s, IconData icon, Color color, String how, DateTime now, NowPlaying? np, int count, int lead, double aspect) {
+    final bytes = np?.artKey == null ? null : s.art[np!.artKey];
+    Widget action(IconData i, String label, VoidCallback onTap) => Expanded(
+      child: GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Container(
+          height: 64,
+          decoration: ShapeDecoration(color: W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20))),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(i, color: W.ink, size: 22),
+              const SizedBox(height: 4),
+              Text(label, style: W.body(12, color: W.ink2, weight: FontWeight.w500)),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Glass(
+      tint: look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D),
+      overImagery: false,
+      shape: const RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(34))),
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
+          right: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 18, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(s.host ?? 'Not connected', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(20, weight: FontWeight.w700)),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(6, 3, 10, 3),
+                            decoration: ShapeDecoration(color: color.withValues(alpha: 0.16), shape: const StadiumBorder()),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [Icon(icon, size: 14, color: color), const SizedBox(width: 5), Text(how, style: W.body(12, color: color, weight: FontWeight.w600))],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
+                      style: W.display(36, weight: FontWeight.w200),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text('SCREENS', style: W.eyebrow(11)),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: GridView.builder(
+                    padding: EdgeInsets.zero,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 10, crossAxisSpacing: 10, childAspectRatio: aspect * 0.78),
+                    itemCount: count,
+                    itemBuilder: (context, i) {
+                      final current = i == widget.page;
+                      return GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          widget.onPage(i);
+                        },
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: AnimatedContainer(
+                                duration: W.quick,
+                                clipBehavior: Clip.antiAlias,
+                                decoration: ShapeDecoration(
+                                  color: Colors.black,
+                                  shape: RoundedSuperellipseBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    side: BorderSide(color: current ? Colors.white : W.hairline, width: current ? 1.5 : 1),
+                                  ),
+                                ),
+                                child: i < lead ? _HomeThumb(state: s) : _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i - lead], size: widget.deckSize),
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              i < lead ? 'Home' : widget.deck.pages[i - lead].name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: W.body(12, color: current ? W.ink : W.ink3, weight: current ? FontWeight.w600 : FontWeight.w500),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    action(Icons.mouse_rounded, 'Touchpad', () {
+                      widget.onClose();
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
+                    }),
+                    const SizedBox(width: 8),
+                    action(Icons.apps_rounded, 'Edit', widget.onEdit),
+                    const SizedBox(width: 8),
+                    action(Icons.tune_rounded, 'Settings', widget.onSettings),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                // Mini player.
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: ShapeDecoration(color: W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20))),
+                  child: Row(
+                    children: [
+                      ClipRSuperellipse(
+                        borderRadius: BorderRadius.circular(10),
+                        child: SizedBox.square(
+                          dimension: 40,
+                          child: bytes == null ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4, size: 20)) : Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(np?.title ?? 'Nothing playing', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14)),
+                            if (np != null) Text(np.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12, color: W.ink3)),
+                          ],
+                        ),
+                      ),
+                      if (np != null)
+                        IconButton(
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            s.media('PlayPause');
+                          },
+                          icon: Icon(np.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: W.ink, size: 28),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Thumb extends StatelessWidget {
   const _Thumb({required this.label, required this.current, required this.aspect, required this.onTap, required this.child});
   final String label;
@@ -251,7 +423,7 @@ class _PagePreview extends StatelessWidget {
             height: size.height,
             child: Padding(
               padding: const EdgeInsets.all(8),
-              child: DeckGrid(layout: deck, page: page, state: state, onDragging: (_) {}, onMoveTo: (_) {}),
+              child: DeckGrid(layout: deck, page: page, state: state, onDragging: (_) {}, onMoveTo: (_) {}, preview: true),
             ),
           ),
         ),

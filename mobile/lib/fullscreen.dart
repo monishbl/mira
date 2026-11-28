@@ -14,7 +14,9 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'deck_state.dart';
+import 'expand.dart' show fitText, widgetDate, widgetDateStyle, widgetTimeStyle;
 import 'glance.dart';
+import 'theme.dart';
 import 'main.dart' show DeckGrid, showControlGallery;
 import 'tiles.dart';
 
@@ -129,7 +131,31 @@ class _ClockFacesState extends State<ClockFaces> {
     ],
   );
 
-  Widget _digits() => LayoutBuilder(
+  /// Widget style: exactly the clock widget's last morph frame.
+  Widget _widgetDigits() => LayoutBuilder(
+    builder: (context, c) => Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(width: c.maxWidth, height: 22, child: fitText(widgetDate(_now), widgetDateStyle.copyWith(fontSize: 12), align: Alignment.center)),
+          SizedBox(width: c.maxWidth * 0.86, height: c.maxHeight * 0.62, child: fitText(hhmm(_now), widgetTimeStyle, align: Alignment.center)),
+          Container(
+            width: c.maxWidth * 0.4,
+            height: 2,
+            color: Colors.white12,
+            alignment: Alignment.centerLeft,
+            child: AnimatedFractionallySizedBox(
+              duration: const Duration(milliseconds: 950),
+              widthFactor: _now.second / 59,
+              child: const ColoredBox(color: Colors.white70),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _digits() => look.widget ? _widgetDigits() : LayoutBuilder(
     builder: (context, c) => Center(
       child: Column(
         mainAxisSize: MainAxisSize.min,

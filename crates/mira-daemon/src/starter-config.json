@@ -6,26 +6,11 @@
       "rows": 4,
       "pages": [
         {
-          "id": "glance",
-          "name": "Glance",
-          "tiles": [
-            {
-              "id": "glance",
-              "x": 0,
-              "y": 0,
-              "w": 8,
-              "h": 4,
-              "label": "Glance",
-              "kind": "Glance"
-            }
-          ]
-        },
-        {
           "id": "home",
           "name": "Home",
           "tiles": [
             {
-              "id": "np",
+              "id": "home-np",
               "x": 0,
               "y": 0,
               "w": 4,
@@ -33,7 +18,7 @@
               "kind": "NowPlaying"
             },
             {
-              "id": "clock",
+              "id": "home-clock",
               "x": 4,
               "y": 0,
               "w": 4,
@@ -41,8 +26,17 @@
               "kind": "Clock"
             },
             {
-              "id": "mic",
+              "id": "home-weather",
               "x": 4,
+              "y": 2,
+              "w": 2,
+              "h": 2,
+              "label": "Weather",
+              "kind": "Weather"
+            },
+            {
+              "id": "home-mic",
+              "x": 6,
               "y": 2,
               "label": "Mic",
               "icon": "mic_off",
@@ -54,8 +48,8 @@
               }
             },
             {
-              "id": "speaker",
-              "x": 5,
+              "id": "home-speaker",
+              "x": 7,
               "y": 2,
               "label": "Speakers",
               "icon": "volume_off",
@@ -67,39 +61,28 @@
               }
             },
             {
-              "id": "ptt",
+              "id": "home-vol",
               "x": 6,
-              "y": 2,
-              "label": "Push to talk",
-              "icon": "mic",
-              "kind": "Button",
-              "on_press": {
-                "type": "mute",
-                "target": "in:default",
-                "mute": false
-              },
-              "on_release": {
-                "type": "mute",
-                "target": "in:default",
-                "mute": true
-              }
-            },
-            {
-              "id": "pad",
-              "x": 7,
-              "y": 2,
-              "label": "Touchpad",
-              "icon": "touchpad",
-              "kind": "Touchpad"
-            },
-            {
-              "id": "vol",
-              "x": 4,
               "y": 3,
-              "w": 4,
+              "w": 2,
               "label": "Volume",
               "kind": "Slider",
               "bind": "volume:out:default"
+            }
+          ]
+        },
+        {
+          "id": "glance",
+          "name": "Glance",
+          "tiles": [
+            {
+              "id": "glance",
+              "x": 0,
+              "y": 0,
+              "w": 8,
+              "h": 4,
+              "label": "Glance",
+              "kind": "Glance"
             }
           ]
         },

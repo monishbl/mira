@@ -12,6 +12,7 @@ import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
 import 'package:mira/expand.dart' show fullOpen, saverOn;
 import 'package:mira/glance.dart';
+import 'package:mira/theme.dart';
 import 'package:mira/tiles.dart';
 
 Future<void> _loadFonts() async {
@@ -27,6 +28,16 @@ Future<void> _loadFonts() async {
 
   await load('Roboto', ['Roboto-Regular.ttf', 'Roboto-Medium.ttf', 'Roboto-Bold.ttf', 'Roboto-Black.ttf']);
   await load('MaterialIcons', ['MaterialIcons-Regular.otf']);
+  Future<void> own(String family, List<String> files) async {
+    final loader = FontLoader(family);
+    for (final f in files) {
+      loader.addFont(Future.value(ByteData.sublistView(File('assets/fonts/$f').readAsBytesSync())));
+    }
+    await loader.load();
+  }
+
+  await own('Inter', ['Inter-Light.ttf', 'Inter-Regular.ttf', 'Inter-Medium.ttf', 'Inter-SemiBold.ttf', 'Inter-Bold.ttf']);
+  await own('JetBrainsMono', ['JetBrainsMono-Regular.ttf', 'JetBrainsMono-Medium.ttf']);
 }
 
 /// The daemon's real starter config, so previews can't drift from it.
@@ -74,6 +85,8 @@ DeckState _sample({bool editing = false, int page = 0}) {
   s.applyMessage({'Welcome': {'daemon_version': '0.1.0', 'host': 'system1', 'os': 'linux', 'lan_urls': []}});
   s.applyMessage({'Layout': layout});
   s.applyMessage({'TileState': {'tile': 'vol', 'state': {'Value': 0.62}}});
+  s.applyMessage({'TileState': {'tile': 'home-vol', 'state': {'Value': 0.62}}});
+  s.applyMessage({'TileState': {'tile': 'home-mic', 'state': {'On': true}}});
   s.applyMessage({'TileState': {'tile': 'mic', 'state': {'On': true}}});
   s.applyMessage({'TileState': {'tile': 'vol2', 'state': {'Value': 0.62}}});
   s.applyMessage({'TileState': {'tile': 'micvol', 'state': {'Value': 0.8}}});
@@ -168,7 +181,8 @@ void main() {
   });
 
   // The test phone uses 115% text; nothing may overflow there either.
-  for (final page in [0, 1, 2, 3, 4]) {
+  // Starter pages: 0 home, 1 glance, 2 controls, 3 shortcuts, 4 ai, 5 feeds (test-only).
+  for (final page in [0, 2, 3, 4, 5]) {
     testWidgets('large text, screen $page', (tester) async {
       tester.view.physicalSize = const Size(915, 412) * 2.5;
       tester.view.devicePixelRatio = 2.5;
@@ -176,9 +190,9 @@ void main() {
       await tester.pumpWidget(MediaQuery(
         data: const MediaQueryData(size: Size(915, 412), textScaler: TextScaler.linear(1.15)),
         child: MaterialApp(
-          theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+          theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
           builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.15)), child: w!),
-          home: DeckScreen(state: _sample(page: page), autoStart: false, startPage: 1),
+          home: DeckScreen(state: _sample(page: page), autoStart: false),
         ),
       ));
       await tester.pump(const Duration(milliseconds: 300));
@@ -188,6 +202,8 @@ void main() {
 
   // Home: cards left, clock right; long-press morphs fullscreen; idle = saver.
   testWidgets('home', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -332,6 +348,8 @@ void main() {
 
   // No queue (browser/YouTube): the cover-flow view shows just the song.
   testWidgets('home solo', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -367,6 +385,8 @@ void main() {
   });
 
   testWidgets('up next filmstrip', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     if (Platform.environment['FILMSTRIP'] != '1') return;
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
@@ -395,6 +415,8 @@ void main() {
   });
 
   testWidgets('media filmstrip', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     if (Platform.environment['FILMSTRIP'] != '1') return;
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
@@ -433,6 +455,8 @@ void main() {
   });
 
   testWidgets('glance tile', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -450,6 +474,8 @@ void main() {
 
   // Side-by-side check against the reference: seven coloured covers.
   testWidgets('coverflow reference', (tester) async {
+    look.style = 'pebble';
+    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(900, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -509,12 +535,137 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
   });
 
+  // Widget style with the dynamic wallpaper and gentle living motion.
+  testWidgets('widget home, dynamic canvas, living motion', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await s.setLook(canvas: 'wallpaper', motion: 'living');
+    addTearDown(() => look
+      ..canvas = 'black'
+      ..motion = 'static');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+    expect(ambient.value, greaterThan(1.5), reason: 'the ambient clock runs');
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/widget-living.png'));
+    await s.setLook(motion: 'static');
+    await tester.pump(const Duration(milliseconds: 100));
+    final frozen = ambient.value;
+    await tester.pump(const Duration(seconds: 1));
+    expect(ambient.value, frozen, reason: 'stops when motion is off');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // Widget style: opening a widget moves the widget itself (one element,
+  // same State) into the open view and back; nothing is copied or swapped.
+  testWidgets('widget morphs move the widget itself', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    Future<void> frames(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await frames(10);
+    State morphState(String type) => tester.state(find.byWidgetPredicate((w) => w.runtimeType.toString() == type).first);
+    for (final (label, type, golden) in [('23°', '_WeatherMorph', 'weather'), ('18:14', '_ClockMorph', 'clock')]) {
+      final before = type == '_ClockMorph' ? morphState(type) : null;
+      final els = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length;
+      await tester.tap(find.text(label).first);
+      await frames(14); // mid-flight
+      expect(tester.takeException(), isNull);
+      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, els, reason: '$label: moved, not copied');
+      if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'same element mid-flight');
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-$golden-mid.png'));
+      await frames(60);
+      expect(fullOpen.value, 1);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-$golden-open.png'));
+      await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
+      await frames(80);
+      expect(fullOpen.value, 0);
+      expect(tester.takeException(), isNull);
+      if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'the same element came back');
+    }
+    // A list widget opens as a card holding the widget itself.
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // Widget style chrome: the menu (from the edge grabber), Settings, edit
+  // mode and the widget gallery.
+  testWidgets('widget menu, settings, edit, gallery', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.catalog = [
+      CatalogEntry('np', 'Now playing', 'Media', null, 'NowPlaying', 4, 4),
+      CatalogEntry('clock', 'Clock', 'Time', null, 'Clock', 4, 2),
+      CatalogEntry('weather', 'Weather', 'Info', null, 'Weather', 2, 2),
+      CatalogEntry('mic', 'Mic mute', 'Audio', 'mic_off', 'Toggle', 1, 1),
+      CatalogEntry('cpu', 'CPU', 'System', null, 'Stat', 2, 2),
+      CatalogEntry('todo', 'Checklist', 'Info', null, 'Notes', 2, 2),
+    ];
+    final edits = <String>[];
+    s.editSink = edits.add;
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    Future<void> frames([int n = 30]) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    await frames();
+    await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
+    await frames();
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-menu.png'));
+    await tester.tap(find.text('Settings'));
+    await frames(40);
+    expect(tester.takeException(), isNull);
+    expect(find.text('Look'.toUpperCase()), findsOneWidget);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-settings.png'));
+    await tester.tap(find.text('Gentle living'));
+    await frames(10);
+    expect(s.motion, 'living');
+    await s.setLook(motion: 'static');
+    Navigator.of(tester.element(find.text('Settings').last)).pop();
+    await frames(30);
+    s.setEditing(true);
+    await frames(30);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-edit.png'));
+    await tester.tap(find.text('Add widget'));
+    await frames(40);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-gallery.png'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
-    'phone-landscape-controls': (Size(915, 412), false, 1),
-    'phone-landscape-shortcuts': (Size(915, 412), false, 2),
-    'phone-landscape-ai': (Size(915, 412), false, 3),
-    'phone-landscape-feeds': (Size(915, 412), false, 4),
+    'phone-landscape-controls': (Size(915, 412), false, 2),
+    'phone-landscape-shortcuts': (Size(915, 412), false, 3),
+    'phone-landscape-ai': (Size(915, 412), false, 4),
+    'phone-landscape-feeds': (Size(915, 412), false, 5),
     'phone-landscape-edit': (Size(915, 412), true, 0),
     'tablet-landscape': (Size(1280, 800), false, 0),
     'phone-portrait': (Size(412, 915), false, 0),
@@ -527,8 +678,8 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
-        home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false, startPage: 1),
+        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+        home: DeckScreen(state: _sample(editing: editing, page: page), autoStart: false),
       ));
       await tester.pump(const Duration(milliseconds: 300));
       expect(tester.takeException(), isNull); // no overflow errors

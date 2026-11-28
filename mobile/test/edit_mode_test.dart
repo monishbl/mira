@@ -34,7 +34,7 @@ Future<void> _pump(WidgetTester tester, DeckState s) async {
   addTearDown(tester.view.reset);
   await tester.pumpWidget(MaterialApp(
     theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg),
-    home: DeckScreen(state: s, autoStart: false, startPage: 1),
+    home: DeckScreen(state: s, autoStart: false),
   ));
   await tester.pump(const Duration(milliseconds: 100));
 }
@@ -100,7 +100,9 @@ void main() {
     await _frames(tester);
     expect(find.textContaining('SIZE'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Lights');
-    await tester.tap(find.text('2×2'));
+    await tester.dragUntilVisible(find.text('2×2').first, find.byType(ListView).last, const Offset(0, -80));
+    await _frames(tester, 300);
+    await tester.tap(find.text('2×2').first);
     await _frames(tester);
     expect(sent.where((e) => !e.contains('Place')).toList(), contains(contains('Lights')));
     final a = (_place(sent)['tiles'] as List).firstWhere((t) => t['tile'] == 'a');
@@ -113,6 +115,7 @@ void main() {
     await _pump(tester, s);
     await tester.tap(find.byKey(const ValueKey('b')));
     await _frames(tester);
+    await tester.dragUntilVisible(find.text('Two'), find.byType(ListView).last, const Offset(0, -120));
     await tester.tap(find.text('Two'));
     await _frames(tester);
     expect(sent.last, contains('"MoveToPage":{"tile":"b","page":"two"}'));
@@ -153,9 +156,9 @@ void main() {
       {'id': 'huge', 'name': 'Huge', 'category': 'Info', 'icon': null, 'kind': 'Weather', 'w': 8, 'h': 4},
     ]});
     await _pump(tester, s);
-    await tester.tap(find.text('Add control'));
+    await tester.tap(find.text('Add widget'));
     await _frames(tester);
-    expect(find.text('8×4 · no room'), findsOneWidget);
+    expect(find.text('No room here'), findsOneWidget);
     await tester.tap(find.text('Huge'));
     await _frames(tester, 100);
     expect(sent, isEmpty, reason: 'no request for something that cannot fit');
@@ -230,9 +233,9 @@ void main() {
     }
 
     await swipe(find.byKey(const ValueKey('vert')), const Offset(-400, 0));
-    expect(pager().controller!.page, 1, reason: 'sideways swipe on a vertical slider keeps the screen');
+    expect(pager().controller!.page, 0, reason: 'sideways swipe on a vertical slider keeps the screen');
     await swipe(find.byKey(const ValueKey('horiz')), const Offset(-300, 0));
-    expect(pager().controller!.page, 1);
+    expect(pager().controller!.page, 0);
     expect(presses, contains('slider:horiz'));
     expect(s.tileStates['horiz'], 0.0, reason: 'dragged left to the start');
     final bar = tester.getRect(find.text('Speakers'));
@@ -243,7 +246,7 @@ void main() {
     }
     await g.up();
     await _frames(tester, 500);
-    expect(pager().controller!.page, 1, reason: 'mixer bar keeps the screen');
+    expect(pager().controller!.page, 0, reason: 'mixer bar keeps the screen');
     expect(presses, contains('volume:out:spk'));
     // Empty space still swipes screens.
     final grid = tester.getRect(find.byType(DeckGrid).first);
@@ -254,7 +257,7 @@ void main() {
     }
     await e.up();
     await _frames(tester, 1500);
-    expect(pager().controller!.page, closeTo(2, 0.01));
+    expect(pager().controller!.page, closeTo(1, 0.01));
   });
 
   testWidgets('AI session detail page: agents, worktrees, tasks, activity', (tester) async {
