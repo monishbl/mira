@@ -35,6 +35,10 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
             when (call.method) {
                 "usb" -> result.success(UsbLink.connected)
                 "canInstall" -> result.success(canInstall())
+                "battery" -> {
+                    val bm = activity.getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
+                    result.success(mapOf("level" to bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY), "charging" to bm.isCharging))
+                }
                 "canReopen" -> result.success(Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(activity))
                 "allowReopen" -> {
                     activity.startActivity(

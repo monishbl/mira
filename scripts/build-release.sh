@@ -7,6 +7,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.local/share/flutter/bin:$HOME/.cargo/bin:$PATH"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+# Gradle (and the Rust build it drives) needs JDK 21; a newer default Java breaks it.
+if [ -z "${JAVA_HOME:-}" ] && [ -d /usr/lib/jvm/java-21-openjdk ]; then
+  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+fi
 mkdir -p dist
 
 echo "==> admin panel"
@@ -16,15 +20,20 @@ echo "==> mirad"
 cargo build --release -p mira-daemon
 cp target/release/mirad dist/
 
-echo "==> Android APKs"
-(cd mobile && flutter build apk --release --split-per-abi)
+# One version for everything: Cargo.toml's. Android's build number must only
+# grow: 1.2.3 → 10203 (flutter adds 1000/2000/4000 per ABI split).
+VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+IFS=. read -r MA MI PA <<< "${VERSION%%-*}"
+BUILD=$((MA * 10000 + MI * 100 + PA))
+
+echo "==> Android APKs ($VERSION, build $BUILD)"
+(cd mobile && flutter build apk --release --split-per-abi --build-name "$VERSION" --build-number "$BUILD")
 cp mobile/build/app/outputs/flutter-apk/app-*-release.apk dist/
 
 (cd dist && sha256sum mirad app-*-release.apk > SHA256SUMS)
 
 # Update manifest (asset URLs are relative to latest.json; host dist/ anywhere,
 # or point mirad at file:///path/to/dist/latest.json).
-VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 sum() { sha256sum "dist/$1" | cut -d' ' -f1; }
 {
   echo "{"

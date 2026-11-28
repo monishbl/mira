@@ -287,6 +287,28 @@ class DeckState extends ChangeNotifier {
   double? updateProgress;
   String? updateError;
 
+  Timer? _vitals;
+
+  /// Battery, memory and link path to the PC every 5 minutes (its log shows
+  /// how the phone holds up over hours).
+  void _startVitals() {
+    if (pressSink != null || _vitals != null) return;
+    _vitals = Timer.periodic(const Duration(minutes: 5), (_) => sendVitals());
+  }
+
+  Future<void> sendVitals() async {
+    if (path == LinkPath.offline) return;
+    final b = await _native.invokeMethod<Map>('battery').catchError((_) => null);
+    _sendMsg({
+      'Vitals': {
+        'battery': (b?['level'] as int?) ?? -1,
+        'charging': b?['charging'] == true,
+        'rss_mb': ProcessInfo.currentRss ~/ (1024 * 1024),
+        'path': path.name,
+      },
+    });
+  }
+
   /// May Mira reopen itself after an update ("Display over other apps")?
   bool canReopen = true;
 
@@ -473,6 +495,7 @@ class DeckState extends ChangeNotifier {
     pcKey = active == null ? null : base64Decode(active.key);
     lanUrls = active?.urls ?? (_prefs!.getStringList('lan_urls') ?? []);
     if (stayConnected) unawaited(Background.start(statusText));
+    _startVitals();
     await _sub?.cancel();
     _sub = link
         .start(
@@ -666,6 +689,7 @@ class DeckState extends ChangeNotifier {
     final body = m[type];
     switch (type) {
       case 'Welcome':
+        if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
         host = body['host'];
         final urls = [for (final u in body['lan_urls'] as List) u as String];
         if (urls.isNotEmpty) lanUrls = [...urls, ...lanUrls.where((u) => !urls.contains(u))];

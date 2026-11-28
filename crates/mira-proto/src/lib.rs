@@ -67,6 +67,16 @@ pub enum ClientMsg {
         target: String,
     },
     /// Replace the world clock cities (saved on the PC, sent to every phone).
+    /// Phone health, every few minutes (logged on the PC for soak tests).
+    Vitals {
+        /// 0-100, or -1 if unknown.
+        battery: i32,
+        charging: bool,
+        /// The app's resident memory, MB.
+        rss_mb: u32,
+        /// "usb", "wifi", "remote"…
+        path: String,
+    },
     /// A piece of the offered app update (see [`ServerMsg::AppUpdate`]).
     ApkChunk {
         offset: u64,

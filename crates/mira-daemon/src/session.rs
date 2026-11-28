@@ -325,6 +325,9 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::System { cmd } => crate::system::run(cmd),
+        ClientMsg::Vitals { battery, charging, rss_mb, path } => {
+            info!(battery, charging, rss_mb, path, "phone vitals");
+        }
         ClientMsg::ApkChunk { offset } => {
             let apk = hub.apk.borrow().clone();
             if let Some(a) = apk {
