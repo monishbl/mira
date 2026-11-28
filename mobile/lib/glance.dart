@@ -8,6 +8,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+
+import 'theme.dart' show SafeClamp;
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
@@ -320,7 +322,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
     final keys = [for (final c in covers) c.key];
     final curKey = keys.isEmpty
         ? null
-        : keys[current.clamp(0, keys.length - 1)];
+        : keys[current.within(0, keys.length - 1)];
     if (_keys.isEmpty) {
       _keys = keys;
       _current = current;
@@ -329,7 +331,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
       return;
     }
     if (!_listEq(keys, _keys)) {
-      final front = _pos.value.round().clamp(0, _keys.length - 1);
+      final front = _pos.value.round().within(0, _keys.length - 1);
       final moved = keys.indexOf(_keys[front]);
       final target = _target;
       if (moved < 0) {
@@ -348,7 +350,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
         _jumpTo(_pos.value + shift);
         if (target != null)
           _springTo(
-            (target + shift).clamp(0, keys.length - 1.0),
+            (target + shift).within(0, keys.length - 1.0),
             user: _userMotion,
           );
       }
@@ -416,7 +418,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
         CoverFlowStage.debugPos = pos;
         CoverFlowStage.debugFrontKey = covers.isEmpty
             ? null
-            : covers[pos.round().clamp(0, covers.length - 1)].key;
+            : covers[pos.round().within(0, covers.length - 1)].key;
         // Far cards first so the front one sits on top.
         final order = [
           for (var i = 0; i < covers.length; i++)
@@ -449,9 +451,8 @@ class _CoverFlowStageState extends State<CoverFlowStage>
             _dragging = false;
             final v = -(d.primaryVelocity ?? 0) / _step; // cards per second
             // Project where a free glide would stop, then snap there.
-            final target = (_pos.value + v * 0.22).roundToDouble().clamp(
-              0.0,
-              covers.length - 1.0,
+            final target = (_pos.value + v * 0.22).roundToDouble().within(
+              0.0, covers.length - 1.0,
             );
             _springTo(target, velocity: v, user: true);
             _armReturn();
@@ -459,7 +460,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
           onHorizontalDragCancel: () {
             _dragging = false;
             _springTo(
-              _pos.value.roundToDouble().clamp(0.0, covers.length - 1.0),
+              _pos.value.roundToDouble().within(0.0, covers.length - 1.0),
               user: true,
             );
             _armReturn();
@@ -485,7 +486,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
           ),
         );
         if (!widget.framed) return stage;
-        final frontCover = covers[pos.round().clamp(0, covers.length - 1)];
+        final frontCover = covers[pos.round().within(0, covers.length - 1)];
         final homeLeft = _current < _front;
         return Center(
           child: Container(
@@ -609,7 +610,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
   /// and over the side covers. Full while a cover rests in the middle; shrinks as the strip
   /// moves (swipes, song changes) and blooms back as it settles.
   Widget _glow(List<Cover> covers, double pos, _Geometry g) {
-    final front = covers[pos.round().clamp(0, covers.length - 1)];
+    final front = covers[pos.round().within(0, covers.length - 1)];
     final color = _colorOf(front) ?? const Color(0xFFC79A74);
     final settle = Curves.easeOut.transform(
       (1 - (pos - pos.round()).abs() * 2).clamp(0.0, 1.0),

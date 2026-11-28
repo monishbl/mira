@@ -7,6 +7,8 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+
+import 'theme.dart' show SafeClamp;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -44,7 +46,7 @@ class MiraKeyboardState extends State<MiraKeyboard> {
   final mods = <String, _Mod>{'shift': _Mod.off, 'ctrl': _Mod.off, 'alt': _Mod.off, 'super': _Mod.off};
   DateTime _lastShiftTap = DateTime(0);
 
-  KbLayout get layout => layoutById(enabled[current.clamp(0, enabled.length - 1)]);
+  KbLayout get layout => layoutById(enabled[current.within(0, enabled.length - 1)]);
 
   @override
   void initState() {
@@ -59,7 +61,7 @@ class MiraKeyboardState extends State<MiraKeyboard> {
     if (!mounted) return;
     setState(() {
       enabled = (saved != null && saved.isNotEmpty) ? saved : defaultLayouts(device);
-      current = (prefs.getInt('kb_current') ?? 0).clamp(0, enabled.length - 1);
+      current = (prefs.getInt('kb_current') ?? 0).within(0, enabled.length - 1);
     });
   }
 
@@ -219,7 +221,7 @@ class MiraKeyboardState extends State<MiraKeyboard> {
     setState(() {
       final cur = layout.id;
       enabled = chosen;
-      current = enabled.indexOf(cur).clamp(0, enabled.length - 1);
+      current = enabled.indexOf(cur).within(0, enabled.length - 1);
     });
     _save();
   }
@@ -457,7 +459,7 @@ class _KeyState extends State<_Key> {
   void _onMove(PointerMoveEvent e) {
     _finger = e.position;
     if (_popup == null) return;
-    final i = ((e.position.dx - _popupLeft) / _altWidth).floor().clamp(0, widget.alternates.length - 1);
+    final i = ((e.position.dx - _popupLeft) / _altWidth).floor().within(0, widget.alternates.length - 1);
     if (i != _alt) {
       HapticFeedback.selectionClick();
       _alt = i;
@@ -484,9 +486,9 @@ class _KeyState extends State<_Key> {
     final screenW = MediaQuery.of(context).size.width;
     final width = _altWidth * widget.alternates.length;
     // First alternate right under the finger.
-    final left = (_finger.dx - _altWidth / 2).clamp(4.0, screenW - width - 4);
+    final left = (_finger.dx - _altWidth / 2).within(4.0, screenW - width - 4);
     _popupLeft = left;
-    _alt = ((_finger.dx - left) / _altWidth).floor().clamp(0, widget.alternates.length - 1);
+    _alt = ((_finger.dx - left) / _altWidth).floor().within(0, widget.alternates.length - 1);
     _popup = OverlayEntry(
       builder: (_) => Positioned(
         left: left,

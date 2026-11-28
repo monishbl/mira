@@ -971,6 +971,80 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // Every widget on every screen: long-press (menu), tap a menu entry, tap
+  // the widget itself — no errors anywhere (an error is a grey screen).
+  testWidgets('every widget survives long-press and tap', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.pressSink = (_) {};
+    s.editSink = (_) {};
+    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'), home: DeckScreen(state: s, autoStart: false)));
+    Future<void> frames([int n = 30]) async { for (var i = 0; i < n; i++) { await tester.pump(const Duration(milliseconds: 20)); } }
+    await frames();
+    final pager = tester.widget<PageView>(find.byType(PageView).first).controller!;
+    final problems = <String>[];
+    final pages = s.layout!.pages.where((p) => !s.isSubPage(p.id)).toList();
+    for (var pi = 0; pi < pages.length; pi++) {
+      pager.jumpToPage(pi);
+      await frames();
+      final grid = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'DeckGrid').hitTestable();
+      if (grid.evaluate().isEmpty) continue;
+      final box = tester.getRect(grid.first);
+      final page = pages[pi];
+      for (final t in page.tiles) {
+        final cw = box.width / s.layout!.cols, ch = box.height / s.layout!.rows;
+        final c = Offset(box.left + (t.x + t.w / 2) * cw, box.top + (t.y + t.h / 2) * ch);
+        for (final action in ['hold', 'tap']) {
+          final g = await tester.startGesture(c);
+          if (action == 'hold') await tester.pump(const Duration(milliseconds: 700));
+          await g.up();
+          await frames(40);
+          final e = tester.takeException();
+          if (e != null) problems.add('${page.name}/${t.kind}${t.metric == null ? '' : '(${t.metric})'} $action: $e');
+          // Close whatever opened (menu, card, full view).
+          while (Navigator.of(tester.element(find.byType(DeckScreen))).canPop()) {
+            Navigator.of(tester.element(find.byType(DeckScreen))).pop();
+            await frames(40);
+            final e2 = tester.takeException();
+            if (e2 != null) problems.add('${page.name}/${t.kind} $action close: $e2');
+          }
+        }
+      }
+    }
+    // Edit mode: tapping a widget opens its card (size, look, move…).
+    pager.jumpToPage(0);
+    await frames();
+    s.setEditing(true);
+    await frames(40);
+    for (var pi = 0; pi < pages.length; pi++) {
+      pager.jumpToPage(pi);
+      await frames();
+      final grid = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'DeckGrid').hitTestable();
+      if (grid.evaluate().isEmpty) continue;
+      final box = tester.getRect(grid.first);
+      for (final t in pages[pi].tiles) {
+        final cw = box.width / s.layout!.cols, ch = box.height / s.layout!.rows;
+        await tester.tapAt(Offset(box.left + (t.x + t.w / 2) * cw, box.top + (t.y + t.h / 2) * ch));
+        await frames(40);
+        final e = tester.takeException();
+        if (e != null) problems.add('edit ${pages[pi].name}/${t.kind}: $e');
+        while (Navigator.of(tester.element(find.byType(DeckScreen))).canPop()) {
+          Navigator.of(tester.element(find.byType(DeckScreen))).pop();
+          await frames(40);
+          final e2 = tester.takeException();
+          if (e2 != null) problems.add('edit ${pages[pi].name}/${t.kind} close: $e2');
+        }
+      }
+    }
+    s.setEditing(false);
+    await frames();
+    expect(problems, isEmpty, reason: problems.join('\n'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  });
+
   // A slow pull down (like a real finger) closes the clock; so does a
   // pull that starts while it is still opening.
   testWidgets('slow pull closes a view', (tester) async {

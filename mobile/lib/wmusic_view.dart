@@ -159,7 +159,7 @@ class _LyricsPageState extends State<LyricsPage> {
     final np = s.nowPlaying;
     if (lines.isEmpty || np == null) return;
     final pos = np.positionMs ?? 0, len = np.lengthMs ?? 0;
-    final i = s.lyricsSynced ? _indexAt(lines, pos) : (len > 0 ? (pos / len * lines.length).floor().clamp(0, lines.length - 1) : 0);
+    final i = s.lyricsSynced ? _indexAt(lines, pos) : (len > 0 ? (pos / len * lines.length).floor().within(0, lines.length - 1) : 0);
     if (i == _cur) return;
     setState(() => _cur = i);
     if (DateTime.now().isBefore(_userUntil) || i < 0 || i >= _keys.length) return;

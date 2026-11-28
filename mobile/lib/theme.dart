@@ -34,6 +34,13 @@ class LookPrefs {
 
 final look = LookPrefs();
 
+/// `clamp` that never throws: if the bounds cross (an empty list, a box
+/// smaller than its content…) it gives [lo]. Plain clamp throws there, and a
+/// throw during build is a grey screen.
+extension SafeClamp<T extends num> on T {
+  T within(T lo, T hi) => (hi < lo ? lo : clamp(lo, hi)) as T;
+}
+
 /// Settings → About → Frame meter.
 final fpsMeter = ValueNotifier<bool>(false);
 

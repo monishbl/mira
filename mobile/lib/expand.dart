@@ -1898,7 +1898,7 @@ class _ListMorphState extends State<_ListMorph> {
     final paneW = A.width * 0.38;
     Rect rowF(int i) => Rect.fromLTWH(A.left + 24, A.top + 56 + i * 64.0, paneW, 56);
     final detailF = Rect.fromLTWH(A.left + 24 + paneW + 18, A.top + 56, A.width - paneW - 66, A.height - 76);
-    final sel = rows.isEmpty ? 0 : _sel.clamp(0, rows.length - 1);
+    final sel = rows.isEmpty ? 0 : _sel.within(0, rows.length - 1);
     final children = <Widget>[
       _bg(_homeFill(m.look), _solid(Colors.black), t),
       if (!chip)

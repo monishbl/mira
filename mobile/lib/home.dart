@@ -10,6 +10,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+
+import 'theme.dart' show SafeClamp;
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -426,7 +428,7 @@ class _CardStackState extends State<CardStack> {
   Widget build(BuildContext context) {
     final cards = widget.kinds;
     final s = widget.state;
-    final cur = cards.isEmpty ? null : cards[_cur.clamp(0, cards.length - 1)];
+    final cur = cards.isEmpty ? null : cards[_cur.within(0, cards.length - 1)];
     return ClipRRect(
       borderRadius: BorderRadius.circular(26),
       child: Stack(

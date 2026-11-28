@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderMetaData;
 import 'package:flutter/scheduler.dart' show Ticker;
@@ -41,6 +42,10 @@ import 'wtiles.dart'
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // In the installed app a build error paints its whole area flat grey (a
+  // menu or popup = the whole screen). Draw nothing there instead, so the
+  // rest of the screen stays usable; the error is still logged.
+  if (kReleaseMode) ErrorWidget.builder = (_) => const SizedBox.shrink();
   await RustLib.init();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   WakelockPlus.enable(); // a desk panel should stay on
@@ -625,7 +630,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   String? get _pageId {
     final pages = _deckPages;
     if (pages.isEmpty) return null;
-    return pages[(page - _lead).clamp(0, pages.length - 1)].id;
+    return pages[(page - _lead).within(0, pages.length - 1)].id;
   }
 
   @override
@@ -1416,12 +1421,12 @@ class _DeckGridState extends State<DeckGrid>
     final sx = cw + gap, sy = ch + gap;
     final l = widget.layout;
     if (_resizing) {
-      final w = ((t.w * sx + _delta.dx) / sx).round().clamp(1, l.cols - t.x);
-      final h = ((t.h * sy + _delta.dy) / sy).round().clamp(1, l.rows - t.y);
+      final w = ((t.w * sx + _delta.dx) / sx).round().within(1, l.cols - t.x);
+      final h = ((t.h * sy + _delta.dy) / sy).round().within(1, l.rows - t.y);
       return (t.x, t.y, w, h);
     }
-    final x = ((t.x * sx + _delta.dx) / sx).round().clamp(0, l.cols - t.w);
-    final y = ((t.y * sy + _delta.dy) / sy).round().clamp(0, l.rows - t.h);
+    final x = ((t.x * sx + _delta.dx) / sx).round().within(0, l.cols - t.w);
+    final y = ((t.y * sy + _delta.dy) / sy).round().within(0, l.rows - t.h);
     return (x, y, t.w, t.h);
   }
 
@@ -1573,8 +1578,8 @@ class _DeckGridState extends State<DeckGrid>
     var p = placeTile(
       widget.page.tiles,
       t.id,
-      t.x.clamp(0, l.cols - w),
-      t.y.clamp(0, l.rows - h),
+      t.x.within(0, l.cols - w),
+      t.y.within(0, l.rows - h),
       w,
       h,
       l.cols,

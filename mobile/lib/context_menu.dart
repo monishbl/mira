@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // Widget style: long-press a widget and a small menu grows beside it (like
 // iOS's long-press menu): edit the screen, change the size, remove.
 
@@ -40,11 +42,15 @@ class _MenuRoute extends PopupRoute<void> {
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
     final size = MediaQuery.sizeOf(context);
     const w = 236.0;
-    final h = items.length * 46.0 + 12;
+    // Never taller than the screen (long menus scroll).
+    final maxH = math.max(60.0, size.height - 16);
+    final h = math.min(items.length * 46.0 + 12, maxH);
     // Beside the widget, on the side with room; vertically aligned with it.
+    // (Clamps whose bounds could cross threw — a grey screen — so they're safe.)
+    double fit(double v, double lo, double hi) => hi < lo ? lo : v.clamp(lo, hi);
     final right = anchor.right + 12 + w <= size.width - 8;
-    final left = right ? anchor.right + 12 : (anchor.left - 12 - w).clamp(8.0, size.width - w - 8);
-    final top = anchor.top.clamp(8.0, size.height - h - 8);
+    final left = right ? anchor.right + 12 : fit(anchor.left - 12 - w, 8, size.width - w - 8);
+    final top = fit(anchor.top, 8, size.height - h - 8);
     final origin = right ? Alignment.topLeft : Alignment.topRight;
     return Stack(
       children: [
@@ -70,14 +76,17 @@ class _MenuRoute extends PopupRoute<void> {
                   shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: W.hairline)),
                   shadows: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 12))],
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final (i, it) in items.indexed) ...[
-                      if (i > 0 && items[i - 1].danger != it.danger) const Divider(height: 9, thickness: 0.5, color: W.hairline),
-                      _Row(item: it),
+                constraints: BoxConstraints(maxHeight: maxH),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (i, it) in items.indexed) ...[
+                        if (i > 0 && items[i - 1].danger != it.danger) const Divider(height: 9, thickness: 0.5, color: W.hairline),
+                        _Row(item: it),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
