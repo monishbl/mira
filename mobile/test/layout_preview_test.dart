@@ -686,6 +686,61 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  // Sensor widgets (temps, GPU, fans, battery, cores) in every style.
+  testWidgets('sensor widgets, all styles', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    Map<String, dynamic> st(String id, int x, int y, int w, int h, String metric) =>
+        {'id': id, 'x': x, 'y': y, 'w': w, 'h': h, 'label': '', 'icon': null, 'kind': {'Stat': {'metric': metric}}};
+    s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
+      {'id': 'sens', 'name': 'Sensors', 'tiles': [
+        st('t1', 0, 0, 2, 2, 'cpu_temp'), st('t2', 2, 0, 2, 2, 'gpu'), st('t3', 4, 0, 4, 2, 'cores'),
+        st('t4', 0, 2, 4, 2, 'temps'), st('t5', 4, 2, 2, 2, 'fans'), st('t6', 6, 2, 2, 1, 'battery'), st('t7', 6, 3, 2, 1, 'mem'),
+      ]},
+    ]}});
+    s.applyMessage({'Stats': {
+      'cpu_pct': 34, 'per_core_pct': [12, 40, 88, 20, 33, 65, 5, 18, 22, 70, 41, 9], 'mem_used': 12 << 30, 'mem_total': 32 << 30, 'swap_used': 0,
+      'swap_total': 0, 'cpu_temp_c': 72.0, 'net_rx_bps': 1200, 'net_tx_bps': 800, 'disks': [], 'uptime_s': 3600,
+    }});
+    for (final t in [58, 61, 66, 70, 72, 69, 72]) {
+      s.applyMessage({'Sensors': {
+        'temps': [
+          {'id': 'coretemp/temp1', 'label': 'Package id 0', 'group': 'cpu', 'value': t},
+          {'id': 'coretemp/temp2', 'label': 'Core 0', 'group': 'core', 'value': t - 1},
+          {'id': 'nvme/temp1', 'label': 'Composite', 'group': 'disk', 'value': 43.8},
+          {'id': 'dell_ddv/temp2', 'label': 'Ambient', 'group': 'board', 'value': 48},
+          {'id': 'dell_ddv/temp3', 'label': 'Memory', 'group': 'board', 'value': 53},
+          {'id': 'iwl/temp1', 'label': 'Wi‑Fi', 'group': 'other', 'value': 45},
+        ],
+        'fans': [{'id': 'dell_ddv/fan1', 'label': 'CPU Fan', 'group': 'fan', 'value': 3407}],
+        'gpu': {'name': 'Intel GPU', 'load_pct': null, 'temp_c': null, 'vram_used': null, 'vram_total': null, 'power_w': null, 'mhz': 650 + t * 3},
+        'battery': {'pct': 100, 'charging': true, 'power_w': 4.2},
+        'cpu_mhz': 2840,
+      }});
+    }
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/widget-sensors.png'));
+    for (final (id, style) in [('t1', 'number'), ('t2', 'graph'), ('t3', 'gauge'), ('t4', 'gauge'), ('t5', 'graph'), ('t6', 'gauge')]) {
+      await s.setTileStyle(id, style);
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/widget-sensors-styles.png'));
+    // No sensors at all: a calm "not available" note, not an error.
+    s.applyMessage({'Sensors': {'temps': [], 'fans': [], 'gpu': null, 'battery': null, 'cpu_mhz': null}});
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Not available on'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 2),

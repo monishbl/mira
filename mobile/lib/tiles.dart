@@ -95,7 +95,7 @@ Widget _tileOf(TileDef t, DeckState s) => look.widget
         'NowPlaying' => WMusic(state: s),
         'Clock' => WClock(state: s),
         'Weather' => WWeather(state: s),
-        'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s),
+        'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
         _ => _classic(t, s),
       }
     : _classic(t, s);

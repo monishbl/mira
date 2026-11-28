@@ -29,6 +29,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut np_sent = NpSent::default();
     let (mut ai_last_key, mut ai_last_at, mut ai_due) = (String::new(), tokio::time::Instant::now(), None);
     let mut stats_rx = hub.stats.clone();
+    let mut sensors_rx = hub.sensors.clone();
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
     let mut hooks_rx = hub.hooks.subscribe();
@@ -147,6 +148,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Layout(layout)).await;
                     let catalog = catalog_for(&hub);
                     send(ServerMsg::Catalog(catalog)).await;
+                    send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(&hub) }).await;
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
@@ -265,6 +267,12 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Stats(st)).await;
                 }
             }
+            Ok(()) = sensors_rx.changed() => {
+                let se = sensors_rx.borrow_and_update().clone();
+                if media.stats.is_some() {
+                    send(ServerMsg::Sensors(se)).await;
+                }
+            }
         }
     }
 }
@@ -340,6 +348,7 @@ async fn handle<F, Fut>(
             send(ServerMsg::Layout(layout)).await;
             let catalog = catalog_for(hub);
             send(ServerMsg::Catalog(catalog)).await;
+            send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(hub) }).await;
             let on = *hub.dnd.borrow();
             send(ServerMsg::Dnd { on }).await;
             let offer = hub.apk.borrow().clone();

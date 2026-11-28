@@ -486,101 +486,464 @@ String _bytes(num n) {
   return '${v.toStringAsFixed(v < 10 && i > 0 ? 1 : 0)} ${u[i]}';
 }
 
-/// CPU / memory / network: a big light number, a caps label, and (when
-/// there's room) a sparkline over a glow in the metric's colour.
+/// Colour for a temperature: cool blue → green → orange → red.
+Color tempColor(double c) {
+  const stops = [(35.0, Color(0xFF5AC8FA)), (55.0, W.green), (75.0, W.orange), (90.0, W.red)];
+  if (c <= stops.first.$1) return stops.first.$2;
+  for (var i = 1; i < stops.length; i++) {
+    if (c <= stops[i].$1) {
+      final (a, ca) = stops[i - 1];
+      final (b, cb) = stops[i];
+      return Color.lerp(ca, cb, (c - a) / (b - a))!;
+    }
+  }
+  return stops.last.$2;
+}
+
+/// One stat's figures, whatever it measures.
+class _Stat {
+  _Stat({required this.label, this.value, this.unit = '', this.sub, this.frac, this.hist = const [], this.max = 100, this.color = W.green, this.rows = const [], this.bars = const []});
+  final String label;
+  final String? value; // null: not available on this PC
+  final String unit;
+  final String? sub;
+  final double? frac; // 0..1 for the gauge
+  final List<double> hist;
+  final double max;
+  final Color color;
+  final List<(String, String, double, Color)> rows; // name, value, 0..1, colour
+  final List<double> bars; // per-core loads 0..100
+}
+
+/// The style a stat shows in when you haven't picked one.
+String defaultStatStyle(String metric) => switch (metric) {
+  'cpu_temp' || 'gpu' || 'fans' => 'gauge',
+  'battery' => 'number',
+  _ => 'graph',
+};
+
+/// Stat styles that make sense for [metric].
+const statStyles = {'gauge': 'Gauge', 'graph': 'Graph', 'number': 'Number'};
+
+/// CPU, memory, network, temperatures, GPU, fans, battery, cores: as a
+/// gauge (dial with ticks), a graph (number + sparkline) or a big number.
 class WStat extends StatelessWidget {
-  const WStat({super.key, required this.metric, required this.label, required this.state});
+  const WStat({super.key, required this.metric, required this.label, required this.state, this.tileId});
   final String metric, label;
   final DeckState state;
+  final String? tileId;
+
+  _Stat _read() {
+    final st = state.stats, se = state.sensors;
+    final temps = ((se?['temps'] as List?) ?? const []).cast<Map>();
+    double? maxOf(String g) {
+      final v = temps.where((t) => t['group'] == g).map((t) => (t['value'] as num).toDouble());
+      return v.isEmpty ? null : v.reduce(math.max);
+    }
+
+    switch (metric) {
+      case 'cpu':
+        if (st == null) return _Stat(label: 'CPU');
+        final pct = (st['cpu_pct'] as num).toDouble();
+        final t = maxOf('cpu') ?? (st['cpu_temp_c'] as num?)?.toDouble();
+        return _Stat(
+          label: 'CPU',
+          value: '${pct.round()}',
+          unit: '%',
+          sub: t == null ? null : '${t.round()}°',
+          frac: pct / 100,
+          hist: state.cpuHistory,
+          color: pct > 80 ? W.red : (pct > 50 ? W.orange : W.green),
+        );
+      case 'mem':
+        if (st == null) return _Stat(label: 'Memory');
+        final used = st['mem_used'] as num, total = st['mem_total'] as num;
+        final pct = used / math.max(1, total) * 100;
+        return _Stat(label: 'Memory', value: '${pct.round()}', unit: '%', sub: '${_bytes(used)} of ${_bytes(total)}', frac: pct / 100, hist: state.memHistory, color: W.purple);
+      case 'net':
+        if (st == null) return _Stat(label: 'Network');
+        final parts = _bytes((st['net_rx_bps'] as num) + (st['net_tx_bps'] as num)).split(' ');
+        final hist = state.netHistory;
+        final mx = hist.isEmpty ? 1.0 : hist.reduce(math.max).clamp(1.0, double.infinity);
+        return _Stat(
+          label: 'Network',
+          value: parts.first,
+          unit: ' ${parts.last}/s',
+          sub: '↓ ${_bytes(st['net_rx_bps'] as num)}/s  ↑ ${_bytes(st['net_tx_bps'] as num)}/s',
+          frac: hist.isEmpty ? 0 : hist.last / mx,
+          hist: hist,
+          max: mx,
+          color: W.teal,
+        );
+      case 'cpu_temp':
+        final t = maxOf('cpu') ?? maxOf('core');
+        if (t == null) return _Stat(label: 'CPU temp');
+        return _Stat(label: 'CPU temp', value: '${t.round()}', unit: '°', sub: state.stats == null ? null : 'Load ${(state.stats!['cpu_pct'] as num).round()}%', frac: ((t - 20) / 80).clamp(0.0, 1.0), hist: state.cpuTempHistory, color: tempColor(t));
+      case 'gpu':
+        final g = se?['gpu'] as Map?;
+        if (g == null) return _Stat(label: 'GPU');
+        final load = (g['load_pct'] as num?)?.toDouble(), temp = (g['temp_c'] as num?)?.toDouble(), mhz = (g['mhz'] as num?)?.toDouble();
+        final vram = g['vram_total'] == null ? null : '${_bytes(g['vram_used'] ?? 0)} of ${_bytes(g['vram_total'])}';
+        final subs = [if (load != null && temp != null) '${temp.round()}°', ?vram, if (g['power_w'] != null) '${(g['power_w'] as num).round()} W', if (load == null && mhz != null && temp != null) '${mhz.round()} MHz'];
+        final (v, u, f) = load != null
+            ? ('${load.round()}', '%', load / 100)
+            : temp != null
+            ? ('${temp.round()}', '°', ((temp - 20) / 80).clamp(0.0, 1.0))
+            : ('${mhz?.round() ?? '–'}', ' MHz', ((mhz ?? 0) / 1600).clamp(0.0, 1.0));
+        return _Stat(
+          label: '${g['name'] ?? 'GPU'}',
+          value: v,
+          unit: u,
+          sub: subs.isEmpty ? null : subs.join('  ·  '),
+          frac: f,
+          hist: state.gpuHistory,
+          max: load != null ? 100 : (temp != null ? 100 : math.max(1600, state.gpuHistory.fold(0.0, math.max))),
+          color: temp != null ? tempColor(temp) : W.indigo,
+        );
+      case 'fans':
+        final fans = ((se?['fans'] as List?) ?? const []).cast<Map>();
+        if (fans.isEmpty) return _Stat(label: 'Fans');
+        final top = fans.map((f) => (f['value'] as num).toDouble()).reduce(math.max);
+        return _Stat(
+          label: fans.length == 1 ? '${fans.first['label']}' : 'Fans',
+          value: '${top.round()}',
+          unit: ' rpm',
+          frac: (top / 6000).clamp(0.0, 1.0),
+          color: W.teal,
+          rows: [for (final f in fans) ('${f['label']}', '${(f['value'] as num).round()} rpm', ((f['value'] as num) / 6000).clamp(0.0, 1.0).toDouble(), W.teal)],
+        );
+      case 'battery':
+        final b = se?['battery'] as Map?;
+        if (b == null) return _Stat(label: 'Battery');
+        final pct = (b['pct'] as num).toDouble();
+        final charging = b['charging'] == true;
+        final w = (b['power_w'] as num?)?.toDouble();
+        return _Stat(
+          label: charging ? 'Battery · charging' : 'Battery',
+          value: '${pct.round()}',
+          unit: '%',
+          sub: w == null ? null : '${w.toStringAsFixed(1)} W',
+          frac: pct / 100,
+          color: charging ? W.green : (pct < 20 ? W.red : (pct < 40 ? W.orange : W.green)),
+        );
+      case 'cores':
+        if (st == null) return _Stat(label: 'CPU cores');
+        final cores = ((st['per_core_pct'] as List?) ?? const []).map((v) => (v as num).toDouble()).toList();
+        final avg = cores.isEmpty ? 0.0 : cores.reduce((a, b) => a + b) / cores.length;
+        final mhz = (se?['cpu_mhz'] as num?)?.toDouble();
+        return _Stat(
+          label: 'CPU cores',
+          value: '${avg.round()}',
+          unit: '%',
+          sub: [ '${cores.length} threads', if (mhz != null) '${(mhz / 1000).toStringAsFixed(1)} GHz'].join('  ·  '),
+          frac: avg / 100,
+          hist: state.cpuHistory,
+          color: avg > 80 ? W.red : (avg > 50 ? W.orange : W.green),
+          bars: cores,
+        );
+      case 'temps':
+        if (temps.isEmpty) return _Stat(label: 'Temperatures');
+        final hot = temps.map((t) => (t['value'] as num).toDouble()).reduce(math.max);
+        final shown = [...temps]..sort((a, b) => _rank(a['group']).compareTo(_rank(b['group'])));
+        return _Stat(
+          label: 'Temperatures',
+          value: '${hot.round()}',
+          unit: '°',
+          frac: ((hot - 20) / 80).clamp(0.0, 1.0),
+          color: tempColor(hot),
+          rows: [
+            for (final t in shown.where((t) => t['group'] != 'core'))
+              ('${t['label']}', '${(t['value'] as num).round()}°', (((t['value'] as num) - 20) / 80).clamp(0.0, 1.0).toDouble(), tempColor((t['value'] as num).toDouble())),
+          ],
+        );
+    }
+    return _Stat(label: label.isEmpty ? metric : label);
+  }
+
+  static int _rank(Object? g) => const ['cpu', 'gpu', 'disk', 'board', 'other'].indexOf('$g').abs();
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: state.statsTick,
+    listenable: Listenable.merge([state.statsTick, state]),
     builder: (context, _) {
-      final st = state.stats;
-      var value = '–', unit = '', sub = label;
-      var hist = const <double>[];
-      double max = 100;
-      var color = W.green;
-      if (st != null) {
-        switch (metric) {
-          case 'cpu':
-            final pct = (st['cpu_pct'] as num).toDouble();
-            value = '${pct.round()}';
-            unit = '%';
-            final t = st['cpu_temp_c'];
-            sub = t == null ? 'CPU' : 'CPU  ${(t as num).round()}°';
-            hist = state.cpuHistory;
-            color = pct > 80 ? W.red : (pct > 50 ? W.orange : W.green);
-          case 'mem':
-            value = '${((st['mem_used'] as num) / (st['mem_total'] as num) * 100).round()}';
-            unit = '%';
-            sub = 'Memory  ${_bytes(st['mem_used'])}';
-            color = W.purple;
-          case 'net':
-            final parts = _bytes((st['net_rx_bps'] as num) + (st['net_tx_bps'] as num)).split(' ');
-            value = parts.first;
-            unit = ' ${parts.last}/s';
-            sub = 'Network';
-            hist = state.netHistory;
-            max = hist.isEmpty ? 1 : hist.reduce(math.max).clamp(1, double.infinity);
-            color = W.teal;
-        }
-      }
+      final m = _read();
+      final style = state.tileStyle(tileId ?? '', defaultStatStyle(metric));
       return LayoutBuilder(
         builder: (context, c) {
           final short = c.maxHeight < 110;
           final pad = math.min(c.maxWidth, c.maxHeight) * (short ? 0.2 : 0.11);
+          if (m.value == null) {
+            return Surface(
+              padding: EdgeInsets.all(pad),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(m.label.toUpperCase(), style: W.eyebrow(11)),
+                  const Spacer(),
+                  Text(state.stats == null && state.sensors == null ? 'Waiting for the PC…' : 'Not available on ${state.host ?? 'this PC'}', style: W.body(12.5, color: W.ink3)),
+                ],
+              ),
+            );
+          }
           final number = FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text.rich(
               TextSpan(
                 children: [
-                  TextSpan(text: value, style: W.display(short ? 34 : (c.maxHeight * 0.3).clamp(36, 72))),
-                  TextSpan(text: unit, style: W.display(short ? 16 : 22, color: W.ink3, weight: FontWeight.w400)),
+                  TextSpan(text: m.value, style: W.display(short ? 34 : (c.maxHeight * 0.3).clamp(36, 72))),
+                  TextSpan(text: m.unit, style: W.display(short ? 16 : 22, color: W.ink3, weight: FontWeight.w400)),
                 ],
               ),
             ),
           );
           if (short) {
+            // Short tiles: the history runs faintly behind the number.
             return Surface(
-              glow: color,
+              glow: m.color,
               glowAt: const Alignment(-1.3, 0),
               glowStrength: 0.45,
-              padding: EdgeInsets.symmetric(horizontal: pad, vertical: 8),
-              child: Row(
+              child: Stack(
                 children: [
-                  Expanded(child: Text(sub.split('  ').first.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(10.5))),
-                  const SizedBox(width: 8),
-                  Flexible(child: number),
+                  if (m.hist.length > 1 && style == 'graph')
+                    Positioned.fill(top: c.maxHeight * 0.35, child: Opacity(opacity: 0.55, child: CustomPaint(painter: _Spark(m.hist, m.max, m.color)))),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: pad, vertical: 8),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(m.label.split(' · ').first.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(10.5))),
+                        const SizedBox(width: 8),
+                        Flexible(child: number),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+          final head = Row(
+            children: [
+              Expanded(child: Text(m.label.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(11))),
+              if (m.sub != null && style != 'number' && c.maxWidth > 230) Text(m.sub!, style: W.body(11.5, color: W.ink3)),
+            ],
+          );
+          switch (style) {
+            case 'gauge':
+              return Surface(
+                glow: m.color,
+                glowAt: const Alignment(0, 1.5),
+                glowSize: 1.1,
+                glowStrength: 0.7,
+                padding: EdgeInsets.all(pad),
+                child: Column(
+                  children: [
+                    head,
+                    Expanded(
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Positioned.fill(child: CustomPaint(painter: _Gauge(m.frac ?? 0, m.color))),
+                          // Inside the ring, a little below centre (the dial's centre is low).
+                          Align(
+                            alignment: const Alignment(0, 0.22),
+                            child: FractionallySizedBox(widthFactor: 0.46, heightFactor: 0.3, child: Center(child: number)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            case 'number':
+              return Surface(
+                glow: m.color,
+                glowAt: const Alignment(-1, 1.4),
+                glowSize: 1.2,
+                glowStrength: 0.8,
+                padding: EdgeInsets.all(pad),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(m.label.toUpperCase(), style: W.eyebrow(11)),
+                    const Spacer(),
+                    SizedBox(height: c.maxHeight * 0.42, width: double.infinity, child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.bottomLeft, child: number)),
+                    if (m.sub != null) Text(m.sub!, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12.5, color: W.ink2)),
+                  ],
+                ),
+              );
+          }
+          // Graph: rows (temps, fans), per-core bars, or a sparkline.
+          final wide = c.maxWidth > c.maxHeight * 1.45;
+          Widget body;
+          if (m.rows.isNotEmpty && (wide || c.maxHeight > 220)) {
+            final cols = wide && m.rows.length > 4 ? 2 : 1;
+            final perCol = (m.rows.length / cols).ceil();
+            body = Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var k = 0; k < cols; k++) ...[
+                  if (k > 0) SizedBox(width: pad),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        for (final r in m.rows.skip(k * perCol).take(perCol)) _MeterRow(r.$1, r.$2, r.$3, r.$4),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            );
+          } else if (m.bars.isNotEmpty) {
+            body = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: CustomPaint(painter: _Bars(m.bars), child: const SizedBox.expand())),
+                const SizedBox(height: 6),
+                number,
+              ],
+            );
+          } else {
+            return Surface(
+              glow: m.color,
+              glowAt: const Alignment(0, 1.6),
+              glowSize: 1.2,
+              glowStrength: 0.55,
+              child: Stack(
+                children: [
+                  if (m.hist.length > 1)
+                    Positioned.fill(top: c.maxHeight * 0.2, bottom: c.maxHeight * 0.42, child: CustomPaint(painter: _Spark(m.hist, m.max, m.color))),
+                  Padding(
+                    padding: EdgeInsets.all(pad),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [head, const Spacer(), number]),
+                  ),
                 ],
               ),
             );
           }
           return Surface(
-            glow: color,
+            glow: m.color,
             glowAt: const Alignment(0, 1.6),
             glowSize: 1.2,
-            glowStrength: 0.55,
-            child: Stack(
-              children: [
-                if (hist.length > 1)
-                  Positioned.fill(top: c.maxHeight * 0.2, bottom: c.maxHeight * 0.42, child: CustomPaint(painter: _Spark(hist, max, color))),
-                Padding(
-                  padding: EdgeInsets.all(pad),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [Text(sub.toUpperCase(), style: W.eyebrow(11)), const Spacer(), number],
-                  ),
-                ),
-              ],
+            glowStrength: 0.45,
+            padding: EdgeInsets.all(pad),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [head, SizedBox(height: pad * 0.6), Expanded(child: ClipRect(child: body))],
             ),
           );
         },
       );
     },
   );
+}
+
+/// A labelled meter: name, value, and a thin bar.
+class _MeterRow extends StatelessWidget {
+  const _MeterRow(this.name, this.value, this.frac, this.color);
+  final String name, value;
+  final double frac;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12.5, color: W.ink2))),
+            Text(value, style: W.body(12.5, color: W.ink, weight: FontWeight.w600).copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+          ],
+        ),
+        const SizedBox(height: 3),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: SizedBox(
+            height: 3,
+            child: Stack(
+              children: [
+                const Positioned.fill(child: ColoredBox(color: W.row)),
+                FractionallySizedBox(widthFactor: frac.clamp(0.0, 1.0), child: ColoredBox(color: color)),
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The dial: a 260° arc of ticks, lit up to the value, with a needle.
+class _Gauge extends CustomPainter {
+  _Gauge(this.frac, this.color);
+  final double frac;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height * 0.56);
+    final r = math.min(size.width / 2, size.height * 0.56) * 0.98;
+    const start = math.pi * 0.78, sweep = math.pi * 1.44;
+    const n = 48;
+    final lit = (frac.clamp(0.0, 1.0) * n).round();
+    for (var i = 0; i <= n; i++) {
+      final a = start + sweep * i / n;
+      final dir = Offset(math.cos(a), math.sin(a));
+      final major = i % 6 == 0;
+      final on = i <= lit && frac > 0;
+      canvas.drawLine(
+        c + dir * r * (major ? 0.8 : 0.85),
+        c + dir * r,
+        Paint()
+          ..strokeWidth = major ? 2.2 : 1.4
+          ..strokeCap = StrokeCap.round
+          ..color = on ? Color.lerp(color.withValues(alpha: 0.55), color, i / n)! : Colors.white.withValues(alpha: 0.16),
+      );
+    }
+    // Needle.
+    final a = start + sweep * frac.clamp(0.0, 1.0);
+    final dir = Offset(math.cos(a), math.sin(a));
+    canvas.drawLine(
+      c + dir * r * 0.62,
+      c + dir * r * 1.02,
+      Paint()
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white,
+    );
+    canvas.drawCircle(c + dir * r * 1.02, 2.6, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(_Gauge old) => old.frac != frac || old.color != color;
+}
+
+/// Per-core load as a row of slim bars.
+class _Bars extends CustomPainter {
+  _Bars(this.loads);
+  final List<double> loads;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (loads.isEmpty) return;
+    final gap = 3.0;
+    final w = (size.width - gap * (loads.length - 1)) / loads.length;
+    for (var i = 0; i < loads.length; i++) {
+      final x = i * (w + gap);
+      final rr = RRect.fromRectAndRadius(Rect.fromLTWH(x, 0, w, size.height), Radius.circular(w / 2));
+      canvas.drawRRect(rr, Paint()..color = W.row);
+      final h = size.height * (loads[i] / 100).clamp(0.03, 1.0);
+      final v = loads[i];
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x, size.height - h, w, h), Radius.circular(w / 2)),
+        Paint()..color = v > 80 ? W.red : (v > 50 ? W.orange : W.green),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Bars old) => true;
 }
 
 class _Spark extends CustomPainter {

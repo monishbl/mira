@@ -301,6 +301,90 @@ pub fn items() -> Vec<Item> {
                 },
             ),
         ),
+        item(
+            "cpu_temp",
+            "CPU temperature",
+            "System",
+            2,
+            2,
+            tile(
+                "CPU temperature",
+                None,
+                TileKind::Stat {
+                    metric: "cpu_temp".into(),
+                },
+            ),
+        ),
+        item(
+            "cores",
+            "CPU cores",
+            "System",
+            4,
+            2,
+            tile(
+                "CPU cores",
+                None,
+                TileKind::Stat {
+                    metric: "cores".into(),
+                },
+            ),
+        ),
+        item(
+            "gpu",
+            "GPU",
+            "System",
+            2,
+            2,
+            tile(
+                "GPU",
+                None,
+                TileKind::Stat {
+                    metric: "gpu".into(),
+                },
+            ),
+        ),
+        item(
+            "fans",
+            "Fans",
+            "System",
+            2,
+            2,
+            tile(
+                "Fans",
+                None,
+                TileKind::Stat {
+                    metric: "fans".into(),
+                },
+            ),
+        ),
+        item(
+            "battery",
+            "Battery",
+            "System",
+            2,
+            1,
+            tile(
+                "Battery",
+                None,
+                TileKind::Stat {
+                    metric: "battery".into(),
+                },
+            ),
+        ),
+        item(
+            "temps",
+            "All temperatures",
+            "System",
+            4,
+            2,
+            tile(
+                "All temperatures",
+                None,
+                TileKind::Stat {
+                    metric: "temps".into(),
+                },
+            ),
+        ),
         // Input
         item(
             "touchpad",
@@ -650,6 +734,32 @@ pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]
         }
     }
     v
+}
+
+/// Gallery entries this PC can't show (no such sensor, no audio/media
+/// control here).
+pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
+    let s = hub.sensors.borrow().clone();
+    let mut out = Vec::new();
+    for i in all(hub) {
+        let ok = match &i.tile.kind {
+            TileKind::Stat { metric } => match metric.as_str() {
+                "cpu_temp" => s.temps.iter().any(|t| t.group == "cpu" || t.group == "core"),
+                "gpu" => s.gpu.is_some(),
+                "fans" => !s.fans.is_empty(),
+                "battery" => s.battery.is_some(),
+                "temps" => !s.temps.is_empty(),
+                _ => true,
+            },
+            TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
+            TileKind::NowPlaying => hub.media.is_some(),
+            _ => true,
+        };
+        if !ok {
+            out.push(i.id);
+        }
+    }
+    out
 }
 
 pub fn entries(hub: &crate::hub::Hub) -> Vec<CatalogEntry> {

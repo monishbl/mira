@@ -24,6 +24,8 @@ pub struct Hub {
     pub audio: Option<Audio>,
     pub media: Option<Media>,
     pub stats: watch::Receiver<SysStats>,
+    /// Temperatures, fans, GPU, battery (sampled with the stats).
+    pub sensors: watch::Receiver<mira_proto::Sensors>,
     /// Phones showing stats right now; the sampler idles at 0.
     pub stats_watchers: Arc<std::sync::atomic::AtomicUsize>,
     /// The admin panel looked at stats (unix secs): sample until a bit after.
@@ -111,6 +113,12 @@ impl Hub {
         };
 
         let (stats_tx, stats_rx) = watch::channel(SysStats::default());
+        let (sensors_tx, sensors_rx) = watch::channel(mira_proto::Sensors::default());
+        // One look at the sensors at start: what this PC can show.
+        let sensors_once = tokio::task::spawn_blocking(|| mira_platform::stats::Sampler::new().map(|mut s| s.sensors()).unwrap_or_default())
+            .await
+            .unwrap_or_default();
+        sensors_tx.send_replace(sensors_once);
         let stats_watchers: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let stats_admin: Arc<std::sync::atomic::AtomicU64> = Arc::default();
         let (w, a) = (stats_watchers.clone(), stats_admin.clone());
@@ -123,6 +131,7 @@ impl Hub {
                 }
             };
             let mut idle = true;
+            let mut n = 0u32;
             while !stats_tx.is_closed() {
                 std::thread::sleep(Duration::from_secs(1));
                 use std::sync::atomic::Ordering::Relaxed;
@@ -137,6 +146,16 @@ impl Hub {
                     continue;
                 }
                 let _ = stats_tx.send(sampler.sample());
+                // Sensors change slowly: every other second.
+                n = n.wrapping_add(1);
+                if n.is_multiple_of(2) {
+                    let new = sampler.sensors();
+                    sensors_tx.send_if_modified(|old| {
+                        let changed = *old != new;
+                        *old = new;
+                        changed
+                    });
+                }
             }
         });
 
@@ -147,6 +166,7 @@ impl Hub {
             audio,
             media,
             stats: stats_rx,
+            sensors: sensors_rx,
             stats_watchers,
             stats_admin,
             toggles: watch::Sender::new(HashMap::new()),

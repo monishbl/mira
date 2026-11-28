@@ -354,6 +354,53 @@ pub enum ServerMsg {
         total: u64,
         bytes: Vec<u8>,
     },
+    /// Hardware sensors (temperatures, fans, GPU, battery), every ~2 s
+    /// while a stats screen is on show. Only what this PC reports.
+    Sensors(Sensors),
+    /// What this PC can't do: gallery entries (catalog ids) to list as
+    /// unsupported.
+    Unsupported {
+        catalog: Vec<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Sensors {
+    /// Temperatures in °C. `group`: cpu, core, gpu, disk, board, other.
+    pub temps: Vec<Reading>,
+    /// Fan speeds in RPM.
+    pub fans: Vec<Reading>,
+    pub gpu: Option<GpuInfo>,
+    pub battery: Option<Battery>,
+    /// Average CPU clock (MHz).
+    pub cpu_mhz: Option<f32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Reading {
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    pub value: f32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct GpuInfo {
+    pub name: String,
+    pub load_pct: Option<f32>,
+    pub temp_c: Option<f32>,
+    pub vram_used: Option<u64>,
+    pub vram_total: Option<u64>,
+    pub power_w: Option<f32>,
+    pub mhz: Option<f32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Battery {
+    pub pct: f32,
+    pub charging: bool,
+    /// Draw (discharging) or charge rate, watts.
+    pub power_w: Option<f32>,
 }
 
 /// A list shown by `TileKind::Feed` tiles.
@@ -804,7 +851,8 @@ mod wire_order {
             [
                 "Welcome", "Echo", "Toast", "Layout", "TileState", "NowPlaying", "Players", "Audio", "Stats", "Focus", "ShowPage",
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
-                "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk",
+                "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
+                "Unsupported",
             ]
         );
     }

@@ -422,7 +422,9 @@ class _GalleryState extends State<_Gallery> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final cats = ['All', ...{for (final c in s.catalog) c.category}];
-    final items = s.catalog.where((c) => cat == 'All' || c.category == cat).toList();
+    final all = s.catalog.where((c) => cat == 'All' || c.category == cat).toList();
+    final items = all.where((c) => !s.unsupported.contains(c.id)).toList();
+    final missing = all.where((c) => s.unsupported.contains(c.id)).toList();
     final page = s.layout?.pages.where((p) => p.id == widget.pageId).firstOrNull;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -476,6 +478,26 @@ class _GalleryState extends State<_Gallery> {
                     ),
                 ],
               ),
+              if (missing.isNotEmpty) ...[
+                const SizedBox(height: 26),
+                Text('NOT SUPPORTED BY ${(s.host ?? 'THIS PC').toUpperCase()}', style: W.eyebrow(11)),
+                const SizedBox(height: 4),
+                Text('This computer doesn\'t report what these need.', style: W.body(12.5, color: W.ink3)),
+                const SizedBox(height: 12),
+                IgnorePointer(
+                  child: Opacity(
+                    opacity: 0.4,
+                    child: ColorFiltered(
+                      colorFilter: const ColorFilter.matrix([0.33, 0.33, 0.33, 0, 0, 0.33, 0.33, 0.33, 0, 0, 0.33, 0.33, 0.33, 0, 0, 0, 0, 0, 1, 0]),
+                      child: Wrap(
+                        spacing: 12,
+                        runSpacing: 16,
+                        children: [for (final c in missing) _GalleryItem(entry: c, state: s, onTap: () {})],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -483,6 +505,14 @@ class _GalleryState extends State<_Gallery> {
     );
   }
 }
+
+/// Gallery id → the stat it shows.
+String _metricOf(String id) => switch (id) {
+  'memory' => 'mem',
+  'network' => 'net',
+  'cpu_temp' || 'cores' || 'gpu' || 'fans' || 'battery' || 'temps' => id,
+  _ => 'cpu',
+};
 
 class _GalleryItem extends StatelessWidget {
   const _GalleryItem({required this.entry, required this.state, required this.onTap, this.fits = true});
@@ -503,7 +533,7 @@ class _GalleryItem extends StatelessWidget {
               child: SizedBox(
                 width: w * 2,
                 height: h * 2,
-                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? 'cpu' : null), state),
+                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : null), state),
               ),
             ),
           )

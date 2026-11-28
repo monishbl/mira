@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'dart:io';
 
@@ -162,6 +163,26 @@ class DeckState extends ChangeNotifier {
   Map<String, dynamic>? stats;
   final List<double> cpuHistory = [];
   final List<double> netHistory = [];
+  final List<double> memHistory = [];
+  final List<double> cpuTempHistory = [];
+  final List<double> gpuHistory = [];
+
+  /// Hardware sensors from the PC: temps, fans, gpu, battery (null = none yet).
+  Map<String, dynamic>? sensors;
+
+  /// Gallery entries (catalog ids) this PC can't show.
+  Set<String> unsupported = {};
+
+  /// Per tile: 'gauge', 'graph' or 'number' (stats), or a face name.
+  Map<String, String> tileStyles = {};
+
+  String tileStyle(String tileId, String fallback) => tileStyles[tileId] ?? fallback;
+
+  Future<void> setTileStyle(String tileId, String style) async {
+    tileStyles = {...tileStyles, tileId: style};
+    await _prefs?.setString('tile_styles', jsonEncode(tileStyles));
+    notifyListeners();
+  }
   final Map<String, Uint8List> art = {};
   LinkPath path = LinkPath.offline;
   bool usbUp = false, wifiUp = false;
@@ -541,6 +562,9 @@ class DeckState extends ChangeNotifier {
     effects = _prefs!.getBool('effects') ?? true;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
+    try {
+      tileStyles = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_styles') ?? '{}') as Map);
+    } catch (_) {}
     clockFace = _prefs!.getInt('clock_face') ?? 0;
   }
 
@@ -839,6 +863,7 @@ class DeckState extends ChangeNotifier {
         stats = body;
         _push(cpuHistory, (body['cpu_pct'] as num).toDouble());
         _push(netHistory, ((body['net_rx_bps'] as num) + (body['net_tx_bps'] as num)).toDouble());
+        _push(memHistory, (body['mem_used'] as num) / math.max(1, (body['mem_total'] as num)) * 100);
         // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
         statsTick.notifyListeners();
         return false;
@@ -882,6 +907,19 @@ class DeckState extends ChangeNotifier {
         feeds = {...feeds, body['id'] as String: Map<String, dynamic>.from(body['feed'])};
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
+      case 'Unsupported':
+        unsupported = {for (final c in (body['catalog'] as List)) c as String};
+      case 'Sensors':
+        sensors = Map<String, dynamic>.from(body);
+        final temps = ((body['temps'] as List?) ?? const []).cast<Map>();
+        final cpu = temps.where((t) => t['group'] == 'cpu').map((t) => (t['value'] as num).toDouble());
+        if (cpu.isNotEmpty) _push(cpuTempHistory, cpu.reduce(math.max));
+        final g = body['gpu'] as Map?;
+        final gv = (g?['load_pct'] ?? g?['temp_c'] ?? g?['mhz']) as num?;
+        if (gv != null) _push(gpuHistory, gv.toDouble());
+        // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+        statsTick.notifyListeners();
+        return false;
       case 'EditRejected':
         lastError = body['reason'];
         errorSeq++;

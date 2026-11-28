@@ -96,6 +96,17 @@ impl Sampler {
     }
 }
 
+impl Sampler {
+    /// Hardware sensors (temperatures, fans, GPU, battery).
+    pub fn sensors(&mut self) -> mira_proto::Sensors {
+        self.components.refresh(true);
+        self.sys.refresh_cpu_frequency();
+        let cpus = self.sys.cpus();
+        let mhz = if cpus.is_empty() { None } else { Some(cpus.iter().map(|c| c.frequency() as f32).sum::<f32>() / cpus.len() as f32) };
+        crate::sensors::read(&self.components, mhz.filter(|m| *m > 0.0))
+    }
+}
+
 fn is_virtual_iface(name: &str) -> bool {
     name == "lo"
         || [

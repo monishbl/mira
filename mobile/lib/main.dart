@@ -18,7 +18,7 @@ import 'side_menu.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
-import 'wtiles.dart' show Wallpaper, WMusic;
+import 'wtiles.dart' show Wallpaper, WMusic, statStyles, defaultStatStyle;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -1046,6 +1046,18 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
           selected: t.w == w && t.h == h,
           enabled: w <= l.cols && h <= l.rows,
         ),
+      if (t.kind == 'Stat')
+        for (final e in statStyles.entries)
+          MenuItem(
+            e.value,
+            switch (e.key) {
+              'gauge' => Icons.speed_rounded,
+              'graph' => Icons.show_chart_rounded,
+              _ => Icons.pin_rounded,
+            },
+            () => widget.state.setTileStyle(t.id, e.key),
+            selected: widget.state.tileStyle(t.id, defaultStatStyle(t.metric ?? 'cpu')) == e.key,
+          ),
       MenuItem('Remove', Icons.remove_circle_outline_rounded, () => _remove(t), danger: true),
     ]);
   }
