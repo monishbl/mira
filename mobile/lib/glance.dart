@@ -369,7 +369,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           child: Container(
             width: panelW,
             height: panelH,
-            decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(panelH * 0.1)),
+            // Fades with the covers (an opaque panel hid Home while the view closed).
+            decoration: BoxDecoration(color: Colors.black.withValues(alpha: widget.entrance.clamp(0.0, 1.0)), borderRadius: BorderRadius.circular(panelH * 0.1)),
             clipBehavior: Clip.antiAlias,
             child: Stack(
               fit: StackFit.expand,
@@ -638,7 +639,10 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
       ..translateByDouble(sign * p.x * e, -p.lift * g.side * 0.045, 0, 1)
       ..rotateY(sign * p.turn)
       ..scaleByDouble(p.scale, p.scale, 1, 1);
-    return Transform(
+    // Entering/leaving: side covers also fade (Home shows behind them then).
+    return Opacity(
+      opacity: e,
+      child: Transform(
       alignment: Alignment.center,
       transform: m,
       child: GestureDetector(
@@ -684,6 +688,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                 lift: p.lift,
                 badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
               ),
+      ),
       ),
     );
   }

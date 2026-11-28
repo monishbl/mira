@@ -22,15 +22,25 @@ final fxUsers = ValueNotifier<int>(0);
 
 /// Registers an effect widget while it's mounted.
 mixin FxUser<T extends StatefulWidget> on State<T> {
+  // Counted only while its animations may run (not when hidden in a
+  // TickerMode-off subtree, e.g. the closed menu's screen thumbnails).
+  bool _counted = false;
+
+  void _count(bool on) {
+    if (on == _counted) return;
+    _counted = on;
+    WidgetsBinding.instance.addPostFrameCallback((_) => fxUsers.value += on ? 1 : -1);
+  }
+
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => fxUsers.value++);
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _count(TickerMode.valuesOf(context).enabled);
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.addPostFrameCallback((_) => fxUsers.value--);
+    _count(false);
     super.dispose();
   }
 }

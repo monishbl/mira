@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'background.dart';
 import 'media.dart';
+import 'debug_borders.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -335,6 +336,11 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setBool('fps_meter', on);
   }
 
+  Future<void> setLayoutBorders(bool on) async {
+    layoutBorders.value = on;
+    await _prefs?.setBool('layout_borders', on);
+  }
+
   bool get widgetStyle => style == 'widget';
 
   void _syncLook() => look
@@ -598,6 +604,7 @@ class DeckState extends ChangeNotifier {
     gradientMode = _prefs!.getString('gradient_mode') ?? 'dynamic';
     effects = _prefs!.getBool('effects') ?? true;
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
+    layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {

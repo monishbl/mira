@@ -21,6 +21,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, VelocityTracker;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -533,10 +534,11 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 // Music, fully open: taps belong to the cover-flow and the
                 // controls; the controls ride along when paging to lyrics.
                 final musicOpen = _wMusic && settled;
+                _gesturesOff = musicOpen;
                 final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
                 return Positioned.fromRect(
                   rect: r.shift(Offset(0, -lift)),
-                  child: (musicOpen ? (Size _, Widget c) => c : _gestures)(
+                  child: _gestures(
                     size,
                     _clip(
                       widget.look == Look.widget,
@@ -649,8 +651,15 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   }
 
   /// Tap empty space, drag down (follows the finger) or pinch to collapse.
-  Widget _gestures(Size size, Widget child) => Listener(
+  /// Off while music is fully open (its own pages and controls take the
+  /// touches) — the wrapper itself always stays, so the view is never rebuilt.
+  bool _gesturesOff = false;
+
+  Widget _gestures(Size size, Widget child) => _gesturesOff ? _gesturesWrap(size, child, false) : _gesturesWrap(size, child, true);
+
+  Widget _gesturesWrap(Size size, Widget child, bool on) => Listener(
     onPointerDown: (e) {
+      if (!on) return;
       _pts[e.pointer] = e.position;
       if (_pts.length == 2 && !_saver) {
         _grab();
@@ -676,21 +685,22 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     },
     onPointerCancel: (e) => _pts.remove(e.pointer),
     child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _saver
+      // Off: touches pass through to what's under the view (the cover-flow).
+      behavior: on ? HitTestBehavior.opaque : HitTestBehavior.deferToChild,
+      onTap: _saver || !on
           ? null
           : () {
               if (!_settling) _close();
             },
-      onVerticalDragStart: _saver ? null : (_) => _grab(),
-      onVerticalDragUpdate: _saver
+      onVerticalDragStart: _saver || !on ? null : (_) => _grab(),
+      onVerticalDragUpdate: _saver || !on
           ? null
           : (d) {
               if (_pts.length > 1) return;
               // Down collapses; the card follows the finger.
               _p.value = (_p.value - d.delta.dy / (size.height * 0.9)).clamp(0.0, 1.0);
             },
-      onVerticalDragEnd: _saver
+      onVerticalDragEnd: _saver || !on
           ? null
           : (d) {
               final v = -(d.primaryVelocity ?? 0) / (size.height * 0.9); // p per second
@@ -1210,6 +1220,9 @@ class _ClockMorphState extends State<_ClockMorph> {
 
   bool _pulling = false;
   double _pulled = 0;
+  // The finger's measured speed (Android often reports none when a scroll
+  // ends; a guessed speed made the close stall, then surge).
+  final _vt = VelocityTracker.withKind(PointerDeviceKind.touch);
 
   void _pickFace(int i) {
     widget.m.state.setClockFace(i);
@@ -1363,15 +1376,19 @@ extension on _ClockMorphState {
           onNotification: (n) {
             if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
               _pulling = true;
+              final dd = n.dragDetails!;
+              if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
               _pulled += -n.overscroll;
               m.onPull?.call(-n.overscroll);
             } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+              final dd = n.dragDetails!;
+              if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
               _pulled += -(n.scrollDelta ?? 0);
               m.onPull?.call(-(n.scrollDelta ?? 0));
             } else if (n is ScrollEndNotification && _pulling) {
               _pulling = false;
               // A deliberate pull (or a flick) past the top closes it.
-              final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? 1500.0 : 0.0);
+              final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
               _pulled = 0;
               m.onPullEnd?.call(v);
             }
@@ -1576,6 +1593,9 @@ class _PullPages extends StatefulWidget {
 class _PullPagesState extends State<_PullPages> {
   bool _pulling = false;
   double _pulled = 0;
+  // The finger's measured speed (Android often reports none when a scroll
+  // ends; a guessed speed made the close stall, then surge).
+  final _vt = VelocityTracker.withKind(PointerDeviceKind.touch);
 
   @override
   Widget build(BuildContext context) {
@@ -1584,14 +1604,18 @@ class _PullPagesState extends State<_PullPages> {
         if (n.depth != 0) return false;
         if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
           _pulling = true;
+          final dd = n.dragDetails!;
+          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -n.overscroll;
           widget.onPull?.call(-n.overscroll);
         } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+          final dd = n.dragDetails!;
+          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -(n.scrollDelta ?? 0);
           widget.onPull?.call(-(n.scrollDelta ?? 0));
         } else if (n is ScrollEndNotification && _pulling) {
           _pulling = false;
-          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? 1500.0 : 0.0);
+          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
           _pulled = 0;
           widget.onPullEnd?.call(v);
         }
@@ -1693,7 +1717,8 @@ class _MusicMorph extends StatelessWidget {
         ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
         : const DecoratedBox(
             decoration: BoxDecoration(
-              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF3A2F5B), Color(0xFF16141C)]),
+              // Same as the cover-flow's placeholder (no colour pop when it takes over).
+              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF2A2633), Color(0xFF141416)]),
             ),
             child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 56)),
           );

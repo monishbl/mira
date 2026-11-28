@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'debug_borders.dart';
 import 'theme.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show playerName;
@@ -1194,6 +1195,13 @@ class _SettingsState extends State<_Settings> {
                 iconColor: W.raised,
                 title: 'Frame meter',
                 trailing: ValueListenableBuilder<bool>(valueListenable: fpsMeter, builder: (context, on, _) => wSwitch(on, s.setFpsMeter)),
+              ),
+              WRow(
+                icon: Icons.border_outer_rounded,
+                iconColor: W.raised,
+                title: 'Layout borders',
+                sub: 'Outlines every box, coloured by kind',
+                trailing: ValueListenableBuilder<bool>(valueListenable: layoutBorders, builder: (context, on, _) => wSwitch(on, s.setLayoutBorders)),
               ),
             ],
           ),

@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, VelocityTracker;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -48,6 +49,9 @@ class MusicPages extends StatefulWidget {
 class _MusicPagesState extends State<MusicPages> {
   bool _pulling = false;
   double _pulled = 0;
+  // The finger's measured speed (Android often reports none when a scroll
+  // ends; a guessed speed made the close stall, then surge).
+  final _vt = VelocityTracker.withKind(PointerDeviceKind.touch);
 
   @override
   Widget build(BuildContext context) {
@@ -78,14 +82,18 @@ class _MusicPagesState extends State<MusicPages> {
         if (n.depth != 0) return false;
         if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
           _pulling = true;
+          final dd = n.dragDetails!;
+          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -n.overscroll;
           widget.onPull(-n.overscroll);
         } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+          final dd = n.dragDetails!;
+          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -(n.scrollDelta ?? 0);
           widget.onPull(-(n.scrollDelta ?? 0));
         } else if (n is ScrollEndNotification && _pulling) {
           _pulling = false;
-          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? 1500.0 : 0.0);
+          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
           _pulled = 0;
           widget.onPullEnd(v);
         }

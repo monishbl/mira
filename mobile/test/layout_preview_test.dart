@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/home.dart';
@@ -185,7 +186,137 @@ void main() {
   // The test phone uses 115% text; nothing may overflow there either.
   // Starter pages: 0 home, 1 glance, 2 controls, 3 shortcuts, 4 ai, 5 feeds (test-only).
   for (final page in [0, 2, 3, 4, 5]) {
-    testWidgets('large text, screen $page', (tester) async {
+    // MOTION PROBE: records every transition frame by frame (30 fps) into
+  // test/motion/<scenario>/NNN.png for tools/motion/compare.py.
+  testWidgets('MOTION PROBE', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 1.0 * 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.pressSink = (_) {};
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'), home: DeckScreen(state: s, autoStart: false)));
+    Future<void> idle(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await idle(20);
+    var scene = '';
+    var k = 0;
+    // Every painted piece of text and its exact box on screen, per frame
+    // (motion/<scene>/NNN.json): the numbers behind the pictures.
+    bool painted(RenderObject r) {
+      RenderObject? a = r;
+      while (a != null) {
+        if (a is RenderOffstage && a.offstage) return false;
+        if (a is RenderOpacity && a.opacity == 0) return false;
+        if (a is RenderAnimatedOpacity && a.opacity.value == 0) return false;
+        a = a.parent;
+      }
+      return true;
+    }
+
+    void dumpRects(String path) {
+      final out = <Map<String, Object>>[];
+      void visit(RenderObject r) {
+        if (r is RenderParagraph && r.hasSize && r.attached && painted(r)) {
+          final t = r.text.toPlainText().trim();
+          if (t.isNotEmpty) {
+            final rect = MatrixUtils.transformRect(r.getTransformTo(null), Offset.zero & r.size);
+            out.add({'t': t, 'x': rect.left, 'y': rect.top, 'w': rect.width, 'h': rect.height});
+          }
+        }
+        r.visitChildren(visit);
+      }
+
+      visit(tester.binding.renderViews.first);
+      final f = File('test/$path')..createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode(out));
+    }
+
+    Future<void> shot() async {
+      final name = 'motion/$scene/${(k++).toString().padLeft(3, '0')}';
+      dumpRects('$name.json');
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('$name.png'));
+    }
+
+    // n frames at 30 fps (two 16 ms pumps each).
+    Future<void> rec(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 17));
+        await shot();
+      }
+    }
+
+    void start(String name) {
+      scene = name;
+      k = 0;
+    }
+
+    // A finger pulling down from [at] by [dy] over [frames] frames, filmed.
+    Future<void> pull(Offset at, double dy, int frames) async {
+      final g = await tester.startGesture(at);
+      for (var i = 0; i < frames; i++) {
+        await g.moveBy(Offset(0, dy / frames));
+        await tester.pump(const Duration(milliseconds: 33));
+        await shot();
+      }
+      await g.up();
+    }
+
+    final cases = <(String, Future<void> Function())>[
+      ('clock', () => tester.tap(find.text('18:14').first)),
+      ('weather', () => tester.tap(find.text('23°').first)),
+      ('music', () => tester.tapAt(const Offset(200, 150))),
+    ];
+    for (final (name, open) in cases) {
+      start('$name-open');
+      await shot();
+      await open();
+      await rec(24);
+      await idle(30);
+      start('$name-close-tap');
+      await tester.binding.handlePopRoute();
+      await rec(24);
+      await idle(30);
+      await open();
+      await idle(60);
+      start('$name-close-pull');
+      await pull(const Offset(457, 120), 260, 10);
+      await rec(20);
+      await idle(30);
+    }
+    // Side menu in and out.
+    final grab = find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber');
+    if (grab.evaluate().isNotEmpty) {
+      start('menu-open');
+      await shot();
+      await tester.tap(grab);
+      await rec(16);
+      start('menu-close');
+      await tester.tapAt(const Offset(880, 200));
+      await rec(16);
+      await idle(20);
+    }
+    // Swipe to the next screen and back.
+    start('swipe');
+    await shot();
+    final g = await tester.startGesture(const Offset(800, 300));
+    for (var i = 0; i < 6; i++) {
+      await g.moveBy(const Offset(-60, 0));
+      await tester.pump(const Duration(milliseconds: 33));
+      await shot();
+    }
+    await g.up();
+    await rec(16);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  }, skip: !Platform.environment.containsKey('MOTION')); // MOTION=1 flutter test … to record
+
+  testWidgets('large text, screen $page', (tester) async {
       tester.view.physicalSize = const Size(915, 412) * 2.5;
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
@@ -585,14 +716,14 @@ void main() {
     }
 
     await frames(10);
-    State morphState(String type) => tester.state(find.byWidgetPredicate((w) => w.runtimeType.toString() == type).first);
+    State morphState(String type) => tester.state(find.byWidgetPredicate((w) => w.runtimeType.toString() == type, skipOffstage: false).first);
     for (final (label, type, golden) in [('23°', '_WeatherMorph', 'weather'), ('18:14', '_ClockMorph', 'clock')]) {
       final before = type == '_ClockMorph' ? morphState(type) : null;
-      final els = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length;
+      final els = find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView', skipOffstage: false).evaluate().length;
       await tester.tap(find.text(label).first);
       await frames(14); // mid-flight
       expect(tester.takeException(), isNull);
-      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, els, reason: '$label: moved, not copied');
+      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView', skipOffstage: false).evaluate().length, els, reason: '$label: moved, not copied');
       if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'same element mid-flight');
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-$golden-mid.png'));
       await frames(60);

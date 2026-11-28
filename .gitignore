@@ -6,3 +6,4 @@
 /admin/.svelte-kit
 /dist
 mobile/test/failures/
+mobile/test/motion/
