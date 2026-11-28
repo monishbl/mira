@@ -160,6 +160,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
                 if let Some(layout) = layout {
                     send(ServerMsg::Layout(layout)).await;
+                    let links = form.as_deref().map(|f| cfg_rx.borrow().page_parents(f)).unwrap_or_default();
+                    send(ServerMsg::PageParents { links }).await;
                     let catalog = catalog_for(&hub);
                     send(ServerMsg::Catalog(catalog)).await;
                     send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(&hub) }).await;
@@ -384,6 +386,8 @@ async fn handle<F, Fut>(
             }
             let layout = hub.config.borrow().layout(&device_form);
             send(ServerMsg::Layout(layout)).await;
+            let links = hub.config.borrow().page_parents(&device_form);
+            send(ServerMsg::PageParents { links }).await;
             let catalog = catalog_for(hub);
             send(ServerMsg::Catalog(catalog)).await;
             send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(hub) }).await;

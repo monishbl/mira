@@ -51,6 +51,9 @@ pub struct PageCfg {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apps: Vec<String>,
     pub tiles: Vec<TileCfg>,
+    /// A sub-page: shown under this page (swipe up), not as its own screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -472,6 +475,12 @@ impl Config {
         self.layouts.values().flat_map(|l| l.tiles())
     }
 
+    /// (sub-page, parent) pairs of a device's layout.
+    pub fn page_parents(&self, form: &str) -> Vec<(String, String)> {
+        let (_, l) = self.layout_for(form);
+        l.pages.iter().filter_map(|p| Some((p.id.clone(), p.parent.clone()?))).collect()
+    }
+
     /// What a device gets: its layout, without actions.
     pub fn layout(&self, form: &str) -> Layout {
         let (key, l) = self.layout_for(form);
@@ -686,6 +695,7 @@ mod tests {
                 tiles: vec![
                     serde_json::from_str(r#"{"id":"a","x":0,"y":0,"kind":"Button"}"#).unwrap(),
                 ],
+                parent: None,
             }],
         };
         assert_eq!(l.free_spot(&l.pages[0], 1, 1), Some((1, 0)));

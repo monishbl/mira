@@ -34,6 +34,7 @@ import 'home.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wmusic_view.dart';
+import 'wweather.dart' show WHourly, WWeek;
 import 'wtiles.dart' show WMusic;
 
 // ---- shared state ------------------------------------------------------------------------
@@ -913,7 +914,21 @@ class _WeatherMorph extends StatelessWidget {
     final hourly = ((w['hourly'] as List?) ?? const []).cast<List>().take(12).toList();
     final place = '${w['place']}'.split(',').first;
     final F = m.fromSize, A = m.area;
-    if (m.look == Look.widget) return _widgetWeather(m, w, sky, toFill, deg, icon, desc, hourly, place);
+    if (m.look == Look.widget) {
+      // Fully open: the hourly forecast and the week sit below (swipe up).
+      return _PullPages(
+        live: m.live,
+        onPull: m.onPull,
+        onPullEnd: m.onPullEnd,
+        pages: [
+          _widgetWeather(m, w, sky, toFill, deg, icon, desc, hourly, place),
+          // Always there (built only when scrolled to), so the structure
+          // never changes under a finger.
+          ColoredBox(color: Colors.black, child: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: WHourly(state: m.state)))),
+          ColoredBox(color: Colors.black, child: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: WWeek(state: m.state)))),
+        ],
+      );
+    }
     final ink = circle ? Color.lerp(const Color(0xFF5A3A1C), Colors.white, t)! : Colors.white;
 
     // Where things sit on Home …
@@ -1541,6 +1556,50 @@ class _CityRow extends StatelessWidget {
         ),
         FittedBox(child: Text(hhmm(there), style: W.display(30, color: _a(W.ink, fade), weight: FontWeight.w300))),
       ],
+    );
+  }
+}
+
+/// Pages stacked vertically inside an open view (only when [live]); a pull
+/// down past the first one closes the view (handed to [onPull]).
+class _PullPages extends StatefulWidget {
+  const _PullPages({required this.live, required this.pages, this.onPull, this.onPullEnd});
+  final bool live;
+  final List<Widget> pages;
+  final ValueChanged<double>? onPull, onPullEnd;
+  @override
+  State<_PullPages> createState() => _PullPagesState();
+}
+
+class _PullPagesState extends State<_PullPages> {
+  bool _pulling = false;
+  double _pulled = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (n.depth != 0) return false;
+        if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+          _pulling = true;
+          _pulled += -n.overscroll;
+          widget.onPull?.call(-n.overscroll);
+        } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+          _pulled += -(n.scrollDelta ?? 0);
+          widget.onPull?.call(-(n.scrollDelta ?? 0));
+        } else if (n is ScrollEndNotification && _pulling) {
+          _pulling = false;
+          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? 1500.0 : 0.0);
+          _pulled = 0;
+          widget.onPullEnd?.call(v);
+        }
+        return false;
+      },
+      child: PageView(
+        scrollDirection: Axis.vertical,
+        physics: widget.live ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
+        children: widget.pages,
+      ),
     );
   }
 }

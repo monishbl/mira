@@ -917,17 +917,21 @@ void showScreensCard(BuildContext context, DeckState state) => showCard<void>(
     listenable: state,
     builder: (context, _) {
       final pages = state.layout?.pages.where((p) => p.name.toLowerCase() != 'core' && !(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance'))).toList() ?? const <PageDef>[];
+      // Screens in order, each followed by the pages under it.
+      final ordered = [
+        for (final p in pages.where((p) => !state.isSubPage(p.id))) ...[p, ...pages.where((x) => state.pageParents[x.id] == p.id)],
+      ];
       return WSheet(
         title: 'Screens',
         subtitle: state.focusedApp == null ? 'Link a screen to a PC app and it shows up when you switch to it.' : 'Focused on your PC: ${state.focusedApp}',
         children: [
           WGroup(
             children: [
-              for (final (i, p) in pages.indexed)
+              for (final p in ordered)
                 WRow(
-                  icon: p.id == 'home' ? Icons.home_rounded : Icons.dashboard_rounded,
+                  icon: p.id == 'home' ? Icons.home_rounded : (state.isSubPage(p.id) ? Icons.subdirectory_arrow_right_rounded : Icons.dashboard_rounded),
                   iconColor: p.id == 'home' ? W.blue : W.raised,
-                  title: p.name,
+                  title: state.isSubPage(p.id) ? '   ${p.name}' : p.name,
                   sub: ['${p.tiles.length} items', if (p.apps.isNotEmpty) 'follows ${p.apps.join(', ')}'].join(' · '),
                   onTap: () async {
                     final n = await askText(context, 'Rename screen', p.name);
@@ -943,8 +947,16 @@ void showScreensCard(BuildContext context, DeckState state) => showCard<void>(
                             ? () => state.setPageApps(p.id, [])
                             : (state.focusedApp == null ? null : () => state.setPageApps(p.id, [state.focusedApp!])),
                       ),
-                      _Mini(icon: Icons.chevron_left_rounded, onTap: i == 0 ? null : () => state.movePage(p.id, i - 1)),
-                      _Mini(icon: Icons.chevron_right_rounded, onTap: i == pages.length - 1 ? null : () => state.movePage(p.id, i + 1)),
+                      if (!state.isSubPage(p.id))
+                        _Mini(
+                          icon: Icons.playlist_add_rounded,
+                          onTap: () async {
+                            final n = await askText(context, 'New page under ${p.name}', '${p.name} ${state.subPages(p.id).length + 2}');
+                            if (n != null && n.trim().isNotEmpty) state.addPageBelow(n.trim(), p.id);
+                          },
+                        ),
+                      _Mini(icon: Icons.chevron_left_rounded, onTap: pages.indexOf(p) == 0 ? null : () => state.movePage(p.id, pages.indexOf(p) - 1)),
+                      _Mini(icon: Icons.chevron_right_rounded, onTap: pages.indexOf(p) == pages.length - 1 ? null : () => state.movePage(p.id, pages.indexOf(p) + 1)),
                       _Mini(icon: Icons.delete_outline_rounded, color: W.red, onTap: pages.length <= 1 ? null : () => state.removePage(p.id)),
                     ],
                   ),

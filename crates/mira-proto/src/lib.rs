@@ -205,6 +205,11 @@ pub enum LayoutEdit {
     },
     /// Put back the tile removed last (with its actions).
     UndoRemove,
+    /// A new page under `parent` (reached by swiping up on it).
+    AddPageBelow {
+        name: String,
+        parent: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -390,6 +395,11 @@ pub enum ServerMsg {
     /// while a phone watches them.
     Levels {
         bands: Vec<u8>,
+    },
+    /// Which pages sit under which (child id, parent id), sent with the
+    /// layout. Pages not listed are top-level screens.
+    PageParents {
+        links: Vec<(String, String)>,
     },
 }
 
@@ -925,7 +935,7 @@ mod wire_order {
                 "Welcome", "Echo", "Toast", "Layout", "TileState", "NowPlaying", "Players", "Audio", "Stats", "Focus", "ShowPage",
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
-                "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels",
+                "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
             ]
         );
     }

@@ -568,14 +568,28 @@ impl Hub {
                     name,
                     apps: vec![],
                     tiles: vec![],
+                    parent: None,
                 });
+            }
+            E::AddPageBelow { name, parent } => {
+                let i = page_mut(&mut layout, &parent)?;
+                // Sub-pages hang off a top-level screen.
+                let parent = layout.pages[i].parent.clone().unwrap_or(parent);
+                let id = unique_id(&layout, "page");
+                // After the parent's last sub-page.
+                let at = layout.pages.iter().rposition(|p| p.id == parent || p.parent.as_deref() == Some(parent.as_str())).map_or(layout.pages.len(), |k| k + 1);
+                layout.pages.insert(at, crate::config::PageCfg { id, name, apps: vec![], tiles: vec![], parent: Some(parent) });
             }
             E::RemovePage { page } => {
                 if layout.pages.len() <= 1 {
                     anyhow::bail!("can't remove the last screen");
                 }
                 let i = page_mut(&mut layout, &page)?;
-                layout.pages.remove(i);
+                let gone = layout.pages.remove(i);
+                // Its sub-pages become screens of their own.
+                for p in layout.pages.iter_mut().filter(|p| p.parent.as_deref() == Some(gone.id.as_str())) {
+                    p.parent = None;
+                }
             }
             E::RenamePage { page, name } => {
                 let i = page_mut(&mut layout, &page)?;

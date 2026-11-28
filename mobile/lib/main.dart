@@ -228,7 +228,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   /// Your screens, minus any that only hold a Glance (Home replaces it).
   List<PageDef> get _deckPages => [
     for (final p in state.layout?.pages ?? const <PageDef>[])
-      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) && p.name.toLowerCase() != 'core' && (look.widget || p.id != 'home')) p,
+      if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) && p.name.toLowerCase() != 'core' && (look.widget || p.id != 'home') && !state.isSubPage(p.id)) p,
   ];
 
   // "Gentle living" motion: one clock for every ambient animation, ~20 fps,
@@ -587,14 +587,19 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                       padding: const EdgeInsets.symmetric(horizontal: 6),
                                       child: i < _lead
                                         ? HomeScreen(key: _home, state: state)
-                                        : DeckGrid(
-                                            layout: deck,
-                                            page: deck.pages[i - _lead],
+                                        : _ScreenStack(
                                             state: state,
-                                            onDragging: (d) => setState(() => dragging = d),
-                                            onMoveTo: (i) =>
-                                                pager.animateToPage(i + _lead, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
-                                            onEmptyLongPress: _openMenu,
+                                            dragging: dragging,
+                                            screen: deck.pages[i - _lead],
+                                            grid: (page) => DeckGrid(
+                                              layout: deck,
+                                              page: page,
+                                              state: state,
+                                              onDragging: (d) => setState(() => dragging = d),
+                                              onMoveTo: (i) =>
+                                                  pager.animateToPage(i + _lead, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                                              onEmptyLongPress: _openMenu,
+                                            ),
                                           ),
                                     ),
                                   ),
@@ -774,6 +779,74 @@ class _TopStrip extends StatelessWidget {
       );
     }
     return const SizedBox.shrink(); // shown only while editing
+  }
+}
+
+/// A screen and the pages under it: swipe up/down between them (vertical
+/// dots on the right show where you are). A screen without sub-pages is
+/// just its grid.
+class _ScreenStack extends StatefulWidget {
+  const _ScreenStack({required this.state, required this.screen, required this.grid, required this.dragging});
+  final DeckState state;
+  final PageDef screen;
+  final Widget Function(PageDef) grid;
+  final bool dragging;
+  @override
+  State<_ScreenStack> createState() => _ScreenStackState();
+}
+
+class _ScreenStackState extends State<_ScreenStack> {
+  final _pages = PageController();
+  int _at = 0;
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final subs = widget.state.subPages(widget.screen.id);
+    if (subs.isEmpty) return widget.grid(widget.screen);
+    final all = [widget.screen, ...subs];
+    return Stack(
+      children: [
+        PageView.builder(
+          controller: _pages,
+          scrollDirection: Axis.vertical,
+          physics: widget.dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+          itemCount: all.length,
+          onPageChanged: (i) {
+            HapticFeedback.selectionClick();
+            setState(() => _at = i);
+          },
+          itemBuilder: (context, i) => Padding(padding: const EdgeInsets.only(right: 10), child: widget.grid(all[i])),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          child: IgnorePointer(
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < all.length; i++)
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsets.symmetric(vertical: 3),
+                      width: 5,
+                      height: i == _at ? 14 : 5,
+                      decoration: BoxDecoration(color: i == _at ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 

@@ -950,6 +950,8 @@ class DeckState extends ChangeNotifier {
       case 'Levels':
         levels.value = [for (final b in body['bands'] as List) (b as num) / 255];
         return false;
+      case 'PageParents':
+        pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
       case 'Forecast':
         forecast = Map<String, dynamic>.from(body);
       case 'Unsupported':
@@ -1044,6 +1046,19 @@ class DeckState extends ChangeNotifier {
   }
 
   void addPage(String name) => _edit({'AddPage': {'name': name}});
+  void addPageBelow(String name, String parent) => _edit({'AddPageBelow': {'name': name, 'parent': parent}});
+
+  /// Sub-page id → the screen it sits under.
+  Map<String, String> pageParents = {};
+
+  /// The pages under [pageId] (in layout order).
+  List<PageDef> subPages(String pageId) => [for (final p in layout?.pages ?? const <PageDef>[]) if (pageParents[p.id] == pageId) p];
+
+  /// A page that's someone's sub-page (and that someone exists).
+  bool isSubPage(String pageId) {
+    final parent = pageParents[pageId];
+    return parent != null && (layout?.pages.any((p) => p.id == parent) ?? false);
+  }
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
   void undoRemove() => _send(jsonEncode('UndoRemove'));
   void moveTileToPage(String tile, String page) => _edit({'MoveToPage': {'tile': tile, 'page': page}});

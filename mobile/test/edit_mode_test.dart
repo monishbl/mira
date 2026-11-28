@@ -456,4 +456,26 @@ void main() {
     expect(find.text('SCREENS'), findsOneWidget);
     expect(s.editing, isFalse);
   });
+
+  testWidgets('a screen with pages below: swipe up to them; they are not their own screens', (tester) async {
+    final sent = <String>[];
+    final s = _deck(sent)..editing = false;
+    Map<String, dynamic> t(String id) => {'id': id, 'x': 0, 'y': 0, 'w': 1, 'h': 1, 'label': id.toUpperCase(), 'icon': 'bolt', 'kind': 'Button'};
+    s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
+      {'id': 'one', 'name': 'One', 'tiles': [t('a')]},
+      {'id': 'below', 'name': 'Below', 'tiles': [t('z')]},
+      {'id': 'two', 'name': 'Two', 'tiles': [t('b')]},
+    ]}});
+    s.applyMessage({'PageParents': {'links': [['below', 'one']]}});
+    await _pump(tester, s);
+    PageView pager() => tester.widget<PageView>(find.byType(PageView).first);
+    expect(pager().childrenDelegate.estimatedChildCount, 2, reason: 'two screens: One (with Below under it) and Two');
+    expect(find.byKey(const ValueKey('a')), findsOneWidget);
+    await tester.dragFrom(const Offset(450, 300), const Offset(0, -300));
+    await _frames(tester, 800);
+    expect(find.byKey(const ValueKey('z')), findsOneWidget, reason: 'the page under One');
+    // The edit op for a new one.
+    s.addPageBelow('More', 'one');
+    expect(sent.last, '{"AddPageBelow":{"name":"More","parent":"one"}}');
+  });
 }
