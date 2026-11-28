@@ -34,6 +34,9 @@ class LookPrefs {
 
 final look = LookPrefs();
 
+/// Settings → About → Frame meter.
+final fpsMeter = ValueNotifier<bool>(false);
+
 /// Design tokens for the Widget style.
 abstract final class W {
   // Canvas and surfaces (dark, from deepest to raised).

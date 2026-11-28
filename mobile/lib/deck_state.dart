@@ -330,6 +330,11 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setFpsMeter(bool on) async {
+    fpsMeter.value = on;
+    await _prefs?.setBool('fps_meter', on);
+  }
+
   bool get widgetStyle => style == 'widget';
 
   void _syncLook() => look
@@ -592,6 +597,7 @@ class DeckState extends ChangeNotifier {
     gradient = _prefs!.getString('gradient') ?? 'vivid';
     gradientMode = _prefs!.getString('gradient_mode') ?? 'dynamic';
     effects = _prefs!.getBool('effects') ?? true;
+    fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {

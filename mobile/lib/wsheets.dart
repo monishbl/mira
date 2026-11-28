@@ -1185,6 +1185,19 @@ class _SettingsState extends State<_Settings> {
             ],
           ),
           WGroup(
+            title: 'About',
+            footer: 'Frame meter: frames per second, time per frame and slow frames, at the top right.',
+            children: [
+              WRow(icon: Icons.info_outline_rounded, iconColor: W.raised, title: 'Mira', value: s.appVersion),
+              WRow(
+                icon: Icons.speed_rounded,
+                iconColor: W.raised,
+                title: 'Frame meter',
+                trailing: ValueListenableBuilder<bool>(valueListenable: fpsMeter, builder: (context, on, _) => wSwitch(on, s.setFpsMeter)),
+              ),
+            ],
+          ),
+          WGroup(
             title: 'Add a PC',
             footer: 'Plug in USB once, or pair with the code from the admin panel (Devices). Wi‑Fi is encrypted; only paired phones get in.',
             children: [

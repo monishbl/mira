@@ -53,7 +53,8 @@ class _MusicPagesState extends State<MusicPages> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final lyrics = s.currentLyrics;
-    final live = widget.settled && !widget.saver;
+    // Kept live while a pull is under way (else the drag is cut off mid-pull).
+    final live = (widget.settled || _pulling) && !widget.saver;
     final entrance = _s(0.45, 1, widget.p);
     final stage = SafeArea(
       child: Padding(

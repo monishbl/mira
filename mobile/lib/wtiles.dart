@@ -1110,7 +1110,8 @@ class _WAudioControlState extends State<WAudioControl> {
   bool _pressing = false, _holding = false, _sliding = false;
   double? _vol; // shown instead of the PC's value while sliding, and until the PC catches up
   DateTime _sent = DateTime(0), _released = DateTime(0);
-  Timer? _holdT;
+  Timer? _holdT, _longT;
+  double _moved = 0; // finger travel on the rail this touch
 
   @override
   void initState() {
@@ -1122,6 +1123,7 @@ class _WAudioControlState extends State<WAudioControl> {
   void dispose() {
     s.removeListener(_settle);
     _holdT?.cancel();
+    _longT?.cancel();
     if (_holding) _flip(); // never leave it flipped
     AudioOverlay.release(this);
     super.dispose();
@@ -1154,7 +1156,6 @@ class _WAudioControlState extends State<WAudioControl> {
       _holding = true;
       HapticFeedback.heavyImpact();
       _flip(); // push to talk / push to mute
-      _overlay();
       setState(() {});
     });
   }
@@ -1167,17 +1168,18 @@ class _WAudioControlState extends State<WAudioControl> {
       _flip(); // a tap: toggle
     }
     setState(() => _pressing = _holding = false);
-    AudioOverlay.letGo(this);
   }
 
   // The rail: sliding sets the volume (relative, like Control Center).
   void _slide(double delta, double length) {
     final start = _vol ?? _stream?.volume ?? 0;
     final v = (start + delta / length).clamp(0.0, 1.0);
+    _moved += delta.abs();
+    if (_moved < 6) return; // still: maybe a long-press (the panel)
     if (!_sliding) {
       _sliding = true;
+      _longT?.cancel();
       HapticFeedback.selectionClick();
-      _overlay();
     }
     setState(() => _vol = v);
     final now = DateTime.now();
@@ -1191,12 +1193,27 @@ class _WAudioControlState extends State<WAudioControl> {
     if (_vol != null) s.setVolume(widget.target, _vol!);
     _sliding = false;
     _released = DateTime.now();
-    AudioOverlay.letGo(this);
+    _longT?.cancel();
     Timer(const Duration(milliseconds: 1600), _settle);
   }
 
+  // A long-press on the rail (held still) opens the panel: devices, mixer, phone audio.
+  void _railDown(PointerDownEvent e) {
+    _moved = 0;
+    _longT?.cancel();
+    _longT = Timer(const Duration(milliseconds: 450), () {
+      if (!mounted || _sliding || _moved >= 6) return;
+      HapticFeedback.mediumImpact();
+      _overlay();
+    });
+  }
+
   Widget _rail({required bool vertical, required Widget child}) => LayoutBuilder(
-    builder: (context, c) => RawGestureDetector(
+    builder: (context, c) => Listener(
+      onPointerDown: _railDown,
+      onPointerUp: (_) => _longT?.cancel(),
+      onPointerCancel: (_) => _longT?.cancel(),
+      child: RawGestureDetector(
       behavior: HitTestBehavior.opaque,
       gestures: {
         EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(EagerPan.new, (r) {
@@ -1207,6 +1224,7 @@ class _WAudioControlState extends State<WAudioControl> {
         }),
       },
       child: child,
+    ),
     ),
   );
 
@@ -1307,35 +1325,31 @@ class _WAudioControlState extends State<WAudioControl> {
 abstract final class AudioOverlay {
   static OverlayEntry? _entry;
   static Object? _owner;
-  static Timer? _fade;
   static final _visible = ValueNotifier<bool>(false);
 
+  /// Opens the panel beside [context]'s control. It stays until a tap
+  /// outside it, the screensaver, a page change… ([dismiss]).
   static void show(BuildContext context, Object owner, DeckState s, bool input) {
-    _fade?.cancel();
     if (_entry != null && _owner == owner) return;
     _remove();
     _owner = owner;
     final box = context.findRenderObject() as RenderBox?;
     if (box == null) return;
     final at = box.localToGlobal(Offset.zero) & box.size;
-    _entry = OverlayEntry(builder: (context) => _AudioPanel(at: at, state: s, input: input, visible: _visible, onTouch: _keep));
+    _entry = OverlayEntry(builder: (context) => _AudioPanel(at: at, state: s, input: input, visible: _visible, onTouch: () {}));
     Overlay.of(context).insert(_entry!);
     _visible.value = true;
   }
 
-  /// The finger left the control: fade in 3 s unless touched again.
-  static void letGo(Object owner) {
-    if (_owner != owner) return;
-    _keep();
-  }
+  static bool get open => _entry != null;
 
-  static void _keep() {
-    _fade?.cancel();
-    _fade = Timer(const Duration(seconds: 3), () {
-      _visible.value = false;
-      Timer(const Duration(milliseconds: 260), () {
-        if (!_visible.value) _remove();
-      });
+  /// Fades the panel out (anything else happening closes it).
+  static void dismiss() {
+    if (_entry == null || !_visible.value) return;
+    _visible.value = false;
+    final e = _entry;
+    Timer(const Duration(milliseconds: 260), () {
+      if (_entry == e && !_visible.value) _remove();
     });
   }
 
@@ -1344,7 +1358,6 @@ abstract final class AudioOverlay {
   }
 
   static void _remove() {
-    _fade?.cancel();
     _entry?.remove();
     _entry = null;
     _owner = null;
@@ -1366,7 +1379,17 @@ class _AudioPanel extends StatelessWidget {
     const w = 300.0;
     final right = at.right + 12 + w <= screen.width - 8;
     final left = right ? at.right + 12 : math.max(8.0, at.left - 12 - w);
-    return Positioned(
+    return Stack(
+      children: [
+        // Outside the panel: any touch closes it (and does nothing else).
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (_) => AudioOverlay.dismiss(),
+            onPanStart: (_) => AudioOverlay.dismiss(),
+          ),
+        ),
+        Positioned(
       left: left,
       top: 12,
       bottom: 12,
@@ -1435,6 +1458,8 @@ class _AudioPanel extends StatelessWidget {
           ),
         ),
       ),
+    ),
+      ],
     );
   }
 

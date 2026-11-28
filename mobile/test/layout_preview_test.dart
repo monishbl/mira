@@ -592,9 +592,8 @@ void main() {
       await tester.tap(find.text(label).first);
       await frames(14); // mid-flight
       expect(tester.takeException(), isNull);
-      // Home keeps its widget (asleep, undrawn); the open view adds one view.
-      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, lessThanOrEqualTo(els + 2), reason: '$label: no stray copies');
-      if (before != null) expect(identical(morphState(type), before), isTrue, reason: "Home's widget keeps its state");
+      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, els, reason: '$label: moved, not copied');
+      if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'same element mid-flight');
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-$golden-mid.png'));
       await frames(60);
       expect(fullOpen.value, 1);
@@ -610,8 +609,8 @@ void main() {
     await tester.tap(find.text('18:14').first);
     await frames(70);
     expect(fullOpen.value, 1);
-    expect(find.text('18:14').hitTestable(), findsOneWidget, reason: 'one clock showing, not a copy over a copy');
-    await tester.drag(find.text('18:14').hitTestable().first, const Offset(0, -300));
+    expect(find.text('18:14'), findsOneWidget, reason: 'one clock, not a live copy over a morph copy');
+    await tester.drag(find.text('18:14'), const Offset(0, -300));
     await frames(40);
     expect(s.clockFace, 1, reason: 'swiped up to the flip face');
     expect(tester.takeException(), isNull);
@@ -806,6 +805,50 @@ void main() {
     }
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/weather-widgets-rain.png'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  // A slow pull down (like a real finger) closes the clock; so does a
+  // pull that starts while it is still opening.
+  testWidgets('slow pull closes a view', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    Future<void> frames(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    await frames(10);
+    await tester.tap(find.text('18:14').first);
+    await frames(80);
+    expect(fullOpen.value, 1);
+    await tester.timedDragFrom(const Offset(457, 120), const Offset(0, 250), const Duration(milliseconds: 1500));
+    await frames(80);
+    expect(fullOpen.value, 0, reason: 'slow pull closed it');
+    // Grab it mid-open and pull it back closed.
+    await tester.tap(find.text('18:14').first);
+    await frames(8);
+    await tester.timedDragFrom(const Offset(600, 150), const Offset(0, 200), const Duration(milliseconds: 600));
+    await frames(80);
+    expect(fullOpen.value, 0, reason: 'grabbed mid-open and pulled closed');
+    // Weather and music too.
+    for (final open in [() => tester.tap(find.text('23°').first), () => tester.tapAt(const Offset(200, 150))]) {
+      await open();
+      await frames(80);
+      expect(fullOpen.value, 1);
+      await tester.timedDragFrom(const Offset(457, 120), const Offset(0, 250), const Duration(milliseconds: 1500));
+      await frames(80);
+      expect(fullOpen.value, 0, reason: 'slow pull closed it');
+    }
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
 
