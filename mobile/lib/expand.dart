@@ -606,11 +606,19 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                   onTapDown: (_) => _wake(),
                   onVerticalDragStart: (_) => _wake(),
                   onHorizontalDragStart: (_) => _wake(),
+                  // Dims (and at night warms) what's on screen by *multiplying*
+                  // its colours: black stays black — no brown sheet over the
+                  // empty parts. Always fades in from nothing (begin: 0).
                   child: TweenAnimationBuilder<double>(
-                    tween: Tween(end: _saver ? (night ? 0.75 : 0.4) : 0),
-                    duration: Duration(milliseconds: _saver ? 1400 : 300),
-                    builder: (context, v, _) =>
-                        v < 0.005 ? const SizedBox.expand() : ColoredBox(color: (night ? const Color(0xFF120800) : Colors.black).withValues(alpha: v)),
+                    tween: Tween(begin: 0, end: _saver ? 1 : 0),
+                    duration: Duration(milliseconds: _saver ? 1800 : 300),
+                    curve: Curves.easeInOut,
+                    builder: (context, v, _) => v < 0.005
+                        ? const SizedBox.expand()
+                        : CustomPaint(
+                            painter: _Multiply(Color.lerp(Colors.white, night ? const Color(0xFF8A5530) : const Color(0xFF999999), v)!),
+                            child: const SizedBox.expand(),
+                          ),
                   ),
                 ),
               ),
@@ -779,6 +787,18 @@ class MorphView extends StatelessWidget {
     'grid' => _GridMorph(m: this),
     _ => _ListMorph(m: this),
   };
+}
+
+/// Multiplies everything under it by [color] (white = unchanged).
+class _Multiply extends CustomPainter {
+  _Multiply(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) => canvas.drawRect(Offset.zero & size, Paint()
+    ..color = color
+    ..blendMode = BlendMode.multiply);
+  @override
+  bool shouldRepaint(_Multiply old) => old.color != color;
 }
 
 /// Places [child] in a rect that glides from [a] to [b].
