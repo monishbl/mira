@@ -761,8 +761,9 @@ LinearGradient _solid(Color c) => LinearGradient(colors: [c, c]);
 
 /// A Widget-style surface at morph progress [t]: its fill blends into [to],
 /// its glow, sheen and edge fade, its corners follow the route's clip.
-Widget _wSurface(Size f, double t, {Gradient? fill, required Gradient to, Color? glow, Alignment glowAt = const Alignment(0, 1.25), double glowSize = 1, double strength = 1}) =>
+Widget _wSurface(Size f, double t, {Gradient? fill, required Gradient to, Color? glow, Alignment glowAt = const Alignment(0, 1.25), double glowSize = 1, double strength = 1, bool rich = false}) =>
     Surface(
+      rich: rich,
       gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
       glow: glow,
       glowAt: glowAt,
@@ -1014,7 +1015,7 @@ Widget _widgetWeather(
   return Stack(
     fit: StackFit.expand,
     children: [
-      _wSurface(F, t, fill: fill, to: toFill, glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF), glowAt: const Alignment(0.9, -1.2), glowSize: 0.9),
+      _wSurface(F, t, rich: true, fill: fill, to: toFill, glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF), glowAt: const Alignment(0.9, -1.2), glowSize: 0.9),
       _at(iconC, iconF, t, LayoutBuilder(builder: (context, c) => Icon(icon, color: Colors.white, size: c.biggest.shortestSide.floorToDouble()))),
       _at(descC, descF, t, _fit(desc, W.title(14))),
       _at(tempC, tempF, t, _fit(deg(w['temp'] as num), W.display(200))),

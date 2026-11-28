@@ -644,6 +644,8 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('Look'.toUpperCase()), findsOneWidget);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-settings.png'));
+    await tester.dragUntilVisible(find.text('Gentle living'), find.byType(ListView).last, const Offset(0, -120));
+    await frames(10);
     await tester.tap(find.text('Gentle living'));
     await frames(10);
     expect(s.motion, 'living');

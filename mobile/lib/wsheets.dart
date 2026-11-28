@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'main.dart' show DeckGrid;
+import 'wtiles.dart' show Wallpaper;
 import 'theme.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show playerName;
@@ -843,6 +845,7 @@ class _SettingsState extends State<_Settings> {
                 if (!s.canReopen) WRow(icon: Icons.open_in_new_rounded, iconColor: W.blue, title: 'Reopen Mira by itself after updating', chevron: true, onTap: s.allowReopen),
               ],
             ),
+          if (s.widgetStyle) _LivePreview(state: s),
           WGroup(
             title: 'Look',
             children: [
@@ -855,6 +858,31 @@ class _SettingsState extends State<_Settings> {
                 value: s.motion,
                 options: const {'static': 'Only on touch', 'living': 'Gentle living'},
                 onChanged: (v) => s.setLook(motion: v),
+              ),
+              WChoiceRow(
+                icon: Icons.gradient_rounded,
+                iconColor: W.orange,
+                title: 'Gradients',
+                sub: 'How much colour widgets show',
+                value: s.gradient,
+                options: const {'subtle': 'Subtle', 'vivid': 'Vivid', 'full': 'Full'},
+                onChanged: (v) => s.setLook(gradient: v),
+              ),
+              WChoiceRow(
+                icon: Icons.auto_awesome_mosaic_rounded,
+                iconColor: W.red,
+                title: 'Colour mode',
+                sub: 'Dynamic: weather and music get richer colour',
+                value: s.gradientMode,
+                options: const {'uniform': 'Uniform', 'dynamic': 'Dynamic'},
+                onChanged: (v) => s.setLook(gradientMode: v),
+              ),
+              WRow(
+                icon: Icons.cloudy_snowing,
+                iconColor: W.teal,
+                title: 'Widget effects',
+                sub: 'Animated sky, spinning vinyl, visualizer',
+                trailing: wSwitch(s.effects, (v) => s.setLook(effects: v)),
               ),
               WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v)),
               WChoiceRow(
@@ -978,4 +1006,51 @@ class _SettingsState extends State<_Settings> {
       );
     },
   );
+}
+
+/// A live, scaled-down Home screen: changes in Look show here at once.
+class _LivePreview extends StatelessWidget {
+  const _LivePreview({required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = state.layout;
+    final home = l?.pages.where((p) => p.id == 'home').firstOrNull ?? l?.pages.firstOrNull;
+    if (l == null || home == null) return const SizedBox.shrink();
+    const w = 880.0, h = 380.0;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: AspectRatio(
+        aspectRatio: w / h,
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            color: Colors.black,
+            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(22), side: const BorderSide(color: W.hairline)),
+          ),
+          child: ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(22),
+            child: IgnorePointer(
+              child: FittedBox(
+                child: SizedBox(
+                  width: w,
+                  height: h,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (look.canvas == 'wallpaper') Wallpaper(state: state),
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: DeckGrid(layout: l, page: home, state: state, onDragging: (_) {}, onMoveTo: (_) {}, preview: true),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -17,6 +17,16 @@ class LookPrefs {
   String motion = 'static';
   String canvas = 'black';
   String glass = 'never';
+
+  /// Colour strength of widget surfaces: 'subtle', 'vivid' or 'full'.
+  String gradient = 'vivid';
+
+  /// 'uniform' (every widget treated alike) or 'dynamic' (content widgets
+  /// like weather and music get richer colour than clocks and lists).
+  String gradientMode = 'dynamic';
+
+  /// Widget effects: animated sky, rain, stars, spinning vinyl, visualizer.
+  bool effects = true;
   bool get widget => style == 'widget';
   bool get living => motion == 'living';
 }
@@ -130,7 +140,12 @@ class Surface extends StatelessWidget {
     this.glowStrength = 1,
     this.bare = false,
     this.edge = 1,
+    this.rich = false,
   });
+
+  /// A content widget (weather, music): with the Dynamic colour mode its
+  /// colour is a full mesh, not an edge glow.
+  final bool rich;
 
   final Widget? child;
 
@@ -171,7 +186,7 @@ class Surface extends StatelessWidget {
           children: [
             if (!bare) DecoratedBox(decoration: BoxDecoration(gradient: gradient ?? surfaceFill)),
             if (image != null) Image(image: image!, fit: BoxFit.cover, gaplessPlayback: true),
-            if (glow != null && glowStrength > 0.001) _Glow(color: glow!, at: glowAt, size: glowSize, strength: glowStrength),
+            if (glow != null && glowStrength > 0.001) _Glow(color: glow!, at: glowAt, size: glowSize, strength: glowStrength, rich: rich),
             if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade.clamp(0.0, 1.0))),
             // Top sheen + hairline: the "glass edge" of the reference cards.
             if (edge > 0.01)
@@ -202,25 +217,73 @@ class Surface extends StatelessWidget {
 /// The soft light bleeding in from a widget's edge. With "Gentle living"
 /// motion it drifts and breathes very slowly.
 class _Glow extends StatelessWidget {
-  const _Glow({required this.color, required this.at, required this.size, required this.strength});
+  const _Glow({required this.color, required this.at, required this.size, required this.strength, this.rich = false});
   final Color color;
   final Alignment at;
   final double size, strength;
+  final bool rich;
 
-  Widget _paint(double dx, double dy, double breathe) => DecoratedBox(
-    decoration: BoxDecoration(
-      gradient: RadialGradient(
-        center: Alignment(at.x + dx, at.y + dy),
-        radius: 0.95 * size * (1 + 0.06 * breathe),
-        colors: [
-          color.withValues(alpha: (0.62 * strength * (0.9 + 0.1 * breathe)).clamp(0.0, 1.0)),
-          color.withValues(alpha: (0.18 * strength).clamp(0.0, 1.0)),
-          color.withValues(alpha: 0),
-        ],
-        stops: const [0, 0.45, 1],
-      ),
-    ),
+  /// How strongly colour shows, by the Gradients setting.
+  static double get _k => switch (look.gradient) {
+    'subtle' => 0.62,
+    'full' => 1.0,
+    _ => 0.92,
+  };
+
+  bool get _mesh => look.gradient == 'full' && look.gradientMode == 'uniform' || (look.gradientMode == 'dynamic' && rich) || look.gradient == 'full' && rich;
+
+  /// Brighter, more saturated light for Vivid and Full (Subtle keeps the
+  /// colour as given).
+  Color get _lit {
+    if (look.gradient == 'subtle') return color;
+    final h = HSLColor.fromColor(color);
+    return h.withSaturation(math.max(h.saturation, 0.72)).withLightness(h.lightness.clamp(0.48, 0.66)).toColor();
+  }
+
+  Color _hue(Color c, double deg) {
+    final h = HSLColor.fromColor(c);
+    return h.withHue((h.hue + deg) % 360).toColor();
+  }
+
+  RadialGradient _blob(Color c, Alignment center, double radius, double a) => RadialGradient(
+    center: center,
+    radius: radius,
+    colors: [c.withValues(alpha: a.clamp(0.0, 1.0)), c.withValues(alpha: (a * 0.35).clamp(0.0, 1.0)), c.withValues(alpha: 0)],
+    stops: const [0, 0.5, 1],
   );
+
+  Widget _paint(double dx, double dy, double breathe) {
+    final k = _k * strength;
+    final c = _lit;
+    if (_mesh) {
+      // Three soft colour fields, hue-shifted from the widget's colour.
+      final a2 = Alignment(-at.x * 0.8 + dy, -at.y * 0.7 - dx), a3 = Alignment(at.y * 0.7 - dx, at.x * 0.7 + dy);
+      final m = look.gradient == 'subtle' ? 0.5 : (look.gradient == 'full' ? 0.95 : 0.8);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          DecoratedBox(decoration: BoxDecoration(gradient: _blob(c, Alignment(at.x + dx, at.y + dy), 1.25 * size * (1 + 0.05 * breathe), m * k))),
+          DecoratedBox(decoration: BoxDecoration(gradient: _blob(_hue(c, 38), a2, 1.05, 0.75 * m * k))),
+          DecoratedBox(decoration: BoxDecoration(gradient: _blob(_hue(c, -32), a3, 0.9, 0.6 * m * k))),
+        ],
+      );
+    }
+    final reach = look.gradient == 'subtle' ? 0.95 : 1.4;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment(at.x + dx, at.y + dy),
+          radius: reach * size * (1 + 0.06 * breathe),
+          colors: [
+            c.withValues(alpha: (0.68 * k * (0.9 + 0.1 * breathe)).clamp(0.0, 1.0)),
+            c.withValues(alpha: (0.24 * k).clamp(0.0, 1.0)),
+            c.withValues(alpha: 0),
+          ],
+          stops: const [0, 0.45, 1],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {

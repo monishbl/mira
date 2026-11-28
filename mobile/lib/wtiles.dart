@@ -188,6 +188,7 @@ class _WMusicState extends State<WMusic> {
             return Surface(
               image: bare ? null : img,
               bare: bare,
+              rich: true,
               glow: img == null ? (_tint ?? W.indigo) : null,
               glowAt: const Alignment(-0.6, -1.2),
               glowSize: 1.4,
@@ -258,6 +259,7 @@ class _WMusicState extends State<WMusic> {
             );
           case Size3.m:
             return Surface(
+              rich: true,
               glow: _tint ?? W.indigo,
               glowAt: const Alignment(-1.2, 0),
               glowSize: 1.5,
@@ -299,6 +301,7 @@ class _WMusicState extends State<WMusic> {
             return Surface(
               image: bare ? null : img,
               bare: bare,
+              rich: true,
               glow: img == null ? (_tint ?? W.indigo) : null,
               shade: img == null ? 0 : 0.25,
               padding: EdgeInsets.all(pad),

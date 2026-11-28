@@ -251,7 +251,20 @@ class DeckState extends ChangeNotifier {
   /// Real background blur: 'never', 'imagery' (over art/gradients) or 'all'.
   String glass = 'never';
 
-  Future<void> setLook({String? style, String? motion, String? canvas, String? glass}) async {
+  /// Widget colour: 'subtle' | 'vivid' | 'full', and 'uniform' | 'dynamic'.
+  String gradient = 'vivid';
+  String gradientMode = 'dynamic';
+
+  /// Widget effects (animated sky, vinyl, visualizer).
+  bool effects = true;
+
+  Future<void> setLook({String? style, String? motion, String? canvas, String? glass, String? gradient, String? gradientMode, bool? effects}) async {
+    if (gradient != null) this.gradient = gradient;
+    if (gradientMode != null) this.gradientMode = gradientMode;
+    if (effects != null) this.effects = effects;
+    await _prefs?.setString('gradient', this.gradient);
+    await _prefs?.setString('gradient_mode', this.gradientMode);
+    await _prefs?.setBool('effects', this.effects);
     if (style != null) this.style = style;
     if (motion != null) this.motion = motion;
     if (canvas != null) this.canvas = canvas;
@@ -267,6 +280,9 @@ class DeckState extends ChangeNotifier {
   bool get widgetStyle => style == 'widget';
 
   void _syncLook() => look
+    ..gradient = gradient
+    ..gradientMode = gradientMode
+    ..effects = effects
     ..style = style
     ..motion = motion
     ..canvas = canvas
@@ -520,6 +536,9 @@ class DeckState extends ChangeNotifier {
     motion = _prefs!.getString('motion') ?? 'static';
     canvas = _prefs!.getString('canvas') ?? 'black';
     glass = _prefs!.getString('glass') ?? 'never';
+    gradient = _prefs!.getString('gradient') ?? 'vivid';
+    gradientMode = _prefs!.getString('gradient_mode') ?? 'dynamic';
+    effects = _prefs!.getBool('effects') ?? true;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     clockFace = _prefs!.getInt('clock_face') ?? 0;
