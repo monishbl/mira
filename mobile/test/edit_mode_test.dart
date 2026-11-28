@@ -210,8 +210,8 @@ void main() {
     s.applyMessage({'Welcome': {'daemon_version': '0', 'host': 'pc', 'os': 'linux', 'lan_urls': []}});
     s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [
       {'id': 'one', 'name': 'One', 'tiles': [
-        {'id': 'vert', 'x': 0, 'y': 0, 'w': 1, 'h': 4, 'label': 'V', 'icon': 'volume_up', 'kind': 'Slider'},
-        {'id': 'horiz', 'x': 1, 'y': 0, 'w': 4, 'h': 1, 'label': 'H', 'icon': 'volume_up', 'kind': 'Slider'},
+        {'id': 'vert', 'x': 0, 'y': 0, 'w': 1, 'h': 4, 'label': 'V', 'icon': 'light', 'kind': 'Slider'},
+        {'id': 'horiz', 'x': 1, 'y': 0, 'w': 4, 'h': 1, 'label': 'H', 'icon': 'light', 'kind': 'Slider'},
         {'id': 'mix', 'x': 1, 'y': 1, 'w': 6, 'h': 3, 'label': 'Mixer', 'icon': null, 'kind': 'Mixer'},
       ]},
       {'id': 'two', 'name': 'Two', 'tiles': []},

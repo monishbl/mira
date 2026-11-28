@@ -1075,22 +1075,23 @@ class _WallpaperState extends State<Wallpaper> {
 
 // ---- mic / speaker -----------------------------------------------------------------------------
 
-/// The PC audio target a mute control drives, from its icon (mic → the
-/// default input, volume → the default output); null for other toggles.
-String? audioTarget(String? icon) {
-  final i = icon ?? '';
-  if (i.contains('mic')) return 'in:default';
-  if (i.contains('volume') || i.contains('speaker') || i.contains('headphones')) return 'out:default';
+/// The PC audio target a control drives, from its icon or name (mic → the
+/// default input; volume/speakers → the default output); null otherwise.
+String? audioTarget(String? icon, [String label = '']) {
+  final i = '${icon ?? ''} ${label.toLowerCase()}';
+  if (i.contains('mic') || i.contains('input')) return 'in:default';
+  if (i.contains('volume') || i.contains('speaker') || i.contains('headphones') || i.contains('output') || i.contains('sound')) return 'out:default';
   return null;
 }
 
-/// A mic or speaker control, by size:
-///   • 1×1 circle: tap = mute on/off, drag up/down = volume (a ring fills),
-///     hold = push to talk (or push to mute while live).
-///   • pill: same, dragging sideways (the fill follows).
-///   • tall/large: a volume column with the mute button at its foot.
-/// Holding 0.8 s also brings up quick actions (devices, mixer): slide onto
-/// one and let go to pick it.
+/// The Microphone / Speaker control. It adapts to its size:
+///   • 1×1: a round button: tap = mute on/off, hold = push to talk (or
+///     push to mute while live).
+///   • wide: the button on the left, a volume rail you slide on the right.
+///   • tall / large: a volume rail with the button at its foot.
+/// Sliding only changes the volume. While you slide or hold, an audio
+/// overlay opens beside it (devices, the app mixer, phone audio toggles)
+/// and stays 3 s after you let go.
 class WAudioControl extends StatefulWidget {
   const WAudioControl({super.key, required this.state, required this.target, required this.label, required this.round});
   final DeckState state;
@@ -1106,22 +1107,35 @@ class _WAudioControlState extends State<WAudioControl> {
   bool get _input => widget.target.startsWith('in:');
   AudioStream? get _stream => (_input ? s.audio.inputs : s.audio.outputs).where((o) => o.isDefault).firstOrNull;
 
-  Offset? _from;
-  bool _down = false, _dragging = false, _holding = false;
-  double _startVol = 0;
-  double? _vol; // while dragging
-  DateTime _sent = DateTime(0);
-  Timer? _holdT, _menuT;
-  OverlayEntry? _menu;
-  final List<(GlobalKey, VoidCallback)> _menuRows = [];
+  bool _pressing = false, _holding = false, _sliding = false;
+  double? _vol; // shown instead of the PC's value while sliding, and until the PC catches up
+  DateTime _sent = DateTime(0), _released = DateTime(0);
+  Timer? _holdT;
+
+  @override
+  void initState() {
+    super.initState();
+    s.addListener(_settle);
+  }
 
   @override
   void dispose() {
+    s.removeListener(_settle);
     _holdT?.cancel();
-    _menuT?.cancel();
-    _closeMenu();
     if (_holding) _flip(); // never leave it flipped
+    AudioOverlay.release(this);
     super.dispose();
+  }
+
+  /// After a slide, keep showing our value until the PC reports it (no
+  /// jumping back to the stale values still in flight), or 1.5 s.
+  void _settle() {
+    final v = _vol;
+    if (v == null || _sliding) return;
+    final pc = _stream?.volume;
+    if ((pc != null && (pc - v).abs() < 0.015) || DateTime.now().difference(_released) > const Duration(milliseconds: 1500)) {
+      if (mounted) setState(() => _vol = null);
+    }
   }
 
   void _flip() {
@@ -1129,8 +1143,42 @@ class _WAudioControlState extends State<WAudioControl> {
     if (st != null) s.setMute(widget.target, !st.mute);
   }
 
-  void _setVol(double v) {
-    v = v.clamp(0.0, 1.0);
+  void _overlay() => AudioOverlay.show(context, this, s, _input);
+
+  // The button: tap toggles, hold pushes.
+  void _btnDown(PointerDownEvent e) {
+    setState(() => _pressing = true);
+    HapticFeedback.lightImpact();
+    _holdT = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || !_pressing) return;
+      _holding = true;
+      HapticFeedback.heavyImpact();
+      _flip(); // push to talk / push to mute
+      _overlay();
+      setState(() {});
+    });
+  }
+
+  void _btnUp(PointerEvent e) {
+    _holdT?.cancel();
+    if (_holding) {
+      _flip(); // back to how it was
+    } else if (e is PointerUpEvent && _pressing) {
+      _flip(); // a tap: toggle
+    }
+    setState(() => _pressing = _holding = false);
+    AudioOverlay.letGo(this);
+  }
+
+  // The rail: sliding sets the volume (relative, like Control Center).
+  void _slide(double delta, double length) {
+    final start = _vol ?? _stream?.volume ?? 0;
+    final v = (start + delta / length).clamp(0.0, 1.0);
+    if (!_sliding) {
+      _sliding = true;
+      HapticFeedback.selectionClick();
+      _overlay();
+    }
     setState(() => _vol = v);
     final now = DateTime.now();
     if (now.difference(_sent).inMilliseconds > 40) {
@@ -1139,283 +1187,346 @@ class _WAudioControlState extends State<WAudioControl> {
     }
   }
 
-  void _onDown(PointerDownEvent e) {
-    _from = e.position;
-    _startVol = _stream?.volume ?? 0;
-    setState(() => _down = true);
-    HapticFeedback.lightImpact();
-    _holdT = Timer(const Duration(milliseconds: 350), () {
-      if (!mounted || _dragging) return;
-      _holding = true;
-      HapticFeedback.heavyImpact();
-      _flip(); // push to talk / push to mute
-      setState(() {});
-    });
-    _menuT = Timer(const Duration(milliseconds: 800), () {
-      if (mounted && _holding && !_dragging) _openMenu();
-    });
+  void _slideEnd() {
+    if (_vol != null) s.setVolume(widget.target, _vol!);
+    _sliding = false;
+    _released = DateTime.now();
+    AudioOverlay.letGo(this);
+    Timer(const Duration(milliseconds: 1600), _settle);
   }
 
-  void _onMove(PointerMoveEvent e, Size size) {
-    final from = _from;
-    if (from == null) return;
-    if (_menu != null) {
-      _menu!.markNeedsBuild(); // highlight the row under the finger
-      _hover = e.position;
-      return;
-    }
-    final d = e.position - from;
-    if (!_dragging && !_holding && d.distance > 8) {
-      _dragging = true;
-      _holdT?.cancel();
-      _menuT?.cancel();
-      HapticFeedback.selectionClick();
-    }
-    if (!_dragging) return;
-    final vertical = widget.round || size.height > size.width;
-    final len = vertical ? math.max(size.height, 160.0) : size.width;
-    _setVol(_startVol + (vertical ? -d.dy : d.dx) / len);
-  }
-
-  Offset? _hover;
-
-  void _onUp(PointerEvent e) {
-    _holdT?.cancel();
-    _menuT?.cancel();
-    if (_menu != null) {
-      // Let go over a quick action: do it.
-      for (final (key, action) in _menuRows) {
-        final box = key.currentContext?.findRenderObject() as RenderBox?;
-        if (box != null && (box.localToGlobal(Offset.zero) & box.size).contains(e.position)) {
-          HapticFeedback.selectionClick();
-          action();
-        }
-      }
-      _closeMenu();
-    }
-    if (_dragging) {
-      if (_vol != null) s.setVolume(widget.target, _vol!);
-    } else if (_holding) {
-      _flip(); // back to how it was
-    } else if (e is PointerUpEvent) {
-      _flip(); // a tap: toggle
-    }
-    setState(() {
-      _down = _dragging = _holding = false;
-      _vol = null;
-      _from = null;
-    });
-  }
-
-  void _closeMenu() {
-    _menu?.remove();
-    _menu = null;
-    _menuRows.clear();
-  }
-
-  void _openMenu() {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final at = box.localToGlobal(Offset.zero) & box.size;
-    final devices = _input ? s.audio.inputs : s.audio.outputs;
-    _menuRows.clear();
-    final rows = <(String, IconData, bool, VoidCallback)>[
-      for (final d in devices) (d.label, _input ? Icons.mic_rounded : Icons.speaker_rounded, d.isDefault, () => s.setDefaultAudio(d.id)),
-    ];
-    for (final _ in rows) {
-      _menuRows.add((GlobalKey(), () {}));
-    }
-    for (var i = 0; i < rows.length; i++) {
-      _menuRows[i] = (_menuRows[i].$1, rows[i].$4);
-    }
-    _menu = OverlayEntry(
-      builder: (context) {
-        final screen = MediaQuery.sizeOf(context);
-        const w = 260.0;
-        final left = (at.center.dx - w / 2).clamp(8.0, screen.width - w - 8);
-        final above = at.top > screen.height / 2;
-        return Positioned(
-          left: left,
-          top: above ? null : at.bottom + 10,
-          bottom: above ? screen.height - at.top + 10 : null,
-          width: w,
-          child: IgnorePointer(
-            child: Material(
-              type: MaterialType.transparency,
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                decoration: ShapeDecoration(
-                  color: const Color(0xF2242427),
-                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: W.hairline)),
-                  shadows: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 10))],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(padding: const EdgeInsets.fromLTRB(16, 6, 16, 6), child: Text(_input ? 'MICROPHONE' : 'PLAY ON', style: W.eyebrow(10.5))),
-                    for (final (i, r) in rows.indexed)
-                      Builder(
-                        builder: (context) {
-                          final key = _menuRows[i].$1;
-                          final b = key.currentContext?.findRenderObject() as RenderBox?;
-                          final hot = _hover != null && b != null && (b.localToGlobal(Offset.zero) & b.size).contains(_hover!);
-                          return Container(
-                            key: key,
-                            height: 44,
-                            color: hot ? W.rowHi : null,
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            child: Row(
-                              children: [
-                                Icon(r.$2, size: 18, color: W.ink2),
-                                const SizedBox(width: 10),
-                                Expanded(child: Text(r.$1, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(14.5, color: W.ink))),
-                                if (r.$3) const Icon(Icons.check_rounded, size: 18, color: W.blue),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-                      child: Text('Slide onto one and let go', style: W.body(11.5, color: W.ink3)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
+  Widget _rail({required bool vertical, required Widget child}) => LayoutBuilder(
+    builder: (context, c) => RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: {
+        EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(EagerPan.new, (r) {
+          r
+            ..onUpdate = ((d) => _slide(vertical ? -d.delta.dy : d.delta.dx, vertical ? c.maxHeight : c.maxWidth))
+            ..onEnd = ((_) => _slideEnd())
+            ..onCancel = _slideEnd;
+        }),
       },
+      child: child,
+    ),
+  );
+
+  Widget _button(double d, bool muted) {
+    final icon = _input ? (muted ? Icons.mic_off_rounded : Icons.mic_rounded) : (muted ? Icons.volume_off_rounded : Icons.volume_up_rounded);
+    final on = muted || _holding;
+    return Listener(
+      onPointerDown: _btnDown,
+      onPointerUp: _btnUp,
+      onPointerCancel: _btnUp,
+      child: AnimatedScale(
+        scale: _pressing ? 0.9 : 1,
+        duration: _pressing ? W.quick : W.medium,
+        curve: _pressing ? Curves.easeOut : W.spring,
+        child: AnimatedContainer(
+          duration: W.medium,
+          width: d,
+          height: d,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: on ? Colors.white : const Color(0xFF2C2C30),
+            boxShadow: on ? [BoxShadow(color: Colors.white.withValues(alpha: 0.18), blurRadius: 16)] : const [],
+          ),
+          child: Icon(icon, size: d * 0.44, color: on ? (muted ? (_input ? W.orange : W.red) : Colors.black) : Colors.white),
+        ),
+      ),
     );
-    Overlay.of(context).insert(_menu!);
-    HapticFeedback.mediumImpact();
   }
 
   @override
   Widget build(BuildContext context) {
     final st = _stream;
     final muted = st?.mute ?? false;
-    final vol = _vol ?? st?.volume ?? 0;
-    final icon = _input ? (muted ? Icons.mic_off_rounded : Icons.mic_rounded) : (muted || vol == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded);
-    // "On" (white) = muted, like the Control Center mute buttons.
-    final on = muted;
-    final onColor = _input ? W.orange : W.red;
-    return LayoutBuilder(
-      builder: (context, c) {
-        final size = c.biggest;
-        final column = !widget.round && size.height > size.width * 1.2;
-        final body = column ? _column(size, muted, vol, icon) : _button(size, on, onColor, muted, vol, icon);
-        return RawGestureDetector(
-          behavior: HitTestBehavior.opaque,
-          // Claim the pointer at once (no page swipe from here).
-          gestures: {EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(EagerPan.new, (r) => r.onStart = (_) {})},
-          child: Listener(
-            onPointerDown: _onDown,
-            onPointerMove: (e) => _onMove(e, size),
-            onPointerUp: _onUp,
-            onPointerCancel: _onUp,
-            child: Semantics(label: widget.label, button: true, child: body),
-          ),
-        );
-      },
+    final vol = (_vol ?? st?.volume ?? 0).clamp(0.0, 1.0);
+    return Semantics(
+      label: widget.label,
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final w = c.maxWidth, h = c.maxHeight;
+          if (widget.round) return Center(child: _button(math.min(w, h), muted));
+          final vertical = h > w * 1.15;
+          final fill = muted ? Colors.white.withValues(alpha: 0.32) : Colors.white;
+          final pct = Text('${(vol * 100).round()}%', style: W.body(12, color: W.ink2, weight: FontWeight.w600).copyWith(fontFeatures: const [FontFeature.tabularFigures()]));
+          if (vertical) {
+            final d = w * 0.7;
+            return ClipRSuperellipse(
+              borderRadius: BorderRadius.circular(w / 2),
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: _rail(
+                      vertical: true,
+                      child: Stack(
+                        children: [
+                          const Positioned.fill(child: ColoredBox(color: W.control)),
+                          Align(
+                            alignment: Alignment.bottomCenter,
+                            child: FractionallySizedBox(heightFactor: vol, widthFactor: 1, child: ColoredBox(color: fill)),
+                          ),
+                          Positioned(top: 10, left: 0, right: 0, child: Center(child: DefaultTextStyle.merge(style: TextStyle(color: vol > 0.92 ? Colors.black54 : W.ink2), child: pct))),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(left: (w - d) / 2, bottom: (w - d) / 2, child: _button(d, muted)),
+                ],
+              ),
+            );
+          }
+          // Wide: button | rail.
+          final d = h * 0.78;
+          return ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(h / 2),
+            child: Stack(
+              children: [
+                const Positioned.fill(child: ColoredBox(color: W.control)),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: d + (h - d) / 2 + (w - d - (h - d)) * vol,
+                  child: ColoredBox(color: fill.withValues(alpha: muted ? 0.2 : 0.9)),
+                ),
+                Positioned(left: h, right: 0, top: 0, bottom: 0, child: _rail(vertical: false, child: Align(alignment: const Alignment(0.85, 0), child: pct))),
+                Positioned(left: (h - d) / 2, top: (h - d) / 2, child: _button(d, muted)),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
+}
 
-  Widget _button(Size size, bool on, Color onColor, bool muted, double vol, IconData icon) {
-    final d = math.min(size.width, size.height);
-    final base = WControl(
-      icon: icon,
-      label: widget.label,
-      on: on,
-      pressed: _down && !_dragging,
-      onColor: onColor,
-      sub: _dragging || !widget.round ? '${(vol * 100).round()}%${muted ? ' · muted' : ''}' : null,
-      round: widget.round,
-    );
-    if (widget.round) {
-      return Stack(
-        alignment: Alignment.center,
-        children: [
-          base,
-          // The volume ring (always faint, bright while dragging).
-          IgnorePointer(
-            child: SizedBox.square(
-              dimension: d,
-              child: CustomPaint(painter: _Ring(vol, _dragging ? 1 : 0.35, on ? Colors.black : Colors.white)),
-            ),
+/// The overlay beside an audio control: devices, the app mixer and the
+/// phone-audio toggles. Opens while a control is used; fades 3 s after the
+/// last touch (on the control or in the overlay).
+abstract final class AudioOverlay {
+  static OverlayEntry? _entry;
+  static Object? _owner;
+  static Timer? _fade;
+  static final _visible = ValueNotifier<bool>(false);
+
+  static void show(BuildContext context, Object owner, DeckState s, bool input) {
+    _fade?.cancel();
+    if (_entry != null && _owner == owner) return;
+    _remove();
+    _owner = owner;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final at = box.localToGlobal(Offset.zero) & box.size;
+    _entry = OverlayEntry(builder: (context) => _AudioPanel(at: at, state: s, input: input, visible: _visible, onTouch: _keep));
+    Overlay.of(context).insert(_entry!);
+    _visible.value = true;
+  }
+
+  /// The finger left the control: fade in 3 s unless touched again.
+  static void letGo(Object owner) {
+    if (_owner != owner) return;
+    _keep();
+  }
+
+  static void _keep() {
+    _fade?.cancel();
+    _fade = Timer(const Duration(seconds: 3), () {
+      _visible.value = false;
+      Timer(const Duration(milliseconds: 260), () {
+        if (!_visible.value) _remove();
+      });
+    });
+  }
+
+  static void release(Object owner) {
+    if (_owner == owner) _remove();
+  }
+
+  static void _remove() {
+    _fade?.cancel();
+    _entry?.remove();
+    _entry = null;
+    _owner = null;
+    _visible.value = false;
+  }
+}
+
+class _AudioPanel extends StatelessWidget {
+  const _AudioPanel({required this.at, required this.state, required this.input, required this.visible, required this.onTouch});
+  final Rect at;
+  final DeckState state;
+  final bool input;
+  final ValueNotifier<bool> visible;
+  final VoidCallback onTouch;
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = MediaQuery.sizeOf(context);
+    const w = 300.0;
+    final right = at.right + 12 + w <= screen.width - 8;
+    final left = right ? at.right + 12 : math.max(8.0, at.left - 12 - w);
+    return Positioned(
+      left: left,
+      top: 12,
+      bottom: 12,
+      width: w,
+      child: Align(
+        alignment: Alignment((at.center.dy / screen.height) * 2 - 1, 0) * 0 + Alignment(0, ((at.center.dy / screen.height) * 2 - 1).clamp(-1.0, 1.0)),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: visible,
+          builder: (context, on, child) => AnimatedOpacity(
+            opacity: on ? 1 : 0,
+            duration: const Duration(milliseconds: 240),
+            child: AnimatedScale(scale: on ? 1 : 0.96, duration: const Duration(milliseconds: 240), curve: W.ease, child: child),
           ),
-          if (_dragging)
-            Positioned(
-              top: 0,
-              child: IgnorePointer(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: const ShapeDecoration(color: W.raised, shape: StadiumBorder()),
-                  child: Text('${(vol * 100).round()}%', style: W.body(11, color: W.ink, weight: FontWeight.w600)),
+          child: Listener(
+            onPointerDown: (_) => onTouch(),
+            onPointerMove: (_) => onTouch(),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                constraints: BoxConstraints(maxHeight: screen.height - 24),
+                decoration: ShapeDecoration(
+                  color: const Color(0xF2202023),
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(24), side: const BorderSide(color: W.hairline)),
+                  shadows: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 10))],
                 ),
-              ),
-            ),
-        ],
-      );
-    }
-    // Pill: the level fills from the left behind the content.
-    return Stack(
-      children: [
-        Positioned.fill(child: base),
-        Positioned.fill(
-          child: IgnorePointer(
-            child: ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(d / 2),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: AnimatedFractionallySizedBox(
-                  duration: _dragging ? Duration.zero : W.medium,
-                  widthFactor: vol.clamp(0.0, 1.0),
-                  heightFactor: 1,
-                  child: ColoredBox(color: (on ? Colors.black : Colors.white).withValues(alpha: _dragging ? 0.16 : 0.07)),
+                child: ListenableBuilder(
+                  listenable: state,
+                  builder: (context, _) {
+                    final devices = input ? state.audio.inputs : state.audio.outputs;
+                    final m = state.phoneMedia;
+                    return ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      children: [
+                        _head(input ? 'MICROPHONE' : 'PLAY ON'),
+                        for (final d in devices)
+                          _row(
+                            icon: input ? Icons.mic_rounded : (d.label.toLowerCase().contains('head') ? Icons.headphones_rounded : Icons.speaker_rounded),
+                            title: d.label,
+                            trailing: d.isDefault ? const Icon(Icons.check_rounded, size: 18, color: W.blue) : null,
+                            onTap: () => state.setDefaultAudio(d.id),
+                          ),
+                        if (!input && state.audio.apps.isNotEmpty) ...[
+                          _head('APPS'),
+                          for (final a in state.audio.apps) _AppVolume(state: state, stream: a),
+                        ],
+                        _head('PHONE'),
+                        _row(
+                          icon: Icons.speaker_phone_rounded,
+                          title: 'PC audio on this phone',
+                          trailing: Icon(m.pcAudio ? Icons.toggle_on_rounded : Icons.toggle_off_rounded, size: 30, color: m.pcAudio ? W.green : W.ink3),
+                          onTap: m.togglePcAudio,
+                        ),
+                        _row(
+                          icon: Icons.mic_external_on_rounded,
+                          title: 'Phone as the PC\'s mic',
+                          trailing: Icon(m.mic ? Icons.toggle_on_rounded : Icons.toggle_off_rounded, size: 30, color: m.mic ? W.green : W.ink3),
+                          onTap: m.toggleMic,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 
-  Widget _column(Size size, bool muted, double vol, IconData icon) {
-    final r = size.width / 2;
-    return ClipRSuperellipse(
-      borderRadius: BorderRadius.circular(r),
-      child: Stack(
+  Widget _head(String t) => Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 4), child: Text(t, style: W.eyebrow(10.5)));
+
+  Widget _row({required IconData icon, required String title, Widget? trailing, required VoidCallback onTap}) => InkWell(
+    onTap: () {
+      HapticFeedback.selectionClick();
+      onTap();
+    },
+    child: SizedBox(
+      height: 42,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: W.ink2),
+            const SizedBox(width: 10),
+            Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(14, color: W.ink))),
+            ?trailing,
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// One app's volume in the overlay (holds its value until the PC agrees).
+class _AppVolume extends StatefulWidget {
+  const _AppVolume({required this.state, required this.stream});
+  final DeckState state;
+  final AudioStream stream;
+  @override
+  State<_AppVolume> createState() => _AppVolumeState();
+}
+
+class _AppVolumeState extends State<_AppVolume> {
+  double? _v;
+  DateTime _sent = DateTime(0), _released = DateTime(0);
+  bool _drag = false;
+
+  @override
+  void didUpdateWidget(_AppVolume old) {
+    super.didUpdateWidget(old);
+    final v = _v;
+    if (v != null && !_drag && ((widget.stream.volume - v).abs() < 0.015 || DateTime.now().difference(_released) > const Duration(milliseconds: 1500))) _v = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.stream;
+    final v = (_v ?? st.volume).clamp(0.0, 1.0);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Positioned.fill(child: ColoredBox(color: W.control)),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: AnimatedFractionallySizedBox(
-              duration: _dragging ? Duration.zero : W.medium,
-              heightFactor: vol.clamp(0.0, 1.0),
-              widthFactor: 1,
-              child: ColoredBox(color: muted ? Colors.white.withValues(alpha: 0.35) : Colors.white),
-            ),
+          Row(
+            children: [
+              Expanded(child: Text(st.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink2))),
+              Text('${(v * 100).round()}', style: W.body(12, color: W.ink3)),
+            ],
           ),
-          Positioned(
-            top: 10,
-            left: 0,
-            right: 0,
-            child: Text('${(vol * 100).round()}%', textAlign: TextAlign.center, style: W.body(12, color: vol > 0.9 ? Colors.black : W.ink2, weight: FontWeight.w600)),
-          ),
-          // The mute button at its foot.
-          Positioned(
-            left: size.width * 0.14,
-            right: size.width * 0.14,
-            bottom: size.width * 0.14,
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: AnimatedContainer(
-                duration: W.medium,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: muted ? (_input ? W.orange : W.red) : Colors.black.withValues(alpha: 0.12)),
-                child: Icon(icon, color: muted ? Colors.white : (vol > 0.25 ? Colors.black : W.ink), size: size.width * 0.32),
+          const SizedBox(height: 4),
+          LayoutBuilder(
+            builder: (context, c) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (_) => _drag = true,
+              onHorizontalDragUpdate: (d) {
+                final nv = ((_v ?? st.volume) + d.delta.dx / c.maxWidth).clamp(0.0, 1.0);
+                setState(() => _v = nv);
+                final now = DateTime.now();
+                if (now.difference(_sent).inMilliseconds > 40) {
+                  _sent = now;
+                  widget.state.setVolume(st.id, nv);
+                }
+              },
+              onHorizontalDragEnd: (_) {
+                _drag = false;
+                _released = DateTime.now();
+                if (_v != null) widget.state.setVolume(st.id, _v!);
+              },
+              child: SizedBox(
+                height: 18,
+                child: Center(
+                  child: Container(
+                    height: 6,
+                    decoration: BoxDecoration(color: W.control, borderRadius: BorderRadius.circular(3)),
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(widthFactor: v, child: Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(3)))),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1423,24 +1534,4 @@ class _WAudioControlState extends State<WAudioControl> {
       ),
     );
   }
-}
-
-class _Ring extends CustomPainter {
-  _Ring(this.v, this.strength, this.color);
-  final double v, strength;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final r = size.shortestSide / 2 - 3;
-    final rect = Rect.fromCircle(center: size.center(Offset.zero), radius: r);
-    canvas.drawArc(rect, -math.pi / 2, 2 * math.pi * v.clamp(0.0, 1.0), false, Paint()
-      ..color = color.withValues(alpha: 0.55 * strength)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.round);
-  }
-
-  @override
-  bool shouldRepaint(_Ring old) => old.v != v || old.strength != strength || old.color != color;
 }

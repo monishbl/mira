@@ -71,14 +71,6 @@ pub fn items() -> Vec<Item> {
             tile("", None, TileKind::NowPlaying),
         ),
         item(
-            "now_playing_small",
-            "Now Playing (small)",
-            "Media",
-            4,
-            2,
-            tile("", None, TileKind::NowPlaying),
-        ),
-        item(
             "play_pause",
             "Play / Pause",
             "Media",
@@ -104,44 +96,11 @@ pub fn items() -> Vec<Item> {
         ),
         // Audio
         item(
-            "volume",
-            "Volume slider",
+            "microphone",
+            "Microphone",
             "Audio",
             1,
-            3,
-            TileCfg {
-                bind: Some("volume:out:default".into()),
-                ..tile("Volume", Some("volume_up"), TileKind::Slider)
-            },
-        ),
-        item(
-            "volume_wide",
-            "Volume bar",
-            "Audio",
-            4,
-            1,
-            TileCfg {
-                bind: Some("volume:out:default".into()),
-                ..tile("Volume", Some("volume_up"), TileKind::Slider)
-            },
-        ),
-        item(
-            "mic_volume",
-            "Mic level",
-            "Audio",
-            1,
-            3,
-            TileCfg {
-                bind: Some("volume:in:default".into()),
-                ..tile("Mic", Some("mic"), TileKind::Slider)
-            },
-        ),
-        item(
-            "mic_mute",
-            "Mic mute",
-            "Audio",
-            1,
-            1,
+            2,
             TileCfg {
                 bind: Some("mute:in:default".into()),
                 on_press: Some(mute("in:default")),
@@ -149,33 +108,15 @@ pub fn items() -> Vec<Item> {
             },
         ),
         item(
-            "speaker_mute",
-            "Speaker mute",
+            "speaker",
+            "Speaker",
             "Audio",
             1,
-            1,
+            2,
             TileCfg {
                 bind: Some("mute:out:default".into()),
                 on_press: Some(mute("out:default")),
                 ..tile("Speakers", Some("volume_off"), TileKind::Toggle)
-            },
-        ),
-        item(
-            "push_to_talk",
-            "Push to talk",
-            "Audio",
-            1,
-            1,
-            TileCfg {
-                on_press: Some(Action::Mute {
-                    target: "in:default".into(),
-                    mute: Some(false),
-                }),
-                on_release: Some(Action::Mute {
-                    target: "in:default".into(),
-                    mute: Some(true),
-                }),
-                ..tile("Push to talk", Some("mic"), TileKind::Button)
             },
         ),
         item(
@@ -196,27 +137,11 @@ pub fn items() -> Vec<Item> {
             tile("", None, TileKind::Clock),
         ),
         item(
-            "clock_big",
-            "Clock (large)",
-            "System",
-            4,
-            4,
-            tile("", None, TileKind::Clock),
-        ),
-        item(
             "weather",
             "Weather",
             "System",
             4,
             2,
-            tile("Weather", None, TileKind::Weather),
-        ),
-        item(
-            "weather_big",
-            "Weather (large)",
-            "System",
-            4,
-            4,
             tile("Weather", None, TileKind::Weather),
         ),
         item(
@@ -250,14 +175,6 @@ pub fn items() -> Vec<Item> {
             3,
             4,
             tile("AI usage", None, TileKind::AiUsage),
-        ),
-        item(
-            "ai_sessions_half",
-            "AI sessions (half)",
-            "AI",
-            4,
-            4,
-            tile("AI sessions", None, TileKind::AiSessions),
         ),
         item(
             "cpu",
@@ -394,14 +311,6 @@ pub fn items() -> Vec<Item> {
             tile("Sky", None, TileKind::WeatherView { view: "sky".into() }),
         ),
         item(
-            "weather_sky_m",
-            "Sky (wide)",
-            "Info",
-            4,
-            2,
-            tile("Sky (wide)", None, TileKind::WeatherView { view: "sky".into() }),
-        ),
-        item(
             "weather_sun",
             "Sunrise & sunset",
             "Info",
@@ -426,28 +335,12 @@ pub fn items() -> Vec<Item> {
             tile("Week forecast", None, TileKind::WeatherView { view: "week".into() }),
         ),
         item(
-            "weather_week_l",
-            "Week forecast (tall)",
-            "Info",
-            2,
-            4,
-            tile("Week forecast (tall)", None, TileKind::WeatherView { view: "week".into() }),
-        ),
-        item(
             "weather_text",
             "Weather in words",
             "Info",
             2,
             2,
             tile("Weather in words", None, TileKind::WeatherView { view: "text".into() }),
-        ),
-        item(
-            "weather_sky_l",
-            "Sky (tall)",
-            "Info",
-            2,
-            4,
-            tile("Sky (tall)", None, TileKind::WeatherView { view: "sky".into() }),
         ),
         item(
             "music_vinyl",
@@ -458,28 +351,12 @@ pub fn items() -> Vec<Item> {
             tile("Vinyl", None, TileKind::MusicView { view: "vinyl".into() }),
         ),
         item(
-            "music_vinyl_m",
-            "Vinyl (wide)",
-            "Media",
-            4,
-            2,
-            tile("Vinyl (wide)", None, TileKind::MusicView { view: "vinyl".into() }),
-        ),
-        item(
             "music_viz",
             "Visualizer",
             "Media",
             4,
             2,
             tile("Visualizer", None, TileKind::MusicView { view: "visualizer".into() }),
-        ),
-        item(
-            "music_viz_s",
-            "Visualizer (small)",
-            "Media",
-            2,
-            2,
-            tile("Visualizer (small)", None, TileKind::MusicView { view: "visualizer".into() }),
         ),
         item(
             "music_lyrics",
@@ -490,28 +367,12 @@ pub fn items() -> Vec<Item> {
             tile("Lyrics", None, TileKind::MusicView { view: "lyrics".into() }),
         ),
         item(
-            "music_lyrics_l",
-            "Lyrics (large)",
-            "Media",
-            4,
-            4,
-            tile("Lyrics (large)", None, TileKind::MusicView { view: "lyrics".into() }),
-        ),
-        item(
             "music_upnext",
             "Up next",
             "Media",
             2,
             4,
             tile("Up next", None, TileKind::MusicView { view: "upnext".into() }),
-        ),
-        item(
-            "music_upnext_m",
-            "Up next (wide)",
-            "Media",
-            4,
-            2,
-            tile("Up next (wide)", None, TileKind::MusicView { view: "upnext".into() }),
         ),
         // Input
         item(
@@ -628,14 +489,6 @@ pub fn items() -> Vec<Item> {
             "Custom button",
             "Custom",
             1,
-            1,
-            tile("Custom", Some("bolt"), TileKind::Button),
-        ),
-        item(
-            "custom_wide",
-            "Custom button (wide)",
-            "Custom",
-            2,
             1,
             tile("Custom", Some("bolt"), TileKind::Button),
         ),
@@ -931,7 +784,6 @@ mod tests {
         for k in [
             "Button",
             "Toggle",
-            "Slider",
             "NowPlaying",
             "Mixer",
             "Touchpad",

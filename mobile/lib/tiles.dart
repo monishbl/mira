@@ -92,7 +92,9 @@ const kTileTag = 'mira-tile';
 
 Widget buildTile(TileDef t, DeckState s) => MetaData(metaData: kTileTag, behavior: HitTestBehavior.translucent, child: _tileOf(t, s));
 
-Widget _tileOf(TileDef t, DeckState s) => look.widget
+Widget _tileOf(TileDef t, DeckState s) => look.widget && t.kind == 'Slider' && audioTarget(t.icon, t.label) != null
+    ? WAudioControl(state: s, target: audioTarget(t.icon, t.label)!, label: t.label, round: false)
+    : look.widget
     ? switch (t.kind) {
         'NowPlaying' => WMusic(state: s),
         'Clock' => WClock(state: s),
@@ -261,7 +263,7 @@ class _PressTileState extends State<PressTile> {
     // Mute toggles light up orange/red like iOS when active.
     final onColor = (t.icon ?? '').contains('mic') ? kOrange : ((t.icon ?? '').contains('volume') ? kRed : Colors.black);
     // Widget style mic/speaker mutes: tap, drag for volume, hold to push.
-    final target = t.kind == 'Toggle' ? audioTarget(t.icon) : null;
+    final target = t.kind == 'Toggle' ? audioTarget(t.icon, t.label) : null;
     if (look.widget && target != null) {
       return WAudioControl(state: widget.state, target: target, label: label, round: t.w == 1 && t.h == 1);
     }
