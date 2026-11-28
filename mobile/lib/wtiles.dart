@@ -525,8 +525,8 @@ class _Stat {
 
 /// The style a stat shows in when you haven't picked one.
 String defaultStatStyle(String metric) => switch (metric) {
-  'cpu_temp' || 'gpu' || 'fans' => 'gauge',
-  'battery' => 'number',
+  'cpu_temp' || 'fans' => 'gauge',
+  'battery' || 'gpu' => 'number',
   _ => 'graph',
 };
 

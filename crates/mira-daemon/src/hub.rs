@@ -1021,7 +1021,9 @@ mod hold_tests {
         let c = crate::config::Config::starter();
         let mic = c.tile("phone", "home-mic").unwrap();
         assert!(super::is_mute_toggle(mic));
-        let vol = c.tile("phone", "home-vol").unwrap();
-        assert!(!super::is_mute_toggle(vol));
+        let speaker = c.tile("phone", "home-speaker").unwrap();
+        assert!(super::is_mute_toggle(speaker));
+        let clock = c.tile("phone", "home-clock").unwrap();
+        assert!(!super::is_mute_toggle(clock));
     }
 }

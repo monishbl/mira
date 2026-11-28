@@ -10,64 +10,66 @@
           "name": "Home",
           "tiles": [
             {
-              "id": "home-np",
-              "x": 0,
-              "y": 0,
-              "w": 4,
-              "h": 4,
-              "kind": "NowPlaying"
-            },
-            {
               "id": "home-clock",
               "x": 4,
               "y": 0,
               "w": 4,
               "h": 2,
+              "label": "",
+              "icon": null,
               "kind": "Clock"
-            },
-            {
-              "id": "home-weather",
-              "x": 4,
-              "y": 2,
-              "w": 2,
-              "h": 2,
-              "label": "Weather",
-              "kind": "Weather"
             },
             {
               "id": "home-mic",
               "x": 6,
               "y": 2,
+              "w": 1,
+              "h": 2,
               "label": "Mic",
               "icon": "mic_off",
               "kind": "Toggle",
               "bind": "mute:in:default",
               "on_press": {
                 "type": "mute",
-                "target": "in:default"
+                "target": "in:default",
+                "mute": null
               }
             },
             {
               "id": "home-speaker",
               "x": 7,
               "y": 2,
+              "w": 1,
+              "h": 2,
               "label": "Speakers",
               "icon": "volume_off",
               "kind": "Toggle",
               "bind": "mute:out:default",
               "on_press": {
                 "type": "mute",
-                "target": "out:default"
+                "target": "out:default",
+                "mute": null
               }
             },
             {
-              "id": "home-vol",
-              "x": 6,
-              "y": 3,
+              "id": "now_playing-1",
+              "x": 0,
+              "y": 0,
+              "w": 4,
+              "h": 4,
+              "label": "",
+              "icon": null,
+              "kind": "NowPlaying"
+            },
+            {
+              "id": "weather-1",
+              "x": 4,
+              "y": 2,
               "w": 2,
-              "label": "Volume",
-              "kind": "Slider",
-              "bind": "volume:out:default"
+              "h": 2,
+              "label": "Weather",
+              "icon": null,
+              "kind": "Weather"
             }
           ]
         },
@@ -82,6 +84,7 @@
               "w": 8,
               "h": 4,
               "label": "Glance",
+              "icon": null,
               "kind": "Glance"
             }
           ]
@@ -91,53 +94,13 @@
           "name": "Controls",
           "tiles": [
             {
-              "id": "vol2",
+              "id": "ram",
               "x": 0,
               "y": 0,
-              "h": 4,
-              "label": "Output",
-              "icon": "volume_up",
-              "kind": "Slider",
-              "bind": "volume:out:default"
-            },
-            {
-              "id": "micvol",
-              "x": 1,
-              "y": 0,
-              "h": 4,
-              "label": "Mic",
-              "icon": "mic",
-              "kind": "Slider",
-              "bind": "volume:in:default"
-            },
-            {
-              "id": "mixer",
-              "x": 2,
-              "y": 0,
-              "w": 4,
-              "h": 4,
-              "label": "Mixer",
-              "kind": "Mixer"
-            },
-            {
-              "id": "cpu",
-              "x": 6,
-              "y": 0,
-              "w": 2,
+              "w": 3,
               "h": 2,
-              "label": "CPU",
-              "kind": {
-                "Stat": {
-                  "metric": "cpu"
-                }
-              }
-            },
-            {
-              "id": "ram",
-              "x": 6,
-              "y": 2,
-              "w": 2,
               "label": "Memory",
+              "icon": null,
               "kind": {
                 "Stat": {
                   "metric": "mem"
@@ -145,190 +108,89 @@
               }
             },
             {
-              "id": "net",
-              "x": 6,
-              "y": 3,
+              "id": "battery-1",
+              "x": 4,
+              "y": 2,
               "w": 2,
-              "label": "Network",
+              "h": 2,
+              "label": "Battery",
+              "icon": null,
               "kind": {
                 "Stat": {
-                  "metric": "net"
+                  "metric": "battery"
                 }
               }
-            }
-          ]
-        },
-        {
-          "id": "shortcuts",
-          "name": "Shortcuts",
-          "tiles": [
-            {
-              "id": "prev",
-              "x": 0,
-              "y": 0,
-              "label": "Previous",
-              "icon": "skip_previous",
-              "kind": "Button",
-              "on_press": {
-                "type": "media",
-                "cmd": "Previous"
-              }
             },
             {
-              "id": "play",
-              "x": 1,
-              "y": 0,
-              "label": "Play/Pause",
-              "icon": "play_pause",
-              "kind": "Button",
-              "on_press": {
-                "type": "media",
-                "cmd": "PlayPause"
-              }
-            },
-            {
-              "id": "next",
-              "x": 2,
-              "y": 0,
-              "label": "Next",
-              "icon": "skip_next",
-              "kind": "Button",
-              "on_press": {
-                "type": "media",
-                "cmd": "Next"
-              }
-            },
-            {
-              "id": "screenshot",
+              "id": "cores-1",
               "x": 3,
               "y": 0,
-              "label": "Screenshot",
-              "icon": "screenshot",
-              "kind": "Button",
-              "on_press": {
-                "type": "hotkey",
-                "keys": "printscreen"
-              }
-            },
-            {
-              "id": "copy",
-              "x": 4,
-              "y": 0,
-              "label": "Copy",
-              "icon": "copy",
-              "kind": "Button",
-              "on_press": {
-                "type": "hotkey",
-                "keys": "ctrl+c"
-              }
-            },
-            {
-              "id": "paste",
-              "x": 5,
-              "y": 0,
-              "label": "Paste",
-              "icon": "paste",
-              "kind": "Button",
-              "on_press": {
-                "type": "hotkey",
-                "keys": "ctrl+v"
-              }
-            },
-            {
-              "id": "undo",
-              "x": 6,
-              "y": 0,
-              "label": "Undo",
-              "icon": "undo",
-              "kind": "Button",
-              "on_press": {
-                "type": "hotkey",
-                "keys": "ctrl+z"
-              }
-            },
-            {
-              "id": "browser",
-              "x": 7,
-              "y": 0,
-              "label": "Browser",
-              "icon": "public",
-              "kind": "Button",
-              "on_press": {
-                "type": "launch",
-                "target": "https://github.com/monishbl/mira"
-              }
-            },
-            {
-              "id": "focus",
-              "x": 0,
-              "y": 1,
-              "w": 2,
-              "label": "Focus mode",
-              "icon": "do_not_disturb",
-              "kind": "Toggle",
-              "on_press": {
-                "type": "volume",
-                "target": "out:default",
-                "set": 0.2
-              },
-              "off_press": {
-                "type": "volume",
-                "target": "out:default",
-                "set": 0.5
-              }
-            },
-            {
-              "id": "sig",
-              "x": 2,
-              "y": 1,
-              "w": 2,
-              "label": "Signature",
-              "icon": "edit",
-              "kind": "Button",
-              "on_press": {
-                "type": "type",
-                "text": "Sent from Mira"
-              }
-            },
-            {
-              "id": "weather",
-              "x": 4,
-              "y": 1,
-              "w": 4,
-              "h": 3,
-              "label": "Weather",
-              "kind": "Weather"
-            },
-            {
-              "id": "cpu2",
-              "x": 0,
-              "y": 2,
-              "w": 4,
+              "w": 3,
               "h": 2,
-              "label": "CPU",
+              "label": "CPU cores",
+              "icon": null,
               "kind": {
                 "Stat": {
-                  "metric": "cpu"
+                  "metric": "cores"
+                }
+              }
+            },
+            {
+              "id": "temps-1",
+              "x": 6,
+              "y": 0,
+              "w": 2,
+              "h": 4,
+              "label": "All temperatures",
+              "icon": null,
+              "kind": {
+                "Stat": {
+                  "metric": "temps"
+                }
+              }
+            },
+            {
+              "id": "fans-1",
+              "x": 0,
+              "y": 2,
+              "w": 2,
+              "h": 2,
+              "label": "Fans",
+              "icon": null,
+              "kind": {
+                "Stat": {
+                  "metric": "fans"
+                }
+              }
+            },
+            {
+              "id": "gpu-1",
+              "x": 2,
+              "y": 2,
+              "w": 2,
+              "h": 2,
+              "label": "GPU",
+              "icon": null,
+              "kind": {
+                "Stat": {
+                  "metric": "gpu"
                 }
               }
             }
           ]
         },
         {
-          "id": "ai",
+          "id": "page-2",
           "name": "AI",
-          "apps": [
-            "code",
-            "cursor"
-          ],
           "tiles": [
             {
-              "id": "ai-gallery",
+              "id": "ai_sessions-1",
               "x": 0,
               "y": 0,
               "w": 5,
               "h": 4,
               "label": "AI sessions",
+              "icon": null,
               "kind": "AiSessions"
             },
             {
@@ -338,6 +200,7 @@
               "w": 3,
               "h": 4,
               "label": "AI usage",
+              "icon": null,
               "kind": "AiUsage"
             }
           ]

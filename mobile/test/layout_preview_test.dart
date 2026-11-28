@@ -185,7 +185,7 @@ void main() {
 
   // The test phone uses 115% text; nothing may overflow there either.
   // Starter pages: 0 home, 1 glance, 2 controls, 3 shortcuts, 4 ai, 5 feeds (test-only).
-  for (final page in [0, 2, 3, 4, 5]) {
+  for (final page in [0, 1, 2, 3, 4]) {
     // MOTION PROBE: records every transition frame by frame (30 fps) into
   // test/motion/<scenario>/NNN.png for tools/motion/compare.py.
   testWidgets('MOTION PROBE', (tester) async {
@@ -1071,9 +1071,8 @@ void main() {
   const cases = <String, (Size, bool, int)>{
     'phone-landscape': (Size(915, 412), false, 0),
     'phone-landscape-controls': (Size(915, 412), false, 2),
-    'phone-landscape-shortcuts': (Size(915, 412), false, 3),
-    'phone-landscape-ai': (Size(915, 412), false, 4),
-    'phone-landscape-feeds': (Size(915, 412), false, 5),
+    'phone-landscape-ai': (Size(915, 412), false, 3),
+    'phone-landscape-feeds': (Size(915, 412), false, 4),
     'phone-landscape-edit': (Size(915, 412), true, 0),
     'tablet-landscape': (Size(1280, 800), false, 0),
     'phone-portrait': (Size(412, 915), false, 0),
