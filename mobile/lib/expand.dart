@@ -73,7 +73,8 @@ String? openKind(String tileKind) => switch (tileKind) {
 
 /// What the screensaver shows: the cover-flow while music plays, else the
 /// open view (if any), else the clock.
-String saverKind(DeckState s, {String? open}) => (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
+String saverKind(DeckState s, {String? open}) =>
+    (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
 
 /// A widget's rect on screen.
 Rect? rectOf(BuildContext context) {
@@ -150,7 +151,8 @@ double _out(double p) => _ramp(0, 0.42, p); // the rest of Home fades out
 double _moveX(double p) => p;
 double _moveY(double p) => p;
 double _grow(double p) => p;
-double _extra(double p) => _ramp(0.5, 1, p); // what's behind/around it staggers in
+double _extra(double p) =>
+    _ramp(0.5, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
 Future<void> expand(
@@ -228,20 +230,23 @@ class _ExpandRoute extends PageRoute<void> {
   Duration get reverseTransitionDuration => Duration.zero;
 
   @override
-  Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) =>
-      _Expanded(
-        state: state,
-        kind: kind,
-        from: from,
-        look: look,
-        source: source,
-        saver: saver,
-        side: side,
-        preview: preview,
-        content: content,
-        contentIsMorph: contentIsMorph,
-        card: card,
-      );
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> a,
+    Animation<double> s,
+  ) => _Expanded(
+    state: state,
+    kind: kind,
+    from: from,
+    look: look,
+    source: source,
+    saver: saver,
+    side: side,
+    preview: preview,
+    content: content,
+    contentIsMorph: contentIsMorph,
+    card: card,
+  );
 }
 
 class _Expanded extends StatefulWidget {
@@ -287,8 +292,15 @@ class _Expanded extends StatefulWidget {
   State<_Expanded> createState() => _ExpandedState();
 }
 
-class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixin {
+class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   late final AnimationController _p = AnimationController(vsync: this);
+
+  /// The screensaver's dim (and night warmth): fades in on sleep, out on wake.
+  late final AnimationController _dim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+    reverseDuration: const Duration(milliseconds: 500),
+  );
   bool _closing = false;
 
   /// Closed: the block has moved back to Home (this draws nothing more).
@@ -307,7 +319,15 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   String? _before; // the view that was open before it became the screensaver
   Timer? _drift;
   int _shift = 0;
-  static const _shifts = [Offset.zero, Offset(4, 3), Offset(-3, 5), Offset(5, -3), Offset(-5, -4), Offset(2, -5), Offset(-4, 2)];
+  static const _shifts = [
+    Offset.zero,
+    Offset(4, 3),
+    Offset(-3, 5),
+    Offset(5, -3),
+    Offset(-5, -4),
+    Offset(2, -5),
+    Offset(-4, 2),
+  ];
 
   // Pinch.
   final Map<int, Offset> _pts = {};
@@ -320,14 +340,19 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     // pushing); only blocks opened from elsewhere set it here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       fullOpen.value++;
-      if (widget.source != null && expandedSource.value != widget.source) expandedSource.value = widget.source;
+      if (widget.source != null && expandedSource.value != widget.source)
+        expandedSource.value = widget.source;
     });
     saverRequest.addListener(_onSaverRequest);
     // A card leaves Home visible behind it, dimmed.
     _p.addListener(() => homeOut.value = _out(_p.value) * (_card ? 0.6 : 1));
     _p.addStatusListener((st) {
       // Fully open: Home is hidden, it can stop rebuilding.
-      if (st == AnimationStatus.completed && _p.value >= 0.999 && !_closing && !_card) homeFrozen.value = true;
+      if (st == AnimationStatus.completed &&
+          _p.value >= 0.999 &&
+          !_closing &&
+          !_card)
+        homeFrozen.value = true;
     });
     if (_saver) _startSaver();
     _run(1, 0, _saver ? 0.8 : 0.48);
@@ -346,6 +371,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     });
     _drift?.cancel();
     _p.dispose();
+    _dim.dispose();
     _musicPages.dispose();
     super.dispose();
   }
@@ -355,10 +381,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   /// damped: no bounce, settles in about [response] seconds.
   TickerFuture _run(double to, [double velocity = 0, double response = 0.48]) {
     final k = math.pow(2 * math.pi / response, 2).toDouble();
-    final spring = SpringDescription.withDampingRatio(mass: 1, stiffness: k, ratio: 1);
-    final sim = SpringSimulation(spring, _p.value, to, velocity, tolerance: const Tolerance(distance: 0.002, velocity: 0.02));
+    final spring = SpringDescription.withDampingRatio(
+      mass: 1,
+      stiffness: k,
+      ratio: 1,
+    );
+    final sim = SpringSimulation(
+      spring,
+      _p.value,
+      to,
+      velocity,
+      tolerance: const Tolerance(distance: 0.002, velocity: 0.02),
+    );
     return _p.animateWith(sim)..whenCompleteOrCancel(() {
-      if (mounted && (_p.value - to).abs() < 0.002 && !_p.isAnimating) _p.value = to;
+      if (mounted && (_p.value - to).abs() < 0.002 && !_p.isAnimating)
+        _p.value = to;
     });
   }
 
@@ -367,9 +404,17 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     _closing = true;
     if (_kind == 'music') {
       recallCovers(); // the strip slides back to the playing song as it shrinks
-      if (_musicPages.hasClients && _musicPages.position.hasPixels && _musicPages.offset > 0) _musicPages.animateTo(0, duration: const Duration(milliseconds: 300), curve: W.ease);
+      if (_musicPages.hasClients &&
+          _musicPages.position.hasPixels &&
+          _musicPages.offset > 0)
+        _musicPages.animateTo(
+          0,
+          duration: const Duration(milliseconds: 300),
+          curve: W.ease,
+        );
     }
-    homeFrozen.value = false; // Home shows again as this collapses: refresh it now
+    homeFrozen.value =
+        false; // Home shows again as this collapses: refresh it now
     HapticFeedback.selectionClick();
     _run(0, velocity, 0.44).whenCompleteOrCancel(() {
       // Grabbed mid-collapse? Then it's the finger's again, not closing.
@@ -393,13 +438,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
 
   void _startSaver() {
     saverOn = true;
+    _dim.forward();
     _drift?.cancel();
-    _drift = Timer.periodic(const Duration(seconds: 40), (_) => setState(() => _shift = (_shift + 1) % _shifts.length));
+    _drift = Timer.periodic(
+      const Duration(seconds: 40),
+      (_) => setState(() => _shift = (_shift + 1) % _shifts.length),
+    );
   }
 
   void _onSaverRequest() {
     // Only the view you're looking at (not one under a sheet or page).
-    if (_saver || _closing || !mounted || !(ModalRoute.of(context)?.isCurrent ?? false)) return;
+    if (_saver ||
+        _closing ||
+        !mounted ||
+        !(ModalRoute.of(context)?.isCurrent ?? false))
+      return;
     setState(() {
       _before = _kind;
       _kind = saverKind(widget.state, open: _kind);
@@ -419,8 +472,14 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
         _shift = 0;
       });
     } else {
+      // The saver grew out of its widget: shrink back, fading the dim out
+      // on the way (not cut off at the end).
+      _drift?.cancel();
+      saverOn = false;
+      _shift = 0;
       _close();
     }
+    _dim.reverse();
   }
 
   bool get _night {
@@ -436,13 +495,21 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     // A card: centred, big enough to read a list, Home showing around it.
     final full = _card
         ? Rect.fromCenter(
-            center: Offset(size.width / 2, (pad.top + size.height - pad.bottom) / 2),
+            center: Offset(
+              size.width / 2,
+              (pad.top + size.height - pad.bottom) / 2,
+            ),
             width: math.min(size.width * 0.62, 760),
             height: (size.height - pad.vertical) * 0.88,
           )
         : Offset.zero & size;
-    final from = widget.from ?? Rect.fromCenter(center: full.center, width: size.width * 0.4, height: size.height * 0.4);
-    final night = _night;
+    final from =
+        widget.from ??
+        Rect.fromCenter(
+          center: full.center,
+          width: size.width * 0.4,
+          height: size.height * 0.4,
+        );
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -458,62 +525,69 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
             // lyrics and the queue below it.
             if (_wMusic)
               Positioned.fill(
-                child: AnimatedBuilder(
-                  animation: _p,
-                  builder: (context, _) {
-                    final p = _p.value;
-                    final settled = (p > 0.995 && !_closing);
-                    return Listener(
-                      behavior: HitTestBehavior.translucent,
-                      onPointerDown: (_) => musicTouch.value++,
-                      child: MusicPages(
-                        state: widget.state,
-                        controller: _musicPages,
-                        p: p,
-                        settled: settled,
-                        saver: _saver,
-                        onPull: (dy) {
-                          _grab();
-                          _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
-                        },
-                        onPullEnd: (vy) {
-                          final v = -vy / (size.height * 0.9);
-                          if (_p.value < 0.75 || v < -1.2) {
-                            _close(v);
-                          } else {
-                            _run(1, v);
-                          }
-                        },
-                      ),
-                    );
-                  },
+                child: _tinted(
+                  AnimatedBuilder(
+                    animation: _p,
+                    builder: (context, _) {
+                      final p = _p.value;
+                      final settled = (p > 0.995 && !_closing);
+                      return Listener(
+                        behavior: HitTestBehavior.translucent,
+                        onPointerDown: (_) => musicTouch.value++,
+                        child: MusicPages(
+                          state: widget.state,
+                          controller: _musicPages,
+                          p: p,
+                          settled: settled,
+                          saver: _saver,
+                          onPull: (dy) {
+                            _grab();
+                            _p.value = (_p.value - dy / (size.height * 0.9))
+                                .clamp(0.0, 1.0);
+                          },
+                          onPullEnd: (vy) {
+                            final v = -vy / (size.height * 0.9);
+                            if (_p.value < 0.75 || v < -1.2) {
+                              _close(v);
+                            } else {
+                              _run(1, v);
+                            }
+                          },
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
-            if (!_wMusic) AnimatedBuilder(
-              animation: _p,
-              builder: (context, _) {
-                final p = _p.value;
-                final show = _kind == 'music' && p > 0.4 && !(p > 0.995 && !_closing);
-                return Positioned.fill(
-                  child: IgnorePointer(
-                    child: show
-                        ? SafeArea(
-                            child: Padding(
-                              padding: musicStageInsets,
-                              child: RepaintBoundary(
-                                child: CoverFlowStage(state: widget.state, entrance: _smooth(0.45, 1, p), hideFront: true),
+            if (!_wMusic)
+              AnimatedBuilder(
+                animation: _p,
+                builder: (context, _) {
+                  final p = _p.value;
+                  final show =
+                      _kind == 'music' && p > 0.4 && !(p > 0.995 && !_closing);
+                  return Positioned.fill(
+                    child: IgnorePointer(
+                      child: show
+                          ? SafeArea(
+                              child: Padding(
+                                padding: musicStageInsets,
+                                child: RepaintBoundary(
+                                  child: CoverFlowStage(
+                                    state: widget.state,
+                                    entrance: _smooth(0.45, 1, p),
+                                    hideFront: true,
+                                  ),
+                                ),
                               ),
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                );
-              },
-            ),
-            if (_card)
-              Positioned.fill(
-                child: _gestures(size, const SizedBox.expand()),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  );
+                },
               ),
+            if (_card)
+              Positioned.fill(child: _gestures(size, const SizedBox.expand())),
             AnimatedBuilder(
               // Progress and live data (track changes, edits, new rows…).
               animation: Listenable.merge([_p, widget.state, _musicPages]),
@@ -521,9 +595,24 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 final p = _p.value;
                 final g = _grow(p);
                 // First to the centre at its own size, then out to the view.
-                final c = Offset(lerpDouble(from.center.dx, full.center.dx, _moveX(p))!, lerpDouble(from.center.dy, full.center.dy, _moveY(p))!);
-                final r = Rect.lerp(Rect.fromCenter(center: c, width: from.width, height: from.height), full, g)!;
-                final radius = lerpDouble(_radiusOf(widget.look, from.size), _card ? 34 : 0, g)!;
+                final c = Offset(
+                  lerpDouble(from.center.dx, full.center.dx, _moveX(p))!,
+                  lerpDouble(from.center.dy, full.center.dy, _moveY(p))!,
+                );
+                final r = Rect.lerp(
+                  Rect.fromCenter(
+                    center: c,
+                    width: from.width,
+                    height: from.height,
+                  ),
+                  full,
+                  g,
+                )!;
+                final radius = lerpDouble(
+                  _radiusOf(widget.look, from.size),
+                  _card ? 34 : 0,
+                  g,
+                )!;
                 final settled = p > 0.995 && !_closing;
                 if (_card) {
                   return Positioned.fromRect(
@@ -531,7 +620,10 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                     child: ClipRSuperellipse(
                       borderRadius: BorderRadius.circular(radius),
                       // The widget itself, laid out at the card's size as it grows.
-                      child: KeyedSubtree(key: widget.content, child: widget.card!),
+                      child: KeyedSubtree(
+                        key: widget.content,
+                        child: widget.card!,
+                      ),
                     ),
                   );
                 }
@@ -539,7 +631,12 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                 // controls; the controls ride along when paging to lyrics.
                 final musicOpen = _wMusic && settled;
                 _gesturesOff = musicOpen;
-                final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
+                final lift =
+                    _wMusic &&
+                        _musicPages.hasClients &&
+                        _musicPages.position.hasPixels
+                    ? _musicPages.offset
+                    : 0.0;
                 return Positioned.fromRect(
                   rect: r.shift(Offset(0, -lift)),
                   child: _gestures(
@@ -547,45 +644,61 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                     _clip(
                       widget.look == Look.widget,
                       radius,
-                      child: TweenAnimationBuilder<Offset>(
-                        tween: Tween(end: _saver ? _shifts[_shift] : Offset.zero),
-                        duration: const Duration(seconds: 3),
-                        builder: (context, o, child) => Transform.translate(offset: o, child: child),
-                        child: AnimatedSwitcher(
-                          // The screensaver taking over an open view.
-                          duration: const Duration(milliseconds: 450),
-                          layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
-                          child: KeyedSubtree(
-                            key: ValueKey(_kind),
-                            child: _withPreview(
-                              from.size,
-                              g,
-                              _keyed(
-                                MorphView(
-                                  kind: _kind,
-                                  state: widget.state,
-                                  look: _kind == widget.kind ? widget.look : Look.chip,
-                                  t: g,
-                                  extra: _extra(p),
-                                  fromSize: from.size,
-                                  fullSize: size,
-                                  pad: MediaQuery.paddingOf(context),
-                                  live: settled && !_saver,
-                                  saver: _saver,
-                                  side: widget.side,
-                                  contentKey: widget.contentIsMorph || _kind != widget.kind ? null : widget.content,
-                                  onPull: (dy) {
-                                    _grab();
-                                    _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
-                                  },
-                                  onPullEnd: (vy) {
-                                    final v = -vy / (size.height * 0.9);
-                                    if (_p.value < 0.75 || v < -1.2) {
-                                      _close(v);
-                                    } else {
-                                      _run(1, v);
-                                    }
-                                  },
+                      child: _tinted(
+                        TweenAnimationBuilder<Offset>(
+                          tween: Tween(
+                            end: _saver ? _shifts[_shift] : Offset.zero,
+                          ),
+                          duration: const Duration(seconds: 3),
+                          builder: (context, o, child) =>
+                              Transform.translate(offset: o, child: child),
+                          child: AnimatedSwitcher(
+                            // The screensaver taking over an open view.
+                            duration: const Duration(milliseconds: 450),
+                            layoutBuilder: (cur, prev) => Stack(
+                              fit: StackFit.expand,
+                              children: [...prev, ?cur],
+                            ),
+                            child: KeyedSubtree(
+                              key: ValueKey(_kind),
+                              child: _withPreview(
+                                from.size,
+                                g,
+                                _keyed(
+                                  MorphView(
+                                    kind: _kind,
+                                    state: widget.state,
+                                    look: _kind == widget.kind
+                                        ? widget.look
+                                        : Look.chip,
+                                    t: g,
+                                    extra: _extra(p),
+                                    fromSize: from.size,
+                                    fullSize: size,
+                                    pad: MediaQuery.paddingOf(context),
+                                    live: settled && !_saver,
+                                    saver: _saver,
+                                    side: widget.side,
+                                    contentKey:
+                                        widget.contentIsMorph ||
+                                            _kind != widget.kind
+                                        ? null
+                                        : widget.content,
+                                    onPull: (dy) {
+                                      _grab();
+                                      _p.value =
+                                          (_p.value - dy / (size.height * 0.9))
+                                              .clamp(0.0, 1.0);
+                                    },
+                                    onPullEnd: (vy) {
+                                      final v = -vy / (size.height * 0.9);
+                                      if (_p.value < 0.75 || v < -1.2) {
+                                        _close(v);
+                                      } else {
+                                        _run(1, v);
+                                      }
+                                    },
+                                  ),
                                 ),
                               ),
                             ),
@@ -606,20 +719,7 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
                   onTapDown: (_) => _wake(),
                   onVerticalDragStart: (_) => _wake(),
                   onHorizontalDragStart: (_) => _wake(),
-                  // Dims (and at night warms) what's on screen by *multiplying*
-                  // its colours: black stays black — no brown sheet over the
-                  // empty parts. Always fades in from nothing (begin: 0).
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: _saver ? 1 : 0),
-                    duration: Duration(milliseconds: _saver ? 1800 : 300),
-                    curve: Curves.easeInOut,
-                    builder: (context, v, _) => v < 0.005
-                        ? const SizedBox.expand()
-                        : CustomPaint(
-                            painter: _Multiply(Color.lerp(Colors.white, night ? const Color(0xFF8A5530) : const Color(0xFF999999), v)!),
-                            child: const SizedBox.expand(),
-                          ),
-                  ),
+                  child: const SizedBox.expand(),
                 ),
               ),
             ),
@@ -629,11 +729,36 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
     );
   }
 
-  /// The block's own MorphView element, moved here from Home.
-  Widget _keyed(Widget morph) => widget.contentIsMorph && widget.content != null && _kind == widget.kind ? KeyedSubtree(key: widget.content, child: morph) : morph;
+  /// The saver's dim drawn over [child] only (the saver), never over Home.
+  Widget _tinted(Widget child) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      child,
+      Positioned.fill(
+        child: IgnorePointer(
+          child: CustomPaint(
+            painter: _Multiply(
+              _dim,
+              _night ? const Color(0xFF8A5530) : const Color(0xFF999999),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
 
-  Widget _clip(bool squircle, double radius, {required Widget child}) => squircle
-      ? ClipRSuperellipse(borderRadius: BorderRadius.circular(radius), child: child)
+  /// The block's own MorphView element, moved here from Home.
+  Widget _keyed(Widget morph) =>
+      widget.contentIsMorph && widget.content != null && _kind == widget.kind
+      ? KeyedSubtree(key: widget.content, child: morph)
+      : morph;
+
+  Widget _clip(bool squircle, double radius, {required Widget child}) =>
+      squircle
+      ? ClipRSuperellipse(
+          borderRadius: BorderRadius.circular(radius),
+          child: child,
+        )
       : ClipRRect(borderRadius: BorderRadius.circular(radius), child: child);
 
   /// A custom-looking block: its own picture, grown with the box, fades
@@ -667,7 +792,9 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
   /// touches) — the wrapper itself always stays, so the view is never rebuilt.
   bool _gesturesOff = false;
 
-  Widget _gestures(Size size, Widget child) => _gesturesOff ? _gesturesWrap(size, child, false) : _gesturesWrap(size, child, true);
+  Widget _gestures(Size size, Widget child) => _gesturesOff
+      ? _gesturesWrap(size, child, false)
+      : _gesturesWrap(size, child, true);
 
   Widget _gesturesWrap(Size size, Widget child, bool on) => Listener(
     onPointerDown: (e) {
@@ -710,12 +837,17 @@ class _ExpandedState extends State<_Expanded> with SingleTickerProviderStateMixi
           : (d) {
               if (_pts.length > 1) return;
               // Down collapses; the card follows the finger.
-              _p.value = (_p.value - d.delta.dy / (size.height * 0.9)).clamp(0.0, 1.0);
+              _p.value = (_p.value - d.delta.dy / (size.height * 0.9)).clamp(
+                0.0,
+                1.0,
+              );
             },
       onVerticalDragEnd: _saver || !on
           ? null
           : (d) {
-              final v = -(d.primaryVelocity ?? 0) / (size.height * 0.9); // p per second
+              final v =
+                  -(d.primaryVelocity ?? 0) /
+                  (size.height * 0.9); // p per second
               if (_p.value < 0.75 || v < -1.2) {
                 _close(v);
               } else {
@@ -753,8 +885,21 @@ class MorphView extends StatelessWidget {
   });
 
   /// On Home: the block as it rests (t = 0) at [size].
-  factory MorphView.rest({required String kind, required DeckState state, required Look look, required Size size, Widget? side}) =>
-      MorphView(kind: kind, state: state, look: look, t: 0, fromSize: size, fullSize: size, side: side);
+  factory MorphView.rest({
+    required String kind,
+    required DeckState state,
+    required Look look,
+    required Size size,
+    Widget? side,
+  }) => MorphView(
+    kind: kind,
+    state: state,
+    look: look,
+    t: 0,
+    fromSize: size,
+    fullSize: size,
+    side: side,
+  );
 
   final String kind;
   final DeckState state;
@@ -774,10 +919,16 @@ class MorphView extends StatelessWidget {
   final ValueChanged<double>? onPullEnd;
 
   /// Resting on Home: skip pieces that only exist fullscreen (cheaper).
-  bool get rest => t == 0 && extra == 0 && !live && !saver && fromSize == fullSize;
+  bool get rest =>
+      t == 0 && extra == 0 && !live && !saver && fromSize == fullSize;
 
   /// The fullscreen area (inside the system bars).
-  Rect get area => Rect.fromLTRB(pad.left, pad.top, fullSize.width - pad.right, fullSize.height - pad.bottom);
+  Rect get area => Rect.fromLTRB(
+    pad.left,
+    pad.top,
+    fullSize.width - pad.right,
+    fullSize.height - pad.bottom,
+  );
 
   @override
   Widget build(BuildContext context) => switch (kind) {
@@ -789,16 +940,27 @@ class MorphView extends StatelessWidget {
   };
 }
 
-/// Multiplies everything under it by [color] (white = unchanged).
+/// Multiplies everything under it towards [color] by [amount] (0 = no
+/// change): dims and warms without touching black.
 class _Multiply extends CustomPainter {
-  _Multiply(this.color);
+  _Multiply(this.amount, this.color) : super(repaint: amount);
+  final Animation<double> amount;
   final Color color;
   @override
-  void paint(Canvas canvas, Size size) => canvas.drawRect(Offset.zero & size, Paint()
-    ..color = color
-    ..blendMode = BlendMode.multiply);
+  void paint(Canvas canvas, Size size) {
+    final v = Curves.easeInOut.transform(amount.value);
+    if (v < 0.005) return;
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..color = Color.lerp(Colors.white, color, v)!
+        ..blendMode = BlendMode.multiply,
+    );
+  }
+
   @override
-  bool shouldRepaint(_Multiply old) => old.color != color;
+  bool shouldRepaint(_Multiply old) =>
+      old.color != color || old.amount != amount;
 }
 
 /// Places [child] in a rect that glides from [a] to [b].
@@ -812,18 +974,29 @@ Widget _at(Rect a, Rect b, double t, Widget child, {double opacity = 1}) {
 }
 
 /// [_fit] for other files (the live clock face uses it so it matches the morph).
-Widget fitText(String s, TextStyle style, {Alignment align = Alignment.centerLeft}) => _fit(s, style, align: align);
+Widget fitText(
+  String s,
+  TextStyle style, {
+  Alignment align = Alignment.centerLeft,
+}) => _fit(s, style, align: align);
 
 /// Text sized to its box (never re-wraps mid-flight). The size moves in
 /// whole pixels, not as a smooth transform: the renderer then reuses its
 /// drawn letters instead of re-rasterising them every frame (the biggest
 /// cost of a morph on this phone). [fade] dims through the text colour
 /// (no offscreen layer, unlike Opacity).
-Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, double fade = 1}) => LayoutBuilder(
+Widget _fit(
+  String s,
+  TextStyle style, {
+  Alignment align = Alignment.centerLeft,
+  double fade = 1,
+}) => LayoutBuilder(
   builder: (context, c) {
     // Measure with the same font the Text will use (inherited style merged in).
     final merged = DefaultTextStyle.of(context).style.merge(style);
-    final st = fade >= 1 ? merged : merged.copyWith(color: _a(merged.color ?? Colors.white, fade));
+    final st = fade >= 1
+        ? merged
+        : merged.copyWith(color: _a(merged.color ?? Colors.white, fade));
     final base = st.fontSize ?? 14;
     final tp = TextPainter(
       text: TextSpan(text: s, style: st),
@@ -831,7 +1004,9 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
       maxLines: 1,
       textScaler: TextScaler.noScaling,
     )..layout();
-    final k = (tp.width <= 0 || tp.height <= 0) ? 1.0 : math.min(c.maxWidth / tp.width, c.maxHeight / tp.height);
+    final k = (tp.width <= 0 || tp.height <= 0)
+        ? 1.0
+        : math.min(c.maxWidth / tp.width, c.maxHeight / tp.height);
     tp.dispose();
     // The exact size, continuous (whole-pixel font sizes made the text's box
     // grow in steps, so its position wobbled around the path). It's laid out
@@ -858,7 +1033,10 @@ Widget _fit(String s, TextStyle style, {Alignment align = Alignment.centerLeft, 
             textWidthBasis: TextWidthBasis.longestLine,
             // Letter spacing scales with the size (it's set for the base size),
             // so the text looks the same at every size and on every path.
-            style: st.copyWith(fontSize: octave, letterSpacing: (st.letterSpacing ?? 0) * octave / base),
+            style: st.copyWith(
+              fontSize: octave,
+              letterSpacing: (st.letterSpacing ?? 0) * octave / base,
+            ),
           ),
         ),
       ),
@@ -872,38 +1050,77 @@ Color _a(Color c, double f) => c.withValues(alpha: c.a * f.clamp(0.0, 1.0));
 /// Cross-fades two values of a piece that changes wording (old out by
 /// 50%, new in from 50%).
 /// The [k]-th of a set arriving one after another as [x] goes 0→1.
-double _stagger(double x, int k) => _smooth(0, 1, x * 1.6 - 0.12 * math.max(0, k));
+double _stagger(double x, int k) =>
+    _smooth(0, 1, x * 1.6 - 0.12 * math.max(0, k));
 
 double _outHalf(double t) => 1 - _smooth(0, 0.6, t);
 double _inHalf(double t) => _smooth(0.4, 1, t);
 
 /// Background: blends the Home look's fill into the fullscreen one.
-Widget _bg(Gradient from, Gradient to, double t) => DecoratedBox(decoration: BoxDecoration(gradient: Gradient.lerp(from, to, t)));
+Widget _bg(Gradient from, Gradient to, double t) => DecoratedBox(
+  decoration: BoxDecoration(gradient: Gradient.lerp(from, to, t)),
+);
 
 LinearGradient _solid(Color c) => LinearGradient(colors: [c, c]);
 
 /// A Widget-style surface at morph progress [t]: its fill blends into [to],
 /// its glow, sheen and edge fade, its corners follow the route's clip.
-Widget _wSurface(Size f, double t, {Gradient? fill, required Gradient to, Color? glow, Alignment glowAt = const Alignment(0, 1.25), double glowSize = 1, double strength = 1, bool rich = false}) =>
-    Surface(
-      rich: rich,
-      gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
-      glow: glow,
-      glowAt: glowAt,
-      glowSize: glowSize,
-      glowStrength: strength * (1 - _smooth(0, 0.7, t)),
-      radius: lerpDouble(W.radius(f), 0, t),
-      edge: 1 - _smooth(0, 0.5, t),
-    );
+Widget _wSurface(
+  Size f,
+  double t, {
+  Gradient? fill,
+  required Gradient to,
+  Color? glow,
+  Alignment glowAt = const Alignment(0, 1.25),
+  double glowSize = 1,
+  double strength = 1,
+  bool rich = false,
+}) => Surface(
+  rich: rich,
+  gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
+  glow: glow,
+  glowAt: glowAt,
+  glowSize: glowSize,
+  glowStrength: strength * (1 - _smooth(0, 0.7, t)),
+  radius: lerpDouble(W.radius(f), 0, t),
+  edge: 1 - _smooth(0, 0.5, t),
+);
 
 /// The clock's date line in the Widget style ("FRIDAY 27 NOV").
 String widgetDate(DateTime n) {
-  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const days = [
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+    'Sunday',
+  ];
+  const months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
   return '${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]}'.toUpperCase();
 }
 
-const widgetDateStyle = TextStyle(fontFamily: W.mono, fontWeight: FontWeight.w500, color: Color(0xFFFF6B5E), letterSpacing: 1.4, height: 1.2);
+const widgetDateStyle = TextStyle(
+  fontFamily: W.mono,
+  fontWeight: FontWeight.w500,
+  color: Color(0xFFFF6B5E),
+  letterSpacing: 1.4,
+  height: 1.2,
+);
 final widgetTimeStyle = W.display(200, weight: FontWeight.w200);
 const _panelColor = Color(0xFF141416);
 
@@ -911,16 +1128,23 @@ Gradient _homeFill(Look look, {List<Color>? sky}) => switch (look) {
   Look.stack => LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: sky == null ? const [Color(0xFF1C1B20), Color(0xFF121115)] : [for (final c in sky.take(2)) Color.lerp(c, Colors.black, 0.52)!],
+    colors: sky == null
+        ? const [Color(0xFF1C1B20), Color(0xFF121115)]
+        : [for (final c in sky.take(2)) Color.lerp(c, Colors.black, 0.52)!],
   ),
   Look.sky => LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
     colors: [
-      for (final c in (sky ?? const [_panelColor, _panelColor]).take(2)) Color.lerp(c, Colors.black, 0.25)!,
+      for (final c in (sky ?? const [_panelColor, _panelColor]).take(2))
+        Color.lerp(c, Colors.black, 0.25)!,
     ],
   ),
-  Look.circle => const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF1E1E21), Color(0xFF1E1E21)]),
+  Look.circle => const LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF1E1E21), Color(0xFF1E1E21)],
+  ),
   Look.chip => _solid(const Color(0xFF232327)),
   _ => _solid(_panelColor),
 };
@@ -938,24 +1162,40 @@ class _WeatherMorph extends StatelessWidget {
     final sky = skyFor(w);
     final circle = m.look == Look.circle;
     final fromFill = circle
-        ? const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFFE3B47C), Color(0xFF8C5A2E)])
+        ? const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFE3B47C), Color(0xFF8C5A2E)],
+          )
         : _homeFill(m.look, sky: sky);
-    final toFill = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [sky[0], sky[1]]);
+    final toFill = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [sky[0], sky[1]],
+    );
     if (w == null) {
       return Stack(
         fit: StackFit.expand,
         children: [
           _bg(fromFill, toFill, t),
           const Center(
-            child: Text('Set a city in the admin panel', style: TextStyle(color: kMuted)),
+            child: Text(
+              'Set a city in the admin panel',
+              style: TextStyle(color: kMuted),
+            ),
           ),
         ],
       );
     }
-    final unit = ((w['unit'] as String?) ?? '°').replaceAll('C', '').replaceAll('F', '');
+    final unit = ((w['unit'] as String?) ?? '°')
+        .replaceAll('C', '')
+        .replaceAll('F', '');
     String deg(num v) => '${v.round()}$unit';
     final (icon, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
-    final hourly = ((w['hourly'] as List?) ?? const []).cast<List>().take(12).toList();
+    final hourly = ((w['hourly'] as List?) ?? const [])
+        .cast<List>()
+        .take(12)
+        .toList();
     final place = '${w['place']}'.split(',').first;
     final F = m.fromSize, A = m.area;
     if (m.look == Look.widget) {
@@ -968,33 +1208,86 @@ class _WeatherMorph extends StatelessWidget {
           _widgetWeather(m, w, sky, toFill, deg, icon, desc, hourly, place),
           // Always there (built only when scrolled to), so the structure
           // never changes under a finger.
-          ColoredBox(color: Colors.black, child: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: WHourly(state: m.state)))),
-          ColoredBox(color: Colors.black, child: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: WWeek(state: m.state)))),
+          ColoredBox(
+            color: Colors.black,
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: WHourly(state: m.state),
+              ),
+            ),
+          ),
+          ColoredBox(
+            color: Colors.black,
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: WWeek(state: m.state),
+              ),
+            ),
+          ),
         ],
       );
     }
-    final ink = circle ? Color.lerp(const Color(0xFF5A3A1C), Colors.white, t)! : Colors.white;
+    final ink = circle
+        ? Color.lerp(const Color(0xFF5A3A1C), Colors.white, t)!
+        : Colors.white;
 
     // Where things sit on Home …
     final compact = m.look == Look.sky;
-    final placeC = Rect.fromLTWH(compact ? 16 : 20, compact ? 12 : 18, F.width - 40, compact ? 13 : 15);
+    final placeC = Rect.fromLTWH(
+      compact ? 16 : 20,
+      compact ? 12 : 18,
+      F.width - 40,
+      compact ? 13 : 15,
+    );
     final tempC = circle
-        ? Rect.fromLTWH(F.width * 0.2, F.height * 0.28, F.width * 0.6, F.height * 0.3)
+        ? Rect.fromLTWH(
+            F.width * 0.2,
+            F.height * 0.28,
+            F.width * 0.6,
+            F.height * 0.3,
+          )
         : compact
         ? Rect.fromLTWH(16, F.height * 0.24, F.width * 0.62, F.height * 0.44)
         : Rect.fromLTWH(20, F.height * 0.2, F.width * 0.55, F.height * 0.34);
     final iconC = circle
         ? Rect.fromCenter(center: F.center(Offset.zero), width: 0, height: 0)
-        : Rect.fromLTWH(F.width - (compact ? 16 : 20) - 38, tempC.center.dy - 19, 38, 38);
+        : Rect.fromLTWH(
+            F.width - (compact ? 16 : 20) - 38,
+            tempC.center.dy - 19,
+            38,
+            38,
+          );
     final descC = circle
         ? Rect.fromLTWH(F.width * 0.18, F.height * 0.62, F.width * 0.64, 13)
-        : Rect.fromLTWH(compact ? 16 : 20, compact ? F.height - 30 : F.height * 0.6, F.width - 40, 16);
+        : Rect.fromLTWH(
+            compact ? 16 : 20,
+            compact ? F.height - 30 : F.height * 0.6,
+            F.width - 40,
+            16,
+          );
     final hoursC = Rect.fromLTWH(20, F.height - 18 - 34, F.width - 46, 34);
     // … and fullscreen.
     final L = A.left + 36;
-    final tempF = Rect.fromLTWH(L, A.top + A.height * 0.12, A.width * 0.3, A.height * 0.46);
-    final iconF = Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.2, 34, 34);
-    final descF = Rect.fromLTWH(L + A.width * 0.33 + 44, A.top + A.height * 0.19, A.width * 0.45, 36);
+    final tempF = Rect.fromLTWH(
+      L,
+      A.top + A.height * 0.12,
+      A.width * 0.3,
+      A.height * 0.46,
+    );
+    final iconF = Rect.fromLTWH(
+      L + A.width * 0.33,
+      A.top + A.height * 0.2,
+      34,
+      34,
+    );
+    final descF = Rect.fromLTWH(
+      L + A.width * 0.33 + 44,
+      A.top + A.height * 0.19,
+      A.width * 0.45,
+      36,
+    );
     final chips = Rect.fromLTWH(L, A.bottom - 22 - 86, A.width - 72, 86);
     final chipW = chips.width / 12;
     final showHoursOnHome = m.look == Look.stack;
@@ -1011,7 +1304,11 @@ class _WeatherMorph extends StatelessWidget {
             t,
             _fit(
               place.toUpperCase(),
-              const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4),
+              const TextStyle(
+                color: Colors.white60,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+              ),
               fade: 1 - _smooth(0, 0.5, t),
             ),
           ),
@@ -1021,8 +1318,15 @@ class _WeatherMorph extends StatelessWidget {
           t,
           _fit(
             deg(w['temp'] as num),
-            TextStyle(color: ink, fontSize: 200, fontWeight: FontWeight.w200, height: 1),
-            align: circle ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)! : Alignment.centerLeft,
+            TextStyle(
+              color: ink,
+              fontSize: 200,
+              fontWeight: FontWeight.w200,
+              height: 1,
+            ),
+            align: circle
+                ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)!
+                : Alignment.centerLeft,
           ),
         ),
         _at(
@@ -1031,7 +1335,11 @@ class _WeatherMorph extends StatelessWidget {
           t,
           LayoutBuilder(
             builder: (context, c) => Center(
-              child: Icon(icon, color: _a(Colors.white, circle ? t : 1), size: c.biggest.shortestSide.floorToDouble()),
+              child: Icon(
+                icon,
+                color: _a(Colors.white, circle ? t : 1),
+                size: c.biggest.shortestSide.floorToDouble(),
+              ),
             ),
           ),
         ),
@@ -1041,9 +1349,18 @@ class _WeatherMorph extends StatelessWidget {
           descF,
           t,
           _fit(
-            circle ? desc.toUpperCase() : (compact ? desc : '$desc · H ${deg(w['high'] as num)} L ${deg(w['low'] as num)}'),
-            TextStyle(color: circle ? ink : Colors.white70, letterSpacing: circle ? 1.2 : 0),
-            align: circle ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)! : Alignment.centerLeft,
+            circle
+                ? desc.toUpperCase()
+                : (compact
+                      ? desc
+                      : '$desc · H ${deg(w['high'] as num)} L ${deg(w['low'] as num)}'),
+            TextStyle(
+              color: circle ? ink : Colors.white70,
+              letterSpacing: circle ? 1.2 : 0,
+            ),
+            align: circle
+                ? Alignment.lerp(Alignment.center, Alignment.centerLeft, t)!
+                : Alignment.centerLeft,
             fade: _outHalf(t),
           ),
         ),
@@ -1061,8 +1378,18 @@ class _WeatherMorph extends StatelessWidget {
         // Details only fullscreen.
         if (!m.rest)
           _at(
-            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.36, A.width * 0.55, 70),
-            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.33, A.width * 0.55, 70),
+            Rect.fromLTWH(
+              L + A.width * 0.33,
+              A.top + A.height * 0.36,
+              A.width * 0.55,
+              70,
+            ),
+            Rect.fromLTWH(
+              L + A.width * 0.33,
+              A.top + A.height * 0.33,
+              A.width * 0.55,
+              70,
+            ),
             x,
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1081,7 +1408,10 @@ class _WeatherMorph extends StatelessWidget {
                   Text(
                     'Sunrise ${w['sunrise']} · Sunset ${w['sunset']}',
                     maxLines: 1,
-                    style: TextStyle(color: _a(Colors.white70, x), fontSize: 16),
+                    style: TextStyle(
+                      color: _a(Colors.white70, x),
+                      fontSize: 16,
+                    ),
                   ),
               ],
             ),
@@ -1091,9 +1421,24 @@ class _WeatherMorph extends StatelessWidget {
           if (!m.rest || (i < 5 && showHoursOnHome))
             _at(
               i < 5 && showHoursOnHome
-                  ? Rect.fromLTWH(hoursC.left + i * hoursC.width / 5, hoursC.top, hoursC.width / 5, hoursC.height)
-                  : Rect.fromLTWH(chips.left + i * chipW + 3 + 24, chips.top + 12, chipW - 6, chips.height),
-              Rect.fromLTWH(chips.left + i * chipW + 3, chips.top, chipW - 6, chips.height),
+                  ? Rect.fromLTWH(
+                      hoursC.left + i * hoursC.width / 5,
+                      hoursC.top,
+                      hoursC.width / 5,
+                      hoursC.height,
+                    )
+                  : Rect.fromLTWH(
+                      chips.left + i * chipW + 3 + 24,
+                      chips.top + 12,
+                      chipW - 6,
+                      chips.height,
+                    ),
+              Rect.fromLTWH(
+                chips.left + i * chipW + 3,
+                chips.top,
+                chipW - 6,
+                chips.height,
+              ),
               i < 5 && showHoursOnHome ? t : _stagger(x, i - 5),
               _HourChip(
                 hour: (h[0] as num).toInt(),
@@ -1132,32 +1477,91 @@ Widget _widgetWeather(
   final footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
   final tempTop = headY + 26, tempBottom = footC.top - 6;
   final th = math.min(tempBottom - tempTop, F.height * 0.42);
-  final tempC = Rect.fromLTWH(pad - 2, tempTop + (tempBottom - tempTop - th) / 2, leftW, th);
+  final tempC = Rect.fromLTWH(
+    pad - 2,
+    tempTop + (tempBottom - tempTop - th) / 2,
+    leftW,
+    th,
+  );
   final hx = pad * 2 + leftW, hw = F.width - hx - pad;
   // … and fullscreen.
   final L = A.left + 36;
-  final tempF = Rect.fromLTWH(L, A.top + A.height * 0.12, A.width * 0.3, A.height * 0.46);
-  final iconF = Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.2, 34, 34);
-  final descF = Rect.fromLTWH(L + A.width * 0.33 + 44, A.top + A.height * 0.19, A.width * 0.45, 36);
-  final infoF = Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.33, A.width * 0.55, 20.8);
+  final tempF = Rect.fromLTWH(
+    L,
+    A.top + A.height * 0.12,
+    A.width * 0.3,
+    A.height * 0.46,
+  );
+  final iconF = Rect.fromLTWH(
+    L + A.width * 0.33,
+    A.top + A.height * 0.2,
+    34,
+    34,
+  );
+  final descF = Rect.fromLTWH(
+    L + A.width * 0.33 + 44,
+    A.top + A.height * 0.19,
+    A.width * 0.45,
+    36,
+  );
+  final infoF = Rect.fromLTWH(
+    L + A.width * 0.33,
+    A.top + A.height * 0.33,
+    A.width * 0.55,
+    20.8,
+  );
   final chips = Rect.fromLTWH(L, A.bottom - 22 - 86, A.width - 72, 86);
   final chipW = chips.width / 12;
   final white70 = Colors.white.withValues(alpha: 0.78);
-  final fill = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [sky[0], sky[1], sky[2]], stops: const [0, 0.55, 1]);
+  final fill = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [sky[0], sky[1], sky[2]],
+    stops: const [0, 0.55, 1],
+  );
   final day = w['is_day'] == true;
   final more = [
     'Feels ${deg(w['feels'] as num)} · Humidity ${w['humidity']}% · Wind ${(w['wind_kmh'] as num).round()} km/h',
-    if ('${w['sunrise'] ?? ''}'.isNotEmpty) 'Sunrise ${w['sunrise']} · Sunset ${w['sunset']}',
+    if ('${w['sunrise'] ?? ''}'.isNotEmpty)
+      'Sunrise ${w['sunrise']} · Sunset ${w['sunset']}',
   ];
   return Stack(
     fit: StackFit.expand,
     children: [
-      _wSurface(F, t, rich: true, fill: fill, to: toFill, glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF), glowAt: const Alignment(0.9, -1.2), glowSize: 0.9),
-      _at(iconC, iconF, t, LayoutBuilder(builder: (context, c) => Icon(icon, color: Colors.white, size: c.biggest.shortestSide.floorToDouble()))),
+      _wSurface(
+        F,
+        t,
+        rich: true,
+        fill: fill,
+        to: toFill,
+        glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF),
+        glowAt: const Alignment(0.9, -1.2),
+        glowSize: 0.9,
+      ),
+      _at(
+        iconC,
+        iconF,
+        t,
+        LayoutBuilder(
+          builder: (context, c) => Icon(
+            icon,
+            color: Colors.white,
+            size: c.biggest.shortestSide.floorToDouble(),
+          ),
+        ),
+      ),
       _at(descC, descF, t, _fit(desc, W.title(14))),
       _at(tempC, tempF, t, _fit(deg(w['temp'] as num), W.display(200))),
       // The footer becomes the first details line; the rest arrive under it.
-      _at(footC, infoF, t, _fit('$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}', W.body(14, color: white70))),
+      _at(
+        footC,
+        infoF,
+        t,
+        _fit(
+          '$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}',
+          W.body(14, color: white70),
+        ),
+      ),
       if (!m.rest)
         for (final (i, line) in more.indexed)
           _at(
@@ -1170,9 +1574,24 @@ Widget _widgetWeather(
         if (!m.rest || (medium && i < 5))
           _at(
             medium && i < 5
-                ? Rect.fromLTWH(hx + i * hw / 5, pad, hw / 5, F.height - 2 * pad)
-                : Rect.fromLTWH(chips.left + i * chipW + 3 + 24, chips.top + 12, chipW - 6, chips.height),
-            Rect.fromLTWH(chips.left + i * chipW + 3, chips.top, chipW - 6, chips.height),
+                ? Rect.fromLTWH(
+                    hx + i * hw / 5,
+                    pad,
+                    hw / 5,
+                    F.height - 2 * pad,
+                  )
+                : Rect.fromLTWH(
+                    chips.left + i * chipW + 3 + 24,
+                    chips.top + 12,
+                    chipW - 6,
+                    chips.height,
+                  ),
+            Rect.fromLTWH(
+              chips.left + i * chipW + 3,
+              chips.top,
+              chipW - 6,
+              chips.height,
+            ),
             medium && i < 5 ? t : _stagger(x, medium ? i - 5 : i),
             _HourChip(
               hour: (h[0] as num).toInt(),
@@ -1188,7 +1607,14 @@ Widget _widgetWeather(
 }
 
 class _HourChip extends StatelessWidget {
-  const _HourChip({required this.hour, required this.temp, required this.icon, required this.chip, this.fade = 1, this.iconAlways = false});
+  const _HourChip({
+    required this.hour,
+    required this.temp,
+    required this.icon,
+    required this.chip,
+    this.fade = 1,
+    this.iconAlways = false,
+  });
   final bool iconAlways;
   final int hour;
   final String temp;
@@ -1218,13 +1644,24 @@ class _HourChip extends StatelessWidget {
             SizedBox(
               height: iconAlways ? 24 : 24 * chip,
               child: ClipRect(
-                child: OverflowBox(maxHeight: 24, child: Icon(icon, color: _a(Colors.white, (iconAlways ? 1 : chip) * fade), size: 18)),
+                child: OverflowBox(
+                  maxHeight: 24,
+                  child: Icon(
+                    icon,
+                    color: _a(Colors.white, (iconAlways ? 1 : chip) * fade),
+                    size: 18,
+                  ),
+                ),
               ),
             ),
             Text(
               temp,
               textScaler: TextScaler.noScaling,
-              style: TextStyle(color: _a(Colors.white, fade), fontWeight: FontWeight.w600, fontSize: 14),
+              style: TextStyle(
+                color: _a(Colors.white, fade),
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
             ),
           ],
         ),
@@ -1249,7 +1686,9 @@ class _ClockMorphState extends State<_ClockMorph> {
 
   /// The faces, paged vertically when fully open (this element travels
   /// between Home and the full view, so the face you leave on stays).
-  late final PageController _faces = PageController(initialPage: widget.m.state.clockFace.clamp(0, 3));
+  late final PageController _faces = PageController(
+    initialPage: widget.m.state.clockFace.clamp(0, 3),
+  );
 
   bool _pulling = false;
   double _pulled = 0;
@@ -1270,8 +1709,11 @@ class _ClockMorphState extends State<_ClockMorph> {
       final n = clockNow();
       // Seconds matter for the analog hand and while open (the hairline).
       final m = widget.m;
-      final seconds = m.look == Look.widget && (m.state.clockFace == 2 || m.t > 0.01 || m.saver);
-      if ((seconds || n.minute != _now.minute) && mounted) setState(() => _now = n);
+      final seconds =
+          m.look == Look.widget &&
+          (m.state.clockFace == 2 || m.t > 0.01 || m.saver);
+      if ((seconds || n.minute != _now.minute) && mounted)
+        setState(() => _now = n);
     });
     _rotate = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted) setState(() => _q++);
@@ -1296,19 +1738,42 @@ class _ClockMorphState extends State<_ClockMorph> {
     // the analog circle), so the hand-over to the live faces is invisible.
     final faceTop = A.top + (A.height - (22 + A.height * 0.62 + 2)) / 2;
     final dateF = Rect.fromLTWH(A.left, faceTop, A.width, 22);
-    final timeF = Rect.fromLTWH(A.left + A.width * 0.07, faceTop + 22, A.width * 0.86, A.height * 0.62);
+    final timeF = Rect.fromLTWH(
+      A.left + A.width * 0.07,
+      faceTop + 22,
+      A.width * 0.86,
+      A.height * 0.62,
+    );
     final dialSide = math.min(A.width, A.height) - 56;
-    final dialF = Rect.fromCenter(center: A.center, width: dialSide, height: dialSide);
+    final dialF = Rect.fromCenter(
+      center: A.center,
+      width: dialSide,
+      height: dialSide,
+    );
 
     final lines = quietLines(m.state);
     // From the clock, so Home and the expanding copy always show the same line.
-    final line = lines.isEmpty ? '' : lines[(clockNow().millisecondsSinceEpoch ~/ 4000) % lines.length];
-    if (m.look == Look.widget) return _widget(m, t, F, A, dateF, timeF, dialF, lines);
+    final line = lines.isEmpty
+        ? ''
+        : lines[(clockNow().millisecondsSinceEpoch ~/ 4000) % lines.length];
+    if (m.look == Look.widget)
+      return _widget(m, t, F, A, dateF, timeF, dialF, lines);
     final children = <Widget>[_bg(_homeFill(m.look), _solid(Colors.black), t)];
     if (analog) {
       children.addAll([
-        _at(Offset.zero & F, dialF, t, CustomPaint(painter: SimpleHands(_now, fade: 1 - _inHalf(t)))),
-        if (!m.rest) _at(Offset.zero & F, dialF, t, CustomPaint(painter: Dial(_now, fade: _inHalf(t)))),
+        _at(
+          Offset.zero & F,
+          dialF,
+          t,
+          CustomPaint(painter: SimpleHands(_now, fade: 1 - _inHalf(t))),
+        ),
+        if (!m.rest)
+          _at(
+            Offset.zero & F,
+            dialF,
+            t,
+            CustomPaint(painter: Dial(_now, fade: _inHalf(t))),
+          ),
       ]);
     } else {
       // Home: date, big time and one line, left-aligned and centred vertically.
@@ -1316,9 +1781,24 @@ class _ClockMorphState extends State<_ClockMorph> {
       final sideW = m.side == null ? 0.0 : F.width * 0.42;
       final th = math.min(F.height * 0.5, (F.width - padX * 2 - sideW) * 0.34);
       final cy = F.height * 0.47;
-      final dateC = Rect.fromLTWH(padX, cy - th / 2 - 24, F.width - padX * 2 - sideW, 20);
-      final timeC = Rect.fromLTWH(padX - 4, cy - th / 2, (F.width - padX * 2 - sideW) * 0.98, th);
-      final lineC = Rect.fromLTWH(padX, cy + th / 2 + 8, F.width - padX * 2 - sideW, 18);
+      final dateC = Rect.fromLTWH(
+        padX,
+        cy - th / 2 - 24,
+        F.width - padX * 2 - sideW,
+        20,
+      );
+      final timeC = Rect.fromLTWH(
+        padX - 4,
+        cy - th / 2,
+        (F.width - padX * 2 - sideW) * 0.98,
+        th,
+      );
+      final lineC = Rect.fromLTWH(
+        padX,
+        cy + th / 2 + 8,
+        F.width - padX * 2 - sideW,
+        18,
+      );
       final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
       children.addAll([
         _at(
@@ -1362,7 +1842,10 @@ class _ClockMorphState extends State<_ClockMorph> {
                   line,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), fontSize: 14),
+                  style: TextStyle(
+                    color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)),
+                    fontSize: 14,
+                  ),
                 ),
               ),
             ),
@@ -1384,7 +1867,12 @@ class _ClockMorphState extends State<_ClockMorph> {
       under: Stack(fit: StackFit.expand, children: children),
       // The screensaver is always the face you picked; opening the round
       // (analog) clock shows the analog face.
-      live: SafeArea(child: ClockFaces(state: m.state, initialFace: analog && !m.saver ? 2 : null)),
+      live: SafeArea(
+        child: ClockFaces(
+          state: m.state,
+          initialFace: analog && !m.saver ? 2 : null,
+        ),
+      ),
     );
   }
 }
@@ -1394,7 +1882,16 @@ extension on _ClockMorphState {
   /// view and back. It shows the face you picked (digits, flip, analog,
   /// world); fully open, the faces page vertically, and the Home widget
   /// takes whichever face you leave it on.
-  Widget _widget(MorphView m, double t, Size F, Rect A, Rect dateF, Rect timeF, Rect dialF, List<String> lines) {
+  Widget _widget(
+    MorphView m,
+    double t,
+    Size F,
+    Rect A,
+    Rect dateF,
+    Rect timeF,
+    Rect dialF,
+    List<String> lines,
+  ) {
     final face = m.state.clockFace.clamp(0, 3);
     final glow = switch (face) {
       2 => const Color(0xFF2A3A6E),
@@ -1404,38 +1901,58 @@ extension on _ClockMorphState {
     return Stack(
       fit: StackFit.expand,
       children: [
-        _wSurface(F, t, to: _solid(Colors.black), glow: glow, glowAt: const Alignment(-1.1, 1.4), glowSize: 1.3),
+        _wSurface(
+          F,
+          t,
+          to: _solid(Colors.black),
+          glow: glow,
+          glowAt: const Alignment(-1.1, 1.4),
+          glowSize: 1.3,
+        ),
         NotificationListener<ScrollNotification>(
           onNotification: (n) {
-            if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+            if (n is OverscrollNotification &&
+                n.dragDetails != null &&
+                n.overscroll < 0) {
               _pulling = true;
               final dd = n.dragDetails!;
-              if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
+              if (dd.sourceTimeStamp != null)
+                _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
               _pulled += -n.overscroll;
               m.onPull?.call(-n.overscroll);
-            } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+            } else if (n is ScrollUpdateNotification &&
+                _pulling &&
+                n.dragDetails != null) {
               final dd = n.dragDetails!;
-              if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
+              if (dd.sourceTimeStamp != null)
+                _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
               _pulled += -(n.scrollDelta ?? 0);
               m.onPull?.call(-(n.scrollDelta ?? 0));
             } else if (n is ScrollEndNotification && _pulling) {
               _pulling = false;
               // A deliberate pull (or a flick) past the top closes it.
-              final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
+              final v =
+                  n.dragDetails?.primaryVelocity ??
+                  (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
               _pulled = 0;
               m.onPullEnd?.call(v);
             }
             return false;
           },
           child: PageView.builder(
-          controller: _faces,
-          scrollDirection: Axis.vertical,
-          // Still scrollable while a pull is under way (else the drag is cut off mid-pull).
-          physics: m.live || _pulling ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
-          itemCount: 4,
-          onPageChanged: _pickFace,
-          itemBuilder: (context, i) => Stack(fit: StackFit.expand, children: _face(i, m, t, F, A, dateF, timeF, dialF, lines)),
-        ),
+            controller: _faces,
+            scrollDirection: Axis.vertical,
+            // Still scrollable while a pull is under way (else the drag is cut off mid-pull).
+            physics: m.live || _pulling
+                ? const PageScrollPhysics()
+                : const NeverScrollableScrollPhysics(),
+            itemCount: 4,
+            onPageChanged: _pickFace,
+            itemBuilder: (context, i) => Stack(
+              fit: StackFit.expand,
+              children: _face(i, m, t, F, A, dateF, timeF, dialF, lines),
+            ),
+          ),
         ),
         // Page dots (vertical, on the right): only fully open.
         if (!m.saver && t > 0.6)
@@ -1456,7 +1973,10 @@ extension on _ClockMorphState {
                           margin: const EdgeInsets.symmetric(vertical: 3),
                           width: 6,
                           height: i == face ? 16 : 6,
-                          decoration: BoxDecoration(color: i == face ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
+                          decoration: BoxDecoration(
+                            color: i == face ? Colors.white : Colors.white30,
+                            borderRadius: BorderRadius.circular(3),
+                          ),
                         ),
                     ],
                   ),
@@ -1470,7 +1990,17 @@ extension on _ClockMorphState {
 
   /// Face [i] at morph progress [t] (positions glide from the widget's
   /// layout on Home to the full view's).
-  List<Widget> _face(int i, MorphView m, double t, Size F, Rect A, Rect dateF, Rect timeF, Rect dialF, List<String> lines) {
+  List<Widget> _face(
+    int i,
+    MorphView m,
+    double t,
+    Size F,
+    Rect A,
+    Rect dateF,
+    Rect timeF,
+    Rect dialF,
+    List<String> lines,
+  ) {
     final small = _isSmall(F);
     final big = F.height >= 260;
     final pad = F.height * (big ? 0.12 : 0.14);
@@ -1481,7 +2011,12 @@ extension on _ClockMorphState {
     final dateC = Rect.fromLTWH(left, pad, w, 14);
     final lineH = lines.isEmpty ? 0.0 : 20.0;
     final timeTop = pad + 20;
-    final timeC = Rect.fromLTWH(left - 3, timeTop, w, F.height - pad * 0.9 - lineH - timeTop);
+    final timeC = Rect.fromLTWH(
+      left - 3,
+      timeTop,
+      w,
+      F.height - pad * 0.9 - lineH - timeTop,
+    );
     final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
     Widget quiet() => _at(
       lineC,
@@ -1489,7 +2024,12 @@ extension on _ClockMorphState {
       t,
       Align(
         alignment: Alignment.centerLeft,
-        child: Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t)))),
+        child: Text(
+          lines.first,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t))),
+        ),
       ),
     );
     switch (i) {
@@ -1500,27 +2040,71 @@ extension on _ClockMorphState {
             timeC,
             timeF,
             t,
-            FittedBox(fit: BoxFit.contain, alignment: align, child: SizedBox(width: 860, height: 250, child: Align(alignment: align, child: FlipClock(now: _now)))),
+            FittedBox(
+              fit: BoxFit.contain,
+              alignment: align,
+              child: SizedBox(
+                width: 860,
+                height: 250,
+                child: Align(
+                  alignment: align,
+                  child: FlipClock(now: _now),
+                ),
+              ),
+            ),
           ),
           if (lines.isNotEmpty) quiet(),
         ];
       case 2: // analog
         final d = small ? F.shortestSide * 0.8 : F.height - pad * 1.4;
-        final dialC = small ? Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d) : Rect.fromLTWH(pad, (F.height - d) / 2, d, d);
+        final dialC = small
+            ? Rect.fromCenter(
+                center: F.center(Offset.zero),
+                width: d,
+                height: d,
+              )
+            : Rect.fromLTWH(pad, (F.height - d) / 2, d, d);
         final textL = dialC.right + pad;
         return [
           _at(dialC, dialF, t, CustomPaint(painter: Dial(_now))),
           if (!small) ...[
-            _at(Rect.fromLTWH(textL, pad, F.width - textL - pad, 14), Rect.fromLTWH(textL + 40, pad, F.width - textL - pad, 14), t, _fit(widgetDate(_now), dateStyle), opacity: 1 - _smooth(0, 0.4, t)),
             _at(
-              Rect.fromLTWH(textL - 2, pad + 22, F.width - textL - pad, F.height * 0.42),
-              Rect.fromLTWH(textL + 40, pad + 22, F.width - textL - pad, F.height * 0.42),
+              Rect.fromLTWH(textL, pad, F.width - textL - pad, 14),
+              Rect.fromLTWH(textL + 40, pad, F.width - textL - pad, 14),
+              t,
+              _fit(widgetDate(_now), dateStyle),
+              opacity: 1 - _smooth(0, 0.4, t),
+            ),
+            _at(
+              Rect.fromLTWH(
+                textL - 2,
+                pad + 22,
+                F.width - textL - pad,
+                F.height * 0.42,
+              ),
+              Rect.fromLTWH(
+                textL + 40,
+                pad + 22,
+                F.width - textL - pad,
+                F.height * 0.42,
+              ),
               t,
               _fit(hhmm(_now), widgetTimeStyle),
               opacity: 1 - _smooth(0, 0.4, t),
             ),
             if (lines.isNotEmpty)
-              _at(lineC.shift(Offset(textL - left, 0)), lineC.shift(Offset(textL - left + 40, 0)), t, Text(lines.first, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink3)), opacity: 1 - _smooth(0, 0.4, t)),
+              _at(
+                lineC.shift(Offset(textL - left, 0)),
+                lineC.shift(Offset(textL - left + 40, 0)),
+                t,
+                Text(
+                  lines.first,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: W.body(13, color: W.ink3),
+                ),
+                opacity: 1 - _smooth(0, 0.4, t),
+              ),
           ],
         ];
       case 3: // world
@@ -1529,14 +2113,38 @@ extension on _ClockMorphState {
         final cities = m.state.worldCities;
         final restRows = small ? 1 : 2;
         final halfF = A.left + A.width * 0.52;
-        final rowsTopF = A.top + (A.height - math.min(cities.length, 5) * 58.0) / 2;
+        final rowsTopF =
+            A.top + (A.height - math.min(cities.length, 5) * 58.0) / 2;
         final colW = small ? w : w * 0.48;
         final cityL = small ? left : left + w * 0.52;
         return [
-          _at(Rect.fromLTWH(left, pad, colW, 14), Rect.fromLTWH(A.left + 40, A.top + A.height * 0.28, A.width * 0.4, 18), t, _fit(here.toUpperCase(), widgetDateStyle.copyWith(fontSize: 12, color: W.ink3))),
           _at(
-            Rect.fromLTWH(left - 3, timeTop, colW, small ? F.height * 0.32 : timeC.height),
-            Rect.fromLTWH(A.left + 36, A.top + A.height * 0.34, A.width * 0.42, A.height * 0.36),
+            Rect.fromLTWH(left, pad, colW, 14),
+            Rect.fromLTWH(
+              A.left + 40,
+              A.top + A.height * 0.28,
+              A.width * 0.4,
+              18,
+            ),
+            t,
+            _fit(
+              here.toUpperCase(),
+              widgetDateStyle.copyWith(fontSize: 12, color: W.ink3),
+            ),
+          ),
+          _at(
+            Rect.fromLTWH(
+              left - 3,
+              timeTop,
+              colW,
+              small ? F.height * 0.32 : timeC.height,
+            ),
+            Rect.fromLTWH(
+              A.left + 36,
+              A.top + A.height * 0.34,
+              A.width * 0.42,
+              A.height * 0.36,
+            ),
             t,
             _fit(hhmm(_now), widgetTimeStyle),
           ),
@@ -1544,11 +2152,32 @@ extension on _ClockMorphState {
             if (!m.rest || k < restRows)
               _at(
                 k < restRows
-                    ? (small ? Rect.fromLTWH(left, F.height - pad - 40, w, 40) : Rect.fromLTWH(cityL, timeTop + k * 46.0, F.width - cityL - pad, 40))
-                    : Rect.fromLTWH(halfF + 24, rowsTopF + k * 58.0 + 20, A.right - halfF - 60, 48),
-                Rect.fromLTWH(halfF, rowsTopF + k * 58.0, A.right - halfF - 60, 48),
+                    ? (small
+                          ? Rect.fromLTWH(left, F.height - pad - 40, w, 40)
+                          : Rect.fromLTWH(
+                              cityL,
+                              timeTop + k * 46.0,
+                              F.width - cityL - pad,
+                              40,
+                            ))
+                    : Rect.fromLTWH(
+                        halfF + 24,
+                        rowsTopF + k * 58.0 + 20,
+                        A.right - halfF - 60,
+                        48,
+                      ),
+                Rect.fromLTWH(
+                  halfF,
+                  rowsTopF + k * 58.0,
+                  A.right - halfF - 60,
+                  48,
+                ),
                 k < restRows ? t : _stagger(m.extra, k - restRows),
-                _CityRow(id: id, now: _now, fade: k < restRows ? 1 : _stagger(m.extra, k - restRows)),
+                _CityRow(
+                  id: id,
+                  now: _now,
+                  fade: k < restRows ? 1 : _stagger(m.extra, k - restRows),
+                ),
               ),
         ];
       default: // digits
@@ -1560,13 +2189,26 @@ extension on _ClockMorphState {
           if (t > 0.3)
             _at(
               // Travels with the time, from under it in the widget.
-              Rect.fromLTWH(timeC.left + timeC.width * 0.1, timeC.bottom, timeC.width * 0.5, 2),
-              Rect.fromLTWH(A.left + A.width * 0.3, timeF.bottom, A.width * 0.4, 2),
+              Rect.fromLTWH(
+                timeC.left + timeC.width * 0.1,
+                timeC.bottom,
+                timeC.width * 0.5,
+                2,
+              ),
+              Rect.fromLTWH(
+                A.left + A.width * 0.3,
+                timeF.bottom,
+                A.width * 0.4,
+                2,
+              ),
               t,
               Container(
                 color: Colors.white12,
                 alignment: Alignment.centerLeft,
-                child: FractionallySizedBox(widthFactor: _now.second / 59, child: const ColoredBox(color: Colors.white70)),
+                child: FractionallySizedBox(
+                  widthFactor: _now.second / 59,
+                  child: const ColoredBox(color: Colors.white70),
+                ),
               ),
               opacity: _smooth(0.5, 1, t),
             ),
@@ -1592,8 +2234,13 @@ class _CityRow extends StatelessWidget {
     }
     final there = tz.TZDateTime.now(loc);
     final diff = (there.timeZoneOffset - now.timeZoneOffset).inMinutes / 60;
-    final dd = DateTime(there.year, there.month, there.day).difference(DateTime(now.year, now.month, now.day)).inDays;
-    final rel = '${dd == 0 ? 'Today' : (dd > 0 ? 'Tomorrow' : 'Yesterday')}, ${diff >= 0 ? '+' : ''}${diff == diff.roundToDouble() ? diff.round() : diff}h';
+    final dd = DateTime(
+      there.year,
+      there.month,
+      there.day,
+    ).difference(DateTime(now.year, now.month, now.day)).inDays;
+    final rel =
+        '${dd == 0 ? 'Today' : (dd > 0 ? 'Tomorrow' : 'Yesterday')}, ${diff >= 0 ? '+' : ''}${diff == diff.roundToDouble() ? diff.round() : diff}h';
     return Row(
       children: [
         Expanded(
@@ -1601,12 +2248,30 @@ class _CityRow extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(cityOf(id), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(15, color: _a(W.ink, fade))),
-              Text(rel, maxLines: 1, style: W.body(11.5, color: _a(W.ink3, fade))),
+              Text(
+                cityOf(id),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: W.title(15, color: _a(W.ink, fade)),
+              ),
+              Text(
+                rel,
+                maxLines: 1,
+                style: W.body(11.5, color: _a(W.ink3, fade)),
+              ),
             ],
           ),
         ),
-        FittedBox(child: Text(hhmm(there), style: W.display(30, color: _a(W.ink, fade), weight: FontWeight.w300))),
+        FittedBox(
+          child: Text(
+            hhmm(there),
+            style: W.display(
+              30,
+              color: _a(W.ink, fade),
+              weight: FontWeight.w300,
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -1615,7 +2280,12 @@ class _CityRow extends StatelessWidget {
 /// Pages stacked vertically inside an open view (only when [live]); a pull
 /// down past the first one closes the view (handed to [onPull]).
 class _PullPages extends StatefulWidget {
-  const _PullPages({required this.live, required this.pages, this.onPull, this.onPullEnd});
+  const _PullPages({
+    required this.live,
+    required this.pages,
+    this.onPull,
+    this.onPullEnd,
+  });
   final bool live;
   final List<Widget> pages;
   final ValueChanged<double>? onPull, onPullEnd;
@@ -1635,20 +2305,28 @@ class _PullPagesState extends State<_PullPages> {
     return NotificationListener<ScrollNotification>(
       onNotification: (n) {
         if (n.depth != 0) return false;
-        if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
+        if (n is OverscrollNotification &&
+            n.dragDetails != null &&
+            n.overscroll < 0) {
           _pulling = true;
           final dd = n.dragDetails!;
-          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
+          if (dd.sourceTimeStamp != null)
+            _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -n.overscroll;
           widget.onPull?.call(-n.overscroll);
-        } else if (n is ScrollUpdateNotification && _pulling && n.dragDetails != null) {
+        } else if (n is ScrollUpdateNotification &&
+            _pulling &&
+            n.dragDetails != null) {
           final dd = n.dragDetails!;
-          if (dd.sourceTimeStamp != null) _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
+          if (dd.sourceTimeStamp != null)
+            _vt.addPosition(dd.sourceTimeStamp!, dd.globalPosition);
           _pulled += -(n.scrollDelta ?? 0);
           widget.onPull?.call(-(n.scrollDelta ?? 0));
         } else if (n is ScrollEndNotification && _pulling) {
           _pulling = false;
-          final v = n.dragDetails?.primaryVelocity ?? (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
+          final v =
+              n.dragDetails?.primaryVelocity ??
+              (_pulled > 24 ? _vt.getVelocity().pixelsPerSecond.dy : 0.0);
           _pulled = 0;
           widget.onPullEnd?.call(v);
         }
@@ -1656,7 +2334,9 @@ class _PullPagesState extends State<_PullPages> {
       },
       child: PageView(
         scrollDirection: Axis.vertical,
-        physics: widget.live || _pulling ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
+        physics: widget.live || _pulling
+            ? const PageScrollPhysics()
+            : const NeverScrollableScrollPhysics(),
         children: widget.pages,
       ),
     );
@@ -1668,7 +2348,12 @@ class _PullPagesState extends State<_PullPages> {
 /// is dropped, so nothing of it shows when the live view moves (swiping
 /// clock faces, browsing covers).
 class _LiveOver extends StatefulWidget {
-  const _LiveOver({required this.on, required this.under, required this.live, this.instant = false});
+  const _LiveOver({
+    required this.on,
+    required this.under,
+    required this.live,
+    this.instant = false,
+  });
   final bool on, instant;
   final Widget under, live;
   @override
@@ -1708,7 +2393,11 @@ class _LiveOverState extends State<_LiveOver> {
         if (!_covered) widget.under,
         if (widget.on)
           Positioned.fill(
-            child: widget.instant ? widget.live : _FadeIn(child: ColoredBox(color: Colors.black, child: widget.live)),
+            child: widget.instant
+                ? widget.live
+                : _FadeIn(
+                    child: ColoredBox(color: Colors.black, child: widget.live),
+                  ),
           ),
       ],
     );
@@ -1742,10 +2431,19 @@ class _MusicMorph extends StatelessWidget {
     final bytes = np?.artKey == null ? null : s.art[np!.artKey];
     final F = m.fromSize, A = m.area;
     // The cover-flow's front cover (same geometry as CoverFlowStage there).
-    final stage = Rect.fromLTRB(A.left + musicStageInsets.left, A.top + musicStageInsets.top, A.right - musicStageInsets.right, A.bottom - musicStageInsets.bottom);
+    final stage = Rect.fromLTRB(
+      A.left + musicStageInsets.left,
+      A.top + musicStageInsets.top,
+      A.right - musicStageInsets.right,
+      A.bottom - musicStageInsets.bottom,
+    );
     final panelH = math.min(stage.height, stage.width / 2.2);
     var side = panelH * 0.84;
-    var coverF = Rect.fromCenter(center: stage.center, width: side, height: side);
+    var coverF = Rect.fromCenter(
+      center: stage.center,
+      width: side,
+      height: side,
+    );
     // No queue: the solo layout shows the art in its own shape (16:9 video
     // thumbnails): fly to exactly that rect and corner.
     if (!hasQueue(s)) {
@@ -1758,20 +2456,42 @@ class _MusicMorph extends StatelessWidget {
         : const DecoratedBox(
             decoration: BoxDecoration(
               // Same as the cover-flow's placeholder (no colour pop when it takes over).
-              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF2A2633), Color(0xFF141416)]),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF2A2633), Color(0xFF141416)],
+              ),
             ),
-            child: Center(child: Icon(Icons.music_note_rounded, color: Colors.white24, size: 56)),
+            child: Center(
+              child: Icon(
+                Icons.music_note_rounded,
+                color: Colors.white24,
+                size: 56,
+              ),
+            ),
           );
     final r0 = _radiusOf(m.look, F);
-    if (m.look == Look.widget) return _widgetMusic(m, art: art, coverF: coverF, side: side);
+    if (m.look == Look.widget)
+      return _widgetMusic(m, art: art, coverF: coverF, side: side);
     final under = Stack(
       fit: StackFit.expand,
       children: [
         // See-through: the covers fanning in behind must show.
         // The art itself becomes the front cover.
-        _at(Offset.zero & F, coverF, t, ClipRRect(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art)),
+        _at(
+          Offset.zero & F,
+          coverF,
+          t,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(
+              lerpDouble(r0, side * 0.055, t)!,
+            ),
+            child: art,
+          ),
+        ),
         // Home's controls and labels step out first.
-        if (t < 0.45 && ((m.look == Look.stack && F.height >= 240) || m.look == Look.pill))
+        if (t < 0.45 &&
+            ((m.look == Look.stack && F.height >= 240) || m.look == Look.pill))
           Positioned.fill(
             child: Opacity(
               opacity: 1 - _smooth(0, 0.45, t),
@@ -1780,7 +2500,9 @@ class _MusicMorph extends StatelessWidget {
                 fit: BoxFit.fill,
                 child: SizedBox.fromSize(
                   size: F,
-                  child: m.look == Look.pill ? PillLabel(state: s, size: F) : MusicCard(state: s, artless: true),
+                  child: m.look == Look.pill
+                      ? PillLabel(state: s, size: F)
+                      : MusicCard(state: s, artless: true),
                 ),
               ),
             ),
@@ -1796,7 +2518,9 @@ class _MusicMorph extends StatelessWidget {
         // Taps here belong to the music view (they bring up its bar).
         behavior: HitTestBehavior.opaque,
         onTap: () {},
-        child: SafeArea(child: MusicFull(state: s, saver: m.saver)),
+        child: SafeArea(
+          child: MusicFull(state: s, saver: m.saver),
+        ),
       ),
     );
   }
@@ -1804,17 +2528,34 @@ class _MusicMorph extends StatelessWidget {
 
 /// The Widget style's music: the album art itself glides and becomes the
 /// cover-flow's front cover; the widget's controls step out around it.
-Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, required double side}) {
+Widget _widgetMusic(
+  MorphView m, {
+  required Widget? art,
+  required Rect coverF,
+  required double side,
+}) {
   final t = m.t, F = m.fromSize, s = m.state;
   final medium = F.width > F.height * 1.45;
   final pad = F.shortestSide * 0.09;
-  final artC = medium ? Rect.fromLTWH(pad, pad, F.height - 2 * pad, F.height - 2 * pad) : Offset.zero & F;
+  final artC = medium
+      ? Rect.fromLTWH(pad, pad, F.height - 2 * pad, F.height - 2 * pad)
+      : Offset.zero & F;
   final r0 = medium ? 16.0 : W.radius(F);
   // Fully grown, the cover-flow (under this) draws the front cover itself.
   final settled = m.live || (m.saver && t > 0.995);
   final moving = art == null || settled
       ? const SizedBox.shrink()
-      : _at(artC, coverF, t, ClipRSuperellipse(borderRadius: BorderRadius.circular(lerpDouble(r0, side * 0.055, t)!), child: art));
+      : _at(
+          artC,
+          coverF,
+          t,
+          ClipRSuperellipse(
+            borderRadius: BorderRadius.circular(
+              lerpDouble(r0, side * 0.055, t)!,
+            ),
+            child: art,
+          ),
+        );
   // The rest of the widget (title pill, sound button, shading) steps out;
   // it stays mounted, invisible, so the widget's element comes back whole.
   final chrome = Positioned.fill(
@@ -1824,7 +2565,13 @@ Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, re
         // Laid out at the widget's size and scaled as one picture (never re-flows).
         child: FittedBox(
           fit: BoxFit.fill,
-          child: SizedBox.fromSize(size: F, child: KeyedSubtree(key: m.contentKey, child: WMusic(state: s, artless: true))),
+          child: SizedBox.fromSize(
+            size: F,
+            child: KeyedSubtree(
+              key: m.contentKey,
+              child: WMusic(state: s, artless: true),
+            ),
+          ),
         ),
       ),
     ),
@@ -1835,10 +2582,16 @@ Widget _widgetMusic(MorphView m, {required Widget? art, required Rect coverF, re
   final controls = Positioned.fill(
     child: IgnorePointer(
       ignoring: !m.live,
-      child: Opacity(opacity: _smooth(0.5, 1, m.extra), child: MusicCapsule(state: s, saver: m.saver)),
+      child: Opacity(
+        opacity: _smooth(0.5, 1, m.extra),
+        child: MusicCapsule(state: s, saver: m.saver),
+      ),
     ),
   );
-  return Stack(fit: StackFit.expand, children: medium ? [chrome, moving, controls] : [moving, chrome, controls]);
+  return Stack(
+    fit: StackFit.expand,
+    children: medium ? [chrome, moving, controls] : [moving, chrome, controls],
+  );
 }
 
 // ---- core grid ----------------------------------------------------------------------------------
@@ -1854,10 +2607,18 @@ class _GridMorph extends StatelessWidget {
     final circle = m.look == Look.circle;
     final sideC = math.min(F.width - 46, F.height - 18 - 44);
     final gridC = circle
-        ? Rect.fromCenter(center: F.center(Offset.zero), width: F.width * 0.4, height: F.width * 0.4)
+        ? Rect.fromCenter(
+            center: F.center(Offset.zero),
+            width: F.width * 0.4,
+            height: F.width * 0.4,
+          )
         : Rect.fromLTWH((F.width - sideC) / 2, 44, sideC, sideC);
     final sideF = A.height - 76;
-    final gridF = Rect.fromCenter(center: Offset(A.center.dx, A.top + 56 + sideF / 2), width: sideF, height: sideF);
+    final gridF = Rect.fromCenter(
+      center: Offset(A.center.dx, A.top + 56 + sideF / 2),
+      width: sideF,
+      height: sideF,
+    );
     final under = Stack(
       fit: StackFit.expand,
       children: [
@@ -1869,11 +2630,22 @@ class _GridMorph extends StatelessWidget {
             t,
             _fit(
               'CORE',
-              const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4),
+              const TextStyle(
+                color: Colors.white60,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+              ),
               fade: 1 - _smooth(0, 0.45, t),
             ),
           ),
-        if (circle) Center(child: Icon(Icons.grid_view_rounded, color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)), size: 48)),
+        if (circle)
+          Center(
+            child: Icon(
+              Icons.grid_view_rounded,
+              color: _a(Colors.white54, 1 - _smooth(0, 0.45, t)),
+              size: 48,
+            ),
+          ),
         if (!(circle && m.rest))
           _at(
             gridC,
@@ -1884,7 +2656,11 @@ class _GridMorph extends StatelessWidget {
           ),
       ],
     );
-    return _LiveOver(on: m.live, under: under, live: SafeArea(child: GridFull(state: m.state)));
+    return _LiveOver(
+      on: m.live,
+      under: under,
+      live: SafeArea(child: GridFull(state: m.state)),
+    );
   }
 }
 
@@ -1914,10 +2690,18 @@ class _ListMorphState extends State<_ListMorph> {
     };
     final chip = m.look == Look.chip;
     // Home: header and three rows; fullscreen: a list pane and a details pane.
-    Rect rowC(int i) => chip ? Rect.fromLTWH(12, F.height / 2, F.width - 24, 0) : Rect.fromLTWH(20, 44 + i * 60.0, F.width - 46, 52);
+    Rect rowC(int i) => chip
+        ? Rect.fromLTWH(12, F.height / 2, F.width - 24, 0)
+        : Rect.fromLTWH(20, 44 + i * 60.0, F.width - 46, 52);
     final paneW = A.width * 0.38;
-    Rect rowF(int i) => Rect.fromLTWH(A.left + 24, A.top + 56 + i * 64.0, paneW, 56);
-    final detailF = Rect.fromLTWH(A.left + 24 + paneW + 18, A.top + 56, A.width - paneW - 66, A.height - 76);
+    Rect rowF(int i) =>
+        Rect.fromLTWH(A.left + 24, A.top + 56 + i * 64.0, paneW, 56);
+    final detailF = Rect.fromLTWH(
+      A.left + 24 + paneW + 18,
+      A.top + 56,
+      A.width - paneW - 66,
+      A.height - 76,
+    );
     final sel = rows.isEmpty ? 0 : _sel.within(0, rows.length - 1);
     final children = <Widget>[
       _bg(_homeFill(m.look), _solid(Colors.black), t),
@@ -1926,7 +2710,14 @@ class _ListMorphState extends State<_ListMorph> {
           const Rect.fromLTWH(20, 18, 160, 15),
           Rect.fromLTWH(A.left + 24, A.top + 24, 160, 15),
           t,
-          _fit(title, const TextStyle(color: Colors.white60, fontWeight: FontWeight.w700, letterSpacing: 1.4)),
+          _fit(
+            title,
+            const TextStyle(
+              color: Colors.white60,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.4,
+            ),
+          ),
         ),
     ];
     if (rows.isEmpty) {
@@ -1952,7 +2743,12 @@ class _ListMorphState extends State<_ListMorph> {
             separatorBuilder: (_, _) => const SizedBox(height: 8),
             itemBuilder: (context, i) => SizedBox(
               height: 56,
-              child: _RowTile(row: rows[i], on: i == sel, t: 1, onTap: () => setState(() => _sel = i)),
+              child: _RowTile(
+                row: rows[i],
+                on: i == sel,
+                t: 1,
+                onTap: () => setState(() => _sel = i),
+              ),
             ),
           ),
         ),
@@ -1965,7 +2761,12 @@ class _ListMorphState extends State<_ListMorph> {
             onHome ? rowC(i) : rowF(i).shift(const Offset(0, 24)),
             rowF(i),
             onHome ? t : _stagger(x, i - 3),
-            _RowTile(row: r, on: i == sel && t > 0.5, t: t, fade: onHome ? 1 : _stagger(x, i - 3)),
+            _RowTile(
+              row: r,
+              on: i == sel && t > 0.5,
+              t: t,
+              fade: onHome ? 1 : _stagger(x, i - 3),
+            ),
           ),
         );
       }
@@ -1979,19 +2780,34 @@ class _ListMorphState extends State<_ListMorph> {
         x,
         Container(
           padding: const EdgeInsets.all(22),
-          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(22)),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(22),
+          ),
           child: ListView(
             padding: EdgeInsets.zero,
             physics: m.live ? null : const NeverScrollableScrollPhysics(),
             children: [
               Text(
                 r.title,
-                style: const TextStyle(color: kText, fontSize: 24, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  color: kText,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               const SizedBox(height: 6),
               Text(r.sub, style: const TextStyle(color: kMuted, fontSize: 16)),
               const SizedBox(height: 14),
-              if (r.detail != r.sub) Text(r.detail, style: const TextStyle(color: Color(0xFFC9C9D1), fontSize: 16, height: 1.45)),
+              if (r.detail != r.sub)
+                Text(
+                  r.detail,
+                  style: const TextStyle(
+                    color: Color(0xFFC9C9D1),
+                    fontSize: 16,
+                    height: 1.45,
+                  ),
+                ),
               if (kind == 'ai' && r.id != null) ...[
                 const SizedBox(height: 18),
                 Align(
@@ -2000,7 +2816,10 @@ class _ListMorphState extends State<_ListMorph> {
                     onPressed: () => openAiSession(context, m.state, r.id!),
                     icon: const Icon(Icons.open_in_full_rounded, size: 18),
                     label: const Text('Agents, worktrees and activity'),
-                    style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.black,
+                    ),
                   ),
                 ),
               ],
@@ -2015,7 +2834,13 @@ class _ListMorphState extends State<_ListMorph> {
 }
 
 class _RowTile extends StatelessWidget {
-  const _RowTile({required this.row, required this.on, required this.t, this.onTap, this.fade = 1});
+  const _RowTile({
+    required this.row,
+    required this.on,
+    required this.t,
+    this.onTap,
+    this.fade = 1,
+  });
   final double fade;
   final RowItem row;
   final bool on;
@@ -2036,7 +2861,9 @@ class _RowTile extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: (on ? 0.14 : 0.07) * fade),
         borderRadius: BorderRadius.circular(lerpDouble(14, 16, t)!),
-        border: row.hot ? Border.all(color: kOrange.withValues(alpha: 0.55 * fade)) : null,
+        border: row.hot
+            ? Border.all(color: kOrange.withValues(alpha: 0.55 * fade))
+            : null,
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -2046,13 +2873,19 @@ class _RowTile extends StatelessWidget {
             row.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: _a(kText, fade), fontWeight: FontWeight.w600),
+            style: TextStyle(
+              color: _a(kText, fade),
+              fontWeight: FontWeight.w600,
+            ),
           ),
           Text(
             row.sub,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: _a(row.hot ? kOrange : Colors.white60, fade), fontSize: 12.5),
+            style: TextStyle(
+              color: _a(row.hot ? kOrange : Colors.white60, fade),
+              fontSize: 12.5,
+            ),
           ),
         ],
       ),
@@ -2174,10 +3007,18 @@ class _ExpandableState extends State<Expandable> {
                     ? KeyedSubtree(key: _content, child: widget.child!)
                     : LayoutBuilder(
                         builder: (context, c) => ClipRSuperellipse(
-                          borderRadius: BorderRadius.circular(_radiusOf(widget.look, c.biggest)),
+                          borderRadius: BorderRadius.circular(
+                            _radiusOf(widget.look, c.biggest),
+                          ),
                           child: KeyedSubtree(
                             key: _content,
-                            child: MorphView.rest(kind: widget.kind, state: widget.state, look: widget.look, size: c.biggest, side: widget.side),
+                            child: MorphView.rest(
+                              kind: widget.kind,
+                              state: widget.state,
+                              look: widget.look,
+                              size: c.biggest,
+                              side: widget.side,
+                            ),
                           ),
                         ),
                       );
@@ -2186,8 +3027,16 @@ class _ExpandableState extends State<Expandable> {
                   widget.child ??
                   LayoutBuilder(
                     builder: (context, c) => ClipRRect(
-                      borderRadius: BorderRadius.circular(_radiusOf(widget.look, c.biggest)),
-                      child: MorphView.rest(kind: widget.kind, state: widget.state, look: widget.look, size: c.biggest, side: widget.side),
+                      borderRadius: BorderRadius.circular(
+                        _radiusOf(widget.look, c.biggest),
+                      ),
+                      child: MorphView.rest(
+                        kind: widget.kind,
+                        state: widget.state,
+                        look: widget.look,
+                        size: c.biggest,
+                        side: widget.side,
+                      ),
                     ),
                   );
               return Opacity(opacity: away ? 0 : 1, child: body);
