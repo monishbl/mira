@@ -80,12 +80,14 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
     // Phones asked to switch (don't ask again while they stay plugged in),
     // and devices we couldn't open (say so once).
     let mut asked: HashMap<Key, Instant> = HashMap::new();
-    let mut denied: HashSet<Key> = HashSet::new();
+    let mut warned = false;
+    let mut denied: HashMap<Key, Instant> = HashMap::new();
     loop {
         let list = ctx.devices().map(|l| l.iter().collect::<Vec<_>>()).unwrap_or_default();
         let present: HashSet<Key> = list.iter().map(|d| (d.bus_number(), d.address())).collect();
         asked.retain(|k, _| present.contains(k));
-        denied.retain(|k| present.contains(k));
+        // Retry ones we couldn't open every 10 s (the rule may be installed meanwhile).
+        denied.retain(|k, t| present.contains(k) && t.elapsed() < Duration::from_secs(10));
         for dev in list {
             let key = (dev.bus_number(), dev.address());
             let Ok(desc) = dev.device_descriptor() else { continue };
@@ -105,7 +107,7 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
                 }
                 continue;
             }
-            if asked.contains_key(&key) || denied.contains(&key) || !is_android(&dev, desc.vendor_id()) {
+            if asked.contains_key(&key) || denied.contains_key(&key) || !is_android(&dev, desc.vendor_id()) {
                 continue;
             }
             asked.insert(key, Instant::now());
@@ -113,11 +115,15 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
                 Ok(true) => info!(vid = desc.vendor_id(), pid = desc.product_id(), "asked the phone to open Mira over USB"),
                 Ok(false) => debug!(vid = desc.vendor_id(), "no accessory support"),
                 Err(rusb::Error::Access) => {
-                    denied.insert(key);
-                    warn!(
+                    asked.remove(&key);
+                    let first = denied.insert(key, Instant::now()).is_none() && !warned;
+                    warned = true;
+                    if first {
+                        warn!(
                         "no access to the phone's USB device: install packaging/linux/51-mira-android.rules \
                          (USB debugging still works without it)"
-                    );
+                        );
+                    }
                 }
                 Err(e) => debug!(%e, "accessory switch failed"),
             }
