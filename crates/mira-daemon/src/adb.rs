@@ -63,6 +63,7 @@ pub async fn watch(port: u16) {
             }
             _ => {}
         }
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        // Every 3 s: it starts a process (USB normally goes through accessory mode now).
+        tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }

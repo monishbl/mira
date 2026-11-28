@@ -191,6 +191,7 @@ void main() {
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
     final s = _sample();
+    await s.setHomeLayout('b');
     s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
     s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
       {'title': 'Wait', 'sub': 'M83', 'trailing': '', 'accent': 'past', 'tap': 'spotify:0', 'image': null},
@@ -215,11 +216,11 @@ void main() {
     expect(find.text('Midnight City'), findsOneWidget);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
     // Every layout renders cleanly.
-    for (final l in ['b', 'd', 'a']) {
+    for (final l in ['d', 'b']) { // ends on b, which the rest uses
       await s.setHomeLayout(l);
       await settle();
       expect(tester.takeException(), isNull, reason: 'layout $l');
-      if (l != 'a') await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-$l.png'));
+      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-$l.png'));
     }
     // Long-press the clock: fullscreen clock; swipe down: back.
     await tester.longPress(find.text('18:14'));
@@ -255,7 +256,7 @@ void main() {
     // Next card (weather), then its fullscreen; tap empty space to go back.
     await tester.flingFrom(const Offset(220, 300), const Offset(0, -200), 1500);
     await settle();
-    expect(find.text('BENGALURU'), findsOneWidget);
+    expect(find.text('BENGALURU'), findsWidgets);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
     await tester.longPressAt(const Offset(220, 200));
     // Filmstrip of the expansion (for review), every 60 ms.
@@ -314,6 +315,7 @@ void main() {
     addTearDown(tester.view.reset);
     final s = _sample();
     s.feeds.remove('queue');
+    await s.setHomeLayout('b'); // music card on the left
     final thumb = await tester.runAsync(() async {
       final rec = ui.PictureRecorder();
       Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 160, 90),

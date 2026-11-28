@@ -454,7 +454,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                                     controller: pager,
                                     physics: dragging ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
                                     itemCount: 1 + deck.pages.length,
-                                    onPageChanged: (i) => setState(() => page = i),
+                                    onPageChanged: (i) {
+                                      setState(() => page = i);
+                                      state.setVisiblePage(i);
+                                    },
                                     itemBuilder: (context, i) => i == 0
                                         ? HomeScreen(key: _home, state: state)
                                         : DeckGrid(

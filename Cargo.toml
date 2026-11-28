@@ -27,3 +27,9 @@ rand = "0.9"
 axum = { version = "0.8", features = ["ws"] }
 tokio-tungstenite = "0.30"
 clap = { version = "4", features = ["derive"] }
+
+# Small, fast release builds (mirad and the phone's Rust library).
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

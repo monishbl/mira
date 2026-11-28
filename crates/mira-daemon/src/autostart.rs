@@ -60,6 +60,7 @@ mod imp {
                  [Service]\n\
                  ExecStart={exe}\n\
                  Environment=MIRA_SUPERVISED=1\n\
+                 Environment=MALLOC_ARENA_MAX=2\n\
                  Restart=on-failure\n\
                  RestartSec=2\n\n\
                  [Install]\n\

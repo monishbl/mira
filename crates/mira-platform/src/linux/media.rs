@@ -72,8 +72,11 @@ impl Mpris {
                 if tx.is_closed() {
                     return;
                 }
-                // Poll for position; wake early on property changes.
-                let _ = tokio::time::timeout(Duration::from_secs(1), r.notified()).await;
+                // Poll for position (2 s playing, 5 s otherwise); players
+                // announce track and play/pause changes, which wake this early.
+                let playing = tx.borrow().as_ref().is_some_and(|n| n.playing);
+                let every = Duration::from_secs(if playing { 2 } else { 5 });
+                let _ = tokio::time::timeout(every, r.notified()).await;
                 tokio::time::sleep(Duration::from_millis(30)).await; // coalesce bursts
             }
         });

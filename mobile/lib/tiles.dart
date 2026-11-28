@@ -478,8 +478,8 @@ class _NowPlayingTileState extends State<NowPlayingTile> {
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(milliseconds: 500), (_) {
-      if (widget.state.nowPlaying?.playing == true) setState(() {});
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.state.nowPlaying?.playing == true) setState(() {});
     });
   }
 

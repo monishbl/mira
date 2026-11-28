@@ -229,7 +229,7 @@ class DeckState extends ChangeNotifier {
   }
 
   /// Home layout: a two cards · b widget grid · c hub · d pebbles.
-  String homeLayout = 'a';
+  String homeLayout = 'd';
 
   Future<void> setHomeLayout(String id) async {
     homeLayout = id;
@@ -286,6 +286,24 @@ class DeckState extends ChangeNotifier {
   /// 0..1 while the update downloads; null otherwise.
   double? updateProgress;
   String? updateError;
+
+  /// The screen on show (0 = Home, n = layout page n-1).
+  int _visible = 0;
+  bool? _statsSent;
+
+  void setVisiblePage(int i) {
+    _visible = i;
+    if (_vitals != null) _syncStats(); // only with a real link (not in tests)
+  }
+
+  /// PC stats are sampled and sent only while a screen showing them is up.
+  void _syncStats({bool force = false}) {
+    final pages = layout?.pages ?? const [];
+    final on = _visible > 0 && _visible <= pages.length && pages[_visible - 1].tiles.any((t) => t.kind == 'Stat');
+    if (on == _statsSent && !force) return;
+    _statsSent = on;
+    _sendMsg({'WatchStats': {'on': on}});
+  }
 
   Timer? _vitals;
 
@@ -450,8 +468,8 @@ class DeckState extends ChangeNotifier {
     if (order != null) homeOrder = [...order, ...homeCardIds.where((k) => !order.contains(k))];
     homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
-    homeLayout = _prefs!.getString('home_layout') ?? 'a';
-    if (homeLayout == 'c') homeLayout = 'a'; // the hub layout was removed
+    homeLayout = _prefs!.getString('home_layout') ?? 'd';
+    if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → Pebbles
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
   }
 
@@ -689,6 +707,7 @@ class DeckState extends ChangeNotifier {
     final body = m[type];
     switch (type) {
       case 'Welcome':
+        if (_vitals != null) _syncStats(force: true);
         if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
         host = body['host'];
         final urls = [for (final u in body['lan_urls'] as List) u as String];
@@ -701,6 +720,7 @@ class DeckState extends ChangeNotifier {
         _savePcs();
       case 'Layout':
         layout = DeckLayout.fromJson(body);
+        if (_vitals != null) _syncStats();
       case 'TileState':
         final s = body['state'] as Map<String, dynamic>;
         final v = s.values.first;

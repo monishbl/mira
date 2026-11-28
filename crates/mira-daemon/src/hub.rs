@@ -24,6 +24,10 @@ pub struct Hub {
     pub audio: Option<Audio>,
     pub media: Option<Media>,
     pub stats: watch::Receiver<SysStats>,
+    /// Phones showing stats right now; the sampler idles at 0.
+    pub stats_watchers: Arc<std::sync::atomic::AtomicUsize>,
+    /// The admin panel looked at stats (unix secs): sample until a bit after.
+    pub stats_admin: Arc<std::sync::atomic::AtomicU64>,
     /// Internal on/off for toggles without a `bind`. Bumped on change.
     pub toggles: watch::Sender<HashMap<String, bool>>,
     /// Ordered queue to the input thread (owns the virtual devices).
@@ -104,6 +108,9 @@ impl Hub {
         };
 
         let (stats_tx, stats_rx) = watch::channel(SysStats::default());
+        let stats_watchers: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+        let stats_admin: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+        let (w, a) = (stats_watchers.clone(), stats_admin.clone());
         tokio::task::spawn_blocking(move || {
             let mut sampler = match mira_platform::stats::Sampler::new() {
                 Ok(s) => s,
@@ -112,8 +119,20 @@ impl Hub {
                     return;
                 }
             };
+            let mut idle = true;
             while !stats_tx.is_closed() {
                 std::thread::sleep(Duration::from_secs(1));
+                use std::sync::atomic::Ordering::Relaxed;
+                let admin = a.load(Relaxed) + 10 > crate::unix_now();
+                if w.load(Relaxed) == 0 && !admin {
+                    idle = true; // nobody's looking: don't sample
+                    continue;
+                }
+                if idle {
+                    sampler.sample(); // CPU/network figures need a baseline
+                    idle = false;
+                    continue;
+                }
                 let _ = stats_tx.send(sampler.sample());
             }
         });
@@ -125,6 +144,8 @@ impl Hub {
             audio,
             media,
             stats: stats_rx,
+            stats_watchers,
+            stats_admin,
             toggles: watch::Sender::new(HashMap::new()),
             input: spawn_input_thread(),
             http: reqwest::Client::builder()

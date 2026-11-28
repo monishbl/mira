@@ -11,6 +11,8 @@ pub struct Sampler {
     disks: Disks,
     components: Components,
     last: Instant,
+    /// Disks and sensors change slowly: refresh them every 10th sample.
+    n: u32,
 }
 
 impl Sampler {
@@ -25,6 +27,7 @@ impl Sampler {
             disks: Disks::new_with_refreshed_list().map_err(e)?,
             components: Components::new_with_refreshed_list().map_err(e)?,
             last: Instant::now(),
+            n: 0,
         })
     }
 
@@ -36,8 +39,11 @@ impl Sampler {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         self.networks.refresh(true);
-        self.disks.refresh(true);
-        self.components.refresh(true);
+        if self.n.is_multiple_of(10) {
+            self.disks.refresh(true);
+            self.components.refresh(true);
+        }
+        self.n = self.n.wrapping_add(1);
 
         let (rx, tx) = self
             .networks

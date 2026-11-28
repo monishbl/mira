@@ -19,6 +19,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 const SCAN_EVERY: Duration = Duration::from_secs(3);
+/// Look through every folder for new logs this often (in between, only the
+/// logs that changed lately are checked).
+const WALK_EVERY: u32 = 10; // scans
+/// A log changed within this long is "hot" (checked every scan).
+const HOT_FOR: u64 = 15 * 60;
 /// Sessions untouched for longer than this aren't shown.
 const SHOW_FOR: Duration = Duration::from_secs(12 * 3600);
 /// Logs read for usage statistics.
@@ -26,7 +31,7 @@ const USAGE_FOR: Duration = Duration::from_secs(8 * 86_400);
 
 /// One API response's tokens (deduplicated by message id: Claude Code logs
 /// every content block of a reply on its own line with the same usage).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Use {
     ts: u64,
     model: String,
@@ -78,6 +83,10 @@ fn cost(u: &Use) -> f64 {
 #[derive(Default)]
 struct FileState {
     offset: u64,
+    /// Last modified (unix secs), at the last look.
+    mtime: u64,
+    /// Untouched for longer than sessions are shown: only `uses` is kept.
+    cold: bool,
     partial: Vec<u8>,
     /// Claude Code profile: "claude", "claude-sol"…
     profile: String,
@@ -114,6 +123,79 @@ struct FileState {
     bg_pending: HashMap<String, (String, u64)>,
 }
 
+impl FileState {
+    /// Long untouched: keep only its token usage.
+    fn go_cold(&mut self) {
+        *self = FileState {
+            offset: self.offset,
+            mtime: self.mtime,
+            cold: true,
+            profile: std::mem::take(&mut self.profile),
+            sub: self.sub,
+            session_id: std::mem::take(&mut self.session_id),
+            last_ts: self.last_ts,
+            uses: std::mem::take(&mut self.uses),
+            ..Default::default()
+        };
+        self.uses.shrink_to_fit();
+    }
+}
+
+/// Usage generation, minute, tokens today, tokens in 5 h, the breakdown.
+type Totals = (u64, u64, u64, u64, AiUsage);
+
+/// Token usage of cold logs on disk (~/.cache/mira/ai-usage.json), keyed by
+/// path, valid while the log's size and mtime are unchanged.
+#[derive(Default)]
+struct UsageCache {
+    entries: HashMap<PathBuf, CachedLog>,
+    dirty: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedLog {
+    len: u64,
+    mtime: u64,
+    uses: Vec<Use>,
+}
+
+impl UsageCache {
+    fn path() -> Option<PathBuf> {
+        directories::BaseDirs::new().map(|d| d.cache_dir().join("mira/ai-usage.json"))
+    }
+
+    fn load() -> Self {
+        let entries = Self::path()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self { entries, dirty: false }
+    }
+
+    fn take(&mut self, p: &Path, len: u64, mtime: u64) -> Option<Vec<Use>> {
+        self.entries.remove(p).filter(|c| c.len == len && c.mtime == mtime).map(|c| c.uses)
+    }
+
+    /// Writes every cold log's usage (the in-memory state is the truth).
+    fn save(&mut self, files: &HashMap<PathBuf, FileState>) {
+        self.dirty = false;
+        self.entries.clear();
+        let out: HashMap<&PathBuf, CachedLog> = files
+            .iter()
+            .filter(|(_, f)| f.cold)
+            .map(|(p, f)| (p, CachedLog { len: f.offset, mtime: f.mtime, uses: f.uses.clone() }))
+            .collect();
+        let Some(path) = Self::path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("tmp");
+        if serde_json::to_vec(&out).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
 /// From Claude Code hooks: a session is waiting on you with this message.
 #[derive(Default)]
 pub struct HookState {
@@ -127,6 +209,12 @@ pub struct Ai {
     /// Every `~/.claude*/projects` (Claude Code can run with other config dirs).
     roots: Vec<PathBuf>,
     files: Mutex<HashMap<PathBuf, FileState>>,
+    /// Usage of logs not touched for a while, kept across restarts so a
+    /// start doesn't re-read gigabytes of old logs.
+    cache: Mutex<UsageCache>,
+    /// Bumped whenever token usage changes (the totals are reused otherwise).
+    uses_gen: std::sync::atomic::AtomicU64,
+    totals: Mutex<Option<Totals>>,
     pub hooks: Mutex<HookState>,
     pub overview: watch::Sender<AiOverview>,
     /// Live limits from Anthropic (set by `quota::spawn`) and a note.
@@ -352,6 +440,9 @@ impl Ai {
         Self {
             roots,
             files: Mutex::new(HashMap::new()),
+            cache: Mutex::new(UsageCache::load()),
+            uses_gen: Default::default(),
+            totals: Mutex::new(None),
             hooks: Mutex::new(HookState::default()),
             overview: watch::Sender::new(AiOverview::default()),
             quota: Mutex::new((vec![], vec![], "off".into())),
@@ -370,62 +461,87 @@ impl Ai {
             .collect()
     }
 
-    /// Reads new lines from recently changed session and sub-agent logs.
-    fn scan(&self) {
-        let cutoff = SystemTime::now() - USAGE_FOR;
+    /// Reads new lines from changed session and sub-agent logs: every log
+    /// when `walk`, else only the ones that changed lately. Says whether
+    /// anything was read.
+    fn scan(&self, walk: bool) -> bool {
+        let t = now();
+        let cutoff = t.saturating_sub(USAGE_FOR.as_secs());
         let mut files = self.files.lock().unwrap();
-        let fresh = |p: &Path| {
-            std::fs::metadata(p)
-                .ok()
-                .filter(|m| m.modified().map(|t| t >= cutoff).unwrap_or(false))
+        let mut cache = self.cache.lock().unwrap();
+        let mut changed = false;
+        let mut visit = |p: PathBuf, profile: &str, sub: bool, files: &mut HashMap<PathBuf, FileState>| {
+            let Ok(meta) = std::fs::metadata(&p) else { return };
+            let mtime = meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            if mtime < cutoff {
+                return;
+            }
+            let st = files.entry(p.clone()).or_insert_with(|| {
+                // Seen before and unchanged: its usage, without reading it.
+                match cache.take(&p, meta.len(), mtime) {
+                    Some(uses) => FileState { offset: meta.len(), mtime, cold: true, uses, profile: profile.to_string(), sub, ..Default::default() },
+                    None => FileState { profile: profile.to_string(), sub, ..Default::default() },
+                }
+            });
+            if meta.len() < st.offset {
+                *st = FileState { profile: profile.to_string(), sub, ..Default::default() }; // rewritten
+            }
+            if meta.len() > st.offset {
+                if st.cold {
+                    // Woken up: read it again from the start for its state.
+                    *st = FileState { profile: profile.to_string(), sub, ..Default::default() };
+                }
+                read_new(&p, st);
+                changed = true;
+                self.uses_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            st.mtime = mtime;
+            if !st.cold && t.saturating_sub(mtime) > SHOW_FOR.as_secs() {
+                st.go_cold();
+                cache.dirty = true;
+            }
         };
-        let visit =
-            |p: PathBuf, profile: &str, sub: bool, files: &mut HashMap<PathBuf, FileState>| {
-                let Some(meta) = fresh(&p) else { return };
-                let st = files.entry(p.clone()).or_insert_with(|| FileState {
-                    profile: profile.to_string(),
-                    sub,
-                    ..Default::default()
-                });
-                if meta.len() < st.offset {
-                    *st = FileState {
-                        profile: profile.to_string(),
-                        sub,
-                        ..Default::default()
-                    }; // rewritten
-                }
-                if meta.len() > st.offset {
-                    read_new(&p, st);
-                }
-            };
-        for root in &self.roots {
-            let profile = profile_of(root);
-            let Ok(projects) = std::fs::read_dir(root) else {
-                continue;
-            };
-            for proj in projects.flatten() {
-                let Ok(entries) = std::fs::read_dir(proj.path()) else {
-                    continue;
-                };
-                for e in entries.flatten() {
-                    let p = e.path();
-                    if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
-                        visit(p, &profile, false, &mut files);
-                    } else if p.is_dir() {
-                        // <session>/subagents/agent-*.jsonl
-                        if let Ok(subs) = std::fs::read_dir(p.join("subagents")) {
-                            for s in subs.flatten() {
-                                let sp = s.path();
-                                if sp.extension().and_then(|x| x.to_str()) == Some("jsonl") {
-                                    visit(sp, &profile, true, &mut files);
+        if walk {
+            for root in &self.roots {
+                let profile = profile_of(root);
+                let Ok(projects) = std::fs::read_dir(root) else { continue };
+                for proj in projects.flatten() {
+                    let Ok(entries) = std::fs::read_dir(proj.path()) else { continue };
+                    for e in entries.flatten() {
+                        let p = e.path();
+                        if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                            visit(p, &profile, false, &mut files);
+                        } else if p.is_dir() {
+                            // <session>/subagents/agent-*.jsonl
+                            if let Ok(subs) = std::fs::read_dir(p.join("subagents")) {
+                                for s in subs.flatten() {
+                                    let sp = s.path();
+                                    if sp.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                                        visit(sp, &profile, true, &mut files);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            let before = files.len();
+            files.retain(|p, f| f.mtime >= cutoff && p.exists());
+            changed |= files.len() != before;
+            if cache.dirty {
+                cache.save(&files);
+            }
+        } else {
+            let hot: Vec<(PathBuf, String, bool)> = files
+                .iter()
+                .filter(|(_, f)| t.saturating_sub(f.mtime) < HOT_FOR)
+                .map(|(p, f)| (p.clone(), f.profile.clone(), f.sub))
+                .collect();
+            for (p, profile, sub) in hot {
+                visit(p, &profile, sub, &mut files);
+            }
         }
-        files.retain(|p, _| p.exists());
+        changed
     }
 
     fn session_of(
@@ -522,21 +638,34 @@ impl Ai {
                 .then(b.last_activity.cmp(&a.last_activity))
         });
 
-        let all: Vec<(&str, &Use)> = files
-            .values()
-            .flat_map(|f| f.uses.iter().map(move |u| (f.profile.as_str(), u)))
-            .collect();
-        let window = |secs: u64| -> u64 {
-            all.iter()
-                .filter(|(_, u)| t.saturating_sub(u.ts) < secs)
-                .map(|(_, u)| u.tokens())
-                .sum()
+        // Totals over every log: only redone when usage changed (or a
+        // minute passed, for the rolling windows).
+        let generation = self.uses_gen.load(std::sync::atomic::Ordering::Relaxed);
+        let mut totals = self.totals.lock().unwrap();
+        let fresh = totals.as_ref().filter(|x| x.0 == generation && x.1 == t / 60);
+        let (today, five, usage) = match fresh {
+            Some(x) => (x.2, x.3, x.4.clone()),
+            None => {
+                let all: Vec<(&str, &Use)> = files
+                    .values()
+                    .flat_map(|f| f.uses.iter().map(move |u| (f.profile.as_str(), u)))
+                    .collect();
+                let window = |secs: u64| -> u64 {
+                    all.iter()
+                        .filter(|(_, u)| t.saturating_sub(u.ts) < secs)
+                        .map(|(_, u)| u.tokens())
+                        .sum()
+                };
+                let usage = self.usage(&all, t);
+                let (a, b) = (window(86_400), window(5 * 3600));
+                *totals = Some((generation, t / 60, a, b, usage.clone()));
+                (a, b, usage)
+            }
         };
-        let usage = self.usage(&all, t);
         AiOverview {
             sessions,
-            tokens_today: window(86_400),
-            tokens_5h: window(5 * 3600),
+            tokens_today: today,
+            tokens_5h: five,
             usage,
         }
     }
@@ -760,14 +889,19 @@ impl Ai {
             return;
         }
         tokio::spawn(async move {
+            let mut n: u32 = 0;
             loop {
                 let me = self.clone();
+                let walk = n.is_multiple_of(WALK_EVERY);
+                n = n.wrapping_add(1);
                 let ov = tokio::task::spawn_blocking(move || {
-                    me.scan();
-                    me.build()
+                    let changed = me.scan(walk);
+                    // Statuses age with time ("working" → idle): rebuild on
+                    // changes, and every walk anyway.
+                    (changed || walk).then(|| me.build())
                 })
                 .await;
-                if let Ok(ov) = ov {
+                if let Ok(Some(ov)) = ov {
                     self.overview.send_if_modified(|cur| {
                         let changed = *cur != ov;
                         *cur = ov;
@@ -954,14 +1088,21 @@ fn read_new(path: &Path, st: &mut FileState) {
     if f.seek(SeekFrom::Start(st.offset)).is_err() {
         return;
     }
-    let mut buf = Vec::new();
-    // Cap a single read (first scan of a huge log); the rest comes next scan.
-    if f.take(8 * 1024 * 1024).read_to_end(&mut buf).is_err() {
-        return;
+    // 1 MB at a time: a first look at a huge log doesn't need it all in memory.
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = match f.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        st.offset += n as u64;
+        lines_in(st, &buf[..n]);
     }
-    st.offset += buf.len() as u64;
+}
+
+fn lines_in(st: &mut FileState, buf: &[u8]) {
     let mut data = std::mem::take(&mut st.partial);
-    data.extend_from_slice(&buf);
+    data.extend_from_slice(buf);
     let complete = data
         .iter()
         .rposition(|b| *b == b'\n')

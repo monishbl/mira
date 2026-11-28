@@ -17,7 +17,7 @@ import 'expand.dart';
 import 'fullscreen.dart';
 import 'tiles.dart';
 
-const homeLayouts = {'a': 'Two cards', 'b': 'Widget grid', 'd': 'Pebbles'};
+const homeLayouts = {'b': 'Widget grid', 'd': 'Pebbles'};
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
@@ -64,26 +64,10 @@ class HomeScreenState extends State<HomeScreen> {
         padding: const EdgeInsets.only(top: 6, bottom: 2),
         child: switch (s.homeLayout) {
           'b' => _gridLayout(),
-          'd' => _pebbles(),
-          _ => _twoCards(),
+          _ => _pebbles(),
         },
       ),
     ),
-  );
-
-  // ---- A · two cards ------------------------------------------------------------------------
-
-  Widget _twoCards() => Row(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Expanded(
-        child: CardStack(state: s, kinds: s.homeCards, home: this),
-      ),
-      const SizedBox(width: 14),
-      Expanded(
-        child: _CalmClock(state: s, home: this),
-      ),
-    ],
   );
 
   // ---- B · widget grid ----------------------------------------------------------------------
@@ -240,76 +224,6 @@ class HomeScreenState extends State<HomeScreen> {
   );
 }
 
-/// A's right card: date, big clock and one rotating line; a touch brings
-/// the controls up over its lower part (they stay while a finger is down
-/// and fade 4 s after the last one lifts).
-class _CalmClock extends StatefulWidget {
-  const _CalmClock({required this.state, required this.home});
-  final DeckState state;
-  final HomeScreenState home;
-  @override
-  State<_CalmClock> createState() => _CalmClockState();
-}
-
-class _CalmClockState extends State<_CalmClock> {
-  bool _ctl = false;
-  Timer? _hide;
-
-  void _hold() {
-    _hide?.cancel();
-    if (!_ctl) setState(() => _ctl = true);
-  }
-
-  void _release() {
-    _hide?.cancel();
-    _hide = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _ctl = false);
-    });
-  }
-
-  @override
-  void dispose() {
-    _hide?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.translucent,
-    onPointerDown: (_) => _hold(),
-    onPointerUp: (_) => _release(),
-    onPointerCancel: (_) => _release(),
-    child: Stack(
-      children: [
-        Positioned.fill(
-          child: Expandable(kind: 'clock', state: widget.state, look: Look.panel, anchor: widget.home.anchor('clock', Look.panel)),
-        ),
-        Positioned(
-          left: 18,
-          right: 18,
-          bottom: 16,
-          height: 118,
-          child: IgnorePointer(
-            ignoring: !_ctl,
-            child: AnimatedSlide(
-              duration: const Duration(milliseconds: 320),
-              curve: Curves.easeOutCubic,
-              offset: _ctl ? Offset.zero : const Offset(0, 0.2),
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 220),
-                opacity: _ctl ? 1 : 0,
-                child: ControlsBlock(state: widget.state),
-              ),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-/// B's clock card side: next event and anything that needs you (each
-/// expands on tap).
 class _Glance extends StatelessWidget {
   const _Glance({required this.state});
   final DeckState state;
@@ -830,23 +744,7 @@ class MusicCard extends StatefulWidget {
 }
 
 class _MusicCardState extends State<MusicCard> {
-  Timer? _tick;
   DeckState get s => widget.state;
-
-  @override
-  void initState() {
-    super.initState();
-    // Times advance between updates from the PC.
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (s.nowPlaying?.playing ?? false)) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
 
   static String _t(int ms) {
     final sec = ms ~/ 1000;
@@ -966,24 +864,8 @@ class _MusicCardState extends State<MusicCard> {
                 ),
                 const Spacer(),
                 if (pos != null && len != null && len > 0) ...[
-                  Row(
-                    children: [
-                      Text(
-                        _t(pos),
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '-${_t(math.max(0, len - pos))}',
-                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(2),
-                    child: LinearProgressIndicator(value: pos / len, minHeight: 3, color: Colors.white, backgroundColor: Colors.white30),
-                  ),
+                  // Ticks on its own: the rest of the card doesn't rebuild every second.
+                  _TrackTime(state: s, fmt: _t),
                   const SizedBox(height: 12),
                 ],
                 Row(
@@ -1404,4 +1286,58 @@ class _NoBlur extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) => child;
+}
+
+/// The music card's times and progress bar, advancing every second while
+/// playing (only this repaints, not the art and buttons).
+class _TrackTime extends StatefulWidget {
+  const _TrackTime({required this.state, required this.fmt});
+  final DeckState state;
+  final String Function(int) fmt;
+  @override
+  State<_TrackTime> createState() => _TrackTimeState();
+}
+
+class _TrackTimeState extends State<_TrackTime> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final np = widget.state.nowPlaying;
+    final pos = np?.positionMs ?? 0, len = np?.lengthMs ?? 0;
+    const style = TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]);
+    return RepaintBoundary(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Text(widget.fmt(pos), style: style),
+              const Spacer(),
+              Text('-${widget.fmt(math.max(0, len - pos))}', style: style),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(value: len > 0 ? (pos / len).clamp(0.0, 1.0) : 0, minHeight: 3, color: Colors.white, backgroundColor: Colors.white30),
+          ),
+        ],
+      ),
+    );
+  }
 }

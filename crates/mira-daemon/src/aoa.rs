@@ -81,6 +81,8 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
     // and devices we couldn't open (say so once).
     let mut asked: HashMap<Key, Instant> = HashMap::new();
     let mut warned = false;
+    // Devices that aren't phones (keyboards, hubs…): not looked at again.
+    let mut not_phone: HashSet<Key> = HashSet::new();
     let mut denied: HashMap<Key, Instant> = HashMap::new();
     loop {
         let list = ctx.devices().map(|l| l.iter().collect::<Vec<_>>()).unwrap_or_default();
@@ -88,6 +90,7 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
         asked.retain(|k, _| present.contains(k));
         // Retry ones we couldn't open every 10 s (the rule may be installed meanwhile).
         denied.retain(|k, t| present.contains(k) && t.elapsed() < Duration::from_secs(10));
+        not_phone.retain(|k| present.contains(k));
         for dev in list {
             let key = (dev.bus_number(), dev.address());
             let Ok(desc) = dev.device_descriptor() else { continue };
@@ -107,7 +110,11 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
                 }
                 continue;
             }
-            if asked.contains_key(&key) || denied.contains_key(&key) || !is_android(&dev, desc.vendor_id()) {
+            if asked.contains_key(&key) || denied.contains_key(&key) || not_phone.contains(&key) {
+                continue;
+            }
+            if !is_android(&dev, desc.vendor_id()) {
+                not_phone.insert(key);
                 continue;
             }
             asked.insert(key, Instant::now());

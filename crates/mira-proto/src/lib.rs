@@ -68,6 +68,11 @@ pub enum ClientMsg {
     },
     /// Replace the world clock cities (saved on the PC, sent to every phone).
     /// Phone health, every few minutes (logged on the PC for soak tests).
+    /// Whether a screen showing PC stats is visible (stats are only sampled
+    /// and sent while one is).
+    WatchStats {
+        on: bool,
+    },
     Vitals {
         /// 0-100, or -1 if unknown.
         battery: i32,

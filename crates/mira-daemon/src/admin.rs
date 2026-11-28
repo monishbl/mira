@@ -185,10 +185,13 @@ async fn live_state(State(st): St) -> Json<serde_json::Value> {
         .into_iter()
         .map(|(k, v)| (k, serde_json::to_value(v).unwrap_or_default()))
         .collect();
+    // Looking at stats here keeps them sampled for a while.
+    st.hub.stats_admin.store(crate::unix_now(), std::sync::atomic::Ordering::Relaxed);
+    let stats = st.hub.stats.borrow().clone();
     Json(json!({
         "audio": st.hub.audio_state(),
         "now_playing": np,
-        "stats": *st.hub.stats.borrow(),
+        "stats": stats,
         "tiles": tiles,
         "focus": *st.hub.focus.borrow(),
         "weather": *st.hub.weather.borrow(),

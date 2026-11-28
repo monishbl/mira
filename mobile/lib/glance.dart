@@ -1240,7 +1240,7 @@ class _LiveBarState extends State<_LiveBar> {
   void initState() {
     super.initState();
     _t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (mounted && (widget.state.nowPlaying?.playing ?? false)) setState(() {}); // paused: nothing moves
     });
   }
 

@@ -26,6 +26,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut toggles_rx = hub.toggles.subscribe();
     let mut audio_rx = hub.audio.as_ref().map(|a| a.state());
     let mut np_rx = hub.media.as_ref().map(|m| m.now_playing());
+    let mut np_sent = NpSent::default();
+    let (mut ai_last_key, mut ai_last_at, mut ai_due) = (String::new(), tokio::time::Instant::now(), None);
     let mut stats_rx = hub.stats.clone();
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
@@ -67,6 +69,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     // on whether it's a phone or a tablet).
     let mut form: Option<String> = None;
     let mut media = Media {
+        stats: Some(StatsWatch::new(&hub.stats_watchers)),
         sinks: Default::default(),
         pc_audio: None,
         session: session.clone(),
@@ -87,6 +90,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
+        np_sent.worth_sending(&np); // the baseline
         push_now_playing(&hub, &send, np, &mut sent_art).await;
     }
 
@@ -185,6 +189,23 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = ai_rx.changed() => {
                 let ai = ai_rx.borrow_and_update().clone();
+                // Status changes go now; token counts that merely ticked up
+                // wait (at most 15 s) and go out together.
+                let key = ai_key(&ai);
+                if key != ai_last_key || ai_last_at.elapsed() >= AI_EVERY {
+                    ai_last_key = key;
+                    ai_last_at = tokio::time::Instant::now();
+                    ai_due = None;
+                    send(ServerMsg::Ai(ai)).await;
+                } else if ai_due.is_none() {
+                    ai_due = Some(ai_last_at + AI_EVERY);
+                }
+            }
+            _ = tokio::time::sleep_until(ai_due.unwrap_or_else(tokio::time::Instant::now)), if ai_due.is_some() => {
+                ai_due = None;
+                ai_last_at = tokio::time::Instant::now();
+                let ai = ai_rx.borrow().clone();
+                ai_last_key = ai_key(&ai);
                 send(ServerMsg::Ai(ai)).await;
             }
             Ok(n) = notify_rx.recv() => {
@@ -218,7 +239,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 push_states(&hub, &send, &mut sent_states).await;
             }
             Some(np) = changed(&mut np_rx) => {
-                push_now_playing(&hub, &send, np, &mut sent_art).await;
+                // The phone runs the clock between updates: skip ones where
+                // only the position moved as expected.
+                if np_sent.worth_sending(&np) {
+                    push_now_playing(&hub, &send, np, &mut sent_art).await;
+                }
             }
             Ok(()) = focus_rx.changed() => {
                 let info = focus_rx.borrow_and_update().clone();
@@ -236,14 +261,34 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = stats_rx.changed() => {
                 let st = stats_rx.borrow_and_update().clone();
-                send(ServerMsg::Stats(st)).await;
+                if media.stats.is_some() {
+                    send(ServerMsg::Stats(st)).await;
+                }
             }
         }
     }
 }
 
 /// Media streams owned by one phone session; dropped with it.
+/// Counts this phone as showing stats while held.
+struct StatsWatch(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl StatsWatch {
+    fn new(n: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(n.clone())
+    }
+}
+
+impl Drop for StatsWatch {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 struct Media {
+    /// Set while the phone shows stats (older apps never say: always on).
+    stats: Option<StatsWatch>,
     sinks: std::collections::HashMap<u8, crate::media::Sink>,
     pc_audio: Option<crate::media::PcAudio>,
     session: mira_link::SessionHandle,
@@ -325,6 +370,11 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::System { cmd } => crate::system::run(cmd),
+        ClientMsg::WatchStats { on } => {
+            if on != media.stats.is_some() {
+                media.stats = on.then(|| StatsWatch::new(&hub.stats_watchers));
+            }
+        }
         ClientMsg::Vitals { battery, charging, rss_mb, path } => {
             info!(battery, charging, rss_mb, path, "phone vitals");
         }
@@ -473,6 +523,47 @@ where
     }
 }
 
+/// Token counts in the AI overview go to phones at most this often.
+const AI_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// What makes an AI overview update urgent: sessions and their status.
+fn ai_key(a: &mira_proto::AiOverview) -> String {
+    a.sessions.iter().map(|s| format!("{}:{}:{}|", s.id, s.status, s.detail)).collect()
+}
+
+/// What the phone last got for "now playing", to skip position-only updates.
+#[derive(Default)]
+pub(crate) struct NpSent {
+    last: Option<(mira_proto::NowPlaying, std::time::Instant)>,
+}
+
+impl NpSent {
+    pub(crate) fn worth_sending(&mut self, np: &Option<mira_proto::NowPlaying>) -> bool {
+        let now = std::time::Instant::now();
+        let send = match (&self.last, np) {
+            (Some((old, at)), Some(new)) => {
+                let same = mira_proto::NowPlaying { position_ms: None, ..old.clone() }
+                    == mira_proto::NowPlaying { position_ms: None, ..new.clone() };
+                let elapsed = at.elapsed().as_millis() as u64;
+                let expected = old.position_ms.map(|p| if old.playing { p + elapsed } else { p });
+                let drift = match (expected, new.position_ms) {
+                    (Some(e), Some(p)) => e.abs_diff(p),
+                    (None, None) => 0,
+                    _ => u64::MAX,
+                };
+                // A seek or a stall shows as drift; resync now and then anyway.
+                !same || drift > 2_000 || elapsed > 30_000
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if send {
+            self.last = np.clone().map(|n| (n, now));
+        }
+        send
+    }
+}
+
 async fn push_now_playing<F, Fut>(
     hub: &Hub,
     send: &F,
@@ -543,5 +634,28 @@ async fn push_feeds<F, Fut>(
             .await;
             sent.insert(id, feed);
         }
+    }
+}
+
+#[cfg(test)]
+mod np_tests {
+    use super::NpSent;
+    use mira_proto::NowPlaying;
+
+    fn np(pos: u64, playing: bool, title: &str) -> Option<NowPlaying> {
+        Some(NowPlaying { title: title.into(), playing, position_ms: Some(pos), length_ms: Some(200_000), ..Default::default() })
+    }
+
+    #[test]
+    fn only_real_changes_go_out() {
+        let mut s = NpSent::default();
+        assert!(s.worth_sending(&np(10_000, true, "a"))); // first
+        assert!(!s.worth_sending(&np(10_500, true, "a"))); // clock moved: phone knows
+        assert!(s.worth_sending(&np(90_000, true, "a"))); // seek
+        assert!(s.worth_sending(&np(90_000, false, "a"))); // paused
+        assert!(!s.worth_sending(&np(90_000, false, "a"))); // same
+        assert!(s.worth_sending(&np(0, true, "b"))); // next track
+        assert!(s.worth_sending(&None)); // stopped
+        assert!(!s.worth_sending(&None));
     }
 }
