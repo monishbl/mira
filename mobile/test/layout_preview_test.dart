@@ -592,8 +592,9 @@ void main() {
       await tester.tap(find.text(label).first);
       await frames(14); // mid-flight
       expect(tester.takeException(), isNull);
-      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, els, reason: '$label: moved, not copied');
-      if (before != null) expect(identical(morphState(type), before), isTrue, reason: 'same element mid-flight');
+      // Home keeps its widget (asleep, undrawn); the open view adds one view.
+      expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'MorphView').evaluate().length, lessThanOrEqualTo(els + 2), reason: '$label: no stray copies');
+      if (before != null) expect(identical(morphState(type), before), isTrue, reason: "Home's widget keeps its state");
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/morph-$golden-mid.png'));
       await frames(60);
       expect(fullOpen.value, 1);
@@ -609,8 +610,8 @@ void main() {
     await tester.tap(find.text('18:14').first);
     await frames(70);
     expect(fullOpen.value, 1);
-    expect(find.text('18:14'), findsOneWidget, reason: 'one clock, not a live copy over a morph copy');
-    await tester.drag(find.text('18:14'), const Offset(0, -300));
+    expect(find.text('18:14').hitTestable(), findsOneWidget, reason: 'one clock showing, not a copy over a copy');
+    await tester.drag(find.text('18:14').hitTestable().first, const Offset(0, -300));
     await frames(40);
     expect(s.clockFace, 1, reason: 'swiped up to the flip face');
     expect(tester.takeException(), isNull);

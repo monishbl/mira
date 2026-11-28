@@ -981,3 +981,202 @@ class WUpNext extends StatelessWidget {
     );
   }
 }
+
+// ---- the player capsule ------------------------------------------------------------------
+
+/// The full player's one control: a floating glass capsule — transport,
+/// the song (tap: back to it in the cover-flow; slide along it to scrub)
+/// and like · sound. Rises on any touch, sinks after 4 s; hidden in the
+/// screensaver.
+class MusicCapsule extends StatefulWidget {
+  const MusicCapsule({super.key, required this.state, this.saver = false});
+  final DeckState state;
+  final bool saver;
+  @override
+  State<MusicCapsule> createState() => _MusicCapsuleState();
+}
+
+class _MusicCapsuleState extends State<MusicCapsule> {
+  bool _shown = true;
+  Timer? _hide, _tick;
+  double? _scrub; // 0..1 while sliding along the song
+
+  @override
+  void initState() {
+    super.initState();
+    musicTouch.addListener(_touched);
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _shown && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
+    });
+    _touched();
+  }
+
+  @override
+  void dispose() {
+    musicTouch.removeListener(_touched);
+    _hide?.cancel();
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  void _touched() {
+    if (!mounted || widget.saver) return;
+    if (!_shown) setState(() => _shown = true);
+    _hide?.cancel();
+    _hide = Timer(const Duration(seconds: 4), () {
+      if (mounted && _scrub == null) setState(() => _shown = false);
+    });
+  }
+
+  Widget _btn(IconData i, VoidCallback onTap, {double size = 24, bool on = false}) => IconButton(
+    onPressed: () {
+      HapticFeedback.selectionClick();
+      musicTouch.value++;
+      onTap();
+    },
+    iconSize: size,
+    color: on ? Colors.white : Colors.white.withValues(alpha: 0.9),
+    icon: Icon(i),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
+    final len = np?.lengthMs ?? 0, pos = np?.positionMs ?? 0;
+    final f = _scrub ?? (len > 0 ? (pos / len).clamp(0.0, 1.0) : 0.0);
+    final shown = _shown && !widget.saver;
+    final capsule = Glass(
+      tint: const Color(0x2EFFFFFF),
+      child: Container(
+        decoration: ShapeDecoration(shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.16)))),
+        child: SizedBox(
+        height: 66,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
+            children: [
+              _btn(Icons.skip_previous_rounded, () => s.media('Previous')),
+              // Play/pause: the one solid button.
+              GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  musicTouch.value++;
+                  s.media('PlayPause');
+                },
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                  child: Icon(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.black, size: 28),
+                ),
+              ),
+              _btn(Icons.skip_next_rounded, () => s.media('Next')),
+              const SizedBox(width: 8),
+              // The song: tap returns the cover-flow to it; slide to scrub.
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, c) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      musicTouch.value++;
+                      recallCovers();
+                    },
+                    onHorizontalDragStart: len > 0 ? (_) => setState(() => _scrub = f) : null,
+                    onHorizontalDragUpdate: len > 0
+                        ? (d) {
+                            musicTouch.value++;
+                            setState(() => _scrub = ((_scrub ?? f) + d.delta.dx / c.maxWidth).clamp(0.0, 1.0));
+                          }
+                        : null,
+                    onHorizontalDragEnd: len > 0
+                        ? (_) {
+                            s.media('Seek:${((_scrub ?? f) * len).round()}');
+                            setState(() => _scrub = null);
+                            _touched();
+                          }
+                        : null,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _scrub != null ? '${_mmss((f * len).round())} / ${_mmss(len)}' : (np?.title ?? 'Not playing'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: W.body(14, weight: FontWeight.w600).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(np?.artist ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12, color: Colors.white60)),
+                        const SizedBox(height: 7),
+                        // Progress: thickens while scrubbing.
+                        AnimatedContainer(
+                          duration: W.quick,
+                          height: _scrub != null ? 6 : 3,
+                          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(3)),
+                          alignment: Alignment.centerLeft,
+                          child: FractionallySizedBox(
+                            widthFactor: f,
+                            child: Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(3))),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (s.liked != null) _btn(s.liked! ? Icons.favorite_rounded : Icons.favorite_border_rounded, () => s.media('Like:${!s.liked!}'), size: 22, on: s.liked!),
+              _btn(Icons.volume_up_rounded, () => showSoundSheet(context, s), size: 22),
+            ],
+          ),
+        ),
+      ),
+      ),
+    );
+    final bar = Align(
+      alignment: Alignment.bottomCenter,
+      child: SafeArea(
+        minimum: const EdgeInsets.only(bottom: 14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: IgnorePointer(
+              ignoring: !shown,
+              child: AnimatedSlide(
+                offset: shown ? Offset.zero : const Offset(0, 0.6),
+                duration: const Duration(milliseconds: 380),
+                curve: W.ease,
+                child: AnimatedOpacity(opacity: shown ? 1 : 0, duration: const Duration(milliseconds: 260), child: capsule),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // A soft shade rises with the capsule so it reads over any cover.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          height: 170,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: shown ? 1 : 0,
+              duration: const Duration(milliseconds: 300),
+              child: const DecoratedBox(
+                decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xB0000000)])),
+              ),
+            ),
+          ),
+        ),
+        bar,
+      ],
+    );
+  }
+}

@@ -63,6 +63,7 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
     private var inCall = false
     // Android 12+ (only touched there; older versions poll while media runs).
     private val modeListener by lazy { AudioManager.OnModeChangedListener { checkCall() } }
+    private var modeWatching = false // Android throws when removing a listener it doesn't have
     private val callPoll = object : Runnable {
         override fun run() {
             checkCall()
@@ -87,8 +88,10 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
 
     private fun watchCalls() {
         if (Build.VERSION.SDK_INT >= 31) {
-            audio.removeOnModeChangedListener(modeListener)
-            audio.addOnModeChangedListener(activity.mainExecutor, modeListener)
+            if (!modeWatching) {
+                audio.addOnModeChangedListener(activity.mainExecutor, modeListener)
+                modeWatching = true
+            }
         } else {
             main.removeCallbacks(callPoll)
             main.post(callPoll)
@@ -181,7 +184,10 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
     fun stopAll() {
         mic?.stop(); camera?.stop(); player?.stop()
         mic = null; camera = null; player = null
-        if (Build.VERSION.SDK_INT >= 31) audio.removeOnModeChangedListener(modeListener)
+        if (Build.VERSION.SDK_INT >= 31 && modeWatching) {
+            audio.removeOnModeChangedListener(modeListener)
+            modeWatching = false
+        }
         main.removeCallbacks(callPoll)
     }
 }

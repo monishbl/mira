@@ -12,7 +12,7 @@ import 'context_menu.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'expand.dart' show Expandable, Look, expand, openSaverFrom, fullOpen, homeFrozen, homeOut, openKind, rectOf, saverKind, saverOn, saverRequest, widgetAnchors;
+import 'expand.dart' show Expandable, Look, expand, motionActive, openSaverFrom, fullOpen, homeFrozen, homeOut, openKind, rectOf, saverKind, saverOn, saverRequest, widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
 import 'theme.dart';
@@ -235,7 +235,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   // only while it's on and the screensaver isn't.
   late final Ticker _ambient = createTicker((e) {
     final t = e.inMilliseconds / 1000;
-    if (!saverOn && t - ambient.value >= 0.05) ambient.value = t;
+    if (!saverOn && !motionActive.value && t - ambient.value >= 0.05) ambient.value = t;
   });
   String _style = look.style;
 
@@ -243,7 +243,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   // while effects are on and an effect widget is on screen.
   late final Ticker _fx = createTicker((e) {
     final t = e.inMilliseconds / 1000;
-    if (!saverOn && t - fxClock.value >= 0.033) fxClock.value = t;
+    if (!saverOn && !motionActive.value && t - fxClock.value >= 0.033) fxClock.value = t;
   });
 
   void _syncFx() {
@@ -1186,8 +1186,12 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
         ),
       );
     }
+    // Stats open fullscreen: the same widget, filling the screen.
+    if (t.kind == 'Stat') {
+      return Expandable(kind: 'card', state: widget.state, look: Look.widget, tapOpens: true, card: true, cardFull: true, onHold: (r) => _menu(t, r), child: child);
+    }
     if (open == null || open == 'ai' || open == 'notifs') {
-      // Small widgets open as a floating card: the widget itself, larger.
+      // Lists and small widgets open as a floating card: the widget itself, larger.
       return Expandable(
         kind: 'card',
         state: widget.state,
@@ -1200,20 +1204,23 @@ class _DeckGridState extends State<DeckGrid> with SingleTickerProviderStateMixin
     }
     // The Home screen's first widget of each kind is where the screensaver grows from.
     final first = widget.page.tiles.firstWhere((e) => e.kind == t.kind).id == t.id;
-    // (Marked as a tile from outside, so the element that travels is the widget itself.)
     return MetaData(
       metaData: kTileTag,
       behavior: HitTestBehavior.translucent,
       child: Expandable(
-      kind: open,
-      state: widget.state,
-      look: Look.widget,
-      tapOpens: true,
-      anchor: widget.page.id == 'home' && first ? widgetAnchors.putIfAbsent(open, GlobalKey.new) : null,
-      onHold: (r) => _menu(t, r),
-      // Clock and weather are their own morph (drawn by Expandable); music
-      // keeps its widget, whose art the morph moves.
-      child: open == 'music' ? WMusic(state: widget.state, onSound: () => showSoundSheet(context, widget.state)) : null,
+        kind: open,
+        state: widget.state,
+        look: Look.widget,
+        tapOpens: true,
+        anchor: widget.page.id == 'home' && first ? widgetAnchors.putIfAbsent(open, GlobalKey.new) : null,
+        onHold: (r) => _menu(t, r),
+        // Clock and weather draw their own resting morph; the music widget
+        // keeps its sound button.
+        child: switch (t.kind) {
+          'Clock' || 'Weather' => null,
+          'NowPlaying' => WMusic(state: widget.state, onSound: () => showSoundSheet(context, widget.state)),
+          _ => child,
+        },
       ),
     );
   }
