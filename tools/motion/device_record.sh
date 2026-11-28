@@ -31,7 +31,7 @@ open_clock() { a tap 1800 260; }
 open_weather() { a tap 1530 800; }
 open_music() { a tap 700 450; }
 pull() { a swipe 1200 300 1200 900 450; }
-back() { a keyevent KEYCODE_BACK; sleep 0.8; need_mira; }
+back() { a tap 1200 980; sleep 0.8; need_mira; }  # tap empty space (never the Back key: on Home it exits Mira)
 menu_open() { a tap 20 540; }
 menu_close() { a tap 2200 540; }
 swipe_next() { a swipe 1900 600 500 600 300; }

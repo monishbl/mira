@@ -1724,8 +1724,15 @@ class _MusicMorph extends StatelessWidget {
     // The cover-flow's front cover (same geometry as CoverFlowStage there).
     final stage = Rect.fromLTRB(A.left + musicStageInsets.left, A.top + musicStageInsets.top, A.right - musicStageInsets.right, A.bottom - musicStageInsets.bottom);
     final panelH = math.min(stage.height, stage.width / 2.2);
-    final side = panelH * 0.84;
-    final coverF = Rect.fromCenter(center: stage.center, width: side, height: side);
+    var side = panelH * 0.84;
+    var coverF = Rect.fromCenter(center: stage.center, width: side, height: side);
+    // No queue: the solo layout shows the art in its own shape (16:9 video
+    // thumbnails): fly to exactly that rect and corner.
+    if (!hasQueue(s)) {
+      final (r, radius) = soloArt(s, stage.size);
+      coverF = r.shift(stage.topLeft);
+      side = radius / 0.055;
+    }
     final art = bytes != null
         ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
         : const DecoratedBox(

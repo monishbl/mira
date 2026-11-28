@@ -117,8 +117,39 @@ class _StableInsetsState extends State<_StableInsets> {
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
     final pad = _min[mq.orientation] = _least(_min[mq.orientation], mq.padding);
-    return MediaQuery(data: mq.copyWith(padding: pad, viewPadding: pad), child: widget.child);
+    return MediaQuery(
+      data: mq.copyWith(padding: pad, viewPadding: pad),
+      child: widget.child,
+    );
   }
+}
+
+/// A screen fades out over the last stretch of sliding away (it used to stay
+/// fully drawn in the edge strip, then vanish in one frame when the pager
+/// dropped it).
+class _PageFade extends StatelessWidget {
+  const _PageFade({
+    required this.pager,
+    required this.index,
+    required this.child,
+  });
+  final PageController pager;
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: pager,
+    builder: (context, child) {
+      final p = pager.hasClients && pager.position.haveDimensions
+          ? (pager.page ?? index.toDouble())
+          : index.toDouble();
+      final d = ((p - index).abs() - 0.6) / 0.4;
+      final t = d.clamp(0.0, 1.0);
+      return Opacity(opacity: 1 - t * t * (3 - 2 * t), child: child);
+    },
+    child: child,
+  );
 }
 
 /// Shows a short message at the bottom. Replaces the current one (no queue)
@@ -844,35 +875,43 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                       );
                                     },
                                     // 6 px each side: screens sit one grid gap (12) apart.
-                                    itemBuilder: (context, i) => Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                      ),
-                                      child: i < _lead
-                                          ? HomeScreen(key: _home, state: state)
-                                          : _ScreenStack(
-                                              state: state,
-                                              dragging: dragging,
-                                              screen: deck.pages[i - _lead],
-                                              grid: (page) => DeckGrid(
-                                                layout: deck,
-                                                page: page,
+                                    itemBuilder: (context, i) => _PageFade(
+                                      pager: pager,
+                                      index: i,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                        ),
+                                        child: i < _lead
+                                            ? HomeScreen(
+                                                key: _home,
                                                 state: state,
-                                                onDragging: (d) => setState(
-                                                  () => dragging = d,
-                                                ),
-                                                onMoveTo: (i) =>
-                                                    pager.animateToPage(
-                                                      i + _lead,
-                                                      duration: const Duration(
-                                                        milliseconds: 320,
+                                              )
+                                            : _ScreenStack(
+                                                state: state,
+                                                dragging: dragging,
+                                                screen: deck.pages[i - _lead],
+                                                grid: (page) => DeckGrid(
+                                                  layout: deck,
+                                                  page: page,
+                                                  state: state,
+                                                  onDragging: (d) => setState(
+                                                    () => dragging = d,
+                                                  ),
+                                                  onMoveTo: (i) =>
+                                                      pager.animateToPage(
+                                                        i + _lead,
+                                                        duration:
+                                                            const Duration(
+                                                              milliseconds: 320,
+                                                            ),
+                                                        curve:
+                                                            Curves.easeOutCubic,
                                                       ),
-                                                      curve:
-                                                          Curves.easeOutCubic,
-                                                    ),
-                                                onEmptyLongPress: _openMenu,
+                                                  onEmptyLongPress: _openMenu,
+                                                ),
                                               ),
-                                            ),
+                                      ),
                                     ),
                                   ),
                                 ),

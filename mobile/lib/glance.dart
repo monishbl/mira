@@ -16,7 +16,13 @@ import 'tiles.dart';
 
 /// One card in the cover-flow.
 class Cover {
-  Cover({required this.title, required this.artist, this.image, this.tap, this.current = false});
+  Cover({
+    required this.title,
+    required this.artist,
+    this.image,
+    this.tap,
+    this.current = false,
+  });
   final String title, artist;
   final ImageProvider? image;
 
@@ -30,9 +36,39 @@ class Cover {
 }
 
 /// The player reports a queue (current marked) we can show as a strip.
-bool hasQueue(DeckState s) => ((s.feeds['queue']?['items'] as List?) ?? const []).any((q) => (q as Map)['accent'] == 'green');
+/// Width / height of decoded cover pictures, by '<title key>|<bytes>'.
+final coverAspects = <String, double>{};
 
-String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing · ', '');
+/// Where the solo (no queue) layout puts the art inside a stage of [c]
+/// (its own shape: video thumbnails stay 16:9), and its corner radius.
+(Rect, double) soloArt(DeckState s, Size c) {
+  final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
+  final bytes = np?.artKey == null ? null : s.art[np!.artKey];
+  final aspect = bytes == null
+      ? 1.0
+      : (coverAspects['${(np!.title).trim().toLowerCase()}|${bytes.length}'] ??
+            1.0);
+  final pad = c.height * 0.08;
+  final box = Size(c.width - 2 * pad, c.height - 2 * pad);
+  final w = box.width / box.height > aspect ? box.height * aspect : box.width;
+  final h = w / aspect;
+  return (
+    Rect.fromCenter(
+      center: Offset(c.width / 2, c.height / 2),
+      width: w,
+      height: h,
+    ),
+    c.height * 0.05,
+  );
+}
+
+bool hasQueue(DeckState s) =>
+    ((s.feeds['queue']?['items'] as List?) ?? const []).any(
+      (q) => (q as Map)['accent'] == 'green',
+    );
+
+String _artistOf(Map q) =>
+    (q['sub'] as String? ?? '').replaceFirst('Now playing · ', '');
 
 /// Played · playing · up next, oldest first, and the index of the playing
 /// track. Uses the player's own queue when there is one; otherwise the
@@ -41,12 +77,15 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
   final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
   final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
   final nowBytes = np?.artKey == null ? null : s.art[np!.artKey];
-  ImageProvider? img(Map q) => q['image'] == null ? null : NetworkImage(q['image'] as String);
+  ImageProvider? img(Map q) =>
+      q['image'] == null ? null : NetworkImage(q['image'] as String);
   Cover current(Map? q) => Cover(
     title: np?.title ?? q?['title'] ?? '',
     artist: np?.artist ?? (q == null ? '' : _artistOf(q)),
     // Same picture the card had in the queue (no swap flash when it starts).
-    image: (q == null ? null : img(q)) ?? (nowBytes != null ? MemoryImage(nowBytes) : null),
+    image:
+        (q == null ? null : img(q)) ??
+        (nowBytes != null ? MemoryImage(nowBytes) : null),
     current: true,
   );
   if (queue.isNotEmpty && queue.any((q) => q['accent'] == 'green')) {
@@ -61,18 +100,47 @@ String _artistOf(Map q) => (q['sub'] as String? ?? '').replaceFirst('Now playing
     final shownPast = past.length > 8 ? past.sublist(past.length - 8) : past;
     final next = queue.sublist(cur + 1).take(12);
     final out = <Cover>[
-      for (final q in shownPast) Cover(title: q['title'] ?? '', artist: _artistOf(q), image: img(q), tap: q['tap']),
+      for (final q in shownPast)
+        Cover(
+          title: q['title'] ?? '',
+          artist: _artistOf(q),
+          image: img(q),
+          tap: q['tap'],
+        ),
       current(queue[cur]),
-      for (final q in next) Cover(title: q['title'] ?? '', artist: _artistOf(q), image: img(q), tap: q['tap']),
+      for (final q in next)
+        Cover(
+          title: q['title'] ?? '',
+          artist: _artistOf(q),
+          image: img(q),
+          tap: q['tap'],
+        ),
     ];
     return (out, shownPast.length);
   }
   final out = <Cover>[
-    for (final h in s.history.length > 8 ? s.history.sublist(s.history.length - 8) : s.history)
-      Cover(title: h.title, artist: h.artist, image: h.artKey != null && s.art[h.artKey] != null ? MemoryImage(s.art[h.artKey]!) : null),
+    for (final h
+        in s.history.length > 8
+            ? s.history.sublist(s.history.length - 8)
+            : s.history)
+      Cover(
+        title: h.title,
+        artist: h.artist,
+        image: h.artKey != null && s.art[h.artKey] != null
+            ? MemoryImage(s.art[h.artKey]!)
+            : null,
+      ),
   ];
   final at = out.length;
-  out.add(np != null ? current(null) : Cover(title: 'Not playing', artist: 'Play something on your PC', current: true));
+  out.add(
+    np != null
+        ? current(null)
+        : Cover(
+            title: 'Not playing',
+            artist: 'Play something on your PC',
+            current: true,
+          ),
+  );
   return (out, at);
 }
 
@@ -134,15 +202,22 @@ class _Recall extends ChangeNotifier {
   void fire() => notifyListeners();
 }
 
-class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStateMixin {
+class _CoverFlowStageState extends State<CoverFlowStage>
+    with TickerProviderStateMixin {
   /// Fractional index of the card in front; driven by drag and springs.
-  late final AnimationController _pos = AnimationController.unbounded(vsync: this);
+  late final AnimationController _pos = AnimationController.unbounded(
+    vsync: this,
+  );
 
   /// Counts down the 5 s after browsing, then glides home.
-  late final AnimationController _away = AnimationController(vsync: this, duration: const Duration(seconds: 5));
+  late final AnimationController _away = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 5),
+  );
   List<String> _keys = const [];
   int _current = -1;
-  String? _currentKey; // the playing song itself (its index shifts as the queue moves)
+  String?
+  _currentKey; // the playing song itself (its index shifts as the queue moves)
   String? _pending; // a track we asked to play, until it starts
   double _step = 1;
   double? _target; // where the current glide ends
@@ -151,8 +226,16 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   bool _userMotion = false; // the finger (or its fling) moves the strip: tick
   int _lastTick = 0;
 
-  static const _spring = SpringDescription(mass: 1, stiffness: 170, damping: 24);
-  static const _returnSpring = SpringDescription(mass: 1, stiffness: 90, damping: 19); // unhurried glide home
+  static const _spring = SpringDescription(
+    mass: 1,
+    stiffness: 170,
+    damping: 24,
+  );
+  static const _returnSpring = SpringDescription(
+    mass: 1,
+    stiffness: 90,
+    damping: 19,
+  ); // unhurried glide home
 
   @override
   void initState() {
@@ -177,19 +260,27 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     final i = _pos.value.round();
     if (i != _lastTick) {
       _lastTick = i;
-      if (_userMotion) HapticFeedback.selectionClick(); // a tick per card passing the middle
+      if (_userMotion)
+        HapticFeedback.selectionClick(); // a tick per card passing the middle
     }
     if (!_quiet && mounted) setState(() {});
   }
 
   /// Glide to [target] carrying the current velocity (cards per second).
-  void _springTo(double target, {double velocity = 0, bool user = false, SpringDescription spring = _spring}) {
+  void _springTo(
+    double target, {
+    double velocity = 0,
+    bool user = false,
+    SpringDescription spring = _spring,
+  }) {
     _target = target;
     _userMotion = user;
-    _pos.animateWith(SpringSimulation(spring, _pos.value, target, velocity)).whenCompleteOrCancel(() {
-      if (_pos.value == target) _target = null;
-      _userMotion = false;
-    });
+    _pos
+        .animateWith(SpringSimulation(spring, _pos.value, target, velocity))
+        .whenCompleteOrCancel(() {
+          if (_pos.value == target) _target = null;
+          _userMotion = false;
+        });
   }
 
   void _jumpTo(double v) {
@@ -217,7 +308,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     if (!mounted || _current < 0) return;
     _away.reset();
     _dragging = false;
-    if ((_pos.value - _current).abs() > 0.001) _springTo(_current.toDouble(), spring: _returnSpring);
+    if ((_pos.value - _current).abs() > 0.001)
+      _springTo(_current.toDouble(), spring: _returnSpring);
     setState(() {});
   }
 
@@ -226,7 +318,9 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   /// browsing (then the countdown brings you back).
   void _sync(List<Cover> covers, int current) {
     final keys = [for (final c in covers) c.key];
-    final curKey = keys.isEmpty ? null : keys[current.clamp(0, keys.length - 1)];
+    final curKey = keys.isEmpty
+        ? null
+        : keys[current.clamp(0, keys.length - 1)];
     if (_keys.isEmpty) {
       _keys = keys;
       _current = current;
@@ -252,7 +346,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
       _keys = keys;
       if (shift != 0) {
         _jumpTo(_pos.value + shift);
-        if (target != null) _springTo((target + shift).clamp(0, keys.length - 1.0), user: _userMotion);
+        if (target != null)
+          _springTo(
+            (target + shift).clamp(0, keys.length - 1.0),
+            user: _userMotion,
+          );
       }
     }
     _current = current;
@@ -265,15 +363,20 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         if (_front == current) _away.reset(); // already on it: home
         return;
       }
-      if ((_pos.value - current).abs() > 0.01 || (_target != null && _target != current)) {
+      if ((_pos.value - current).abs() > 0.01 ||
+          (_target != null && _target != current)) {
         _springTo(current.toDouble(), spring: _returnSpring);
       }
       return;
     }
     // Never rest away from the playing song unless you're browsing.
-    if (!browsing && !_userMotion && _target == null && (_pos.value - current).abs() > 0.01) {
+    if (!browsing &&
+        !_userMotion &&
+        _target == null &&
+        (_pos.value - current).abs() > 0.01) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_dragging && !_away.isAnimating && _target == null) _springTo(_current.toDouble(), spring: _returnSpring);
+        if (mounted && !_dragging && !_away.isAnimating && _target == null)
+          _springTo(_current.toDouble(), spring: _returnSpring);
       });
     }
   }
@@ -289,7 +392,8 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   @override
   Widget build(BuildContext context) {
     // Apps without a queue (browser, YouTube…): just the song, full bleed.
-    if (widget.framed && widget.debugCovers == null && !hasQueue(widget.state)) return _solo();
+    if (widget.framed && widget.debugCovers == null && !hasQueue(widget.state))
+      return _solo();
     final (covers, current) = widget.debugCovers ?? coversOf(widget.state);
     _sync(covers, current);
     return LayoutBuilder(
@@ -300,14 +404,19 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         final side = panelH * 0.84;
         // Frame hugs three covers a side (never narrower than the reference).
         final fit = _Geometry(side, c.maxWidth, panelH);
-        final want = math.max(panelH * 2.2, 2 * (side / 2 + 3 * fit.band + panelH * 0.22));
+        final want = math.max(
+          panelH * 2.2,
+          2 * (side / 2 + 3 * fit.band + panelH * 0.22),
+        );
         final panelW = widget.framed ? math.min(c.maxWidth, want) : c.maxWidth;
         final g = _Geometry(side, panelW, panelH);
         _step = g.dragStep;
         CoverFlowStage.debugLastStep = _step;
         final pos = _pos.value;
         CoverFlowStage.debugPos = pos;
-        CoverFlowStage.debugFrontKey = covers.isEmpty ? null : covers[pos.round().clamp(0, covers.length - 1)].key;
+        CoverFlowStage.debugFrontKey = covers.isEmpty
+            ? null
+            : covers[pos.round().clamp(0, covers.length - 1)].key;
         // Far cards first so the front one sits on top.
         final order = [
           for (var i = 0; i < covers.length; i++)
@@ -330,20 +439,29 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           },
           onHorizontalDragUpdate: (d) {
             var next = _pos.value - d.delta.dx / _step;
-            if (next < 0 || next > covers.length - 1) next = _pos.value - d.delta.dx / _step / 3; // resistance past the ends
+            if (next < 0 || next > covers.length - 1)
+              next =
+                  _pos.value -
+                  d.delta.dx / _step / 3; // resistance past the ends
             _pos.value = next;
           },
           onHorizontalDragEnd: (d) {
             _dragging = false;
             final v = -(d.primaryVelocity ?? 0) / _step; // cards per second
             // Project where a free glide would stop, then snap there.
-            final target = (_pos.value + v * 0.22).roundToDouble().clamp(0.0, covers.length - 1.0);
+            final target = (_pos.value + v * 0.22).roundToDouble().clamp(
+              0.0,
+              covers.length - 1.0,
+            );
             _springTo(target, velocity: v, user: true);
             _armReturn();
           },
           onHorizontalDragCancel: () {
             _dragging = false;
-            _springTo(_pos.value.roundToDouble().clamp(0.0, covers.length - 1.0), user: true);
+            _springTo(
+              _pos.value.roundToDouble().clamp(0.0, covers.length - 1.0),
+              user: true,
+            );
             _armReturn();
           },
           child: SizedBox(
@@ -355,7 +473,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
               children: [
                 for (final i in order) ...[
                   // The glow sits under the front cover and over the rest.
-                  if (widget.framed && i == order.last && widget.entrance >= 1 && !widget.hideFront) _glow(covers, pos, g),
+                  if (widget.framed &&
+                      i == order.last &&
+                      widget.entrance >= 1 &&
+                      !widget.hideFront)
+                    _glow(covers, pos, g),
                   _card(covers[i], i, g, pos),
                 ],
               ],
@@ -370,7 +492,12 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
             width: panelW,
             height: panelH,
             // Fades with the covers (an opaque panel hid Home while the view closed).
-            decoration: BoxDecoration(color: Colors.black.withValues(alpha: widget.entrance.clamp(0.0, 1.0)), borderRadius: BorderRadius.circular(panelH * 0.1)),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(
+                alpha: widget.entrance.clamp(0.0, 1.0),
+              ),
+              borderRadius: BorderRadius.circular(panelH * 0.1),
+            ),
             clipBehavior: Clip.antiAlias,
             child: Stack(
               fit: StackFit.expand,
@@ -382,10 +509,16 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                       duration: const Duration(milliseconds: 650),
                       switchInCurve: Curves.easeOut,
                       switchOutCurve: Curves.easeIn,
-                      layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
+                      layoutBuilder: (cur, prev) => Stack(
+                        fit: StackFit.expand,
+                        children: [...prev, ?cur],
+                      ),
                       child: Opacity(
                         opacity: widget.entrance.clamp(0.0, 1.0),
-                        child: _Glow(key: ValueKey(frontCover.key), image: frontCover.image),
+                        child: _Glow(
+                          key: ValueKey(frontCover.key),
+                          image: frontCover.image,
+                        ),
                       ),
                     ),
                   ),
@@ -414,7 +547,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
                               widget.onInteract?.call();
                               _goHome();
                             },
-                            child: _HomeButton(progress: _away.value, left: homeLeft, size: math.max(36, panelH * 0.17)),
+                            child: _HomeButton(
+                              progress: _away.value,
+                              left: homeLeft,
+                              size: math.max(36, panelH * 0.17),
+                            ),
                           ),
                         ),
                       ),
@@ -436,7 +573,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   Color? _colorOf(Cover c) {
     final known = _colors[c.key];
     if (known != null || c.image == null || !_asked.add(c.key)) return known;
-    final stream = ResizeImage(c.image!, width: 3, height: 3).resolve(ImageConfiguration.empty);
+    final stream = ResizeImage(
+      c.image!,
+      width: 3,
+      height: 3,
+    ).resolve(ImageConfiguration.empty);
     late final ImageStreamListener l;
     l = ImageStreamListener((info, _) async {
       stream.removeListener(l);
@@ -451,8 +592,13 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
       }
       if (n == 0) return;
       // Richer and brighter than the plain average, so it reads as light.
-      final hsl = HSLColor.fromColor(Color.fromARGB(255, r ~/ n, gg ~/ n, b ~/ n));
-      _colors[c.key] = hsl.withSaturation((hsl.saturation * 1.35).clamp(0.0, 1.0)).withLightness(hsl.lightness.clamp(0.45, 0.62)).toColor();
+      final hsl = HSLColor.fromColor(
+        Color.fromARGB(255, r ~/ n, gg ~/ n, b ~/ n),
+      );
+      _colors[c.key] = hsl
+          .withSaturation((hsl.saturation * 1.35).clamp(0.0, 1.0))
+          .withLightness(hsl.lightness.clamp(0.45, 0.62))
+          .toColor();
       if (mounted) setState(() {});
     }, onError: (_, _) => stream.removeListener(l));
     stream.addListener(l);
@@ -465,8 +611,12 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   Widget _glow(List<Cover> covers, double pos, _Geometry g) {
     final front = covers[pos.round().clamp(0, covers.length - 1)];
     final color = _colorOf(front) ?? const Color(0xFFC79A74);
-    final settle = Curves.easeOut.transform((1 - (pos - pos.round()).abs() * 2).clamp(0.0, 1.0));
-    final playing = widget.debugCovers != null || (widget.state.nowPlaying?.playing ?? false);
+    final settle = Curves.easeOut.transform(
+      (1 - (pos - pos.round()).abs() * 2).clamp(0.0, 1.0),
+    );
+    final playing =
+        widget.debugCovers != null ||
+        (widget.state.nowPlaying?.playing ?? false);
     return IgnorePointer(
       child: TweenAnimationBuilder<double>(
         tween: Tween(end: playing ? 1.0 : 0.0),
@@ -509,7 +659,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   }
 
   /// Width / height of a cover's picture (null until decoded).
-  static final _aspects = <String, double>{};
+  static final _aspects = coverAspects;
   final _askedAspect = <String>{};
 
   double? _aspectOf(String key, ImageProvider image) {
@@ -530,13 +680,22 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
   /// the middle (its own shape: video thumbnails stay 16:9) with the glow
   /// under it. Cross-fades when the song changes.
   Widget _solo() {
-    final np = (widget.state.nowPlaying?.title.isNotEmpty ?? false) ? widget.state.nowPlaying : null;
+    final np = (widget.state.nowPlaying?.title.isNotEmpty ?? false)
+        ? widget.state.nowPlaying
+        : null;
     final bytes = np?.artKey == null ? null : widget.state.art[np!.artKey];
     final image = bytes == null ? null : MemoryImage(bytes);
-    final cover = Cover(title: np?.title ?? '', artist: np?.artist ?? '', image: image, current: true);
+    final cover = Cover(
+      title: np?.title ?? '',
+      artist: np?.artist ?? '',
+      image: image,
+      current: true,
+    );
     final color = _colorOf(cover) ?? const Color(0xFFC79A74);
     final playing = np?.playing ?? false;
-    final aspect = image == null ? 1.0 : (_aspectOf('${cover.key}|${bytes!.length}', image) ?? 1.0);
+    final aspect = image == null
+        ? 1.0
+        : (_aspectOf('${cover.key}|${bytes!.length}', image) ?? 1.0);
     return LayoutBuilder(
       builder: (context, c) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -544,76 +703,125 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
           widget.onInteract?.call();
           if (np == null) return;
           HapticFeedback.lightImpact();
-          widget.onCenterTap != null ? widget.onCenterTap!() : widget.state.media('PlayPause');
+          widget.onCenterTap != null
+              ? widget.onCenterTap!()
+              : widget.state.media('PlayPause');
         },
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(math.min(c.maxHeight, c.maxWidth / 2.2) * 0.1),
+          borderRadius: BorderRadius.circular(
+            math.min(c.maxHeight, c.maxWidth / 2.2) * 0.1,
+          ),
           child: AnimatedSwitcher(
             duration: const Duration(milliseconds: 600),
             switchInCurve: Curves.easeOut,
             switchOutCurve: Curves.easeIn,
-            layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
+            layoutBuilder: (cur, prev) =>
+                Stack(fit: StackFit.expand, children: [...prev, ?cur]),
             child: Stack(
               key: ValueKey('${cover.key}|${bytes?.length}'),
               fit: StackFit.expand,
               children: [
-                const ColoredBox(color: Colors.black),
-                // Blur: a tiny decode, smoothly upscaled (cheap, no filter).
-                if (image != null)
-                  Image(image: ResizeImage(image, width: 10, height: 10), fit: BoxFit.cover, filterQuality: FilterQuality.high, gaplessPlayback: true),
-                const DecoratedBox(
-                  decoration: BoxDecoration(gradient: RadialGradient(radius: 1.1, colors: [Color(0x66000000), Color(0xD9000000)])),
+                // The backdrop fades with the view opening/closing (it used to
+                // be opaque from the first frame and hid Home while closing).
+                Opacity(
+                  opacity: widget.entrance.clamp(0.0, 1.0),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      const ColoredBox(color: Colors.black),
+                      // Blur: a tiny decode, smoothly upscaled (cheap, no filter).
+                      if (image != null)
+                        Image(
+                          image: ResizeImage(image, width: 10, height: 10),
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.high,
+                          gaplessPlayback: true,
+                        ),
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            radius: 1.1,
+                            colors: [Color(0x66000000), Color(0xD9000000)],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                // Glow under the art while playing.
-                TweenAnimationBuilder<double>(
-                  tween: Tween(end: playing ? 1.0 : 0.0),
-                  duration: const Duration(milliseconds: 700),
-                  curve: Curves.easeInOut,
-                  builder: (context, k, _) => k < 0.01
-                      ? const SizedBox.shrink()
-                      : Transform.scale(
-                          scale: 0.6 + 0.4 * k,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: RadialGradient(
-                                center: const Alignment(0, 0.15),
-                                radius: 0.75,
-                                colors: [
-                                  color.withValues(alpha: 0.7 * k),
-                                  color.withValues(alpha: 0.25 * k),
-                                  color.withValues(alpha: 0),
-                                ],
-                                stops: const [0, 0.45, 1],
+                // Glow under the art while playing (fades with the view).
+                Opacity(
+                  opacity: widget.entrance.clamp(0.0, 1.0),
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween(end: playing ? 1.0 : 0.0),
+                    duration: const Duration(milliseconds: 700),
+                    curve: Curves.easeInOut,
+                    builder: (context, k, _) => k < 0.01
+                        ? const SizedBox.shrink()
+                        : Transform.scale(
+                            scale: 0.6 + 0.4 * k,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: RadialGradient(
+                                  center: const Alignment(0, 0.15),
+                                  radius: 0.75,
+                                  colors: [
+                                    color.withValues(alpha: 0.7 * k),
+                                    color.withValues(alpha: 0.25 * k),
+                                    color.withValues(alpha: 0),
+                                  ],
+                                  stops: const [0, 0.45, 1],
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                  ),
                 ),
-                Padding(
-                  padding: EdgeInsets.all(c.maxHeight * 0.08),
-                  child: Center(
-                    child: AspectRatio(
-                      aspectRatio: image == null ? 1 : aspect,
-                      child: _maybeHero(
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
-                            boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 30, offset: Offset(0, 12))],
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(c.maxHeight * 0.05),
-                            child: image != null
-                                ? Image(image: image, fit: BoxFit.cover, gaplessPlayback: true, filterQuality: FilterQuality.medium)
-                                : ColoredBox(
-                                    color: const Color(0xFF1C1A22),
-                                    child: Icon(Icons.music_note_rounded, color: Colors.white24, size: c.maxHeight * 0.25),
-                                  ),
+                // While the view flies, the morph draws this art itself.
+                if (!widget.hideFront)
+                  Padding(
+                    padding: EdgeInsets.all(c.maxHeight * 0.08),
+                    child: Center(
+                      child: AspectRatio(
+                        aspectRatio: image == null ? 1 : aspect,
+                        child: _maybeHero(
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(
+                                c.maxHeight * 0.05,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black54,
+                                  blurRadius: 30,
+                                  offset: Offset(0, 12),
+                                ),
+                              ],
+                            ),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                c.maxHeight * 0.05,
+                              ),
+                              child: image != null
+                                  ? Image(
+                                      image: image,
+                                      fit: BoxFit.cover,
+                                      gaplessPlayback: true,
+                                      filterQuality: FilterQuality.medium,
+                                    )
+                                  : ColoredBox(
+                                      color: const Color(0xFF1C1A22),
+                                      child: Icon(
+                                        Icons.music_note_rounded,
+                                        color: Colors.white24,
+                                        size: c.maxHeight * 0.25,
+                                      ),
+                                    ),
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
@@ -622,7 +830,9 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     );
   }
 
-  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', curve: Curves.linear, child: child) : child;
+  Widget _maybeHero(Widget child) => widget.heroFront
+      ? Hero(tag: 'np-art', curve: Curves.linear, child: child)
+      : child;
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
     final d = i - pos;
@@ -633,7 +843,11 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     if (front && widget.hideFront) return const SizedBox.shrink();
     // Entrance: each side cover slides out from behind the middle and lifts
     // out of the dark, staggered by distance (nearest first).
-    final e = front || widget.entrance >= 1 ? 1.0 : Curves.easeOutCubic.transform((widget.entrance * 1.6 - 0.2 * (ad - 1)).clamp(0.0, 1.0));
+    final e = front || widget.entrance >= 1
+        ? 1.0
+        : Curves.easeOutCubic.transform(
+            (widget.entrance * 1.6 - 0.2 * (ad - 1)).clamp(0.0, 1.0),
+          );
     final m = Matrix4.identity()
       ..setEntry(3, 2, 0.4 / g.side) // outer edge ~15% taller, at any size
       ..translateByDouble(sign * p.x * e, -p.lift * g.side * 0.045, 0, 1)
@@ -643,52 +857,56 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     return Opacity(
       opacity: e,
       child: Transform(
-      alignment: Alignment.center,
-      transform: m,
-      child: GestureDetector(
-        onTap: () {
-          widget.onInteract?.call();
-          if (!front) {
-            // Tap a side cover: bring it to the middle.
-            HapticFeedback.selectionClick();
-            _springTo(i.toDouble());
-            _armReturnAfter(i);
-            return;
-          }
-          if (!cv.current && cv.tap != null) {
-            HapticFeedback.lightImpact();
-            setState(() => _pending = cv.key);
-            widget.state.feedTap('queue', cv.tap!);
-            _away.forward(from: 0); // if it never starts, come back
-          } else if (widget.onCenterTap != null) {
-            widget.onCenterTap!();
-          } else {
-            HapticFeedback.lightImpact();
-            widget.state.media('PlayPause');
-          }
-        },
-        child: widget.heroFront && cv.current
-            ? Hero(
-                tag: 'np-art',
-                curve: Curves.linear,
-                child: _CoverCard(
+        alignment: Alignment.center,
+        transform: m,
+        child: GestureDetector(
+          onTap: () {
+            widget.onInteract?.call();
+            if (!front) {
+              // Tap a side cover: bring it to the middle.
+              HapticFeedback.selectionClick();
+              _springTo(i.toDouble());
+              _armReturnAfter(i);
+              return;
+            }
+            if (!cv.current && cv.tap != null) {
+              HapticFeedback.lightImpact();
+              setState(() => _pending = cv.key);
+              widget.state.feedTap('queue', cv.tap!);
+              _away.forward(from: 0); // if it never starts, come back
+            } else if (widget.onCenterTap != null) {
+              widget.onCenterTap!();
+            } else {
+              HapticFeedback.lightImpact();
+              widget.state.media('PlayPause');
+            }
+          },
+          child: widget.heroFront && cv.current
+              ? Hero(
+                  tag: 'np-art',
+                  curve: Curves.linear,
+                  child: _CoverCard(
+                    cover: cv,
+                    side: g.side,
+                    shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
+                    bottomFade: p.bottomFade,
+                    lift: p.lift,
+                    badge: front && !cv.current && cv.tap != null
+                        ? (_pending == cv.key ? _Badge.loading : _Badge.play)
+                        : _Badge.none,
+                  ),
+                )
+              : _CoverCard(
                   cover: cv,
                   side: g.side,
                   shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
                   bottomFade: p.bottomFade,
                   lift: p.lift,
-                  badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
+                  badge: front && !cv.current && cv.tap != null
+                      ? (_pending == cv.key ? _Badge.loading : _Badge.play)
+                      : _Badge.none,
                 ),
-              )
-            : _CoverCard(
-                cover: cv,
-                side: g.side,
-                shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
-                bottomFade: p.bottomFade,
-                lift: p.lift,
-                badge: front && !cv.current && cv.tap != null ? (_pending == cv.key ? _Badge.loading : _Badge.play) : _Badge.none,
-              ),
-      ),
+        ),
       ),
     );
   }
@@ -704,7 +922,14 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
 
 /// Where a cover sits [ad] cards from the middle.
 class _Place {
-  const _Place(this.x, this.turn, this.scale, this.shade, this.bottomFade, this.lift);
+  const _Place(
+    this.x,
+    this.turn,
+    this.scale,
+    this.shade,
+    this.bottomFade,
+    this.lift,
+  );
   final double x, turn, scale, shade, bottomFade, lift;
 }
 
@@ -719,7 +944,10 @@ class _Geometry {
     projected = side * sideScale * math.cos(angle);
     // Equal bands, each cover tucked ~15% under its inner neighbour; tighter
     // only if the frame is too narrow for three a side.
-    band = math.min(projected * 0.85 + side * 0.06, (panelW / 2 - side / 2 - margin) / 3);
+    band = math.min(
+      projected * 0.85 + side * 0.06,
+      (panelW / 2 - side / 2 - margin) / 3,
+    );
     first = side / 2 + band - projected / 2;
   }
 
@@ -797,7 +1025,11 @@ class _Glow extends StatelessWidget {
 }
 
 class _HomeButton extends StatelessWidget {
-  const _HomeButton({required this.progress, required this.left, required this.size});
+  const _HomeButton({
+    required this.progress,
+    required this.left,
+    required this.size,
+  });
   final double progress;
   final bool left;
   final double size;
@@ -812,7 +1044,11 @@ class _HomeButton extends StatelessWidget {
         color: Colors.white.withValues(alpha: 0.12),
         child: CustomPaint(
           painter: _RingPainter(progress),
-          child: Icon(left ? Icons.chevron_left_rounded : Icons.chevron_right_rounded, color: Colors.white, size: size * 0.6),
+          child: Icon(
+            left ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+            color: Colors.white,
+            size: size * 0.6,
+          ),
         ),
       ),
     ),
@@ -825,7 +1061,10 @@ class _RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = Rect.fromCircle(center: size.center(Offset.zero), radius: size.width / 2 - 2);
+    final r = Rect.fromCircle(
+      center: size.center(Offset.zero),
+      radius: size.width / 2 - 2,
+    );
     canvas.drawArc(
       r,
       -math.pi / 2,
@@ -846,7 +1085,14 @@ class _RingPainter extends CustomPainter {
 enum _Badge { none, play, loading }
 
 class _CoverCard extends StatelessWidget {
-  const _CoverCard({required this.cover, required this.side, required this.shade, this.bottomFade = 0, this.lift = 0, this.badge = _Badge.none});
+  const _CoverCard({
+    required this.cover,
+    required this.side,
+    required this.shade,
+    this.bottomFade = 0,
+    this.lift = 0,
+    this.badge = _Badge.none,
+  });
   final Cover cover;
   final double side;
   final double shade;
@@ -863,10 +1109,18 @@ class _CoverCard extends StatelessWidget {
     final r = side * 0.055;
     final placeholder = DecoratedBox(
       decoration: const BoxDecoration(
-        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF2A2633), Color(0xFF141416)]),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF2A2633), Color(0xFF141416)],
+        ),
       ),
       child: Center(
-        child: Icon(Icons.music_note_rounded, color: Colors.white24, size: side * 0.28),
+        child: Icon(
+          Icons.music_note_rounded,
+          color: Colors.white24,
+          size: side * 0.28,
+        ),
       ),
     );
     return Container(
@@ -899,9 +1153,15 @@ class _CoverCard extends StatelessWidget {
                 // Covers fade in instead of popping.
                 frameBuilder: (context, child, frame, sync) => sync
                     ? child
-                    : AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
+                    : AnimatedOpacity(
+                        opacity: frame == null ? 0 : 1,
+                        duration: const Duration(milliseconds: 280),
+                        curve: Curves.easeOut,
+                        child: child,
+                      ),
               ),
-            if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade)),
+            if (shade > 0)
+              ColoredBox(color: Colors.black.withValues(alpha: shade)),
             if (bottomFade > 0)
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -923,7 +1183,10 @@ class _CoverCard extends StatelessWidget {
                 switchOutCurve: Curves.easeIn,
                 transitionBuilder: (child, a) => FadeTransition(
                   opacity: a,
-                  child: ScaleTransition(scale: Tween(begin: 0.85, end: 1.0).animate(a), child: child),
+                  child: ScaleTransition(
+                    scale: Tween(begin: 0.85, end: 1.0).animate(a),
+                    child: child,
+                  ),
                 ),
                 child: badge == _Badge.none
                     ? const SizedBox.shrink(key: ValueKey('none'))
@@ -934,14 +1197,23 @@ class _CoverCard extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.88),
                           shape: BoxShape.circle,
-                          boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 18)],
+                          boxShadow: const [
+                            BoxShadow(color: Colors.black38, blurRadius: 18),
+                          ],
                         ),
                         child: badge == _Badge.loading
                             ? Padding(
                                 padding: EdgeInsets.all(side * 0.06),
-                                child: const CircularProgressIndicator(strokeWidth: 2.4, color: Colors.black),
+                                child: const CircularProgressIndicator(
+                                  strokeWidth: 2.4,
+                                  color: Colors.black,
+                                ),
                               )
-                            : Icon(Icons.play_arrow_rounded, color: Colors.black, size: side * 0.14),
+                            : Icon(
+                                Icons.play_arrow_rounded,
+                                color: Colors.black,
+                                size: side * 0.14,
+                              ),
                       ),
               ),
             ),
@@ -958,7 +1230,12 @@ class PlayerCapsule extends StatelessWidget {
   final DeckState state;
   final VoidCallback? onInteract;
 
-  Widget _icon(IconData i, VoidCallback onTap, {double size = 26, bool on = false}) => IconButton(
+  Widget _icon(
+    IconData i,
+    VoidCallback onTap, {
+    double size = 26,
+    bool on = false,
+  }) => IconButton(
     onPressed: () {
       HapticFeedback.selectionClick();
       onInteract?.call();
@@ -971,9 +1248,13 @@ class PlayerCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
+    final np = (state.nowPlaying?.title.isNotEmpty ?? false)
+        ? state.nowPlaying
+        : null;
     final pos = np?.positionMs, len = np?.lengthMs;
-    final outMuted = state.audio.outputs.where((o) => o.isDefault).firstOrNull?.mute ?? false;
+    final outMuted =
+        state.audio.outputs.where((o) => o.isDefault).firstOrNull?.mute ??
+        false;
     return ClipRRect(
       borderRadius: BorderRadius.circular(40),
       child: _NoBlur(
@@ -989,7 +1270,13 @@ class PlayerCapsule extends StatelessWidget {
           child: Row(
             children: [
               _icon(Icons.fast_rewind_rounded, () => state.media('Previous')),
-              _icon(np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded, () => state.media('PlayPause'), size: 30),
+              _icon(
+                np?.playing == true
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded,
+                () => state.media('PlayPause'),
+                size: 30,
+              ),
               _icon(Icons.fast_forward_rounded, () => state.media('Next')),
               const SizedBox(width: 6),
               // Now-playing chip: tap brings the cover-flow back to it.
@@ -1002,7 +1289,10 @@ class PlayerCapsule extends StatelessWidget {
                   },
                   child: Container(
                     height: 46,
-                    decoration: BoxDecoration(color: const Color(0xFF0E1422).withValues(alpha: 0.85), borderRadius: BorderRadius.circular(12)),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E1422).withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     clipBehavior: Clip.antiAlias,
                     child: Stack(
                       children: [
@@ -1018,32 +1308,59 @@ class PlayerCapsule extends StatelessWidget {
                                     np?.title ?? 'Not playing',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                   ),
                                   Text(
                                     np?.artist ?? '',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Colors.white60, fontSize: 11.5),
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 11.5,
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
-                            if (np?.playing == true) const Icon(Icons.graphic_eq_rounded, color: Colors.white70, size: 18),
+                            if (np?.playing == true)
+                              const Icon(
+                                Icons.graphic_eq_rounded,
+                                color: Colors.white70,
+                                size: 18,
+                              ),
                             const SizedBox(width: 10),
                           ],
                         ),
                         // Thin progress along the bottom of the chip.
-                        if (pos != null && len != null && len > 0) Positioned(left: 0, right: 0, bottom: 0, child: _LiveBar(state: state)),
+                        if (pos != null && len != null && len > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: _LiveBar(state: state),
+                          ),
                       ],
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 6),
-              _icon(Icons.speaker_phone_rounded, state.phoneMedia.togglePcAudio, size: 22, on: state.phoneMedia.pcAudio),
+              _icon(
+                Icons.speaker_phone_rounded,
+                state.phoneMedia.togglePcAudio,
+                size: 22,
+                on: state.phoneMedia.pcAudio,
+              ),
               _icon(Icons.tune_rounded, () => _mixer(context), size: 22),
-              _icon(outMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded, () => state.setMute('out:default', !outMuted), size: 22),
+              _icon(
+                outMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+                () => state.setMute('out:default', !outMuted),
+                size: 22,
+              ),
             ],
           ),
         ),
@@ -1067,7 +1384,12 @@ class PlayerCapsule extends StatelessWidget {
 
 /// Music hero: cover-flow + capsule.
 class MusicHero extends StatelessWidget {
-  const MusicHero({super.key, required this.state, this.onInteract, this.showCapsule = true});
+  const MusicHero({
+    super.key,
+    required this.state,
+    this.onInteract,
+    this.showCapsule = true,
+  });
   final DeckState state;
   final VoidCallback? onInteract;
   final bool showCapsule;
@@ -1078,7 +1400,10 @@ class MusicHero extends StatelessWidget {
       Expanded(
         child: CoverFlowStage(state: state, onInteract: onInteract),
       ),
-      if (showCapsule) ...[const SizedBox(height: 12), PlayerCapsule(state: state, onInteract: onInteract)],
+      if (showCapsule) ...[
+        const SizedBox(height: 12),
+        PlayerCapsule(state: state, onInteract: onInteract),
+      ],
     ],
   );
 }
@@ -1103,7 +1428,12 @@ class GlanceTile extends StatelessWidget {
               padding: const EdgeInsets.only(left: 6, bottom: 8),
               child: Text(
                 title.toUpperCase(),
-                style: const TextStyle(color: kMuted, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1),
+                style: const TextStyle(
+                  color: kMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1,
+                ),
               ),
             ),
             // Not the primary scroll view: nested lists stay still, the page scrolls.
@@ -1117,29 +1447,56 @@ class GlanceTile extends StatelessWidget {
         // Embedded tiles don't scroll by themselves: every vertical swipe scrolls this page.
         child: ListView(
           padding: EdgeInsets.zero,
-          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
           children: [
             // First screen: the music, like the reference.
             SizedBox(
               height: h - 30,
               child: MusicHero(state: state),
             ),
-            if (alerts.isNotEmpty) section('Needs you', Column(children: [for (final a in alerts) a])),
+            if (alerts.isNotEmpty)
+              section(
+                'Needs you',
+                Column(children: [for (final a in alerts) a]),
+              ),
             if (state.notifications.isNotEmpty)
-              section('Notifications', NotificationsTile(state: state, embedded: true), height: 40 + 62.0 * math.min(6, state.notifications.length)),
+              section(
+                'Notifications',
+                NotificationsTile(state: state, embedded: true),
+                height: 40 + 62.0 * math.min(6, state.notifications.length),
+              ),
             section(
               'Today',
               Row(
                 children: [
                   Expanded(
-                    child: SizedBox(height: 190, child: WeatherTile(state: state)),
+                    child: SizedBox(
+                      height: 190,
+                      child: WeatherTile(state: state),
+                    ),
                   ),
                   if (feeds.containsKey('calendar')) ...[
                     const SizedBox(width: 12),
                     Expanded(
                       child: SizedBox(
                         height: 190,
-                        child: FeedTile(tile: TileDef('g-cal', 0, 0, 4, 2, 'Calendar', null, 'Feed', 'calendar'), state: state, embedded: true),
+                        child: FeedTile(
+                          tile: TileDef(
+                            'g-cal',
+                            0,
+                            0,
+                            4,
+                            2,
+                            'Calendar',
+                            null,
+                            'Feed',
+                            'calendar',
+                          ),
+                          state: state,
+                          embedded: true,
+                        ),
                       ),
                     ),
                   ],
@@ -1150,10 +1507,32 @@ class GlanceTile extends StatelessWidget {
               section(
                 'AI sessions',
                 AiSessionsTile(state: state, embedded: true),
-                height: 70 + 132.0 * (((state.ai?['sessions'] as List).length + 1) ~/ 2).clamp(1, 4),
+                height:
+                    70 +
+                    132.0 *
+                        (((state.ai?['sessions'] as List).length + 1) ~/ 2)
+                            .clamp(1, 4),
               ),
             if (feeds.containsKey('github'))
-              section('GitHub', FeedTile(tile: TileDef('g-gh', 0, 0, 4, 2, 'GitHub', null, 'Feed', 'github'), state: state, embedded: true), height: 220),
+              section(
+                'GitHub',
+                FeedTile(
+                  tile: TileDef(
+                    'g-gh',
+                    0,
+                    0,
+                    4,
+                    2,
+                    'GitHub',
+                    null,
+                    'Feed',
+                    'github',
+                  ),
+                  state: state,
+                  embedded: true,
+                ),
+                height: 220,
+              ),
             const SizedBox(height: 24),
           ],
         ),
@@ -1186,7 +1565,10 @@ List<Widget> glanceAlerts(DeckState s) {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  color: kText,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               if (sub.isNotEmpty)
                 Text(
@@ -1203,19 +1585,62 @@ List<Widget> glanceAlerts(DeckState s) {
   );
   for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>()) {
     if (a['status'] == 'waiting') {
-      out.add(row(Icons.auto_awesome_rounded, kOrange, '${a['title']} needs you', a['detail'] as String? ?? ''));
+      out.add(
+        row(
+          Icons.auto_awesome_rounded,
+          kOrange,
+          '${a['title']} needs you',
+          a['detail'] as String? ?? '',
+        ),
+      );
     }
   }
-  for (final q in (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const []).cast<Map>()) {
+  for (final q
+      in (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const [])
+          .cast<Map>()) {
     final pct = (q['used_pct'] as num).toDouble();
-    if (pct >= 80) out.add(row(Icons.data_usage_rounded, pct >= 95 ? kRed : kOrange, '${q['label']} limit at ${pct.round()}%', q['profile'] as String? ?? ''));
+    if (pct >= 80)
+      out.add(
+        row(
+          Icons.data_usage_rounded,
+          pct >= 95 ? kRed : kOrange,
+          '${q['label']} limit at ${pct.round()}%',
+          q['profile'] as String? ?? '',
+        ),
+      );
   }
-  for (final it in ((s.feeds['github']?['items'] as List?) ?? const []).cast<Map>()) {
-    if (it['accent'] == 'orange') out.add(row(Icons.merge_type_rounded, kOrange, it['title'] ?? '', it['sub'] ?? ''));
-    if (it['accent'] == 'red') out.add(row(Icons.error_outline_rounded, kRed, 'Checks failed: ${it['title']}', it['sub'] ?? ''));
+  for (final it
+      in ((s.feeds['github']?['items'] as List?) ?? const []).cast<Map>()) {
+    if (it['accent'] == 'orange')
+      out.add(
+        row(
+          Icons.merge_type_rounded,
+          kOrange,
+          it['title'] ?? '',
+          it['sub'] ?? '',
+        ),
+      );
+    if (it['accent'] == 'red')
+      out.add(
+        row(
+          Icons.error_outline_rounded,
+          kRed,
+          'Checks failed: ${it['title']}',
+          it['sub'] ?? '',
+        ),
+      );
   }
-  for (final it in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>()) {
-    if (it['accent'] == 'orange') out.add(row(Icons.event_rounded, kOrange, '${it['title']} ${it['trailing']}', it['sub'] ?? ''));
+  for (final it
+      in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>()) {
+    if (it['accent'] == 'orange')
+      out.add(
+        row(
+          Icons.event_rounded,
+          kOrange,
+          '${it['title']} ${it['trailing']}',
+          it['sub'] ?? '',
+        ),
+      );
   }
   return out;
 }
@@ -1245,7 +1670,8 @@ class _LiveBarState extends State<_LiveBar> {
   void initState() {
     super.initState();
     _t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (widget.state.nowPlaying?.playing ?? false)) setState(() {}); // paused: nothing moves
+      if (mounted && (widget.state.nowPlaying?.playing ?? false))
+        setState(() {}); // paused: nothing moves
     });
   }
 
@@ -1260,7 +1686,9 @@ class _LiveBarState extends State<_LiveBar> {
     final np = widget.state.nowPlaying;
     final pos = np?.positionMs, len = np?.lengthMs;
     return LinearProgressIndicator(
-      value: pos != null && len != null && len > 0 ? (pos / len).clamp(0.0, 1.0) : 0,
+      value: pos != null && len != null && len > 0
+          ? (pos / len).clamp(0.0, 1.0)
+          : 0,
       minHeight: 2.5,
       color: Colors.white,
       backgroundColor: Colors.white12,
