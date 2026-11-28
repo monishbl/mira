@@ -317,7 +317,9 @@ class AiUsageTile extends StatelessWidget {
   final DeckState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: state.aiTick, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
     final u = (state.ai?['usage'] as Map?) ?? const {};
     final quota = ((u['quota'] as List?) ?? const []).cast<Map>();
     final shares = ((u['shares'] as List?) ?? const []).cast<Map>();

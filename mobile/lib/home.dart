@@ -1,12 +1,9 @@
-// Home: the one built-in first screen. Four layouts of the same blocks
-// (clock, music, weather, lists, core grid, controls, chips), picked in
-// Menu → Edit Home or Settings:
-//   A · two matching cards      B · widget grid
-//   C · hub: clock header + shelf   D · pebbles (circles and pills)
-// Long-press (or tap, on pebbles and chips) opens a block fullscreen: the
-// block grows into the window and its pieces fly to their places
-// (fullscreen.dart). When idle the screensaver is one of those views on
-// top of Home, so waking lands exactly where you were.
+// Home: the one built-in first screen. Three layouts of the same blocks,
+// picked in Menu → Edit Home or Settings:
+//   A · two cards    B · widget grid    D · pebbles (circles and pills)
+// Every block is an [Expandable]: it rests as its own morph and, on
+// long-press (tap for pebbles and chips), grows into its fullscreen view
+// (expand.dart). The screensaver is one of those views over Home.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -16,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'expand.dart';
 import 'fullscreen.dart';
 import 'tiles.dart';
 
@@ -31,22 +29,30 @@ class HomeScreen extends StatefulWidget {
 
 class HomeScreenState extends State<HomeScreen> {
   final _anchors = <String, GlobalKey>{};
+  final _looks = <String, Look>{};
+  final _sides = <String, Widget?>{};
   DeckState get s => widget.state;
 
-  /// Where each block is on screen (the screensaver grows out of it).
-  GlobalKey anchor(String kind) => _anchors.putIfAbsent('${s.homeLayout}:$kind', GlobalKey.new);
+  /// Where each block is on screen and how it looks (the screensaver grows
+  /// out of it).
+  GlobalKey anchor(String kind, Look look, {Widget? side}) {
+    _looks['${s.homeLayout}:$kind'] = look;
+    _sides['${s.homeLayout}:$kind'] = side;
+    return _anchors.putIfAbsent('${s.homeLayout}:$kind', GlobalKey.new);
+  }
 
   /// Idle: the cover-flow while music plays, else the clock.
   void startSaver() {
     if (!mounted || saverOn) return;
     final kind = saverKind(s);
-    final ctx = _anchors['${s.homeLayout}:$kind']?.currentContext;
-    openFull(context, s, kind, saver: true, from: ctx == null ? null : rectOf(ctx));
+    final id = '${s.homeLayout}:$kind';
+    final ctx = _anchors[id]?.currentContext;
+    expand(context, s, kind, saver: true, from: ctx == null ? null : rectOf(ctx), look: _looks[id] ?? Look.chip, side: _sides[id]);
   }
 
   @override
   Widget build(BuildContext context) => AnimatedSwitcher(
-    duration: const Duration(milliseconds: 450),
+    duration: const Duration(milliseconds: 380),
     switchInCurve: Curves.easeOutCubic,
     transitionBuilder: (c, a) => FadeTransition(
       opacity: a,
@@ -65,7 +71,7 @@ class HomeScreenState extends State<HomeScreen> {
     ),
   );
 
-  // ---- A · two matching cards ---------------------------------------------------------------
+  // ---- A · two cards ------------------------------------------------------------------------
 
   Widget _twoCards() => Row(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -80,7 +86,7 @@ class HomeScreenState extends State<HomeScreen> {
     ],
   );
 
-  // ---- B · widget grid -------------------------------------------------------------------------
+  // ---- B · widget grid ----------------------------------------------------------------------
 
   Widget _gridLayout() => Row(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -96,18 +102,17 @@ class HomeScreenState extends State<HomeScreen> {
           children: [
             Expanded(
               flex: 56,
-              child: _Panel(
-                padding: const EdgeInsets.fromLTRB(20, 14, 16, 14),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: 11,
-                      child: ClockText(state: s, home: this),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(flex: 9, child: _Glance(state: s)),
-                  ],
-                ),
+              child: Builder(
+                builder: (context) {
+                  final side = _Glance(state: s);
+                  return Expandable(
+                    kind: 'clock',
+                    state: s,
+                    look: Look.panel,
+                    anchor: anchor('clock', Look.panel, side: side),
+                    side: side,
+                  );
+                },
               ),
             ),
             const SizedBox(height: 12),
@@ -117,16 +122,7 @@ class HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: Openable(
-                      kind: 'weather',
-                      state: s,
-                      anchor: s.homeCards.contains('weather') ? null : anchor('weather'),
-                      child: _Panel(
-                        gradient: _skyGradient(s),
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                        child: CardBody(kind: 'weather', state: s, compact: true),
-                      ),
-                    ),
+                    child: Expandable(kind: 'weather', state: s, look: Look.sky, anchor: s.homeCards.contains('weather') ? null : anchor('weather', Look.sky)),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -144,7 +140,7 @@ class HomeScreenState extends State<HomeScreen> {
     ],
   );
 
-  // ---- D · pebbles -------------------------------------------------------------------------------
+  // ---- D · pebbles ----------------------------------------------------------------------------
 
   Widget _pebbles() => LayoutBuilder(
     builder: (context, c) {
@@ -175,26 +171,14 @@ class HomeScreenState extends State<HomeScreen> {
                   children: [
                     Column(
                       children: [
-                        _Pebble(
-                          size: d,
-                          child: Openable(
-                            kind: 'clock',
-                            state: s,
-                            anchor: anchor('clock'),
-                            tapOpens: true,
-                            child: _AnalogCircle(size: d),
-                          ),
+                        SizedBox.square(
+                          dimension: d,
+                          child: Expandable(kind: 'clock', state: s, look: Look.circle, tapOpens: true, anchor: anchor('clock', Look.circle)),
                         ),
                         const SizedBox(height: g),
-                        _Pebble(
-                          size: d,
-                          child: Openable(
-                            kind: 'grid',
-                            state: s,
-                            anchor: anchor('grid'),
-                            tapOpens: true,
-                            child: const Center(child: Icon(Icons.grid_view_rounded, color: Colors.white54, size: 48)),
-                          ),
+                        SizedBox.square(
+                          dimension: d,
+                          child: Expandable(kind: 'grid', state: s, look: Look.circle, tapOpens: true, anchor: anchor('grid', Look.circle)),
                         ),
                       ],
                     ),
@@ -202,13 +186,7 @@ class HomeScreenState extends State<HomeScreen> {
                     SizedBox(
                       width: d,
                       height: 2 * d + g,
-                      child: Openable(
-                        kind: 'music',
-                        state: s,
-                        anchor: anchor('music'),
-                        tapOpens: true,
-                        child: _MusicPill(state: s),
-                      ),
+                      child: Expandable(kind: 'music', state: s, look: Look.pill, tapOpens: true, anchor: anchor('music', Look.pill)),
                     ),
                     const SizedBox(width: g),
                     Column(
@@ -224,20 +202,9 @@ class HomeScreenState extends State<HomeScreen> {
                                 child: _WidePill(state: s),
                               ),
                               const SizedBox(width: g),
-                              _Pebble(
-                                size: d,
-                                gradient: const LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [Color(0xFFE3B47C), Color(0xFF8C5A2E)],
-                                ),
-                                child: Openable(
-                                  kind: 'weather',
-                                  state: s,
-                                  anchor: anchor('weather'),
-                                  tapOpens: true,
-                                  child: _WeatherCircle(state: s),
-                                ),
+                              SizedBox.square(
+                                dimension: d,
+                                child: Expandable(kind: 'weather', state: s, look: Look.circle, tapOpens: true, anchor: anchor('weather', Look.circle)),
                               ),
                             ],
                           ),
@@ -248,7 +215,12 @@ class HomeScreenState extends State<HomeScreen> {
                             for (final id in s.homeControls.take(2)) ...[
                               SizedBox.square(
                                 dimension: d,
-                                child: RoundControl(state: s, id: id, iconSize: d * 0.26),
+                                // A hold here is the control's (push to talk), never the menu.
+                                child: MetaData(
+                                  metaData: kTileTag,
+                                  behavior: HitTestBehavior.translucent,
+                                  child: RoundControl(state: s, id: id, iconSize: d * 0.26),
+                                ),
                               ),
                               const SizedBox(width: g),
                             ],
@@ -268,9 +240,9 @@ class HomeScreenState extends State<HomeScreen> {
   );
 }
 
-/// A's right card: date, big clock and one rotating line at rest; a
-/// touch brings the controls up (they stay while a finger is down and
-/// fade 4 s after the last one lifts).
+/// A's right card: date, big clock and one rotating line; a touch brings
+/// the controls up over its lower part (they stay while a finger is down
+/// and fade 4 s after the last one lifts).
 class _CalmClock extends StatefulWidget {
   const _CalmClock({required this.state, required this.home});
   final DeckState state;
@@ -303,261 +275,41 @@ class _CalmClockState extends State<_CalmClock> {
 
   @override
   Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.opaque,
+    behavior: HitTestBehavior.translucent,
     onPointerDown: (_) => _hold(),
     onPointerUp: (_) => _release(),
     onPointerCancel: (_) => _release(),
-    child: _Panel(
-      padding: const EdgeInsets.fromLTRB(22, 18, 18, 16),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          const ctlH = 118.0;
-          return Stack(
-            children: [
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 300),
-                curve: kSpring,
-                left: 0,
-                right: 0,
-                top: 0,
-                bottom: _ctl ? ctlH + 10 : 0,
-                child: ClockText(state: widget.state, home: widget.home),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: ctlH,
-                child: IgnorePointer(
-                  ignoring: !_ctl,
-                  child: AnimatedSlide(
-                    duration: const Duration(milliseconds: 300),
-                    curve: kSpring,
-                    offset: _ctl ? Offset.zero : const Offset(0, 0.2),
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 200),
-                      opacity: _ctl ? 1 : 0,
-                      child: ControlsBlock(state: widget.state),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    ),
-  );
-}
-
-// ---- shared blocks ---------------------------------------------------------------------------
-
-LinearGradient _skyGradient(DeckState s) {
-  final c = skyFor(s.weather);
-  return LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [for (final x in c.take(2)) Color.lerp(x, Colors.black, 0.25)!]);
-}
-
-/// A rounded panel (the shape every block shares).
-class _Panel extends StatelessWidget {
-  const _Panel({required this.child, this.padding = EdgeInsets.zero, this.gradient});
-  final Widget child;
-  final EdgeInsets padding;
-  final Gradient? gradient;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: padding,
-    decoration: BoxDecoration(color: gradient == null ? const Color(0xFF141416) : null, gradient: gradient, borderRadius: BorderRadius.circular(26)),
-    child: child,
-  );
-}
-
-/// Long-press (or tap) opens [kind] fullscreen, growing out of this block.
-class Openable extends StatelessWidget {
-  const Openable({super.key, required this.kind, required this.state, required this.child, this.anchor, this.tapOpens = false});
-  final String kind;
-  final DeckState state;
-  final Widget child;
-  final GlobalKey? anchor;
-  final bool tapOpens;
-
-  @override
-  Widget build(BuildContext context) => KeyedSubtree(
-    key: anchor,
-    child: Builder(
-      builder: (context) {
-        void open() => openFull(context, state, kind, from: rectOf(context), preview: child);
-        return GestureDetector(onTap: tapOpens ? open : null, onLongPress: open, child: child);
-      },
-    ),
-  );
-}
-
-/// Date + big thin time (+ the quiet line); both fly into the clock view.
-class ClockText extends StatefulWidget {
-  const ClockText({super.key, required this.state, this.home, this.line = true});
-  final DeckState state;
-  final HomeScreenState? home;
-  final bool line;
-  @override
-  State<ClockText> createState() => _ClockTextState();
-}
-
-class _ClockTextState extends State<ClockText> {
-  Timer? _tick, _rotate;
-  DateTime _now = clockNow();
-  int _q = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      final n = clockNow();
-      if (n.minute != _now.minute && mounted) setState(() => _now = n);
-    });
-    _rotate = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (mounted) setState(() => _q++);
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    _rotate?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final lines = quietLines(widget.state);
-    final line = lines.isEmpty ? '' : lines[_q % lines.length];
-    return Openable(
-      kind: 'clock',
-      state: widget.state,
-      anchor: widget.home?.anchor('clock'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          morph(
-            'clock-date',
-            Text(
-              dateLine(_now),
-              style: const TextStyle(color: kRed, fontSize: 17, fontWeight: FontWeight.w600),
-            ),
-          ),
-          Flexible(
-            child: morph(
-              'clock-time',
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  hhmm(_now),
-                  style: const TextStyle(
-                    color: kText,
-                    fontSize: 150,
-                    fontWeight: FontWeight.w200,
-                    height: 1,
-                    letterSpacing: -5,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          if (widget.line && line.isNotEmpty)
-            SizedBox(
-              height: 20,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 600),
-                transitionBuilder: (w, a) => FadeTransition(
-                  opacity: a,
-                  child: SlideTransition(
-                    position: Tween(begin: const Offset(0, 0.4), end: Offset.zero).animate(a),
-                    child: w,
-                  ),
-                ),
-                child: Text(
-                  line,
-                  key: ValueKey(line),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white54, fontSize: 14),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// One-line summaries for under the clock.
-List<String> quietLines(DeckState s) {
-  final out = <String>[];
-  final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
-  if (cal.isNotEmpty) out.add('${cal.first['title']} · ${cal.first['trailing'] ?? cal.first['sub'] ?? ''}');
-  final w = s.weather;
-  if (w != null) {
-    final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
-    out.add('${(w['temp'] as num).round()}$unit · ${wmo((w['code'] as num).toInt(), w['is_day'] == true).$2}');
-  }
-  return out;
-}
-
-/// Glanceable chips: weather, next event, "Claude needs you", unread.
-class Chips extends StatelessWidget {
-  const Chips({super.key, required this.state, this.align = WrapAlignment.start});
-  final DeckState state;
-  final WrapAlignment align;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = state;
-    final chips = <(String, String, bool, IconData?)>[];
-    final w = s.weather;
-    if (w != null) {
-      final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
-      final (icon, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
-      chips.add(('weather', '${(w['temp'] as num).round()}$unit $desc', false, icon));
-    }
-    final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
-    if (cal.isNotEmpty) chips.add(('calendar', '${cal.first['title']} · ${cal.first['trailing'] ?? ''}', cal.first['accent'] == 'orange', Icons.event_rounded));
-    final waiting = ((s.ai?['sessions'] as List?) ?? const []).cast<Map>().where((a) => a['status'] == 'waiting').toList();
-    if (waiting.isNotEmpty) chips.add(('ai', 'Claude needs you', true, Icons.auto_awesome_rounded));
-    if (s.notifications.isNotEmpty) chips.add(('notifs', '${s.notifications.length} notifications', false, Icons.notifications_rounded));
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      alignment: align,
+    child: Stack(
       children: [
-        for (final c in chips)
-          Openable(
-            kind: c.$1,
-            state: s,
-            tapOpens: true,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: BoxDecoration(
-                color: c.$3 ? kOrange.withValues(alpha: 0.16) : Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (c.$4 != null) ...[Icon(c.$4, size: 15, color: c.$3 ? kOrange : Colors.white70), const SizedBox(width: 6)],
-                  Text(c.$2, style: TextStyle(color: c.$3 ? kOrange : const Color(0xFFE8E8EE), fontSize: 13)),
-                ],
+        Positioned.fill(
+          child: Expandable(kind: 'clock', state: widget.state, look: Look.panel, anchor: widget.home.anchor('clock', Look.panel)),
+        ),
+        Positioned(
+          left: 18,
+          right: 18,
+          bottom: 16,
+          height: 118,
+          child: IgnorePointer(
+            ignoring: !_ctl,
+            child: AnimatedSlide(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              offset: _ctl ? Offset.zero : const Offset(0, 0.2),
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 220),
+                opacity: _ctl ? 1 : 0,
+                child: ControlsBlock(state: widget.state),
               ),
             ),
           ),
+        ),
       ],
-    );
-  }
+    ),
+  );
 }
 
-/// B's clock card side: next event and anything that needs you.
+/// B's clock card side: next event and anything that needs you (each
+/// expands on tap).
 class _Glance extends StatelessWidget {
   const _Glance({required this.state});
   final DeckState state;
@@ -566,9 +318,10 @@ class _Glance extends StatelessWidget {
   Widget build(BuildContext context) {
     final cal = ((state.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
     final waiting = ((state.ai?['sessions'] as List?) ?? const []).cast<Map>().where((a) => a['status'] == 'waiting').toList();
-    Widget box(String kind, String title, String sub, {bool hot = false, Color? bar}) => Openable(
+    Widget box(String kind, String title, String sub, {bool hot = false, Color? bar}) => Expandable(
       kind: kind,
       state: state,
+      look: Look.chip,
       tapOpens: true,
       child: Container(
         width: double.infinity,
@@ -609,6 +362,186 @@ class _Glance extends StatelessWidget {
       children: [for (final w in items.take(3)) Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: w)],
     );
   }
+}
+
+/// The tall music pill's label (artist big, song small) over the art.
+class PillLabel extends StatelessWidget {
+  const PillLabel({super.key, required this.state, required this.size});
+  final DeckState state;
+  final Size size;
+
+  @override
+  Widget build(BuildContext context) {
+    final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, stops: [0.45, 1], colors: [Color(0x00000000), Color(0xA6000000)]),
+          ),
+        ),
+        Positioned(
+          left: size.width * 0.14,
+          right: size.width * 0.1,
+          bottom: size.width * 0.32,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                np?.artist ?? 'Nothing playing',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
+              ),
+              if (np != null)
+                Text(
+                  np.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Wide pill: whatever's most worth a glance (Claude waiting, up next,
+/// the next event); tap expands it.
+class _WidePill extends StatelessWidget {
+  const _WidePill({required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = state;
+    final waiting = ((s.ai?['sessions'] as List?) ?? const []).cast<Map>().where((a) => a['status'] == 'waiting').toList();
+    final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
+    final cur = queue.indexWhere((q) => q['accent'] == 'green');
+    final next = cur >= 0 && cur + 1 < queue.length ? queue[cur + 1] : null;
+    final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
+    final (kind, eyebrow, title, sub, image, colors) = waiting.isNotEmpty
+        ? (
+            'ai',
+            'CLAUDE NEEDS YOU',
+            waiting.first['title'] as String? ?? '',
+            waiting.first['detail'] as String? ?? '',
+            null,
+            const [Color(0xFF6B3B0E), Color(0xFF2A1606)],
+          )
+        : next != null
+        ? (
+            'music',
+            'UP NEXT',
+            next['title'] as String? ?? '',
+            (next['sub'] as String? ?? ''),
+            next['image'] as String?,
+            const [Color(0xFF3A2F5B), Color(0xFF16141C)],
+          )
+        : cal.isNotEmpty
+        ? (
+            'calendar',
+            'NEXT',
+            cal.first['title'] as String? ?? '',
+            '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}',
+            null,
+            const [Color(0xFF1F3A4A), Color(0xFF11202A)],
+          )
+        : ('notifs', 'ALL CLEAR', 'Nothing needs you', '', null, const [Color(0xFF26262A), Color(0xFF18181B)]);
+    return Expandable(
+      kind: kind,
+      state: s,
+      look: Look.chip,
+      tapOpens: true,
+      child: LayoutBuilder(
+        builder: (context, c) => ClipRRect(
+          borderRadius: BorderRadius.circular(c.maxHeight / 2),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: colors),
+                ),
+              ),
+              if (image != null)
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: c.maxWidth * 0.55,
+                  child: ShaderMask(
+                    blendMode: BlendMode.dstIn,
+                    shaderCallback: (r) => const LinearGradient(colors: [Colors.transparent, Colors.black], stops: [0, 0.45]).createShader(r),
+                    child: Image.network(image, fit: BoxFit.cover, errorBuilder: (_, _, _) => const SizedBox.shrink()),
+                  ),
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(c.maxHeight * 0.32, 0, c.maxHeight * 0.3, 0),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      eyebrow,
+                      style: TextStyle(color: kind == 'ai' ? kOrange : Colors.white60, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.3),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
+                    ),
+                    if (sub.isNotEmpty)
+                      Text(
+                        sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ---- shared blocks ----------------------------------------------------------------------------
+
+/// A rounded panel (the shape every block shares).
+class _Panel extends StatelessWidget {
+  const _Panel({required this.child, this.padding = EdgeInsets.zero});
+  final Widget child;
+  final EdgeInsets padding;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: padding,
+    decoration: BoxDecoration(color: const Color(0xFF141416), borderRadius: BorderRadius.circular(26)),
+    child: child,
+  );
+}
+
+/// One-line summaries for under the clock.
+List<String> quietLines(DeckState s) {
+  final out = <String>[];
+  final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
+  if (cal.isNotEmpty) out.add('${cal.first['title']} · ${cal.first['trailing'] ?? cal.first['sub'] ?? ''}');
+  final w = s.weather;
+  if (w != null) {
+    final unit = ((w['unit'] as String?) ?? '°').replaceAll('C', '').replaceAll('F', '');
+    out.add('${(w['temp'] as num).round()}$unit · ${wmo((w['code'] as num).toInt(), w['is_day'] == true).$2}');
+  }
+  return out;
 }
 
 /// Cards you swipe through one at a time (depth + parallax), over a wash
@@ -673,32 +606,28 @@ class _CardStackState extends State<CardStack> {
                     final p = _cards.hasClients && _cards.position.haveDimensions ? _cards.page! : _cur.toDouble();
                     final d = p - i;
                     final leave = d.clamp(0.0, 1.0), enter = (-d).clamp(0.0, 1.0);
-                    return Opacity(
-                      opacity: 1 - leave * 0.7,
-                      child: Transform.scale(
-                        scale: 1 - leave * 0.1,
-                        child: Transform.translate(offset: Offset(0, enter * c.maxHeight * 0.14 - leave * c.maxHeight * 0.04), child: child),
+                    // Darken with a fill, not opacity (no offscreen layer per card).
+                    return Transform.scale(
+                      scale: 1 - leave * 0.1,
+                      child: Transform.translate(
+                        offset: Offset(0, enter * c.maxHeight * 0.14 - leave * c.maxHeight * 0.04),
+                        child: leave < 0.01
+                            ? child
+                            : DecoratedBox(
+                                position: DecorationPosition.foreground,
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: leave * 0.65),
+                                  borderRadius: BorderRadius.circular(26),
+                                ),
+                                child: child,
+                              ),
                       ),
                     );
                   },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    child: Openable(
-                      kind: cards[i],
-                      state: s,
-                      anchor: widget.home.anchor(cards[i]),
-                      child: cards[i] == 'music'
-                          ? MusicCard(state: s)
-                          : Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                cardPanel(cards[i]),
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(20, 18, 26, 18),
-                                  child: CardBody(kind: cards[i], state: s),
-                                ),
-                              ],
-                            ),
+                  child: RepaintBoundary(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Expandable(kind: cards[i], state: s, look: Look.stack, anchor: i == _cur ? widget.home.anchor(cards[i], Look.stack) : null),
                     ),
                   ),
                 ),
@@ -769,207 +698,6 @@ class _Wash extends StatelessWidget {
   }
 }
 
-/// A card's content (not music: that's [MusicCard]). Pieces carry the same
-/// tags as the fullscreen view, so they fly into place.
-class CardBody extends StatelessWidget {
-  const CardBody({super.key, required this.kind, required this.state, this.compact = false});
-  final String kind;
-  final DeckState state;
-  final bool compact;
-
-  static const _head = TextStyle(color: Colors.white60, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.4);
-
-  @override
-  Widget build(BuildContext context) {
-    switch (kind) {
-      case 'weather':
-        final w = state.weather;
-        if (w == null)
-          return const Center(
-            child: Text('Set a city in the admin panel', style: TextStyle(color: kMuted)),
-          );
-        final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
-        String t(num v) => '${v.round()}$unit';
-        final (icon, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
-        final hourly = (w['hourly'] as List).cast<List>().take(compact ? 0 : 5).toList();
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${w['place']}'.split(',').first.toUpperCase(), style: _head),
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: morph(
-                        'wx-deg',
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            t(w['temp'] as num),
-                            style: const TextStyle(color: Colors.white, fontSize: 110, fontWeight: FontWeight.w200, height: 1),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  morph(
-                    'wx-icon',
-                    Icon(icon, color: Colors.white, size: compact ? 30 : 40),
-                    align: Alignment.center,
-                  ),
-                ],
-              ),
-            ),
-            morph(
-              'wx-desc',
-              Text(compact ? desc : '$desc · H ${t(w['high'] as num)} L ${t(w['low'] as num)}', maxLines: 1, style: const TextStyle(color: Colors.white70)),
-            ),
-            if (hourly.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  for (final (i, h) in hourly.indexed)
-                    morph(
-                      'wx-h$i',
-                      Column(
-                        children: [
-                          Text('${(h[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white54, fontSize: 11)),
-                          Text(
-                            t(h[1] as num),
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                          ),
-                        ],
-                      ),
-                      align: Alignment.center,
-                    ),
-                ],
-              ),
-            ],
-          ],
-        );
-      case 'grid':
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('CORE', style: _head),
-            const SizedBox(height: 10),
-            Expanded(
-              child: Center(
-                child: AspectRatio(
-                  aspectRatio: 1,
-                  child: morph(
-                    'core-grid',
-                    CoreGrid(state: state, edit: corePage(state) == null),
-                    fit: BoxFit.fill,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      default:
-        final rows = switch (kind) {
-          'calendar' => [
-            for (final e in ((state.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>().take(3))
-              (e['title'] as String? ?? '', '${e['trailing'] ?? e['sub'] ?? ''}', e['accent'] == 'orange'),
-          ],
-          'ai' => [
-            for (final a in ((state.ai?['sessions'] as List?) ?? const []).cast<Map>().take(3))
-              (
-                a['title'] as String? ?? '',
-                switch (a['status']) {
-                  'waiting' => 'Needs you',
-                  'working' => 'Working',
-                  'your-turn' => 'Your turn',
-                  _ => 'Idle',
-                },
-                a['status'] == 'waiting',
-              ),
-          ],
-          _ => [for (final n in state.notifications.take(3)) ('${n['app']} · ${n['title']}', '${n['body'] ?? ''}', false)],
-        };
-        final title = switch (kind) {
-          'calendar' => 'TODAY',
-          'ai' => 'AI SESSIONS',
-          _ => 'NOTIFICATIONS',
-        };
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: _head),
-            const SizedBox(height: 10),
-            if (rows.isEmpty)
-              Expanded(
-                child: Center(
-                  child: Text(switch (kind) {
-                    'calendar' => 'Nothing on today',
-                    'ai' => 'No sessions',
-                    _ => 'All caught up',
-                  }, style: const TextStyle(color: kMuted)),
-                ),
-              )
-            else
-              for (final (i, r) in rows.take(compact ? 2 : 3).indexed)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: morph(
-                    '$kind-row-$i',
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(14),
-                        border: r.$3 ? Border.all(color: kOrange.withValues(alpha: 0.55)) : null,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            r.$1,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
-                          ),
-                          Text(
-                            r.$2,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: r.$3 ? kOrange : Colors.white60, fontSize: 12.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                    fit: BoxFit.fill,
-                  ),
-                ),
-          ],
-        );
-    }
-  }
-}
-
-// ---- pebbles (layout D) ----------------------------------------------------------------------------
-
-class _Pebble extends StatelessWidget {
-  const _Pebble({required this.size, required this.child, this.gradient});
-  final double size;
-  final Widget child;
-  final Gradient? gradient;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(shape: BoxShape.circle, color: gradient == null ? const Color(0xFF1E1E21) : null, gradient: gradient),
-    clipBehavior: Clip.antiAlias,
-    child: child,
-  );
-}
-
 class _SmallClock extends StatefulWidget {
   const _SmallClock({required this.state});
   final DeckState state;
@@ -1004,37 +732,13 @@ class _SmallClockState extends State<_SmallClock> {
   }
 }
 
-/// Minimal analog clock in a circle (hour hand white, minute hand orange).
-class _AnalogCircle extends StatefulWidget {
-  const _AnalogCircle({required this.size});
-  final double size;
-  @override
-  State<_AnalogCircle> createState() => _AnalogCircleState();
-}
-
-class _AnalogCircleState extends State<_AnalogCircle> {
-  Timer? _t;
-  @override
-  void initState() {
-    super.initState();
-    _t = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _t?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => CustomPaint(size: Size.square(widget.size), painter: _Hands(clockNow()));
-}
-
-class _Hands extends CustomPainter {
-  _Hands(this.now);
+/// Hour (white) and minute (orange) hands only: the analog pebble.
+class SimpleHands extends CustomPainter {
+  SimpleHands(this.now, {this.fade = 1});
   final DateTime now;
+
+  /// Dims through the paint colours (no offscreen layer).
+  final double fade;
   @override
   void paint(Canvas canvas, Size size) {
     final c = size.center(Offset.zero);
@@ -1047,7 +751,7 @@ class _Hands extends CustomPainter {
         Paint()
           ..strokeWidth = w
           ..strokeCap = StrokeCap.round
-          ..color = col,
+          ..color = col.withValues(alpha: col.a * fade),
       );
     }
 
@@ -1056,211 +760,7 @@ class _Hands extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Hands old) => old.now.minute != now.minute;
-}
-
-/// Tall pill: the playing art with the artist over it.
-class _MusicPill extends StatelessWidget {
-  const _MusicPill({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final np = (state.nowPlaying?.title.isNotEmpty ?? false) ? state.nowPlaying : null;
-    final bytes = np?.artKey == null ? null : state.art[np!.artKey];
-    return LayoutBuilder(
-      builder: (context, c) => ClipRRect(
-        borderRadius: BorderRadius.circular(c.maxWidth / 2),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Hero(
-              tag: 'np-art',
-              curve: kSpring,
-              reverseCurve: kSpring.flipped,
-              child: bytes != null
-                  ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                  : const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF8C5A44), Color(0xFF3A2A22)]),
-                      ),
-                    ),
-            ),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: [0.45, 1],
-                  colors: [Color(0x00000000), Color(0xA6000000)],
-                ),
-              ),
-            ),
-            Positioned(
-              left: c.maxWidth * 0.14,
-              right: c.maxWidth * 0.1,
-              bottom: c.maxWidth * 0.32,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    np?.artist ?? 'Nothing playing',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
-                  ),
-                  if (np != null)
-                    Text(
-                      np.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Wide pill: whatever's most worth a glance (Claude waiting, up next,
-/// the next event), on its own art or colour.
-class _WidePill extends StatelessWidget {
-  const _WidePill({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = state;
-    final waiting = ((s.ai?['sessions'] as List?) ?? const []).cast<Map>().where((a) => a['status'] == 'waiting').toList();
-    final queue = ((s.feeds['queue']?['items'] as List?) ?? const []).cast<Map>();
-    final cur = queue.indexWhere((q) => q['accent'] == 'green');
-    final next = cur >= 0 && cur + 1 < queue.length ? queue[cur + 1] : null;
-    final cal = ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>();
-    final (kind, eyebrow, title, sub, image, colors) = waiting.isNotEmpty
-        ? (
-            'ai',
-            'CLAUDE NEEDS YOU',
-            waiting.first['title'] as String? ?? '',
-            waiting.first['detail'] as String? ?? '',
-            null,
-            const [Color(0xFF6B3B0E), Color(0xFF2A1606)],
-          )
-        : next != null
-        ? (
-            'music',
-            'UP NEXT',
-            next['title'] as String? ?? '',
-            (next['sub'] as String? ?? ''),
-            next['image'] as String?,
-            const [Color(0xFF3A2F5B), Color(0xFF16141C)],
-          )
-        : cal.isNotEmpty
-        ? (
-            'calendar',
-            'NEXT',
-            cal.first['title'] as String? ?? '',
-            '${cal.first['trailing'] ?? cal.first['sub'] ?? ''}',
-            null,
-            const [Color(0xFF1F3A4A), Color(0xFF11202A)],
-          )
-        : ('notifs', 'ALL CLEAR', 'Nothing needs you', '', null, const [Color(0xFF26262A), Color(0xFF18181B)]);
-    return Openable(
-      kind: kind,
-      state: s,
-      tapOpens: true,
-      child: LayoutBuilder(
-        builder: (context, c) => ClipRRect(
-          borderRadius: BorderRadius.circular(c.maxHeight / 2),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(begin: Alignment.centerLeft, end: Alignment.centerRight, colors: colors),
-                ),
-              ),
-              if (image != null)
-                Positioned(
-                  right: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: c.maxWidth * 0.55,
-                  child: ShaderMask(
-                    blendMode: BlendMode.dstIn,
-                    shaderCallback: (r) => const LinearGradient(colors: [Colors.transparent, Colors.black], stops: [0, 0.45]).createShader(r),
-                    child: Image.network(image, fit: BoxFit.cover, errorBuilder: (_, _, _) => const SizedBox.shrink()),
-                  ),
-                ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(c.maxHeight * 0.32, 0, c.maxHeight * 0.3, 0),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      eyebrow,
-                      style: TextStyle(color: kind == 'ai' ? kOrange : Colors.white60, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1.3),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w700, height: 1.15),
-                    ),
-                    if (sub.isNotEmpty)
-                      Text(
-                        sub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Weather circle: big temperature and the condition.
-class _WeatherCircle extends StatelessWidget {
-  const _WeatherCircle({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final w = state.weather;
-    if (w == null) return const Center(child: Icon(Icons.cloud_off_rounded, color: Colors.white54));
-    final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
-    final (_, desc) = wmo((w['code'] as num).toInt(), w['is_day'] == true);
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        morph(
-          'wx-deg',
-          Text(
-            '${(w['temp'] as num).round()}$unit',
-            style: const TextStyle(color: Color(0xFF5A3A1C), fontSize: 46, fontWeight: FontWeight.w300, height: 1),
-          ),
-          align: Alignment.center,
-        ),
-        const SizedBox(height: 4),
-        morph(
-          'wx-desc',
-          Text(desc.toUpperCase(), style: const TextStyle(color: Color(0xFF6E4A28), fontSize: 12, letterSpacing: 1.2)),
-          align: Alignment.center,
-        ),
-      ],
-    );
-  }
+  bool shouldRepaint(SimpleHands old) => old.fade != fade || old.now.minute != now.minute;
 }
 
 /// Glowing pill: the volume, ringed like the reference's live tile.
@@ -1307,8 +807,12 @@ String _playerName(String id) => switch (id.toLowerCase()) {
 /// song, round buttons for output / player / queue, and the transport at
 /// the bottom.
 class MusicCard extends StatefulWidget {
-  const MusicCard({required this.state});
+  const MusicCard({super.key, required this.state, this.artless = false});
   final DeckState state;
+
+  /// Only the overlay (pill, buttons, transport): the art is drawn by the
+  /// morph, which moves it.
+  final bool artless;
   @override
   State<MusicCard> createState() => _MusicCardState();
 }
@@ -1337,20 +841,21 @@ class _MusicCardState extends State<MusicCard> {
     return '${sec ~/ 60}:${(sec % 60).toString().padLeft(2, '0')}';
   }
 
-  Widget _round(IconData icon, VoidCallback onTap, {double size = 42, double icon_ = 20, String? tip}) => Tooltip(
-    message: tip ?? '',
+  Widget _round(IconData icon, VoidCallback onTap, {double size = 42, double icon_ = 20, String? tip}) => Semantics(
+    label: tip,
+    button: true,
     child: GestureDetector(
       onTap: () {
         HapticFeedback.selectionClick();
         onTap();
       },
       child: ClipOval(
-        child: BackdropFilter(
+        child: _NoBlur(
           filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
           child: Container(
             width: size,
             height: size,
-            color: Colors.black.withValues(alpha: 0.28),
+            color: Colors.black.withValues(alpha: 0.42),
             child: Icon(icon, color: Colors.white, size: icon_),
           ),
         ),
@@ -1376,7 +881,7 @@ class _MusicCardState extends State<MusicCard> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Hero(tag: 'np-art', curve: kSpring, reverseCurve: kSpring.flipped, child: art),
+          if (!widget.artless) art,
           // Legibility: soft shade at the top and a deeper one at the bottom.
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -1398,11 +903,11 @@ class _MusicCardState extends State<MusicCard> {
                     Flexible(
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(24),
-                        child: BackdropFilter(
+                        child: _NoBlur(
                           filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                           child: Container(
                             padding: const EdgeInsets.fromLTRB(5, 5, 14, 5),
-                            color: Colors.black.withValues(alpha: 0.28),
+                            color: Colors.black.withValues(alpha: 0.42),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -1440,7 +945,11 @@ class _MusicCardState extends State<MusicCard> {
                     const SizedBox(width: 8),
                     _round(Icons.speaker_group_rounded, () => _sound(context), tip: 'Source and output'),
                     const SizedBox(width: 8),
-                    _round(Icons.queue_music_rounded, () => openFull(context, s, 'music'), tip: 'Queue'),
+                    _round(
+                      Icons.queue_music_rounded,
+                      () => expand(context, s, 'music', from: rectOf(context), look: Look.stack),
+                      tip: 'Queue',
+                    ),
                   ],
                 ),
                 const Spacer(),
@@ -1666,6 +1175,19 @@ class RoundControl extends StatefulWidget {
 
 class _RoundControlState extends State<RoundControl> {
   bool _down = false;
+
+  void _lift(bool ptt) {
+    if (ptt) s.setMute('in:default', true);
+    if (mounted) setState(() => _down = false);
+  }
+
+  @override
+  void dispose() {
+    // Gone while held (screen changed): never leave the mic open.
+    if (_down && widget.id == 'ptt') s.setMute('in:default', true);
+    super.dispose();
+  }
+
   DeckState get s => widget.state;
   AudioStream? get _out => s.audio.outputs.where((o) => o.isDefault).firstOrNull;
   AudioStream? get _in => s.audio.inputs.where((o) => o.isDefault).firstOrNull;
@@ -1709,20 +1231,15 @@ class _RoundControlState extends State<RoundControl> {
       builder: (context, c) => Listener(
         // Push to talk: mic open while held.
         onPointerDown: (_) {
-          setState(() => _down = true);
           if (ptt) {
             HapticFeedback.lightImpact();
             s.setMute('in:default', false);
           }
+          setState(() => _down = true);
         },
-        onPointerUp: (_) {
-          setState(() => _down = false);
-          if (ptt) s.setMute('in:default', true);
-        },
-        onPointerCancel: (_) {
-          setState(() => _down = false);
-          if (ptt) s.setMute('in:default', true);
-        },
+        // Mute first (always), then redraw if still on screen.
+        onPointerUp: (_) => _lift(ptt),
+        onPointerCancel: (_) => _lift(ptt),
         child: GestureDetector(
           onTap: ptt || hold ? null : _tap,
           onLongPress: hold
@@ -1862,3 +1379,13 @@ void showEditHome(BuildContext context, DeckState state) => showModalBottomSheet
     },
   ),
 );
+
+/// Live blur is very costly on Android (it re-renders what's behind every
+/// frame); these surfaces use a tinted fill instead.
+class _NoBlur extends StatelessWidget {
+  const _NoBlur({required this.filter, required this.child});
+  final ui.ImageFilter filter;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}

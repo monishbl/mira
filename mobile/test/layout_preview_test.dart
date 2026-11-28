@@ -9,7 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/fullscreen.dart' show fullOpen, saverOn;
+import 'package:mira/expand.dart' show fullOpen, saverOn;
 import 'package:mira/glance.dart';
 import 'package:mira/tiles.dart';
 
@@ -223,24 +223,47 @@ void main() {
     }
     // Long-press the clock: fullscreen clock; swipe down: back.
     await tester.longPress(find.text('18:14'));
-    await settle(14);
+    await settle(24);
     expect(fullOpen.value, 1);
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-clock.png'));
     await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
-    await settle(14);
+    await settle(24);
     expect(fullOpen.value, 0);
+    // Grabbed mid-collapse, then let go open: it must stay usable (and close later).
+    await tester.longPress(find.text('18:14'));
+    await settle(24);
+    expect(fullOpen.value, 1);
+    await tester.flingFrom(const Offset(680, 120), const Offset(0, 90), 1500);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(fullOpen.value, 1, reason: 'collapsing');
+    final grab = await tester.startGesture(const Offset(680, 200));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var k = 0; k < 6; k++) {
+      await grab.moveBy(const Offset(0, -40));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await grab.up();
+    await settle(24);
+    expect(fullOpen.value, 1, reason: 'grabbed back open');
+    // It still updates live: a new song shows up in the open view's data.
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Outro', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 0, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(const Offset(880, 380));
+    await settle(24);
+    expect(fullOpen.value, 0, reason: 'and still closes');
     // Next card (weather), then its fullscreen; tap empty space to go back.
     await tester.flingFrom(const Offset(220, 300), const Offset(0, -200), 1500);
     await settle();
     expect(find.text('BENGALURU'), findsOneWidget);
     await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
     await tester.longPressAt(const Offset(220, 200));
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
+    // Filmstrip of the expansion (for review), every 60 ms.
+    for (var i = 1; i <= 6; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+      if (Platform.environment['FILMSTRIP'] == '1') await expectLater(find.byType(MaterialApp), matchesGoldenFile('../build/film/w$i.png'));
     }
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-morph-mid.png'));
-    await settle(14);
+    await settle(24);
     expect(fullOpen.value, 1);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-weather-full.png'));
     // Idle with weather open: it becomes the saver in place (music is
@@ -256,7 +279,7 @@ void main() {
     expect(fullOpen.value, 1);
     expect(find.textContaining('Partly cloudy'), findsWidgets, reason: 'back on weather');
     await tester.tapAt(const Offset(880, 380));
-    await settle(14);
+    await settle(24);
     expect(fullOpen.value, 0);
     // Idle: the saver (music is playing: cover-flow) over Home; a touch wakes it.
     await tester.pump(const Duration(seconds: 31));
@@ -265,7 +288,7 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver.png'));
     pressed.clear();
     await tester.tapAt(const Offset(457, 200));
-    await settle(14);
+    await settle(24);
     expect(saverOn, isFalse);
     expect(pressed, isEmpty, reason: 'waking presses nothing');
     // Swipe right past Home: the menu follows the finger in.
@@ -317,6 +340,34 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(CoverFlowStage), findsOneWidget);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-solo.png'));
+  });
+
+  testWidgets('up next filmstrip', (tester) async {
+    if (Platform.environment['FILMSTRIP'] != '1') return;
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
+      {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
+      {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:2', 'image': null},
+    ]}}});
+    s.ai = null;
+    s.pressSink = (_) {};
+    await s.setHomeLayout('d');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Starwaves'));
+    for (var i = 1; i <= 6; i++) {
+      await tester.pump(const Duration(milliseconds: 70));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('../build/film/u$i.png'));
+    }
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets('glance tile', (tester) async {

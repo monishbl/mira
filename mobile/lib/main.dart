@@ -10,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
-import 'fullscreen.dart' show fullOpen, homeRecede, saverOn, saverRequest;
+import 'expand.dart' show fullOpen, homeFrozen, homeOut, saverOn, saverRequest;
 import 'home.dart';
 import 'side_menu.dart';
 import 'tiles.dart';
@@ -145,6 +145,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   // Idle: back to Home, then the screensaver (a fullscreen view over
   // Home; one touch morphs it back to exactly where you were).
   final _home = GlobalKey<HomeScreenState>();
+  Widget? _frozen; // the deck as last built (kept while hidden)
   Timer? _idle;
 
   void _touched() {
@@ -153,24 +154,38 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (secs <= 0) return;
     _idle = Timer(Duration(seconds: secs), () async {
       if (!mounted || state.editing || dragging || saverOn) return;
+      // A finger is still down (holding push-to-talk, a slider…): not idle.
+      if (_fingers > 0) {
+        _touched();
+        return;
+      }
       final onTop = ModalRoute.of(context)?.isCurrent ?? true;
       if (!onTop && fullOpen.value == 0) return; // a sheet or another page is open
       // A fullscreen view is open: it becomes the screensaver in place.
       if (fullOpen.value > 0) {
-        saverRequest.value = 'auto';
+        saverRequest.value++;
         return;
       }
       if (_menu.value > 0) _closeMenu();
+      final touches = _touches;
       if (pager.hasClients && page != 0) {
         await pager.animateToPage(0, duration: const Duration(milliseconds: 600), curve: Curves.easeInOutCubic);
       }
-      if (mounted && !saverOn) _home.currentState?.startSaver();
+      // Touched while it slid back to Home: not idle any more.
+      if (mounted && !saverOn && touches == _touches) _home.currentState?.startSaver();
     });
   }
 
   // Touches anywhere, including fullscreen views above the deck.
+  int _fingers = 0, _touches = 0;
   void _anyPointer(PointerEvent e) {
-    if (e is PointerDownEvent) _touched();
+    if (e is PointerDownEvent) {
+      _fingers++;
+      _touches++;
+      _touched();
+    } else if (e is PointerUpEvent || e is PointerCancelEvent) {
+      _fingers = math.max(0, _fingers - 1);
+    }
   }
 
   /// Your screens, minus any that only hold a Glance (Home replaces it).
@@ -287,9 +302,34 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
             onLongPressStart: state.editing ? null : _longPress,
             // A fullscreen view opening: Home recedes a little behind it (iOS-like).
             child: AnimatedBuilder(
-              animation: homeRecede,
-              builder: (context, child) => Transform.scale(scale: 1 - 0.06 * homeRecede.value, child: child),
-              child: _scaffold(context),
+              animation: homeOut,
+              // An expansion: the rest of Home fades and settles back first.
+              // Always the same structure (never re-parents Home mid-animation).
+              // A veil, not an Opacity layer (no offscreen pass); once fully
+              // covered, Home isn't drawn at all.
+              builder: (context, child) {
+                final o = homeOut.value;
+                // A black floor, so skipping Home never shows the window colour.
+                return ColoredBox(
+                  color: Colors.black,
+                  child: Visibility.maintain(
+                    visible: o < 0.999,
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        Transform.scale(scale: 1 - 0.04 * o, child: child),
+                        IgnorePointer(
+                          child: ColoredBox(
+                            color: Colors.black.withValues(alpha: o),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+              child: RepaintBoundary(child: _scaffold(context)),
             ),
           ),
           // The left menu: half the screen, over the deck.
@@ -373,11 +413,14 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     return Scaffold(
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: state,
+          listenable: Listenable.merge([state, homeFrozen]),
           builder: (context, _) {
+            // Fully covered by an expanded view: don't rebuild (same widget =
+            // nothing to do). It refreshes the moment a collapse starts.
+            if (homeFrozen.value && _frozen != null) return _frozen!;
             final layout = state.layout;
             final deck = DeckLayout(layout?.form ?? '', layout?.cols ?? 1, layout?.rows ?? 1, _deckPages);
-            return Padding(
+            return _frozen = Padding(
               padding: const EdgeInsets.fromLTRB(14, 8, 14, 2),
               child: Column(
                 children: [

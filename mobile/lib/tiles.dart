@@ -715,7 +715,9 @@ class StatTile extends StatelessWidget {
   final DeckState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: state.statsTick, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
     final st = state.stats;
     final metric = tile.metric ?? 'cpu';
     String value = '–', sub = '';
@@ -947,7 +949,9 @@ class AiSessionsTile extends StatelessWidget {
   final bool embedded;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: state.aiTick, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
     final ai = state.ai;
     final sessions = ((ai?['sessions'] as List?) ?? const []).cast<Map>();
     return Module(

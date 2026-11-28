@@ -3,6 +3,7 @@
 // everything that wants your attention. The same cover-flow runs as a
 // screensaver; a tap wakes the music controls.
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -11,7 +12,6 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
-import 'fullscreen.dart' show kSpring;
 import 'tiles.dart';
 
 /// One card in the cover-flow.
@@ -601,7 +601,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
     );
   }
 
-  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', curve: kSpring, reverseCurve: kSpring.flipped, child: child) : child;
+  Widget _maybeHero(Widget child) => widget.heroFront ? Hero(tag: 'np-art', curve: Curves.linear, child: child) : child;
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
     final d = i - pos;
@@ -642,8 +642,7 @@ class _CoverFlowStageState extends State<CoverFlowStage> with TickerProviderStat
         child: widget.heroFront && cv.current
             ? Hero(
                 tag: 'np-art',
-                curve: kSpring,
-                reverseCurve: kSpring.flipped,
+                curve: Curves.linear,
                 child: _CoverCard(
                   cover: cv,
                   side: g.side,
@@ -776,7 +775,7 @@ class _HomeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ClipOval(
-    child: BackdropFilter(
+    child: _NoBlur(
       filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
       child: Container(
         width: size,
@@ -948,7 +947,7 @@ class PlayerCapsule extends StatelessWidget {
     final outMuted = state.audio.outputs.where((o) => o.isDefault).firstOrNull?.mute ?? false;
     return ClipRRect(
       borderRadius: BorderRadius.circular(40),
-      child: BackdropFilter(
+      child: _NoBlur(
         filter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
           height: 64,
@@ -1006,13 +1005,7 @@ class PlayerCapsule extends StatelessWidget {
                           ],
                         ),
                         // Thin progress along the bottom of the chip.
-                        if (pos != null && len != null && len > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: LinearProgressIndicator(value: pos / len, minHeight: 2.5, color: Colors.white, backgroundColor: Colors.white12),
-                          ),
+                        if (pos != null && len != null && len > 0) Positioned(left: 0, right: 0, bottom: 0, child: _LiveBar(state: state)),
                       ],
                     ),
                   ),
@@ -1196,4 +1189,52 @@ List<Widget> glanceAlerts(DeckState s) {
     if (it['accent'] == 'orange') out.add(row(Icons.event_rounded, kOrange, '${it['title']} ${it['trailing']}', it['sub'] ?? ''));
   }
   return out;
+}
+
+/// Live blur is very costly on Android (it re-renders what's behind every
+/// frame); these surfaces use a tinted fill instead.
+class _NoBlur extends StatelessWidget {
+  const _NoBlur({required this.filter, required this.child});
+  final ui.ImageFilter filter;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => child;
+}
+
+/// The capsule's progress line; advances by itself (position updates from
+/// the PC don't rebuild the deck).
+class _LiveBar extends StatefulWidget {
+  const _LiveBar({required this.state});
+  final DeckState state;
+  @override
+  State<_LiveBar> createState() => _LiveBarState();
+}
+
+class _LiveBarState extends State<_LiveBar> {
+  Timer? _t;
+  @override
+  void initState() {
+    super.initState();
+    _t = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final np = widget.state.nowPlaying;
+    final pos = np?.positionMs, len = np?.lengthMs;
+    return LinearProgressIndicator(
+      value: pos != null && len != null && len > 0 ? (pos / len).clamp(0.0, 1.0) : 0,
+      minHeight: 2.5,
+      color: Colors.white,
+      backgroundColor: Colors.white12,
+    );
+  }
 }

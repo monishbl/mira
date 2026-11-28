@@ -9,36 +9,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
-import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'glance.dart';
 import 'main.dart' show DeckGrid, showControlGallery;
 import 'tiles.dart';
-
-/// iOS-like motion: a nearly critically damped spring, as a curve, so the
-/// window, the content and every flying piece move as one.
-class SpringCurve extends Curve {
-  const SpringCurve();
-  static final _sim = SpringSimulation(const SpringDescription(mass: 1, stiffness: 320, damping: 36), 0, 1, 0);
-  static const _settle = 0.42; // seconds of spring time mapped onto 0..1
-  static final _end = _sim.x(_settle);
-
-  @override
-  double transformInternal(double t) => t >= 1 ? 1 : (_sim.x(t * _settle) / _end).clamp(0.0, 1.0);
-}
-
-const kSpring = SpringCurve();
-
-/// 0..1 while a fullscreen view opens: Home recedes behind it.
-final homeRecede = ValueNotifier<double>(0);
-
-double _springOf(Animation<double> a) =>
-    (a.status == AnimationStatus.reverse || a.status == AnimationStatus.dismissed) ? kSpring.flipped.transform(a.value) : kSpring.transform(a.value);
 
 /// Names of the fullscreen views.
 const fullNames = {
@@ -51,383 +29,15 @@ const fullNames = {
   'grid': 'Core grid',
 };
 
-/// A piece that moves between a card and its fullscreen view (time,
-/// temperature, a list row…). Mid-flight it cross-morphs: the card's
-/// version fades into the fullscreen one while both scale to the moving
-/// box, so nothing re-lays out, clips or jumps.
-Widget morph(String tag, Widget child, {BoxFit fit = BoxFit.contain, Alignment align = Alignment.centerLeft}) => Hero(
-  tag: tag,
-  curve: kSpring,
-  reverseCurve: kSpring.flipped,
-  flightShuttleBuilder: (context, anim, dir, from, to) {
-    Widget shot(BuildContext c) {
-      final box = c.findRenderObject() as RenderBox?;
-      final size = box != null && box.hasSize ? box.size : Size.zero;
-      return FittedBox(
-        fit: fit,
-        alignment: align,
-        child: SizedBox.fromSize(size: size, child: (c.widget as Hero).child),
-      );
-    }
+/// Pieces used to fly between views; the morph (expand.dart) moves them now.
+Widget morph(String tag, Widget child, {BoxFit? fit, Alignment? align}) => child;
+Widget textHero(String tag, Widget child) => child;
 
-    final a = shot(from), b = shot(to);
-    return AnimatedBuilder(
-      animation: anim,
-      builder: (context, _) {
-        // 0→1 opening, 1→0 closing; t = how far from where this flight began.
-        final t = dir == HeroFlightDirection.push ? anim.value : 1 - anim.value;
-        // Short hand-over: the old piece is gone by 55%, the new one
-        // arrives from 35%, so the two barely overlap.
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Opacity(opacity: 1 - const Interval(0, 0.55).transform(t), child: a),
-            Opacity(opacity: const Interval(0.35, 1).transform(t), child: b),
-          ],
-        );
-      },
-    );
-  },
-  child: Material(type: MaterialType.transparency, child: child),
-);
-
-/// [morph] when there's a tag (only the first few rows/hours fly).
-Widget _maybeMorph(String? tag, Widget child, {BoxFit fit = BoxFit.contain}) => tag == null ? child : morph(tag, child, fit: fit);
-
-/// Old name, kept for the clock and temperature.
-Widget textHero(String tag, Widget child) => morph(tag, child);
-
-/// The card's panel on Home (the fullscreen window grows out of it).
+/// The card's panel on Home.
 const _cardColor = Color(0x47000000);
 Widget cardPanel(String kind, {bool full = false}) => DecoratedBox(
   decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 26)),
 );
-
-/// Where the fullscreen window is while you drag or pinch it (null = the
-/// whole screen); closing shrinks from there into the card.
-final _liveRect = ValueNotifier<Rect?>(null);
-
-/// A widget's rect on screen, for the window to grow out of.
-Rect? rectOf(BuildContext context) {
-  final box = context.findRenderObject() as RenderBox?;
-  if (box == null || !box.hasSize || !box.attached) return null;
-  return box.localToGlobal(Offset.zero) & box.size;
-}
-
-/// How many fullscreen views are open, and whether one is the screensaver.
-final fullOpen = ValueNotifier<int>(0);
-bool saverOn = false;
-
-/// Idle while a fullscreen view is open: it becomes the screensaver in
-/// place (dims, or morphs into the cover-flow when music plays) instead of
-/// closing and reopening. Set by the deck; the open view answers it.
-final saverRequest = ValueNotifier<String?>(null);
-
-/// What the screensaver shows: the cover-flow while music plays, else the
-/// open view (if any), else the clock.
-String saverKind(DeckState s, {String? open}) => (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
-
-/// Opens [kind] fullscreen, growing out of [from] (the card's rect), like
-/// an iOS app or widget opening: the card ([preview]) grows into the
-/// window and cross-fades into the view, Home recedes, and the shared
-/// pieces fly to their places, all on one spring.
-Future<void> openFull(BuildContext context, DeckState state, String kind, {bool saver = false, Rect? from, Widget? preview}) {
-  if (!saver) HapticFeedback.mediumImpact();
-  _liveRect.value = null;
-  final route = PageRouteBuilder<void>(
-    opaque: false,
-    transitionDuration: Duration(milliseconds: saver ? 600 : 370),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (context, a, s) => FullShell(state: state, kind: kind, saver: saver),
-    transitionsBuilder: (context, a, s, child) {
-      final size = MediaQuery.sizeOf(context);
-      final full = Offset.zero & size;
-      final start = from ?? Rect.fromCenter(center: full.center, width: size.width * 0.86, height: size.height * 0.86);
-      return AnimatedBuilder(
-        animation: Listenable.merge([a, _liveRect]),
-        builder: (context, _) {
-          final t = _springOf(a);
-          final live = _liveRect.value;
-          final r = Rect.lerp(start, live ?? full, t)!;
-          return Stack(
-            children: [
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: ColoredBox(color: Colors.black.withValues(alpha: 0.5 * a.value)),
-                ),
-              ),
-              Positioned.fromRect(
-                rect: r,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(26 * (1 - t) + (live == null ? 0 : 28 * t)),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ColoredBox(color: Color.lerp(_cardColor, Colors.black, const Interval(0, 0.3).transform(a.value))!),
-                      // The view, laid out full size and scaled into the window.
-                      Opacity(
-                        opacity: const Interval(0.2, 0.75).transform(a.value),
-                        child: FittedBox(
-                          fit: BoxFit.cover,
-                          child: SizedBox.fromSize(size: size, child: child),
-                        ),
-                      ),
-                      // The card itself, grown with the window, fading out.
-                      if (preview != null && from != null)
-                        IgnorePointer(
-                          child: Opacity(
-                            opacity: 1 - const Interval(0, 0.5).transform(a.value),
-                            child: FittedBox(
-                              fit: BoxFit.cover,
-                              child: SizedBox.fromSize(
-                                size: from.size,
-                                child: HeroMode(enabled: false, child: preview),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  );
-  final done = Navigator.of(context).push(route);
-  route.animation?.addListener(() => homeRecede.value = _springOf(route.animation!));
-  return done;
-}
-
-class FullShell extends StatefulWidget {
-  const FullShell({super.key, required this.state, required this.kind, this.saver = false});
-  final DeckState state;
-  final String kind;
-  final bool saver;
-
-  @override
-  State<FullShell> createState() => _FullShellState();
-}
-
-class _FullShellState extends State<FullShell> with SingleTickerProviderStateMixin {
-  double _dy = 0, _pinch = 1;
-  late final AnimationController _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 320));
-  final Map<int, Offset> _pts = {};
-  double? _pinch0;
-  bool _closing = false;
-
-  late String _kind = widget.kind;
-  late bool _saver = widget.saver;
-  String? _before; // the view you had open before it became the screensaver
-
-  // Screensaver: drift a few px now and then (burn-in), dim by time of day.
-  Timer? _drift;
-  int _shift = 0;
-  static const _shifts = [Offset.zero, Offset(4, 3), Offset(-3, 5), Offset(5, -3), Offset(-5, -4), Offset(2, -5), Offset(-4, 2)];
-
-  @override
-  void initState() {
-    super.initState();
-    fullOpen.value++;
-    saverRequest.addListener(_onSaverRequest);
-    if (_saver) _startSaver();
-    _back.addListener(() => _setDrag(_dy * (1 - _back.value), _pinch + (1 - _pinch) * _back.value));
-  }
-
-  @override
-  void dispose() {
-    fullOpen.value--;
-    _liveRect.value = null;
-    saverRequest.removeListener(_onSaverRequest);
-    if (_saver) saverOn = false;
-    _drift?.cancel();
-    _back.dispose();
-    super.dispose();
-  }
-
-  void _startSaver() {
-    saverOn = true;
-    _drift?.cancel();
-    _drift = Timer.periodic(const Duration(seconds: 40), (_) => setState(() => _shift = (_shift + 1) % _shifts.length));
-  }
-
-  void _onSaverRequest() {
-    final req = saverRequest.value;
-    if (req == null || _saver || _closing || !mounted) return;
-    final k = req == 'auto' ? saverKind(widget.state, open: _kind) : req;
-    scheduleMicrotask(() => saverRequest.value = null);
-    setState(() {
-      _before = _kind;
-      _kind = k;
-      _saver = true;
-      _dy = 0;
-      _pinch = 1;
-    });
-    _startSaver();
-  }
-
-  /// One touch: back to the view you had open, or out to Home.
-  void _wake() {
-    if (_before != null) {
-      _drift?.cancel();
-      saverOn = false;
-      setState(() {
-        _kind = _before!;
-        _before = null;
-        _saver = false;
-        _shift = 0;
-      });
-    } else {
-      _close();
-    }
-  }
-
-  void _close() {
-    if (_closing) return;
-    _closing = true;
-    HapticFeedback.selectionClick();
-    Navigator.of(context).maybePop();
-  }
-
-  void _springBack() => _back.forward(from: 0);
-
-  /// Swipe/pinch: shrink and move the window itself.
-  void _setDrag(double dy, double pinch) {
-    _dy = dy;
-    _pinch = pinch;
-    final size = MediaQuery.sizeOf(context);
-    final p = (_dy / (size.height * 0.6)).clamp(0.0, 1.0);
-    final s = (1 - p * 0.25) * _pinch;
-    _liveRect.value = (s >= 0.999 && _dy < 0.5)
-        ? null
-        : Rect.fromCenter(center: Offset(size.width / 2, size.height / 2 + _dy * 0.6), width: size.width * s, height: size.height * s);
-  }
-
-  bool get _night {
-    final h = clockNow().hour;
-    return h >= 22 || h < 7;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final h = MediaQuery.sizeOf(context).height;
-    // Changing view in place (to or from the screensaver): cross-fade with a
-    // slight zoom, so it reads as one surface turning into another.
-    final content = AnimatedSwitcher(
-      duration: const Duration(milliseconds: 700),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (c, a) => FadeTransition(
-        opacity: a,
-        child: ScaleTransition(scale: Tween(begin: 0.96, end: 1.0).animate(a), child: c),
-      ),
-      layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, ?cur]),
-      child: KeyedSubtree(
-        key: ValueKey('$_kind$_saver'),
-        child: ListenableBuilder(listenable: widget.state, builder: (context, _) => _content()),
-      ),
-    );
-    final night = _night;
-    // A tap that nothing on screen handles (empty space, text,
-    // backgrounds) goes back; buttons and items win their own taps.
-    final body = GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _saver ? null : _close,
-      child: SafeArea(child: content),
-    );
-    return Material(
-      color: Colors.transparent,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Listener(
-            // Pinch in to go back.
-            onPointerDown: (e) {
-              _pts[e.pointer] = e.position;
-              if (_pts.length == 2) _pinch0 = (_pts.values.first - _pts.values.last).distance;
-            },
-            onPointerMove: (e) {
-              if (!_pts.containsKey(e.pointer) || _saver) return;
-              _pts[e.pointer] = e.position;
-              final p0 = _pinch0;
-              if (_pts.length == 2 && p0 != null && p0 > 0) {
-                final s = ((_pts.values.first - _pts.values.last).distance / p0).clamp(0.4, 1.0);
-                _setDrag(_dy, 0.6 + 0.4 * s);
-                if (s < 0.72) {
-                  _pinch0 = null;
-                  _close();
-                }
-              }
-            },
-            onPointerUp: (e) {
-              _pts.remove(e.pointer);
-              if (_pts.length < 2 && _pinch0 != null && !_closing) {
-                _pinch0 = null;
-                _springBack();
-              }
-            },
-            onPointerCancel: (e) => _pts.remove(e.pointer),
-            // Swipe down: shrinks with the finger; let go past a third to leave.
-            child: GestureDetector(
-              onVerticalDragUpdate: _saver
-                  ? null
-                  : (d) {
-                      if (_pts.length > 1) return;
-                      _setDrag(math.max(0, _dy + d.delta.dy), _pinch);
-                    },
-              onVerticalDragEnd: _saver
-                  ? null
-                  : (d) {
-                      if (_dy > h * 0.18 || (d.primaryVelocity ?? 0) > 900) {
-                        _close();
-                      } else {
-                        _springBack();
-                      }
-                    },
-              child: TweenAnimationBuilder<Offset>(
-                tween: Tween(end: _saver ? _shifts[_shift] : Offset.zero),
-                duration: const Duration(seconds: 3),
-                curve: Curves.easeInOut,
-                builder: (context, o, child) => Transform.translate(offset: o, child: child),
-                child: body,
-              ),
-            ),
-          ),
-          // Screensaver dim, by time of day; one touch wakes (nothing else).
-          IgnorePointer(
-            ignoring: !_saver,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: (_) => _wake(),
-              onVerticalDragStart: (_) => _wake(),
-              onHorizontalDragStart: (_) => _wake(),
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(end: _saver ? (night ? 0.75 : 0.4) : 0),
-                duration: Duration(milliseconds: _saver ? 1400 : 350),
-                curve: Curves.easeInOut,
-                builder: (context, v, _) =>
-                    v < 0.005 ? const SizedBox.expand() : ColoredBox(color: (night ? const Color(0xFF120800) : Colors.black).withValues(alpha: v)),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _content() => switch (_kind) {
-    'clock' => ClockFaces(state: widget.state),
-    'music' => _MusicFull(state: widget.state, saver: _saver),
-    'weather' => _WeatherFull(state: widget.state),
-    'calendar' => _TwoPane(state: widget.state, kind: 'calendar'),
-    'ai' => _TwoPane(state: widget.state, kind: 'ai'),
-    'notifs' => _TwoPane(state: widget.state, kind: 'notifs'),
-    'grid' => _GridFull(state: widget.state),
-    _ => const SizedBox.shrink(),
-  };
-}
 
 // ---- clock faces ----------------------------------------------------------------------
 
@@ -440,15 +50,18 @@ String dateLine(DateTime d) {
 
 /// Swipe between big digits, flip, analog and world clocks.
 class ClockFaces extends StatefulWidget {
-  const ClockFaces({super.key, required this.state});
+  const ClockFaces({super.key, required this.state, this.initialFace});
   final DeckState state;
+
+  /// Start on this face (else the last one used).
+  final int? initialFace;
   @override
   State<ClockFaces> createState() => _ClockFacesState();
 }
 
 class _ClockFacesState extends State<ClockFaces> {
   static int _lastFace = 0;
-  late final _pager = PageController(initialPage: _lastFace);
+  late final _pager = PageController(initialPage: widget.initialFace ?? _lastFace);
   late Timer _tick;
   DateTime _now = clockNow();
 
@@ -483,7 +96,7 @@ class _ClockFacesState extends State<ClockFaces> {
               aspectRatio: 1,
               child: Padding(
                 padding: const EdgeInsets.all(28),
-                child: CustomPaint(painter: _Dial(_now)),
+                child: CustomPaint(painter: Dial(_now)),
               ),
             ),
           ),
@@ -660,9 +273,12 @@ class _Flap extends StatelessWidget {
   );
 }
 
-class _Dial extends CustomPainter {
-  _Dial(this.now);
+class Dial extends CustomPainter {
+  Dial(this.now, {this.fade = 1});
   final DateTime now;
+
+  /// Dims through the paint colours (no offscreen layer).
+  final double fade;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -674,7 +290,7 @@ class _Dial extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
-        ..color = Colors.white24,
+        ..color = Colors.white24.withValues(alpha: Colors.white24.a * fade),
     );
     for (var i = 0; i < 12; i++) {
       final a = i * math.pi / 6;
@@ -685,7 +301,7 @@ class _Dial extends CustomPainter {
         Paint()
           ..strokeWidth = i % 3 == 0 ? 3 : 1.5
           ..strokeCap = StrokeCap.round
-          ..color = Colors.white54,
+          ..color = Colors.white54.withValues(alpha: Colors.white54.a * fade),
       );
     }
     void hand(double turns, double len, double w, Color col) {
@@ -696,18 +312,18 @@ class _Dial extends CustomPainter {
         Paint()
           ..strokeWidth = w
           ..strokeCap = StrokeCap.round
-          ..color = col,
+          ..color = col.withValues(alpha: col.a * fade),
       );
     }
 
     hand((now.hour % 12 + now.minute / 60) / 12, 0.5, 6, kText);
     hand((now.minute + now.second / 60) / 60, 0.74, 4, kText);
     hand(now.second / 60, 0.82, 1.6, kRed);
-    canvas.drawCircle(c, 5, Paint()..color = kRed);
+    canvas.drawCircle(c, 5, Paint()..color = kRed.withValues(alpha: kRed.a * fade));
   }
 
   @override
-  bool shouldRepaint(_Dial old) => old.now.second != now.second;
+  bool shouldRepaint(Dial old) => old.fade != fade || old.now.second != now.second;
 }
 
 bool _tzReady = false;
@@ -870,15 +486,15 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
 
 // ---- music --------------------------------------------------------------------------
 
-class _MusicFull extends StatefulWidget {
-  const _MusicFull({required this.state, required this.saver});
+class MusicFull extends StatefulWidget {
+  const MusicFull({required this.state, required this.saver});
   final DeckState state;
   final bool saver;
   @override
-  State<_MusicFull> createState() => _MusicFullState();
+  State<MusicFull> createState() => _MusicFullState();
 }
 
-class _MusicFullState extends State<_MusicFull> {
+class _MusicFullState extends State<MusicFull> {
   bool _bar = false;
   Timer? _hide, _tick;
   DateTime _now = clockNow();
@@ -973,137 +589,26 @@ List<Color> skyFor(Map<String, dynamic>? w) {
   return const [Color(0xFF0B1026), Color(0xFF1B2A4A), Color(0xFF060914)];
 }
 
-class _WeatherFull extends StatelessWidget {
-  const _WeatherFull({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final w = state.weather;
-    if (w == null)
-      return const Center(
-        child: Text('Set a city in the admin panel (Integrations → Weather)', style: TextStyle(color: kMuted)),
-      );
-    final day = w['is_day'] == true;
-    final code = (w['code'] as num).toInt();
-    final (icon, desc) = wmo(code, day);
-    final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
-    String t(num v) => '${v.round()}$unit';
-    final hourly = (w['hourly'] as List).cast<List>().take(12).toList();
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: skyFor(w)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(36, 48, 36, 24),
-        child: Column(
-          children: [
-            Expanded(
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 260,
-                    child: textHero(
-                      'wx-deg',
-                      FittedBox(
-                        child: Text(
-                          t(w['temp'] as num),
-                          style: const TextStyle(color: Colors.white, fontSize: 160, fontWeight: FontWeight.w200, height: 1),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 24),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            morph('wx-icon', Icon(icon, color: Colors.white, size: 34), align: Alignment.center),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: morph(
-                                'wx-desc',
-                                Text(
-                                  desc,
-                                  style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w500),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${'${w['place']}'.split(',').first} · H ${t(w['high'] as num)}  L ${t(w['low'] as num)}',
-                          style: const TextStyle(color: Colors.white70, fontSize: 16),
-                        ),
-                        Text(
-                          'Feels ${t(w['feels'] as num)} · Humidity ${w['humidity']}% · Wind ${(w['wind_kmh'] as num).round()} km/h',
-                          style: const TextStyle(color: Colors.white70, fontSize: 16),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(
-              height: 86,
-              child: Row(
-                children: [
-                  for (final (i, hh) in hourly.indexed)
-                    Expanded(
-                      child: _maybeMorph(
-                        i < 5 ? 'wx-h$i' : null,
-                        Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(14)),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text('${(hh[0] as num).toInt().toString().padLeft(2, '0')}:00', style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
-                              Icon(wmo((hh[2] as num).toInt(), true).$1, color: Colors.white, size: 18),
-                              Text(
-                                t(hh[1] as num),
-                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // ---- lists: calendar, AI, notifications (two panes) -----------------------------------------
 
-class _Row {
-  const _Row(this.title, this.sub, this.detail, {this.hot = false, this.id});
+class RowItem {
+  const RowItem(this.title, this.sub, this.detail, {this.hot = false, this.id});
   final String title, sub, detail;
   final bool hot;
   final String? id;
 }
 
-List<_Row> _rowsFor(DeckState s, String kind) {
+List<RowItem> rowsFor(DeckState s, String kind) {
   switch (kind) {
     case 'calendar':
       return [
         for (final e in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>())
-          _Row(e['title'] ?? '', '${e['sub'] ?? ''}', '${e['trailing'] ?? ''}', hot: e['accent'] == 'orange'),
+          RowItem(e['title'] ?? '', '${e['sub'] ?? ''}', '${e['trailing'] ?? ''}', hot: e['accent'] == 'orange'),
       ];
     case 'ai':
       return [
         for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>())
-          _Row(
+          RowItem(
             a['title'] ?? '',
             switch (a['status']) {
               'waiting' => 'Needs you',
@@ -1122,145 +627,8 @@ List<_Row> _rowsFor(DeckState s, String kind) {
           ),
       ];
     default:
-      return [for (final n in s.notifications) _Row('${n['app']} · ${n['title']}', n['body'] ?? '', n['body'] ?? '')];
+      return [for (final n in s.notifications) RowItem('${n['app']} · ${n['title']}', n['body'] ?? '', n['body'] ?? '')];
   }
-}
-
-class _TwoPane extends StatefulWidget {
-  const _TwoPane({required this.state, required this.kind});
-  final DeckState state;
-  final String kind;
-  @override
-  State<_TwoPane> createState() => _TwoPaneState();
-}
-
-class _TwoPaneState extends State<_TwoPane> {
-  int _sel = 0;
-
-  @override
-  Widget build(BuildContext context) {
-    final rows = _rowsFor(widget.state, widget.kind);
-    if (rows.isEmpty) {
-      return Center(
-        child: Text(switch (widget.kind) {
-          'calendar' => 'Nothing on today',
-          'ai' => 'No AI sessions',
-          _ => 'No notifications',
-        }, style: const TextStyle(color: kMuted, fontSize: 16)),
-      );
-    }
-    final sel = _sel.clamp(0, rows.length - 1);
-    final r = rows[sel];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 56, 24, 20),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: MediaQuery.sizeOf(context).width * 0.38,
-            child: ListView.separated(
-              padding: EdgeInsets.zero,
-              itemCount: rows.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (context, i) =>
-                  _maybeMorph(i < 3 ? '${widget.kind}-row-$i' : null, _item(rows[i], i == sel, () => setState(() => _sel = i)), fit: BoxFit.fill),
-            ),
-          ),
-          const SizedBox(width: 18),
-          Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              transitionBuilder: (c, a) => FadeTransition(
-                opacity: a,
-                child: SlideTransition(
-                  position: Tween(begin: const Offset(0.03, 0), end: Offset.zero).animate(a),
-                  child: c,
-                ),
-              ),
-              child: Container(
-                key: ValueKey(sel),
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.05), borderRadius: BorderRadius.circular(22)),
-                child: ListView(
-                  padding: EdgeInsets.zero,
-                  children: [
-                    if (r.hot) Align(alignment: Alignment.centerLeft, child: _pill(widget.kind == 'calendar' ? 'Soon' : 'Needs you')),
-                    Text(
-                      r.title,
-                      style: const TextStyle(color: kText, fontSize: 24, fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(r.sub, style: const TextStyle(color: kMuted, fontSize: 16)),
-                    const SizedBox(height: 14),
-                    if (r.detail != r.sub) Text(r.detail, style: const TextStyle(color: Color(0xFFC9C9D1), fontSize: 16, height: 1.45)),
-                    if (widget.kind == 'ai' && r.id != null) ...[
-                      const SizedBox(height: 18),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.icon(
-                          onPressed: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => AiSessionScreen(state: widget.state, id: r.id!),
-                            ),
-                          ),
-                          icon: const Icon(Icons.open_in_full_rounded, size: 18),
-                          label: const Text('Agents, worktrees and activity'),
-                          style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _pill(String t) => Container(
-    margin: const EdgeInsets.only(bottom: 8),
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-    decoration: BoxDecoration(color: kOrange.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(8)),
-    child: Text(
-      t,
-      style: const TextStyle(color: kOrange, fontSize: 11.5, fontWeight: FontWeight.w700),
-    ),
-  );
-
-  Widget _item(_Row r, bool on, VoidCallback tap) => GestureDetector(
-    onTap: () {
-      HapticFeedback.selectionClick();
-      tap();
-    },
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: on ? 0.14 : 0.06),
-        borderRadius: BorderRadius.circular(16),
-        border: r.hot ? Border.all(color: kOrange.withValues(alpha: 0.5)) : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            r.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
-          ),
-          Text(
-            r.sub,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: kMuted, fontSize: 12.5),
-          ),
-        ],
-      ),
-    ),
-  );
 }
 
 // ---- core grid -------------------------------------------------------------------------
@@ -1378,14 +746,14 @@ class CoreGrid extends StatelessWidget {
   }
 }
 
-class _GridFull extends StatefulWidget {
-  const _GridFull({required this.state});
+class GridFull extends StatefulWidget {
+  const GridFull({required this.state});
   final DeckState state;
   @override
-  State<_GridFull> createState() => _GridFullState();
+  State<GridFull> createState() => _GridFullState();
 }
 
-class _GridFullState extends State<_GridFull> {
+class _GridFullState extends State<GridFull> {
   bool _edit = false;
 
   @override

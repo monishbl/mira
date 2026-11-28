@@ -468,7 +468,9 @@ class DeckState extends ChangeNotifier {
           unawaited(Background.update(statusText));
         }
       case link.LinkEvent_Message(:final json):
-        _onMessage(jsonDecode(json) as Map<String, dynamic>);
+        // Routine ticks (song position, PC stats) don't rebuild the deck.
+        final msg = jsonDecode(json) as Map<String, dynamic>;
+        if (!_onMessage(msg)) return;
       case link.LinkEvent_Art(:final key, :final bytes):
         if (art.length > 40) art.clear();
         art[key] = bytes;
@@ -500,7 +502,23 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _onMessage(Map<String, dynamic> m) {
+  /// AI token ticks (AI tiles listen to this).
+  final aiTick = ChangeNotifier();
+  String _aiSig = '';
+  static String _aiSignature(dynamic body) {
+    final sessions = ((body?['sessions'] as List?) ?? const []).cast<Map>();
+    final quota = (((body?['usage'] as Map?)?['quota'] as List?) ?? const []).cast<Map>();
+    return [
+      for (final a in sessions) '${a['id']}|${a['title']}|${a['status']}|${a['detail']}|${a['agents_running']}',
+      for (final q in quota) '${q['label']}|${(q['used_pct'] as num?)?.round()}',
+    ].join(';');
+  }
+
+  /// PC stats ticks (StatTiles listen to this, not to the whole state).
+  final statsTick = ChangeNotifier();
+
+  /// Applies a message; false = nothing the deck needs to rebuild for.
+  bool _onMessage(Map<String, dynamic> m) {
     final type = m.keys.first;
     final body = m[type];
     switch (type) {
@@ -531,6 +549,13 @@ class DeckState extends ChangeNotifier {
       case 'NowPlaying':
         final next = body == null ? null : NowPlaying(body);
         final prev = nowPlaying;
+        // Only the position moved: keep it (it's extrapolated between
+        // updates anyway) without rebuilding everything.
+        final seeked = !(next?.playing ?? true) && ((prev?.positionMs ?? 0) - (next?.positionMs ?? 0)).abs() > 1500;
+        if (prev != null && next != null && _sameTrackState(prev, next) && !seeked) {
+          nowPlaying = next;
+          return false;
+        }
         if (prev != null && prev.title.isNotEmpty && (next == null || next.title != prev.title || next.artist != prev.artist)) {
           history.removeWhere((h) => h.title == prev.title && h.artist == prev.artist);
           history.add(prev);
@@ -543,6 +568,9 @@ class DeckState extends ChangeNotifier {
         stats = body;
         _push(cpuHistory, (body['cpu_pct'] as num).toDouble());
         _push(netHistory, ((body['net_rx_bps'] as num) + (body['net_tx_bps'] as num)).toDouble());
+        // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+        statsTick.notifyListeners();
+        return false;
       case 'Focus':
         focusedApp = body == null ? null : body['app'] as String?;
       case 'ShowPage':
@@ -553,6 +581,18 @@ class DeckState extends ChangeNotifier {
       case 'PcAudioFormat':
         phoneMedia.onPcAudioFormat(body['rate'], body['channels']);
       case 'Ai':
+        // Token counts tick constantly while an agent works: only the AI
+        // views redraw for that; the deck rebuilds when a session's state
+        // or the limits change.
+        final sig = _aiSignature(body);
+        final quiet = ai != null && sig == _aiSig;
+        _aiSig = sig;
+        if (quiet) {
+          ai = body;
+          // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+          aiTick.notifyListeners();
+          return false;
+        }
         ai = Map<String, dynamic>.from(body);
       case 'Notifications':
         notifications = [for (final n in (body as List).reversed) Map<String, dynamic>.from(n)];
@@ -578,7 +618,11 @@ class DeckState extends ChangeNotifier {
         lastToast = body['text'];
         toastSeq++;
     }
+    return true;
   }
+
+  static bool _sameTrackState(NowPlaying a, NowPlaying b) =>
+      a.title == b.title && a.artist == b.artist && a.playing == b.playing && a.artKey == b.artKey && a.lengthMs == b.lengthMs && a.json['player'] == b.json['player'];
 
   static void _push(List<double> l, double v) {
     l.add(v);
