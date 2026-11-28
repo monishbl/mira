@@ -118,6 +118,11 @@ pub enum ClientMsg {
     WatchLevels {
         on: bool,
     },
+    /// Claude usage limits are on screen: fetch them (only then; Anthropic
+    /// rate-limits the usage endpoint).
+    WatchQuota {
+        on: bool,
+    },
 }
 
 /// Datagram stream ids.
@@ -209,6 +214,13 @@ pub enum LayoutEdit {
     AddPageBelow {
         name: String,
         parent: String,
+    },
+    /// Show a weather or music widget another way (weather: "weather",
+    /// "sky", "sun", "hourly", "week", "text"; music: "player", "vinyl",
+    /// "visualizer", "lyrics", "upnext").
+    SetView {
+        tile: String,
+        view: String,
     },
 }
 
@@ -923,6 +935,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
+                "WatchQuota",
             ]
         );
     }

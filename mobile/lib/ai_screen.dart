@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'deck_state.dart';
 import 'theme.dart';
 import 'tiles.dart';
+import 'wsheets.dart' show showCard;
 
 String tokens(num n) => n >= 1e9
     ? '${(n / 1e9).toStringAsFixed(1)}B'
@@ -52,10 +53,19 @@ Widget chip(String text, Color color) => Container(
 
 // ---- session detail ------------------------------------------------------------
 
+/// A session's details: a floating card in the Widget style (a popup over
+/// the deck), its own page in Pebble.
+Future<void> openAiSession(BuildContext context, DeckState state, String id) => look.widget
+    ? showCard<void>(context, maxWidth: 760, builder: (_) => AiSessionScreen(state: state, id: id, inCard: true))
+    : Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSessionScreen(state: state, id: id)));
+
 class AiSessionScreen extends StatefulWidget {
-  const AiSessionScreen({super.key, required this.state, required this.id});
+  const AiSessionScreen({super.key, required this.state, required this.id, this.inCard = false});
   final DeckState state;
   final String id;
+
+  /// Shown in a floating card (transparent, a close button instead of back).
+  final bool inCard;
   @override
   State<AiSessionScreen> createState() => _AiSessionScreenState();
 }
@@ -78,7 +88,7 @@ class _AiSessionScreenState extends State<AiSessionScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    backgroundColor: kBg,
+    backgroundColor: widget.inCard ? Colors.transparent : kBg,
     body: SafeArea(
       child: ListenableBuilder(
         listenable: widget.state,
@@ -128,7 +138,7 @@ class _AiSessionScreenState extends State<AiSessionScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 12, 8),
       child: Row(children: [
-        IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_rounded, color: kText)),
+        IconButton(onPressed: () => Navigator.pop(context), icon: Icon(widget.inCard ? Icons.close_rounded : Icons.arrow_back_rounded, color: kText)),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -313,8 +323,41 @@ class _AiSessionScreenState extends State<AiSessionScreen> {
 
 // ---- usage & limits tile ------------------------------------------------------------
 
-class AiUsageTile extends StatelessWidget {
+class AiUsageTile extends StatefulWidget {
   const AiUsageTile({super.key, required this.state});
+  final DeckState state;
+  @override
+  State<AiUsageTile> createState() => _AiUsageTileState();
+}
+
+/// While on screen, the PC keeps the Claude limits fresh (and only then).
+class _AiUsageTileState extends State<AiUsageTile> {
+  bool _watching = false;
+
+  void _watch(bool on) {
+    if (on == _watching) return;
+    _watching = on;
+    widget.state.watchQuota(on);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _watch(TickerMode.valuesOf(context).enabled); // not while hidden offstage
+  }
+
+  @override
+  void dispose() {
+    _watch(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _AiUsageBody(state: widget.state);
+}
+
+class _AiUsageBody extends StatelessWidget {
+  const _AiUsageBody({required this.state});
   final DeckState state;
 
   @override

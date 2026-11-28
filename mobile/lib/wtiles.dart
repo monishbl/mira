@@ -530,6 +530,32 @@ String defaultStatStyle(String metric) => switch (metric) {
   _ => 'graph',
 };
 
+/// The ways a weather or music widget can look (view id, name, icon).
+const weatherLooks = [
+  ('weather', 'Now', Icons.wb_cloudy_rounded),
+  ('sky', 'Sky', Icons.landscape_rounded),
+  ('sun', 'Sunrise & sunset', Icons.wb_twilight_rounded),
+  ('hourly', 'Hourly', Icons.schedule_rounded),
+  ('week', 'Week', Icons.calendar_view_week_rounded),
+  ('text', 'In words', Icons.notes_rounded),
+];
+const musicLooks = [
+  ('player', 'Player', Icons.music_note_rounded),
+  ('vinyl', 'Vinyl', Icons.album_rounded),
+  ('visualizer', 'Visualizer', Icons.graphic_eq_rounded),
+  ('lyrics', 'Lyrics', Icons.lyrics_rounded),
+  ('upnext', 'Up next', Icons.queue_music_rounded),
+];
+
+/// A tile's look and the looks it can switch between (null: it has none).
+(String, List<(String, String, IconData)>)? looksOf(String kind, String? metric) => switch (kind) {
+  'Weather' => ('weather', weatherLooks),
+  'WeatherView' => (metric ?? 'sky', weatherLooks),
+  'NowPlaying' => ('player', musicLooks),
+  'MusicView' => (metric ?? 'vinyl', musicLooks),
+  _ => null,
+};
+
 /// Stat styles that make sense for [metric].
 const statStyles = {'gauge': 'Gauge', 'graph': 'Graph', 'number': 'Number'};
 

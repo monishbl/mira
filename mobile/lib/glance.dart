@@ -78,7 +78,7 @@ String _artistOf(Map q) =>
   final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
   final nowBytes = np?.artKey == null ? null : s.art[np!.artKey];
   ImageProvider? img(Map q) =>
-      q['image'] == null ? null : NetworkImage(q['image'] as String);
+      q['image'] == null ? null : s.cover(q['image'] as String);
   Cover current(Map? q) => Cover(
     title: np?.title ?? q?['title'] ?? '',
     artist: np?.artist ?? (q == null ? '' : _artistOf(q)),

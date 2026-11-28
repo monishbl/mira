@@ -1977,11 +1977,7 @@ class _ListMorphState extends State<_ListMorph> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: FilledButton.icon(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => AiSessionScreen(state: m.state, id: r.id!),
-                      ),
-                    ),
+                    onPressed: () => openAiSession(context, m.state, r.id!),
                     icon: const Icon(Icons.open_in_full_rounded, size: 18),
                     label: const Text('Agents, worktrees and activity'),
                     style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),

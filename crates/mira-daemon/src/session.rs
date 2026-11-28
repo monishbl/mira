@@ -75,6 +75,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut media = Media {
         stats: Some(StatsWatch::new(&hub.stats_watchers)),
         levels: None,
+        quota: None,
         sinks: Default::default(),
         pc_audio: None,
         session: session.clone(),
@@ -93,7 +94,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         send(ServerMsg::Forecast(f)).await;
     }
     let feeds = feeds_rx.borrow_and_update().clone();
-    push_feeds(&send, feeds, &mut sent_feeds).await;
+    push_feeds(&hub, &send, feeds, &mut sent_feeds, &mut sent_art).await;
     let notes = hub.config.borrow().notes.clone();
     send(ServerMsg::Notes(notes)).await;
     let cities = hub.config.borrow().integrations.world_cities.clone();
@@ -231,7 +232,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = feeds_rx.changed() => {
                 let feeds = feeds_rx.borrow_and_update().clone();
-                push_feeds(&send, feeds, &mut sent_feeds).await;
+                push_feeds(&hub, &send, feeds, &mut sent_feeds, &mut sent_art).await;
             }
             Ok(()) = weather_rx.changed() => {
                 let w = weather_rx.borrow_and_update().clone();
@@ -337,6 +338,7 @@ struct Media {
     /// Set while the phone shows stats (older apps never say: always on).
     stats: Option<StatsWatch>,
     levels: Option<StatsWatch>,
+    quota: Option<StatsWatch>,
     sinks: std::collections::HashMap<u8, crate::media::Sink>,
     pc_audio: Option<crate::media::PcAudio>,
     session: mira_link::SessionHandle,
@@ -484,6 +486,14 @@ async fn handle<F, Fut>(
         ClientMsg::WatchLevels { on } => {
             if on != media.levels.is_some() {
                 media.levels = on.then(|| StatsWatch::new(&hub.levels_watchers));
+            }
+        }
+        ClientMsg::WatchQuota { on } => {
+            if on != media.quota.is_some() {
+                media.quota = on.then(|| StatsWatch::new(&hub.quota_watchers));
+                if on {
+                    hub.quota_wake.notify_one();
+                }
             }
         }
         ClientMsg::SetVolume { target, volume } => {
@@ -680,13 +690,16 @@ fn catalog_for(hub: &Hub) -> Vec<mira_proto::CatalogEntry> {
 
 /// Sends only the feeds that changed since the last push.
 async fn push_feeds<F, Fut>(
+    hub: &Hub,
     send: &F,
     feeds: std::collections::BTreeMap<String, mira_proto::Feed>,
     sent: &mut HashMap<String, mira_proto::Feed>,
+    sent_art: &mut HashSet<String>,
 ) where
     F: Fn(ServerMsg) -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
+    let mut images = Vec::new();
     for (id, feed) in feeds {
         if sent.get(&id) != Some(&feed) {
             send(ServerMsg::Feed {
@@ -694,7 +707,22 @@ async fn push_feeds<F, Fut>(
                 feed: feed.clone(),
             })
             .await;
+            // Covers in the up-next queue: the PC fetches them and sends the
+            // bytes (keyed by their URL), so they show without internet on
+            // the phone.
+            if id == "queue" {
+                images.extend(feed.items.iter().filter_map(|i| i.image.clone()));
+            }
             sent.insert(id, feed);
+        }
+    }
+    for url in images.into_iter().take(40) {
+        if sent_art.contains(&url) || !(url.starts_with("https://") || url.starts_with("http://")) {
+            continue;
+        }
+        if let Some(bytes) = hub.art(&url).await {
+            sent_art.insert(url.clone());
+            send(ServerMsg::Art { key: url, bytes }).await;
         }
     }
 }

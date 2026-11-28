@@ -182,7 +182,8 @@ class Surface extends StatelessWidget {
   /// are still clipped; nothing else is.
   Widget _flat(Size size) {
     final r = radius ?? W.radius(size);
-    final fill = bare
+    // A picture is the fill (the flat colour used to be painted over the art).
+    final fill = bare || image != null
         ? Colors.transparent
         : switch (gradient) {
             LinearGradient g => Color.lerp(g.colors.first, g.colors.last, 0.5)!,

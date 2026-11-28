@@ -918,16 +918,32 @@ impl Ai {
 /// the user turns it on. Uses the login's current access token as-is (never
 /// refreshes it: Claude Code owns that) and talks only to api.anthropic.com.
 pub fn spawn_quota(hub: std::sync::Arc<crate::hub::Hub>) {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    // At most every 5 min, only while a phone shows the limits, and never
+    // sooner than Anthropic asks after a 429.
+    const EVERY: Duration = Duration::from_secs(300);
     tokio::spawn(async move {
         let mut cfg = hub.config.subscribe();
+        let mut last: Option<Instant> = None;
+        let mut wait_until: Option<Instant> = None;
+        let mut was_on = false;
         loop {
             let on = hub.config.borrow().integrations.claude_quota;
+            if on != was_on {
+                was_on = on;
+                last = None;
+            }
+            let watching = hub.quota_watchers.load(Ordering::Relaxed) > 0;
+            let due = last.is_none_or(|t| t.elapsed() >= EVERY) && wait_until.is_none_or(|t| Instant::now() >= t);
             if !on {
                 *hub.ai.quota.lock().unwrap() = (vec![], vec![], "off".into());
-            } else {
+            } else if watching && due {
+                last = Some(Instant::now());
                 let mut all = Vec::new();
                 let mut shares = Vec::new();
                 let mut notes = Vec::new();
+                let mut limited: Option<u64> = None;
                 for (profile, dir) in hub.ai.config_dirs() {
                     match fetch_quota(&hub.http, &dir).await {
                         Ok(v) => {
@@ -941,18 +957,42 @@ pub fn spawn_quota(hub: std::sync::Arc<crate::hub::Hub>) {
                                 x
                             }));
                         }
-                        Err(e) => notes.push(format!("{profile}: {e}")),
+                        Err(e) => match e.downcast_ref::<RateLimited>() {
+                            Some(RateLimited(secs)) => limited = Some(limited.unwrap_or(0).max(*secs)),
+                            None => notes.push(format!("{profile}: {e}")),
+                        },
                     }
                 }
-                *hub.ai.quota.lock().unwrap() = (all, shares, notes.join(" · "));
+                let mut q = hub.ai.quota.lock().unwrap();
+                if let Some(secs) = limited {
+                    // Keep showing the last numbers; try again when allowed.
+                    wait_until = Some(Instant::now() + Duration::from_secs(secs));
+                    notes.push(format!("Anthropic asked to wait — next update in {} min", secs.div_ceil(60)));
+                    if all.is_empty() {
+                        all = q.0.clone();
+                        shares = q.1.clone();
+                    }
+                }
+                *q = (all, shares, notes.join(" · "));
             }
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(300)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                _ = hub.quota_wake.notified() => {}
                 Ok(()) = cfg.changed() => {}
             }
         }
     });
 }
+
+/// Anthropic answered 429: wait this many seconds.
+#[derive(Debug)]
+struct RateLimited(u64);
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate limited ({} s)", self.0)
+    }
+}
+impl std::error::Error for RateLimited {}
 
 async fn fetch_quota(http: &reqwest::Client, dir: &Path) -> anyhow::Result<Value> {
     let creds: Value = serde_json::from_slice(&std::fs::read(dir.join(".credentials.json"))?)?;
@@ -972,6 +1012,15 @@ async fn fetch_quota(http: &reqwest::Client, dir: &Path) -> anyhow::Result<Value
         .timeout(Duration::from_secs(20))
         .send()
         .await?;
+    if r.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let secs = r
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(900);
+        return Err(RateLimited(secs.clamp(60, 3600)).into());
+    }
     if r.status() == reqwest::StatusCode::UNAUTHORIZED {
         anyhow::bail!("login expired (open this Claude Code profile once to refresh it)");
     }

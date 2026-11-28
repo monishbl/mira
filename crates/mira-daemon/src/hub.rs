@@ -61,6 +61,10 @@ pub struct Hub {
     /// Audio level bands (~30/s) while [`Hub::levels_watchers`] > 0.
     pub levels: tokio::sync::broadcast::Sender<Vec<u8>>,
     pub levels_watchers: Arc<std::sync::atomic::AtomicUsize>,
+    /// Phones showing Claude usage limits (fetched only while > 0), and a
+    /// nudge for when the first one appears.
+    pub quota_watchers: Arc<std::sync::atomic::AtomicUsize>,
+    pub quota_wake: Arc<tokio::sync::Notify>,
     /// List feeds (calendar, GitHub, queue, streams…) by id.
     pub feeds: watch::Sender<std::collections::BTreeMap<String, mira_proto::Feed>>,
     /// Feed tap handlers by feed id prefix ("queue", "twitch"…).
@@ -201,6 +205,8 @@ impl Hub {
             lyrics: watch::Sender::new(None),
             levels: tokio::sync::broadcast::channel(8).0,
             levels_watchers: Arc::default(),
+            quota_watchers: Arc::default(),
+            quota_wake: Arc::default(),
             feeds: watch::Sender::new(Default::default()),
             feed_taps: Default::default(),
             spotify: crate::feeds::music::Spotify::new(),
@@ -560,6 +566,25 @@ impl Hub {
                     .find(|t| t.id == tile)
                     .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
                 t.label = label.trim().chars().take(40).collect();
+            }
+            E::SetView { tile, view } => {
+                let t = layout
+                    .pages
+                    .iter_mut()
+                    .flat_map(|p| p.tiles.iter_mut())
+                    .find(|t| t.id == tile)
+                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+                const WEATHER: [&str; 5] = ["sky", "sun", "hourly", "week", "text"];
+                const MUSIC: [&str; 4] = ["vinyl", "visualizer", "lyrics", "upnext"];
+                let weather = matches!(t.kind, TileKind::Weather | TileKind::WeatherView { .. });
+                let music = matches!(t.kind, TileKind::NowPlaying | TileKind::MusicView { .. });
+                t.kind = match view.as_str() {
+                    "weather" if weather => TileKind::Weather,
+                    v if weather && WEATHER.contains(&v) => TileKind::WeatherView { view: v.into() },
+                    "player" if music => TileKind::NowPlaying,
+                    v if music && MUSIC.contains(&v) => TileKind::MusicView { view: v.into() },
+                    _ => anyhow::bail!("`{tile}` can't be shown as `{view}`"),
+                };
             }
             E::AddPage { name } => {
                 let id = unique_id(&layout, "page");
@@ -952,6 +977,7 @@ impl Hub {
             let resp = self
                 .http
                 .get(key)
+                .timeout(std::time::Duration::from_secs(5))
                 .send()
                 .await
                 .ok()?

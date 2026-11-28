@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, NetworkImage;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -197,6 +198,17 @@ class DeckState extends ChangeNotifier {
     if (now != before) _sendMsg({'WatchLevels': {'on': now}});
   }
 
+  /// Claude usage limits on screen somewhere: the PC fetches them only then
+  /// (Anthropic rate-limits that endpoint).
+  int _quotaWatchers = 0;
+  void watchQuota(bool on) {
+    final before = _quotaWatchers > 0;
+    _quotaWatchers = math.max(0, _quotaWatchers + (on ? 1 : -1));
+    final now = _quotaWatchers > 0;
+    // Only with a link (tests and previews before connecting have none).
+    if (now != before && (pressSink != null || _vitals != null)) _sendMsg({'WatchQuota': {'on': now}});
+  }
+
   /// Next 24 hours and 7 days: {hourly: [...], daily: [...]}.
   Map<String, dynamic>? forecast;
 
@@ -217,6 +229,13 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
   final Map<String, Uint8List> art = {};
+
+  /// A cover by its URL: the copy the PC sent if there is one (works with no
+  /// internet on the phone), else fetched from the web.
+  ImageProvider cover(String url) {
+    final b = art[url];
+    return b != null ? MemoryImage(b) : NetworkImage(url);
+  }
   LinkPath path = LinkPath.offline;
   bool usbUp = false, wifiUp = false;
   String? host;
@@ -796,7 +815,11 @@ class DeckState extends ChangeNotifier {
         final p = key.split(':');
         unawaited(_apkChunk(int.parse(p[1]), int.parse(p[2]), bytes));
       case link.LinkEvent_Art(:final key, :final bytes):
-        if (art.length > 40) art.clear();
+        // Oldest out first (queue covers arrive in batches; never drop them all).
+        art.remove(key);
+        while (art.length >= 120) {
+          art.remove(art.keys.first);
+        }
         art[key] = bytes;
       case link.LinkEvent_Reset():
         tileStates.clear();
@@ -848,6 +871,7 @@ class DeckState extends ChangeNotifier {
     switch (type) {
       case 'Welcome':
         if (_vitals != null) _syncStats(force: true);
+        if (_quotaWatchers > 0) _sendMsg({'WatchQuota': {'on': true}}); // a new session
         if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
         host = body['host'];
         final urls = [for (final u in body['lan_urls'] as List) u as String];
@@ -1075,6 +1099,7 @@ class DeckState extends ChangeNotifier {
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
   void undoRemove() => _send(jsonEncode('UndoRemove'));
   void moveTileToPage(String tile, String page) => _edit({'MoveToPage': {'tile': tile, 'page': page}});
+  void setTileView(String tile, String view) => _edit({'SetView': {'tile': tile, 'view': view}});
   void setTileLabel(String tile, String label) => _edit({'SetLabel': {'tile': tile, 'label': label}});
 
   void renamePage(String page, String name) => _edit({'RenamePage': {'page': page, 'name': name}});

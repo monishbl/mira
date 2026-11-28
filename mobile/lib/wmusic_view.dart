@@ -272,7 +272,7 @@ class QueuePage extends StatelessWidget {
                                       dimension: 48,
                                       child: q['image'] == null
                                           ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4))
-                                          : Image.network(q['image'] as String, fit: BoxFit.cover, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
+                                          : Image(image: state.cover(q['image'] as String), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -920,7 +920,7 @@ class WUpNext extends StatelessWidget {
             dimension: d,
             child: q['image'] == null
                 ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4))
-                : Image.network(q['image'] as String, fit: BoxFit.cover, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
+                : Image(image: state.cover(q['image'] as String), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
           ),
         );
         return Surface(

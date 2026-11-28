@@ -1128,7 +1128,7 @@ class _AiCard extends StatelessWidget {
     final agents = (s['agents_running'] as num?)?.toInt() ?? 0;
     final toks = (s['tokens_today'] as num?) ?? 0;
     return GestureDetector(
-      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => AiSessionScreen(state: state, id: s['id']))),
+      onTap: () => openAiSession(context, state, s['id']),
       child: Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(

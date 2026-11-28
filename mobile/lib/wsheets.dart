@@ -13,7 +13,7 @@ import 'deck_state.dart';
 import 'debug_borders.dart';
 import 'theme.dart';
 import 'tiles.dart' show kindIcon, buildTile;
-import 'wtiles.dart' show playerName;
+import 'wtiles.dart' show looksOf, playerName;
 
 // ---- the card --------------------------------------------------------------------------------
 
@@ -843,6 +843,23 @@ class _TileCardState extends State<_TileCard> {
                 ),
           ],
         ),
+        if (looksOf(t.kind, t.metric) case (final cur, final looks))
+          WGroup(
+            title: 'Look',
+            children: [
+              for (final (id, name, icon) in looks)
+                WRow(
+                  icon: icon,
+                  iconColor: W.purple,
+                  title: name,
+                  trailing: cur == id ? const Icon(Icons.check_rounded, color: W.blue) : null,
+                  onTap: () {
+                    widget.state.setTileView(t.id, id);
+                    Navigator.pop(context);
+                  },
+                ),
+            ],
+          ),
         if (others.isNotEmpty)
           WGroup(
             title: 'Move to screen',

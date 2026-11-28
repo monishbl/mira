@@ -37,7 +37,7 @@ import 'tiles.dart';
 import 'wsheets.dart';
 import 'wweather.dart' show fxClock, fxUsers;
 import 'wtiles.dart'
-    show AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
+    show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -498,7 +498,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     for (final q in items) {
       final u = q is Map ? q['image'] : null;
       if (u is String && u.isNotEmpty && _precached.add(u)) {
-        precacheImage(NetworkImage(u), context, onError: (_, _) {});
+        precacheImage(state.cover(u), context, onError: (_, _) {});
       }
     }
     if (_precached.length > 400) _precached.clear();
@@ -1650,6 +1650,15 @@ class _DeckGridState extends State<DeckGrid>
                   defaultStatStyle(t.metric ?? 'cpu'),
                 ) ==
                 e.key,
+          ),
+      // Weather and music: switch between their looks.
+      if (looksOf(t.kind, t.metric) case (final cur, final looks))
+        for (final (id, name, icon) in looks)
+          MenuItem(
+            name,
+            icon,
+            () => widget.state.setTileView(t.id, id),
+            selected: cur == id,
           ),
       MenuItem(
         'Remove',
