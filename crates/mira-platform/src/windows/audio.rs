@@ -21,6 +21,7 @@ use tokio::sync::{oneshot, watch};
 enum Cmd {
     Volume(String, f32, oneshot::Sender<Result<()>>),
     Mute(String, Option<bool>, oneshot::Sender<Result<()>>),
+    Default(String, oneshot::Sender<Result<()>>),
 }
 
 pub struct Wasapi {
@@ -56,10 +57,12 @@ impl Wasapi {
             .map_err(|_| PlatformError::Other("audio thread died".into()))?
     }
 
-    pub async fn set_default(&self, _target: &str) -> Result<()> {
-        Err(PlatformError::Other(
-            "switching the default device isn't supported on Windows yet".into(),
-        ))
+    /// Makes `out:<id>` / `in:<id>` the default device (all roles).
+    pub async fn set_default(&self, target: &str) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd.send(Cmd::Default(target.into(), tx));
+        rx.await
+            .map_err(|_| PlatformError::Other("audio thread died".into()))?
     }
 
     pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
@@ -103,11 +106,44 @@ fn run(
             Ok(Cmd::Mute(t, m, reply)) => {
                 let _ = reply.send(apply(&en, &t, Op::Mute(m)));
             }
+            Ok(Cmd::Default(t, reply)) => {
+                let _ = reply.send(match t.split_once(':') {
+                    Some(("out" | "in", id)) => set_default_endpoint(id),
+                    _ => Err(PlatformError::Other(format!("not a device: `{t}`"))),
+                });
+            }
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
         }
         publish(&en);
     }
+}
+
+/// Windows has no public call for "make this the default device"; every
+/// switcher (SoundSwitch, EarTrumpet, AudioDeviceCmdlets) uses the
+/// undocumented IPolicyConfig behind CPolicyConfigClient, stable since
+/// Windows 7. SetDefaultEndpoint is its 11th method (vtable slot 13, after
+/// IUnknown's three).
+fn set_default_endpoint(id: &str) -> Result<()> {
+    use ::windows::core::{GUID, HRESULT, IUnknown, PCWSTR};
+    use std::ffi::c_void;
+    const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    type SetDefault = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
+    let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    unsafe {
+        let unk: IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)?;
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        unk.query(&IID_POLICY_CONFIG, &mut raw).ok()?;
+        let policy = IUnknown::from_raw(raw); // released on drop
+        let vtbl = *(raw as *const *const usize);
+        let set: SetDefault = std::mem::transmute(*vtbl.add(13));
+        for role in [eConsole, eMultimedia, eCommunications] {
+            set(raw, PCWSTR(wide.as_ptr()), role).ok()?;
+        }
+        drop(policy);
+    }
+    Ok(())
 }
 
 enum Op {

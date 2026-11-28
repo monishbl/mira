@@ -54,7 +54,7 @@ pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherIn
             ("longitude", cfg.lon.to_string()),
             ("current", "temperature_2m,apparent_temperature,weather_code,is_day,relative_humidity_2m,wind_speed_10m".into()),
             ("hourly", "temperature_2m,weather_code".into()),
-            ("daily", "temperature_2m_max,temperature_2m_min".into()),
+            ("daily", "temperature_2m_max,temperature_2m_min,sunrise,sunset".into()),
             ("forecast_days", "2".into()),
             ("timezone", "auto".into()),
             ("temperature_unit", unit.into()),
@@ -102,7 +102,14 @@ pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<WeatherIn
         high: f(&v["daily"]["temperature_2m_max"][0]),
         low: f(&v["daily"]["temperature_2m_min"][0]),
         hourly,
+        sunrise: clock(&v["daily"]["sunrise"][0]),
+        sunset: clock(&v["daily"]["sunset"][0]),
     })
+}
+
+/// "2026-11-28T06:42" → "06:42" (empty if missing).
+fn clock(v: &Value) -> String {
+    v.as_str().and_then(|t| t.get(11..16)).unwrap_or_default().to_string()
 }
 
 /// Keeps `hub.weather` fresh; refetches right away when the place changes.

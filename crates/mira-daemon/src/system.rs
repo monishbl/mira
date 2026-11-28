@@ -1,4 +1,4 @@
-//! PC quick actions from the phone: lock, display off/on.
+//! PC quick actions from the phone: lock, display off/on, do not disturb.
 
 use mira_proto::SystemCmd;
 use tracing::warn;
@@ -13,6 +13,8 @@ pub fn commands(cmd: SystemCmd) -> Vec<Vec<&'static str>> {
             SystemCmd::Lock => vec![vec!["rundll32.exe", "user32.dll,LockWorkStation"]],
             SystemCmd::DisplayOff => vec![vec!["powershell", "-NoProfile", "-Command", OFF]],
             SystemCmd::DisplayOn => vec![vec!["powershell", "-NoProfile", "-Command", ON]],
+            // Focus assist has no public API.
+            SystemCmd::DndOn | SystemCmd::DndOff => vec![],
         };
     }
     let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
@@ -29,11 +31,88 @@ pub fn commands(cmd: SystemCmd) -> Vec<Vec<&'static str>> {
             vec!["kscreen-doctor", "--dpms", "on"],
             vec!["xset", "dpms", "force", "on"],
         ],
+        // Tessera: its own IPC socket (see [tessera_call]); others: dunst, swaync, mako.
+        SystemCmd::DndOn => vec![
+            vec!["dunstctl", "set-paused", "true"],
+            vec!["swaync-client", "--dnd-on"],
+            vec!["makoctl", "mode", "-a", "do-not-disturb"],
+        ],
+        SystemCmd::DndOff => vec![
+            vec!["dunstctl", "set-paused", "false"],
+            vec!["swaync-client", "--dnd-off"],
+            vec!["makoctl", "mode", "-r", "do-not-disturb"],
+        ],
     }
+}
+
+/// Tessera's focus file ($XDG_CONFIG_HOME/tessera/focus.json): `active` is the focus mode on, if any.
+fn tessera_focus() -> Option<std::path::PathBuf> {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))?;
+    let p = cfg.join("tessera/focus.json");
+    p.exists().then_some(p)
+}
+
+/// One call on Tessera's IPC socket (one JSON line, like `tessera-ui ipc call …`).
+#[cfg(unix)]
+fn tessera_call(args: &[&str]) -> bool {
+    use std::io::{Read, Write};
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return false };
+    let path = std::path::Path::new(&dir).join("tessera/ipc.sock");
+    let Ok(mut s) = std::os::unix::net::UnixStream::connect(path) else { return false };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+    let line = format!("{}\n", serde_json::to_string(args).unwrap_or_default());
+    if s.write_all(line.as_bytes()).is_err() {
+        return false;
+    }
+    let mut out = String::new();
+    let _ = s.read_to_string(&mut out);
+    !out.contains("ipc:") // its errors start with "tessera-ui ipc:"
+}
+#[cfg(not(unix))]
+fn tessera_call(_: &[&str]) -> bool {
+    false
+}
+
+/// Whether do-not-disturb is on, if this PC has a way to tell.
+fn dnd_now() -> Option<bool> {
+    if let Some(p) = tessera_focus() {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+        return Some(v["active"].as_str().is_some_and(|a| !a.is_empty()));
+    }
+    let out = std::process::Command::new("dunstctl").arg("is-paused").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim() == "true")
+}
+
+/// Keeps do-not-disturb fresh (toggled from the PC too), every 2 s.
+pub fn watch_dnd() -> tokio::sync::watch::Sender<Option<bool>> {
+    let tx = tokio::sync::watch::Sender::new(if cfg!(windows) { None } else { dnd_now() });
+    if !cfg!(windows) {
+        let t = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let now = tokio::task::spawn_blocking(dnd_now).await.ok().flatten();
+                t.send_if_modified(|v| std::mem::replace(v, now) != now);
+            }
+        });
+    }
+    tx
 }
 
 pub fn run(cmd: SystemCmd) {
     tokio::spawn(async move {
+        if matches!(cmd, SystemCmd::DndOn | SystemCmd::DndOff) && tessera_focus().is_some() {
+            let on = cmd == SystemCmd::DndOn;
+            let args: &[&str] = if on { &["call", "focus", "on", "dnd"] } else { &["call", "focus", "off"] };
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let ok = tokio::task::spawn_blocking(move || tessera_call(&args.iter().map(String::as_str).collect::<Vec<_>>())).await.unwrap_or(false);
+            if ok {
+                return;
+            }
+            warn!(?cmd, "tessera didn't answer");
+        }
         for argv in commands(cmd) {
             match tokio::process::Command::new(argv[0])
                 .args(&argv[1..])
@@ -55,7 +134,7 @@ mod tests {
 
     #[test]
     fn every_action_has_a_command() {
-        for c in [SystemCmd::Lock, SystemCmd::DisplayOff, SystemCmd::DisplayOn] {
+        for c in [SystemCmd::Lock, SystemCmd::DisplayOff, SystemCmd::DisplayOn, SystemCmd::DndOn, SystemCmd::DndOff] {
             assert!(!commands(c).is_empty());
         }
     }

@@ -41,6 +41,26 @@
 		msg = r.error ? r.error : `Weather set to ${r.place}.`;
 		loadWeather();
 	}
+	// World clock cities (time zone names), shown on the phones' clock.
+	let cities = $state<string[]>([]);
+	let cityPick = $state('');
+	const zones: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
+	const cityName = (z: string) => z.split('/').pop()!.replaceAll('_', ' ');
+	onMount(async () => {
+		const c = await api.config().catch(() => null);
+		cities = (c as unknown as { integrations?: { world_cities?: string[] } })?.integrations?.world_cities ?? [];
+	});
+	async function saveCities(next: string[]) {
+		const r = await fetch('/api/world-cities', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) }).then((r) => r.json());
+		if (r.error) msg = r.error;
+		else cities = next;
+	}
+	function addCity() {
+		const z = zones.find((x) => x === cityPick || cityName(x).toLowerCase() === cityPick.trim().toLowerCase());
+		if (!z) { msg = 'Pick a city from the list.'; return; }
+		if (!cities.includes(z)) saveCities([...cities, z]);
+		cityPick = '';
+	}
 	async function clearWeather() {
 		await fetch('/api/integrations/weather', { method: 'DELETE' });
 		msg = 'Weather turned off.';
@@ -52,7 +72,7 @@
 		hooksInstalled = (await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }))).installed;
 	});
 	async function installHooks() {
-		if (!confirm('Add Mira hooks to ~/.claude/settings.json? A backup is saved next to it. Claude Code then reports permission prompts to Mira instantly.')) return;
+		if (!confirm('Add Mira hooks to every Claude Code profile (~/.claude and ~/.claude-*)? A backup is saved next to each settings.json. Claude Code then reports permission prompts to Mira instantly.')) return;
 		const r = await fetch('/api/claude-hooks', { method: 'POST' }).then((r) => r.json());
 		msg = r.error ? r.error : 'Hooks installed. New Claude Code sessions report to Mira.';
 		hooksInstalled = !r.error;
@@ -381,6 +401,23 @@
 		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
 		<button class="primary" onclick={setWeather} disabled={!weatherPlace.trim()}>Set</button>
 		{#if weatherNow}<button onclick={clearWeather}>Turn off</button>{/if}
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>World clock</h2><span class="grow"></span><span class="badge" class:off={!cities.length}>{cities.length || 'off'}</span></div>
+	<p class="muted">Cities on the phones' clock. Changes from a phone show up here too.</p>
+	{#each cities as z, i (z)}
+		<div class="row">
+			<span>{cityName(z)}</span><span class="muted">{z}</span><span class="grow"></span>
+			<button disabled={i === 0} onclick={() => saveCities([...cities.slice(0, i - 1), z, cities[i - 1], ...cities.slice(i + 1)])}>↑</button>
+			<button onclick={() => saveCities(cities.filter((x) => x !== z))}>Remove</button>
+		</div>
+	{/each}
+	<div class="row">
+		<input class="txt" type="text" list="tz-list" placeholder="Add a city, e.g. Tokyo" bind:value={cityPick} onkeydown={(e) => e.key === 'Enter' && addCity()} />
+		<datalist id="tz-list">{#each zones as z (z)}<option value={z}>{cityName(z)}</option>{/each}</datalist>
+		<button class="primary" onclick={addCity} disabled={!cityPick.trim()}>Add</button>
 	</div>
 </section>
 

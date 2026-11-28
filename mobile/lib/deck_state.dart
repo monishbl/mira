@@ -11,6 +11,9 @@ import 'src/rust/api/client.dart' as link;
 
 // ---- models (mirror mira-proto, decoded from JSON) --------------------------
 
+/// Time source for clocks; tests pin it for stable screenshots.
+DateTime Function() clockNow = DateTime.now;
+
 class TileDef {
   TileDef(this.id, this.x, this.y, this.w, this.h, this.label, this.icon, this.kind, this.metric);
   final String id;
@@ -70,7 +73,7 @@ class DeckLayout {
 }
 
 class NowPlaying {
-  NowPlaying(this.json) : receivedAt = DateTime.now();
+  NowPlaying(this.json) : receivedAt = clockNow();
   final Map<String, dynamic> json;
   final DateTime receivedAt;
   String get player => json['player'] ?? '';
@@ -85,7 +88,7 @@ class NowPlaying {
   int? get positionMs {
     final p = json['position_ms'] as int?;
     if (p == null) return null;
-    final now = playing ? p + DateTime.now().difference(receivedAt).inMilliseconds : p;
+    final now = playing ? p + clockNow().difference(receivedAt).inMilliseconds : p;
     final len = lengthMs;
     return len != null && now > len ? len : now;
   }
@@ -243,8 +246,10 @@ class DeckState extends ChangeNotifier {
   /// World clock cities (IANA names, e.g. "America/New_York").
   List<String> worldCities = [];
 
-  Future<void> setWorldCities(List<String> ids) async {
+  /// Saved on the PC (the admin panel edits them too) and kept here for offline.
+  Future<void> setWorldCities(List<String> ids, {bool fromPc = false}) async {
     worldCities = ids;
+    if (!fromPc) _sendMsg({'SetWorldCities': {'cities': ids}});
     await _prefs?.setStringList('world_cities', ids);
     notifyListeners();
   }
@@ -262,10 +267,17 @@ class DeckState extends ChangeNotifier {
   /// The PC's display was turned off from here (Display toggle).
   bool displayOff = false;
 
+  /// The PC's do-not-disturb (null: the PC can't toggle it).
+  bool? pcDnd;
+
   /// PC quick action: Lock, DisplayOff, DisplayOn.
   void system(String cmd) {
     if (cmd == 'DisplayOff' || cmd == 'DisplayOn') {
       displayOff = cmd == 'DisplayOff';
+      notifyListeners();
+    }
+    if (cmd == 'DndOn' || cmd == 'DndOff') {
+      pcDnd = cmd == 'DndOn'; // the PC confirms within ~2 s
       notifyListeners();
     }
     pressSink != null ? pressSink!('system:$cmd') : link.sendMessage(json: jsonEncode({'System': {'cmd': cmd}}));
@@ -543,6 +555,17 @@ class DeckState extends ChangeNotifier {
           'Card' => Map<String, dynamic>.from(v as Map),
           _ => v.toString(),
         };
+      case 'WorldCities':
+        final pc = [for (final c in body['cities'] as List) '$c'];
+        // First connect after cities moved to the PC: hand it the phone's own.
+        if (pc.isEmpty && worldCities.isNotEmpty && _prefs?.getBool('world_cities_on_pc') != true) {
+          _sendMsg({'SetWorldCities': {'cities': worldCities}});
+        } else {
+          setWorldCities(pc, fromPc: true);
+        }
+        _prefs?.setBool('world_cities_on_pc', true);
+      case 'Dnd':
+        pcDnd = body['on'] as bool?;
       case 'Players':
         players = [for (final p in (body['list'] as List)) Map<String, dynamic>.from(p)];
         currentPlayer = body['current'] as String? ?? '';

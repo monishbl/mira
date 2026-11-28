@@ -36,6 +36,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut notify_rx = hub.notify_tx.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
+    let mut dnd_rx = hub.dnd.subscribe();
     let mut ha_rx = hub.ha.entities.subscribe();
     let mut mqtt_rx = hub.mqtt.values.subscribe();
     let mut radio_rx = hub.radio.playing.subscribe();
@@ -75,6 +76,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     push_feeds(&send, feeds, &mut sent_feeds).await;
     let notes = hub.config.borrow().notes.clone();
     send(ServerMsg::Notes(notes)).await;
+    let cities = hub.config.borrow().integrations.world_cities.clone();
+    send(ServerMsg::WorldCities { cities }).await;
     let recent: Vec<_> = hub.notifications.lock().unwrap().iter().cloned().collect();
     send(ServerMsg::Notifications(recent)).await;
     let ai = ai_rx.borrow_and_update().clone();
@@ -131,6 +134,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             Ok(()) = cfg_rx.changed() => {
                 let notes = cfg_rx.borrow().notes.clone();
                 send(ServerMsg::Notes(notes)).await;
+                let cities = cfg_rx.borrow().integrations.world_cities.clone();
+                send(ServerMsg::WorldCities { cities }).await;
                 let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
                 if let Some(layout) = layout {
                     send(ServerMsg::Layout(layout)).await;
@@ -139,6 +144,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
                 sent_states.clear();
                 push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = dnd_rx.changed() => {
+                let on = *dnd_rx.borrow_and_update();
+                send(ServerMsg::Dnd { on }).await;
             }
             Ok(()) = obs_rx.changed() => {
                 obs_rx.borrow_and_update();
@@ -270,6 +279,8 @@ async fn handle<F, Fut>(
             send(ServerMsg::Layout(layout)).await;
             let catalog = catalog_for(hub);
             send(ServerMsg::Catalog(catalog)).await;
+            let on = *hub.dnd.borrow();
+            send(ServerMsg::Dnd { on }).await;
             *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {
@@ -294,6 +305,13 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::System { cmd } => crate::system::run(cmd),
+        ClientMsg::SetWorldCities { cities } => {
+            let mut cfg = (**hub.config.borrow()).clone();
+            cfg.integrations.world_cities = cities;
+            if let Err(e) = hub.replace_config(cfg) {
+                warn!("world cities not saved: {e:#}");
+            }
+        }
         ClientMsg::Players => {
             if let Some(m) = &hub.media {
                 let (list, current) = m.players();

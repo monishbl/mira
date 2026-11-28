@@ -66,6 +66,10 @@ pub enum ClientMsg {
     SetDefaultAudio {
         target: String,
     },
+    /// Replace the world clock cities (saved on the PC, sent to every phone).
+    SetWorldCities {
+        cities: Vec<String>,
+    },
     /// Ask for (or stop) the PC's audio output on stream [`STREAM_PC_AUDIO`].
     PcAudio {
         on: bool,
@@ -208,6 +212,9 @@ pub enum SystemCmd {
     Lock,
     DisplayOff,
     DisplayOn,
+    /// Do not disturb on the PC (silence notifications).
+    DndOn,
+    DndOff,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -250,6 +257,14 @@ pub enum ServerMsg {
         state: TileState,
     },
     NowPlaying(Option<NowPlaying>),
+    /// World clock cities (IANA names), from the PC's config.
+    WorldCities {
+        cities: Vec<String>,
+    },
+    /// The PC's do-not-disturb (None: this PC has no way to toggle it).
+    Dnd {
+        on: Option<bool>,
+    },
     Players {
         list: Vec<PlayerInfo>,
         /// Id of the one being controlled.
@@ -345,6 +360,11 @@ pub struct WeatherInfo {
     pub low: f32,
     /// Next hours: (local hour 0-23, temp, WMO code).
     pub hourly: Vec<(u8, f32, u8)>,
+    /// Today's sunrise and sunset, local "HH:MM" (empty if unknown).
+    #[serde(default)]
+    pub sunrise: String,
+    #[serde(default)]
+    pub sunset: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

@@ -27,8 +27,6 @@ const kGreen = Color(0xFF30D158);
 
 const kGradient = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [kAccent, kAccent2]);
 
-/// Time source for clocks; tests pin it for stable screenshots.
-DateTime Function() clockNow = DateTime.now;
 
 IconData iconFor(String? name) => switch (name) {
   'skip_previous' => Icons.skip_previous_rounded,

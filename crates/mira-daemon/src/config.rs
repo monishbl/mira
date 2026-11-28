@@ -64,6 +64,9 @@ pub struct Integrations {
     /// Internet radio stations (played on the PC with mpv).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub radio: Vec<Station>,
+    /// World clock cities on the phones (IANA names, e.g. "America/New_York").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_cities: Vec<String>,
     /// Windows: output device the phone mic plays into (its input side is
     /// the virtual mic). Default: the first one named "Virtual Audio…".
     #[serde(default, skip_serializing_if = "String::is_empty")]

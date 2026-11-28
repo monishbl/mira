@@ -44,6 +44,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             "/api/integrations/weather",
             post(set_weather).delete(clear_weather),
         )
+        .route("/api/world-cities", axum::routing::put(put_world_cities))
         .route(
             "/api/integrations/obs",
             get(obs_status).post(set_obs).delete(clear_obs),
@@ -423,6 +424,19 @@ async fn set_weather(State(st): St, Json(r): Json<WeatherReq>) -> Response {
     }
 }
 
+/// Replaces the world clock cities (IANA names, checked by the page).
+async fn put_world_cities(State(st): St, Json(cities): Json<Vec<String>>) -> Response {
+    if cities.iter().any(|c| c.is_empty() || c.len() > 64 || !c.contains('/')) {
+        return err(StatusCode::BAD_REQUEST, "use time zone names like Europe/London".to_string());
+    }
+    let mut cfg = (**st.hub.config.borrow()).clone();
+    cfg.integrations.world_cities = cities;
+    match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
 async fn clear_weather(State(st): St) -> Response {
     let mut cfg = (**st.hub.config.borrow()).clone();
     cfg.integrations.weather = None;
@@ -475,12 +489,28 @@ const HOOK_EVENTS: &[&str] = &[
     "PostToolUse",
 ];
 
-fn claude_settings() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
-            .join(".claude")
-            .join("settings.json")
-    })
+/// settings.json of every Claude Code profile: ~/.claude and the extra
+/// config dirs next to it (~/.claude-work… used via CLAUDE_CONFIG_DIR).
+fn claude_settings() -> Vec<std::path::PathBuf> {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut dirs = vec![home.join(".claude")];
+    if let Ok(rd) = std::fs::read_dir(&home) {
+        let mut extra: Vec<_> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".claude-"))
+                    && (p.join("settings.json").exists() || p.join("projects").is_dir())
+            })
+            .collect();
+        extra.sort();
+        dirs.extend(extra);
+    }
+    dirs.into_iter().map(|d| d.join("settings.json")).collect()
 }
 
 fn hooks_installed(v: &serde_json::Value) -> bool {
@@ -490,31 +520,44 @@ fn hooks_installed(v: &serde_json::Value) -> bool {
 }
 
 async fn claude_hooks_status() -> Json<serde_json::Value> {
-    let installed = claude_settings()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| hooks_installed(&v));
-    Json(json!({ "installed": installed }))
+    let profiles: Vec<_> = claude_settings()
+        .into_iter()
+        .map(|p| {
+            let on = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| hooks_installed(&v));
+            json!({ "path": p.display().to_string(), "installed": on })
+        })
+        .collect();
+    let installed = !profiles.is_empty() && profiles.iter().all(|p| p["installed"] == true);
+    Json(json!({ "installed": installed, "profiles": profiles }))
 }
 
-/// Adds Mira's hooks to ~/.claude/settings.json (keeps everything else,
-/// writes a backup). Only runs when the user clicks it in the admin panel.
+/// Adds Mira's hooks to every Claude Code profile's settings.json (keeps
+/// everything else, writes a backup). Only runs when the user clicks it in
+/// the admin panel.
 async fn install_claude_hooks() -> Response {
-    let Some(path) = claude_settings() else {
+    let paths = claude_settings();
+    if paths.is_empty() {
         return err(StatusCode::NOT_FOUND, "no home directory");
-    };
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
-    let mut v: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                format!("{} isn't valid JSON: {e}", path.display()),
-            );
+    }
+    let mut done = Vec::new();
+    for path in paths {
+        match install_hooks_in(&path) {
+            Ok(()) => done.push(path.display().to_string()),
+            Err(e) => return err(StatusCode::BAD_REQUEST, e),
         }
-    };
+    }
+    Json(json!({ "ok": true, "paths": done })).into_response()
+}
+
+fn install_hooks_in(path: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
+    let mut v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} isn't valid JSON: {e}", path.display()))?;
     if hooks_installed(&v) {
-        return Json(json!({ "ok": true, "already": true })).into_response();
+        return Ok(());
     }
     let _ = std::fs::write(path.with_extension("json.mira-backup"), &text);
     if !v["hooks"].is_object() {
@@ -530,10 +573,8 @@ async fn install_claude_hooks() -> Response {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    match std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap_or_default()) {
-        Ok(()) => Json(json!({ "ok": true, "path": path.display().to_string() })).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
-    }
+    std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 async fn save_integration(

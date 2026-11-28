@@ -754,8 +754,8 @@ class _WeatherMorph extends StatelessWidget {
         // Details only fullscreen.
         if (!m.rest)
           _at(
-            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.36, A.width * 0.55, 46),
-            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.33, A.width * 0.55, 46),
+            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.36, A.width * 0.55, 70),
+            Rect.fromLTWH(L + A.width * 0.33, A.top + A.height * 0.33, A.width * 0.55, 70),
             x,
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -770,6 +770,12 @@ class _WeatherMorph extends StatelessWidget {
                   maxLines: 1,
                   style: TextStyle(color: _a(Colors.white70, x), fontSize: 16),
                 ),
+                if ('${w['sunrise'] ?? ''}'.isNotEmpty)
+                  Text(
+                    'Sunrise ${w['sunrise']} · Sunset ${w['sunset']}',
+                    maxLines: 1,
+                    style: TextStyle(color: _a(Colors.white70, x), fontSize: 16),
+                  ),
               ],
             ),
           ),

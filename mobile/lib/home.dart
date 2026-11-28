@@ -794,13 +794,25 @@ class _GlowPill extends StatelessWidget {
   }
 }
 
-String _playerName(String id) => switch (id.toLowerCase()) {
+/// A player id as a short app name: Windows gives app ids like
+/// "SpotifyAB.SpotifyMusic_zpd…!Spotify" or "C:\\…\\chrome.exe".
+String playerKey(String id) {
+  // Windows store app: after the "!" ("…!Spotify", "…!Microsoft.ZuneMusic").
+  if (id.contains('!')) return id.split('!').last.split('.').last;
+  // Windows desktop app: the exe's name.
+  var k = id.split(RegExp(r'[\\/]')).last;
+  if (k.toLowerCase().endsWith('.exe')) return k.substring(0, k.length - 4);
+  // Linux MPRIS: "firefox.instance_1_74" → "firefox".
+  return k.split('.').first;
+}
+
+String _playerName(String raw) => switch (playerKey(raw).toLowerCase()) {
   'cider' => 'Cider',
   'spotify' => 'Spotify',
   'firefox' => 'Firefox',
   'chromium' || 'chrome' => 'Chrome',
   'zen' => 'Zen',
-  _ => id.isEmpty ? 'Player' : id[0].toUpperCase() + id.substring(1),
+  _ => raw.isEmpty ? 'Player' : playerKey(raw)[0].toUpperCase() + playerKey(raw).substring(1),
 };
 
 /// Now playing, collapsed: the art fills the card; a frosted pill with the
@@ -1064,7 +1076,7 @@ class _MusicCardState extends State<MusicCard> {
     );
   }
 
-  static String _playerName(String id) => switch (id.toLowerCase()) {
+  static String _playerName(String raw) => switch (playerKey(raw).toLowerCase()) {
     'cider' => 'Cider (Apple Music)',
     'spotify' => 'Spotify',
     'firefox' => 'Firefox',
@@ -1073,7 +1085,7 @@ class _MusicCardState extends State<MusicCard> {
     'brave' => 'Brave',
     'vlc' => 'VLC',
     'mpv' => 'mpv',
-    _ => id.isEmpty ? 'Player' : id[0].toUpperCase() + id.substring(1),
+    _ => raw.isEmpty ? 'Player' : playerKey(raw)[0].toUpperCase() + playerKey(raw).substring(1),
   };
 }
 
@@ -1088,6 +1100,7 @@ const homeControlNames = {
   'play': 'Play / pause',
   'next': 'Next track',
   'display': 'Display off',
+  'dnd': 'Do not disturb',
   'lock': 'Lock PC (hold)',
 };
 
@@ -1201,6 +1214,7 @@ class _RoundControlState extends State<RoundControl> {
     'next' => (Icons.skip_next_rounded, false),
     'display' => (s.displayOff ? Icons.desktop_access_disabled_rounded : Icons.desktop_windows_rounded, s.displayOff),
     'lock' => (Icons.lock_rounded, false),
+    'dnd' => (s.pcDnd == null ? Icons.do_not_disturb_off_rounded : Icons.do_not_disturb_on_rounded, s.pcDnd ?? false),
     _ => (Icons.help_outline_rounded, false),
   };
 
@@ -1219,6 +1233,8 @@ class _RoundControlState extends State<RoundControl> {
         s.media('Next');
       case 'display':
         s.system(s.displayOff ? 'DisplayOn' : 'DisplayOff');
+      case 'dnd':
+        if (s.pcDnd != null) s.system(s.pcDnd! ? 'DndOff' : 'DndOn');
     }
   }
 

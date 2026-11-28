@@ -20,6 +20,15 @@ pub struct Gsmtc {
     state: watch::Receiver<Option<NowPlaying>>,
     cmd: std_mpsc::Sender<(MediaCmd, Reply)>,
     art: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    players: Players,
+}
+
+/// The apps with a media session (as the phone lists them) and the one picked
+/// from the phone (its app id); none picked: Windows' current session.
+#[derive(Clone, Default)]
+struct Players {
+    list: Arc<Mutex<Vec<mira_proto::PlayerInfo>>>,
+    pinned: Arc<Mutex<Option<String>>>,
 }
 
 impl Gsmtc {
@@ -29,7 +38,9 @@ impl Gsmtc {
         let (ready_tx, ready_rx) = oneshot::channel();
         let art = Arc::new(Mutex::new(HashMap::new()));
         let art2 = art.clone();
-        super::com_thread("mira-media", move || run(tx, cmd_rx, ready_tx, art2));
+        let players = Players::default();
+        let p2 = players.clone();
+        super::com_thread("mira-media", move || run(tx, cmd_rx, ready_tx, art2, p2));
         ready_rx
             .await
             .map_err(|_| PlatformError::Other("media thread died".into()))??;
@@ -37,6 +48,7 @@ impl Gsmtc {
             state: rx,
             cmd: cmd_tx,
             art,
+            players,
         })
     }
 
@@ -51,12 +63,21 @@ impl Gsmtc {
             .map_err(|_| PlatformError::Other("media thread died".into()))?
     }
 
-    /// Player switching isn't wired on Windows yet: the system picks.
+    /// Every app with a media session, and the one being controlled.
     pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
-        (Vec::new(), String::new())
+        let list = self.players.list.lock().unwrap().clone();
+        let pinned = self.players.pinned.lock().unwrap().clone();
+        let current = pinned
+            .filter(|p| list.iter().any(|x| &x.id == p))
+            .or_else(|| list.iter().find(|x| x.playing).or(list.first()).map(|x| x.id.clone()))
+            .unwrap_or_default();
+        (list, current)
     }
 
-    pub fn select(&self, _id: &str) {}
+    /// Control (and show) this app's session from now on.
+    pub fn select(&self, id: &str) {
+        *self.players.pinned.lock().unwrap() = Some(id.to_string());
+    }
 
     pub fn art(&self, key: &str) -> Option<Vec<u8>> {
         self.art.lock().unwrap().get(key).cloned()
@@ -68,6 +89,7 @@ fn run(
     cmds: std_mpsc::Receiver<(MediaCmd, Reply)>,
     ready: oneshot::Sender<Result<()>>,
     art: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    players: Players,
 ) {
     let mgr = match Manager::RequestAsync().and_then(|op| op.join()) {
         Ok(m) => m,
@@ -77,11 +99,26 @@ fn run(
         }
     };
     let _ = ready.send(Ok(()));
+    // The picked app's session if it's still around, else Windows' current one.
+    let session = |mgr: &Manager| -> Option<Session> {
+        let pinned = players.pinned.lock().unwrap().clone();
+        if let Some(p) = pinned
+            && let Ok(all) = mgr.GetSessions()
+        {
+            for s in all {
+                if s.SourceAppUserModelId().is_ok_and(|a| a == p) {
+                    return Some(s);
+                }
+            }
+        }
+        mgr.GetCurrentSession().ok()
+    };
     loop {
-        let np = mgr
-            .GetCurrentSession()
-            .ok()
-            .and_then(|s| read(&s, &art).ok());
+        if let Ok(all) = mgr.GetSessions() {
+            let list = all.into_iter().filter_map(|s| info(&s).ok()).collect();
+            *players.list.lock().unwrap() = list;
+        }
+        let np = session(&mgr).and_then(|s| read(&s, &art).ok());
         tx.send_if_modified(|cur| {
             let changed = *cur != np;
             *cur = np;
@@ -89,9 +126,9 @@ fn run(
         });
         match cmds.recv_timeout(Duration::from_millis(700)) {
             Ok((cmd, reply)) => {
-                let res = match mgr.GetCurrentSession() {
-                    Ok(s) => control(&s, cmd),
-                    Err(_) => Err(PlatformError::Other("no media session".into())),
+                let res = match session(&mgr) {
+                    Some(s) => control(&s, cmd),
+                    None => Err(PlatformError::Other("no media session".into())),
                 };
                 let _ = reply.send(res);
                 std::thread::sleep(Duration::from_millis(120)); // let the app update
@@ -100,6 +137,17 @@ fn run(
             Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// One app's session as the phone lists it (id: its app id).
+fn info(s: &Session) -> Result<mira_proto::PlayerInfo> {
+    let props = s.TryGetMediaPropertiesAsync()?.join()?;
+    Ok(mira_proto::PlayerInfo {
+        id: s.SourceAppUserModelId()?.to_string(),
+        title: props.Title()?.to_string(),
+        artist: props.Artist()?.to_string(),
+        playing: s.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing,
+    })
 }
 
 fn control(s: &Session, cmd: MediaCmd) -> Result<()> {
