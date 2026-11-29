@@ -1114,15 +1114,22 @@ class _WallpaperState extends State<Wallpaper> {
 
 // ---- mic / speaker -----------------------------------------------------------------------------
 
-/// The PC audio target a control drives, from its icon or name (mic → the
-/// default input; volume/speakers → the default output); null otherwise.
+/// The PC audio target a control drives (mic → the default input;
+/// volume/speakers → the default output); null otherwise.
 String? audioTarget(String? icon, [String label = '']) {
-  // An app's own mute (Discord, an OBS input) is never the PC's, whatever
-  // its label says ("Mute Mic/Aux").
-  if (const {'discord_mute', 'obs_mute'}.contains(icon)) return null;
-  final i = '${icon ?? ''} ${label.toLowerCase()}';
-  if (i.contains('mic') || i.contains('input')) return 'in:default';
-  if (i.contains('volume') || i.contains('speaker') || i.contains('headphones') || i.contains('output') || i.contains('sound')) return 'out:default';
+  // A tile with an icon is what its icon says: app toggles (an OBS source
+  // "Show Mic/Aux", a scene "Desktop sound", Discord's own mute) carry
+  // their own icons and must not turn into the PC mic by name.
+  final i = icon ?? '';
+  if (i.isNotEmpty) {
+    if (i.startsWith('mic')) return 'in:default';
+    if (i.startsWith('volume') || i.startsWith('speaker') || i.startsWith('headphones')) return 'out:default';
+    return null;
+  }
+  // No icon (hand-made tiles): only the name says what it drives.
+  final l = label.toLowerCase();
+  if (l.contains('mic') || l.contains('input')) return 'in:default';
+  if (l.contains('volume') || l.contains('speaker') || l.contains('headphones') || l.contains('output') || l.contains('sound')) return 'out:default';
   return null;
 }
 

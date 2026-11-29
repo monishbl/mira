@@ -945,15 +945,22 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
                   // The stack behind steps forward with the card that
                   // slides in.
                   if (!docked && !framed) ..._peeks(behind, c * slide.clamp(0, 1)),
-                  GestureDetector(
+                  // A card still sliding in (or waiting to, under a fold)
+                  // is not seen yet: a tap meant for the card that just
+                  // went must not answer it.
+                  IgnorePointer(
+                    // Keyed here: the peeks before it come and go.
                     key: const ValueKey('l-front'),
-                    onHorizontalDragUpdate: vis.length > 1 && !docked ? (dd) => setState(() => _drag += dd.delta.dx) : null,
-                    onHorizontalDragEnd: vis.length > 1 && !docked ? (dd) => _dragEnd(dd, vis) : null,
-                    child: Transform.translate(
-                      offset: Offset(_drag + 140 * (1 - slide) * _slideDir, 0) + Offset(0, rise * 0.2 * target.height),
-                      child: Transform.scale(
-                        scale: _rise ? 0.94 + 0.06 * (1 - rise) : 0.96 + 0.04 * slide.clamp(0, 1),
-                        child: Opacity(opacity: slide.clamp(0, 1), child: front),
+                    ignoring: slide < 0.9 || (_slideDelay?.isActive ?? false),
+                    child: GestureDetector(
+                      onHorizontalDragUpdate: vis.length > 1 && !docked ? (dd) => setState(() => _drag += dd.delta.dx) : null,
+                      onHorizontalDragEnd: vis.length > 1 && !docked ? (dd) => _dragEnd(dd, vis) : null,
+                      child: Transform.translate(
+                        offset: Offset(_drag + 140 * (1 - slide) * _slideDir, 0) + Offset(0, rise * 0.2 * target.height),
+                        child: Transform.scale(
+                          scale: _rise ? 0.94 + 0.06 * (1 - rise) : 0.96 + 0.04 * slide.clamp(0, 1),
+                          child: Opacity(opacity: slide.clamp(0, 1), child: front),
+                        ),
                       ),
                     ),
                   ),

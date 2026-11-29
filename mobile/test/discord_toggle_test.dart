@@ -13,4 +13,20 @@ void main() {
   test('an OBS input mute is not the PC mic either', () {
     expect(audioTarget('obs_mute', 'Mute Mic/Aux'), isNull);
   });
+
+  test('OBS source and scene toggles are not PC audio by their names', () {
+    expect(audioTarget('visibility', 'Show Mic/Aux'), isNull);
+    expect(audioTarget('visibility', 'Show Mic'), isNull);
+    expect(audioTarget('home', 'Desktop sound'), isNull);
+    expect(audioTarget('videocam', 'Speaker cam'), isNull);
+    expect(audioTarget('headset_off', 'Deafen'), isNull);
+  });
+
+  test('the PC icons still drive the PC audio', () {
+    expect(audioTarget('mic', 'Talk'), 'in:default');
+    expect(audioTarget('volume_off', 'Speakers'), 'out:default');
+    expect(audioTarget('volume_up', 'Anything'), 'out:default');
+    expect(audioTarget(null, 'Mic'), 'in:default', reason: 'no icon: the name decides');
+    expect(audioTarget('', 'Output volume'), 'out:default');
+  });
 }

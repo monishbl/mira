@@ -575,6 +575,31 @@ void main() {
       expect((jsonDecode(sent.last.substring(4)) as Map)['AgentAnswer']['id'], 'b');
     });
 
+    testWidgets('a tap during the fold does not answer the unseen next card', (tester) async {
+      // The user reaches for Allow just as the PC answers: the next card is
+      // still invisible under the fold and must not take the tap.
+      final sent = <String>[];
+      final s = _state(sent, [
+        _ask('permission', id: 'a', since: 100, scopes: _scopes),
+        _ask('permission', id: 'b', since: 101, scopes: _scopes),
+      ]);
+      await _layer(tester, s);
+      await _run(tester);
+      final allow = tester.getCenter(find.byKey(const ValueKey('ask-allow')));
+      s.applyMessage({'AgentQueue': {'asks': [_ask('permission', id: 'b', since: 101, scopes: _scopes)], 'ended': [{'id': 'a', 'how': 'terminal', 'result': 'Allowed', 'at': 1}]}});
+      var at = 0;
+      for (final ms in [100, 300, 550, 650]) {
+        await tester.pump(Duration(milliseconds: ms - at));
+        at = ms;
+        await tester.tapAt(allow);
+        await tester.pump();
+        expect(_answers(sent), isEmpty, reason: 'nothing answered at $ms ms');
+      }
+      await _run(tester, 3000);
+      await tester.tap(find.byKey(const ValueKey('ask-allow')));
+      expect((jsonDecode(sent.last.substring(4)) as Map)['AgentAnswer']['id'], 'b', reason: 'once it is in, it answers');
+    });
+
     testWidgets('alone, its goodbye keeps the clock it had', (tester) async {
       askNow = () => _t0 + 19000;
       final s = _state([], [_ask('permission')]);
