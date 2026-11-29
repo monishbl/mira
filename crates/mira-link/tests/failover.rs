@@ -254,3 +254,41 @@ async fn server_reports_session_changes() {
     client.close().await;
     timeout(Duration::from_secs(5), changes.changed()).await.expect("a close is reported").unwrap();
 }
+
+/// A peer whose socket closed (app killed, cable out) is let go after
+/// `linger_closed`; one that only went quiet keeps the full `linger`.
+#[tokio::test]
+async fn closed_transport_lingers_shorter_than_silence() {
+    async fn open(cfg: &LinkConfig) -> (Events, LinkCutter, (Server, SessionHandle, SessionHandle, Events)) {
+        let (server, mut incoming) = Server::new(cfg.clone());
+        let (c_end, s_end, cut) = memory_pair(cfg.path_queue);
+        let srv = server.clone();
+        tokio::spawn(async move { srv.accept(s_end, mira_link::secure::Peer::Local).await });
+        let (client, cev, _w) = connect(c_end, PathKind::Lan, cfg.clone()).await.unwrap();
+        let acc = incoming.recv().await.unwrap();
+        (acc.events, cut, (server, acc.session, client, cev))
+    }
+    let cfg = LinkConfig {
+        linger: Duration::from_secs(30),
+        linger_closed: Duration::from_millis(150),
+        ..LinkConfig::fast()
+    };
+    let (mut ev, cut, _c) = open(&cfg).await;
+    cut.close();
+    let t = std::time::Instant::now();
+    next_matching(&mut ev, |e| *e == Event::Closed(CloseReason::Expired)).await;
+    assert!(t.elapsed() < Duration::from_secs(2));
+
+    let (mut ev, cut, _c) = open(&cfg).await;
+    cut.blackhole(true);
+    next_matching(&mut ev, |e| *e == Event::ActivePath(None)).await;
+    let gone = timeout(Duration::from_secs(1), async {
+        while let Some(e) = ev.recv().await {
+            if matches!(e, Event::Closed(_)) {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(gone.is_err(), "a silent path keeps the long linger");
+}

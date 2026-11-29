@@ -29,36 +29,52 @@ fn pulse() -> Option<&'static super::pulse::Pulse> {
 }
 
 impl Pactl {
+    /// Returns at once; the state fills in from the background. Reading it
+    /// takes five pactl calls (~40 ms), and while PipeWire is restarting or
+    /// not up yet (e.g. a Bluetooth device just connected, or right after
+    /// login) it can take seconds: the daemon shouldn't wait for either
+    /// before it listens. Phones get the state as soon as it's read.
     pub async fn start() -> Result<Self> {
-        if PULSE.get().is_none() {
-            let p = tokio::task::spawn_blocking(super::pulse::Pulse::start).await.ok().flatten();
-            let _ = PULSE.set(p);
-        }
-        // PipeWire may be restarting right now (e.g. a Bluetooth device just
-        // connected): retry for a few seconds rather than give up on audio.
-        let mut initial = None;
-        for attempt in 0..10 {
-            match read_all().await {
-                Ok(raw) => {
-                    initial = Some(raw);
-                    break;
-                }
-                // No pactl at all: audio control really isn't available.
-                Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(PlatformError::Io(e));
-                }
-                Err(e) => {
-                    debug!(%e, attempt, "audio not ready yet");
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                }
+        // Without pactl only the native connection can do audio: find out
+        // now (a quick local connect) so callers learn audio is unavailable.
+        if !on_path("pactl") {
+            if PULSE.get().is_none() {
+                let p = tokio::task::spawn_blocking(super::pulse::Pulse::start).await.ok().flatten();
+                let _ = PULSE.set(p);
+            }
+            if pulse().is_none() {
+                return Err(PlatformError::Io(std::io::Error::new(std::io::ErrorKind::NotFound, "pactl not found")));
             }
         }
-        if initial.is_none() {
-            warn!("audio server not reachable yet; will keep trying");
-        }
-        let raw = initial.unwrap_or_default();
-        let (tx, rx) = watch::channel(build(&raw));
-        tokio::spawn(watch_loop(tx, raw));
+        let (tx, rx) = watch::channel(AudioState::default());
+        tokio::spawn(async move {
+            if PULSE.get().is_none() {
+                let p = tokio::task::spawn_blocking(super::pulse::Pulse::start).await.ok().flatten();
+                let _ = PULSE.set(p);
+            }
+            // PipeWire may be restarting right now (e.g. a Bluetooth device
+            // just connected): retry for a few seconds; the watch loop keeps
+            // trying after that.
+            let mut initial = None;
+            for attempt in 0..10 {
+                match read_all().await {
+                    Ok(raw) => {
+                        initial = Some(raw);
+                        break;
+                    }
+                    Err(e) => {
+                        debug!(%e, attempt, "audio not ready yet");
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
+                }
+            }
+            if initial.is_none() {
+                warn!("audio server not reachable yet; will keep trying");
+            }
+            let raw = initial.unwrap_or_default();
+            tx.send_replace(build(&raw));
+            watch_loop(tx, raw).await;
+        });
         Ok(Self { state: rx })
     }
 
@@ -595,4 +611,10 @@ mod live {
             super::read_all().await.map(|r| super::build(&r).outputs.len())
         );
     }
+}
+
+/// Whether `exe` is a file in one of the PATH directories (what spawning it
+/// would find), without spawning anything.
+fn on_path(exe: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
 }

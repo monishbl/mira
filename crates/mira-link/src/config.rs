@@ -22,6 +22,12 @@ pub struct LinkConfig {
     pub upgrade_stable: Duration,
     /// How long a session with no paths survives, waiting for a resume.
     pub linger: Duration,
+    /// The same, when the last path was closed by its transport (the peer's
+    /// socket closed: an app that was killed, an unplugged cable) rather
+    /// than going silent. A peer that is still alive usually has another
+    /// path or redials within seconds; a dead one never comes back, so its
+    /// session needn't stay listed for the full [`Self::linger`].
+    pub linger_closed: Duration,
     /// Hello/Welcome must finish within this time.
     pub handshake_timeout: Duration,
     /// Back-pressure: the sender blocks while this many bytes are unacked.
@@ -47,6 +53,7 @@ impl Default for LinkConfig {
             dead_after: Duration::from_secs(8),
             upgrade_stable: Duration::from_secs(1),
             linger: Duration::from_secs(60),
+            linger_closed: Duration::from_secs(60),
             handshake_timeout: Duration::from_secs(5),
             max_unacked_bytes: 8 * 1024 * 1024,
             max_unacked_frames: 2048,
@@ -67,6 +74,7 @@ impl LinkConfig {
             dead_after: Duration::from_millis(300),
             upgrade_stable: Duration::from_millis(100),
             linger: Duration::from_millis(500),
+            linger_closed: Duration::from_millis(500),
             handshake_timeout: Duration::from_secs(1),
             ..Self::default()
         }
