@@ -38,6 +38,8 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/claude-mcp-ask", post(claude_mcp_ask))
         .route("/api/claude-mcp-ask/end", post(claude_mcp_end))
         .route("/api/claude-status", get(claude_status))
+        .route("/api/claude-terminals", get(claude_terminals))
+        .route("/api/claude-terminals/kitty", post(enable_kitty))
         .route(
             "/api/claude-hooks",
             get(claude_hooks_status)
@@ -506,8 +508,10 @@ async fn claude_hook(State(st): St, Json(v): Json<serde_json::Value>) -> Json<se
 /// phone and waits for the answer. `{}` = no decision, the terminal asks.
 async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json<serde_json::Value> {
     let pid = v["mira_pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+    let term = v["mira_term"].take();
     if let Some(o) = v.as_object_mut() {
         o.remove("mira_pid");
+        o.remove("mira_term");
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -528,12 +532,17 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         _ => asks.profile(&ask.ask.session),
     };
     let route = st.hub.config.borrow().integrations.ai_questions.route_for(&profile);
+    let found = crate::termdrive::detect(&term, crate::termdrive::which);
+    asks.note_term(&ask.ask.session, found.clone(), v["cwd"].as_str().unwrap_or_default(), &profile);
     // The rest of a question ask the phone timed out on: Claude asks it
     // again as told, and the terminal shows it (the phone had its turn).
     if asks.take_terminal_bound(&v) {
         asks.notice(&ask, &profile, "Asked in the terminal");
         return Json(json!({}));
     }
+    // "Both" in a terminal Mira can type into: Claude Code's own box shows
+    // (the hook answers at once) and the card mirrors it.
+    let mut mirror = None;
     let window = match crate::asks::delivery(route, ask.ask.kind == "question") {
         crate::asks::Delivery::Terminal => {
             if asks.has_phone() {
@@ -546,10 +555,21 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         // terminal's form and the phone's card together. Even with no
         // phone: the tool then just shows the form.
         crate::asks::Delivery::Mcp => {
-            if let Some(r) = crate::asks::both_redirect(&asks, &v, mcp_ready(&profile)) {
-                return Json(r);
+            let tool_use_id = v["tool_use_id"].as_str().unwrap_or_default().to_string();
+            match crate::termdrive::Term::of(&found) {
+                // No phone: just the box.
+                Some(_) if !asks.has_phone() => return Json(json!({})),
+                Some(t) if !tool_use_id.is_empty() => {
+                    mirror = Some((t, tool_use_id));
+                    crate::asks::Window::Full
+                }
+                _ => {
+                    if let Some(r) = crate::asks::both_redirect(&asks, &v, mcp_ready(&profile)) {
+                        return Json(r);
+                    }
+                    crate::asks::Window::Glance
+                }
             }
-            crate::asks::Window::Glance
         }
     };
     // No phone with a live link: `{}` at once, so the terminal asks now.
@@ -571,6 +591,11 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         "session_id": ask.ask.session, "hook_event_name": "Notification", "message": ask.ask.title,
     }));
     let input = v["tool_input"].clone();
+    if let Some((t, tool_use_id)) = mirror {
+        let drv: Arc<dyn crate::termdrive::Driver> = Arc::new(t);
+        tokio::spawn(crate::termdrive::mirror(asks, ask, input, pid, tool_use_id, drv, profile, Default::default()));
+        return Json(json!({}));
+    }
     let session = ask.ask.session.clone();
     match asks.wait(ask, input, pid, window).await {
         crate::asks::Waited::Answer(a) => {
@@ -674,6 +699,9 @@ struct StatusQuery {
     /// (else the one the session's hooks last showed).
     #[serde(default)]
     profile: String,
+    /// The terminal's environment (see [`crate::termdrive::env_json`]).
+    #[serde(default)]
+    term: String,
 }
 
 /// The line `mirad statusline` prints for a Claude Code session (plain
@@ -683,7 +711,21 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
     let asks = &st.hub.asks;
     let live = asks.live(&q.session, &q.cwd);
     let profile = if q.profile.is_empty() { asks.profile(&q.session) } else { q.profile.clone() };
-    let terminal = st.hub.config.borrow().integrations.ai_questions.route_for(&profile) == crate::asks::Route::Terminal;
+    let route = st.hub.config.borrow().integrations.ai_questions.route_for(&profile);
+    let terminal = route == crate::asks::Route::Terminal;
+    let found = match serde_json::from_str::<serde_json::Value>(&q.term) {
+        Ok(env) => {
+            let f = crate::termdrive::detect(&env, crate::termdrive::which);
+            asks.note_term(&q.session, f.clone(), &q.cwd, &profile);
+            Some(f)
+        }
+        // An older `mirad statusline` (or none): what the hook last saw.
+        Err(_) => asks.term(&q.session),
+    };
+    let both = match (route, found) {
+        (crate::asks::Route::Both, Some(f)) => f.label(),
+        _ => String::new(),
+    };
     let link = if live.is_some() || terminal {
         Link::Phone // not shown while there's an ask
     } else if !asks.has_phone() {
@@ -709,9 +751,56 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
     };
     (
         [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        crate::statusline::text(live.as_ref(), link, terminal),
+        crate::statusline::text(live.as_ref(), link, terminal, &both),
     )
         .into_response()
+}
+
+/// For the admin panel's Claude Code section: per terminal type whether
+/// Mira can type phone answers into it, and each recent session's terminal.
+async fn claude_terminals(State(st): St) -> Json<serde_json::Value> {
+    let titles = st.hub.ai.overview.borrow().sessions.iter().map(|s| (s.id.clone(), s.title.clone())).collect::<std::collections::HashMap<_, _>>();
+    let sessions: Vec<_> = st
+        .hub
+        .asks
+        .terms()
+        .into_iter()
+        .map(|(id, t)| {
+            json!({
+                "session": id,
+                "title": titles.get(&id).cloned().unwrap_or_default(),
+                "cwd": t.cwd,
+                "profile": t.profile,
+                "kind": t.found.kind,
+                "drivable": t.found.target.is_some(),
+                "label": t.found.label(),
+                "note": t.found.note,
+                "age": t.at.elapsed().as_secs(),
+            })
+        })
+        .collect();
+    Json(json!({ "kinds": crate::termdrive::kinds(), "sessions": sessions }))
+}
+
+/// "Enable kitty remote control": appends `allow_remote_control
+/// socket-only` and Mira's `listen_on` to kitty.conf where missing (backup
+/// first). Only runs when the user clicks it; windows opened before need
+/// reopening, since kitty reads these at start.
+async fn enable_kitty() -> Response {
+    let Some(path) = crate::termdrive::kitty_conf() else {
+        return err(StatusCode::NOT_FOUND, "no home folder for kitty.conf");
+    };
+    match crate::termdrive::kitty_enable_at(&path) {
+        Ok(added) => Json(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "added": added,
+            "backup": if added.is_empty() { serde_json::Value::Null } else { json!(path.with_file_name("kitty.conf.mira-backup").display().to_string()) },
+            "note": "Close and reopen kitty (every window started before this) for it to take effect.",
+        }))
+        .into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 async fn ai_overview(State(st): St) -> Json<mira_proto::AiOverview> {

@@ -25,6 +25,7 @@ mod security;
 mod session;
 mod statusline;
 mod system;
+mod termdrive;
 mod tray;
 mod update;
 mod weather;

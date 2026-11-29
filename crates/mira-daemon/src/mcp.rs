@@ -18,11 +18,18 @@
 //! starts one per session): std threads, and plain HTTP to the daemon on
 //! loopback. The daemon half is [`stream`], behind `/api/claude-mcp-ask`.
 //!
+//! Since 1.16, "both" in a terminal Mira can type into skips this server:
+//! Claude Code's own box shows and the phone's answer is typed into it (see
+//! [`crate::termdrive`]). This form is the fallback everywhere else.
+//!
 //! Claude Code's form takes only flat primitive fields (string, number,
 //! integer, boolean, plain string enum): `oneOf`, `anyOf` and arrays turn
-//! into text boxes or are refused. So a single choice is a required string
-//! enum, a multi-select one boolean per option, and every question gets an
-//! optional free-text "other" field (see [`form_of`]).
+//! into text boxes or are refused. So to look like Claude Code's own box,
+//! each question gets a form of its own, one after the other: the question
+//! as its message, a single choice as one string enum of the labels (their
+//! descriptions in the field's description), a multi-select one boolean
+//! per option, titled with just the label, and an optional "Type
+//! something" field (see [`form_of`]).
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -36,9 +43,12 @@ use std::time::Duration;
 /// Newest first; an older client gets its own version back.
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
-const INSTRUCTIONS: &str = "Mira asks the user in the terminal and on their phone at once. Whenever you would use \
-AskUserQuestion, call this server's `ask` tool (mcp__mira__ask) instead, with exactly the same arguments: the \
-user can answer whichever is at hand, and you get the answers the same way.";
+// Not "use this instead of AskUserQuestion": in a terminal Mira can type
+// into, AskUserQuestion itself shows on the phone too (and looks better in
+// the terminal). Mira's hook says when to come here instead.
+const INSTRUCTIONS: &str = "Mira shows the user's questions in the terminal and on their phone at once. Use \
+AskUserQuestion as usual. When a hook denies it and says to use mcp__mira__ask, call this server's `ask` tool with \
+exactly the same arguments: the user can answer whichever is at hand, and you get the answers the same way.";
 
 const CHAT_INSTEAD: &str = "Mira can't show this question: this client doesn't support MCP elicitation (forms) and \
 no phone is connected. Ask the user in chat instead.";
@@ -123,10 +133,10 @@ pub fn tool() -> Value {
     json!({
         "name": "ask",
         "title": "Ask the user (in the terminal and on the phone)",
-        "description": "Ask the user one to four multiple-choice questions. Use it instead of AskUserQuestion, with \
-            exactly the same input. The questions show in the terminal (Claude Code's form) AND on the user's phone \
-            (Mira) at the same time; whichever is answered first wins, the other closes. Returns the chosen \
-            option label(s) per question, or the user's own words.",
+        "description": "Ask the user one to four multiple-choice questions, with exactly AskUserQuestion's input. Use \
+            it when Mira's hook redirects AskUserQuestion here (instead of AskUserQuestion). The questions show in the \
+            terminal (Claude Code's form) AND on the user's phone (Mira) at the same time; whichever is answered \
+            first wins, the other closes. Returns the chosen option label(s) per question, or the user's own words.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -165,84 +175,69 @@ pub fn tool() -> Value {
     })
 }
 
-/// The `elicitation/create` params for questions `which` (indices into
-/// `qs`; keys use the index, so a form for the rest merges by key).
-pub fn form_of(qs: &[Q], which: &[usize]) -> Value {
+/// The `elicitation/create` params for question `i` of `qs` (one form per
+/// question, as Claude Code's box shows one question per tab).
+pub fn form_of(qs: &[Q], i: usize) -> Value {
+    let q = &qs[i];
     let mut props = serde_json::Map::new();
-    let mut required = Vec::new();
-    let mut lines = Vec::new();
-    for &i in which {
-        let q = &qs[i];
-        let key = format!("q{}", i + 1);
-        let header = if q.header.trim().is_empty() { format!("Question {}", i + 1) } else { q.header.clone() };
-        if q.multi {
-            for (j, (label, desc)) in q.options.iter().enumerate() {
-                props.insert(
-                    format!("{key}_o{}", j + 1),
-                    json!({ "type": "boolean", "title": format!("{header}: {label}"), "description": desc, "default": false }),
-                );
+    // A description that only repeats its label says nothing.
+    let desc = |l: &str, d: &str| Some(d.trim().to_string()).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(l.trim()));
+    if q.multi {
+        for (j, (label, d)) in q.options.iter().enumerate() {
+            let mut f = json!({ "type": "boolean", "title": label, "default": false });
+            if let Some(d) = desc(label, d) {
+                f["description"] = json!(d);
             }
-        } else {
-            let choices: Vec<String> = q.options.iter().map(|(l, d)| if d.is_empty() { l.clone() } else { format!("{l}: {d}") }).collect();
-            props.insert(
-                key.clone(),
-                json!({
-                    "type": "string",
-                    "title": header,
-                    "description": format!("{}  ({})", q.question, choices.join("; ")),
-                    "enum": q.options.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>(),
-                }),
-            );
-            required.push(key.clone());
+            props.insert(format!("o{}", j + 1), f);
         }
+    } else {
+        // Every option's description under the one field, as the box
+        // lists them under their labels. On one line: Claude Code's form
+        // shows a newline as a stray glyph.
+        let lines: Vec<String> = q.options.iter().map(|(l, d)| desc(l, d).map_or(l.clone(), |d| format!("{l}: {d}"))).collect();
+        let title = if q.header.trim().is_empty() { "Answer".to_string() } else { q.header.trim().to_string() };
         props.insert(
-            format!("{key}_other"),
-            json!({ "type": "string", "title": format!("{header}: other (optional)"), "description": "Your own answer, instead of or as well as the choices." }),
+            "choice".into(),
+            json!({ "type": "string", "title": title, "description": lines.join(" · "),
+                    "enum": q.options.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>() }),
         );
-        lines.push(format!("{}. {}", lines.len() + 1, q.question));
     }
-    let mut schema = json!({ "type": "object", "properties": props });
-    if !required.is_empty() {
-        schema["required"] = json!(required);
-    }
+    // Not required, and no choice required either: typed words alone are
+    // an answer, as "Type something." is in the box.
+    props.insert("other".into(), json!({ "type": "string", "title": "Type something", "description": "Your own answer (optional)" }));
+    let message = if qs.len() > 1 { format!("{} ({}/{})", q.question, i + 1, qs.len()) } else { q.question.clone() };
     json!({
         "mode": "form",
-        "message": format!("Claude is asking (also on your phone, Mira):\n{}", lines.join("\n")),
-        "requestedSchema": schema,
+        "message": message,
+        "requestedSchema": { "type": "object", "properties": props },
     })
 }
 
-/// The answers in an accepted form's `content`, for questions `which`.
-pub fn answers_of(qs: &[Q], which: &[usize], content: &Value) -> Vec<(String, String)> {
-    which
-        .iter()
-        .map(|&i| {
-            let q = &qs[i];
-            let key = format!("q{}", i + 1);
-            let other = content[format!("{key}_other")].as_str().unwrap_or_default().trim().to_string();
-            let answer = if q.multi {
-                let mut picked: Vec<String> = q
-                    .options
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| content[format!("{key}_o{}", j + 1)] == true)
-                    .map(|(_, (l, _))| l.clone())
-                    .collect();
-                if !other.is_empty() {
-                    picked.push(format!("Other: {other}"));
-                }
-                if picked.is_empty() { "(nothing selected)".to_string() } else { picked.join(", ") }
-            } else {
-                match (content[&key].as_str().unwrap_or_default(), other.as_str()) {
-                    ("", "") => "(no answer)".to_string(),
-                    ("", o) => format!("Other: {o}"),
-                    (v, "") => v.to_string(),
-                    (v, o) => format!("{v} (note: {o})"),
-                }
-            };
-            (q.question.clone(), answer)
-        })
-        .collect()
+/// The answer to question `i` in its accepted form's `content`.
+pub fn answer_of(qs: &[Q], i: usize, content: &Value) -> (String, String) {
+    let q = &qs[i];
+    let other = content["other"].as_str().unwrap_or_default().trim().to_string();
+    let answer = if q.multi {
+        let mut picked: Vec<String> = q
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| content[format!("o{}", j + 1)] == true)
+            .map(|(_, (l, _))| l.clone())
+            .collect();
+        if !other.is_empty() {
+            picked.push(other);
+        }
+        if picked.is_empty() { "(nothing selected)".to_string() } else { picked.join(", ") }
+    } else {
+        // Typed words replace the choice, as in the box.
+        match (content["choice"].as_str().unwrap_or_default(), other.as_str()) {
+            ("", "") => "(no answer)".to_string(),
+            (_, o) if !o.is_empty() => o.to_string(),
+            (v, _) => v.to_string(),
+        }
+    };
+    (q.question.clone(), answer)
 }
 
 /// The tool's result text, worded like AskUserQuestion's so Claude reads it
@@ -326,11 +321,11 @@ impl<W: Write + Send> Server<W> {
         }
     }
 
-    /// Sends a form for questions `which`; its answer comes to `tx`.
-    fn elicit(&self, qs: &[Q], which: &[usize], tx: &Sender<Ev>) -> String {
+    /// Sends the form for question `i`; its answer comes to `tx`.
+    fn elicit(&self, qs: &[Q], i: usize, tx: &Sender<Ev>) -> String {
         let id = format!("mira-{}", self.next.fetch_add(1, Ordering::Relaxed));
         self.forms.lock().unwrap().insert(json!(id).to_string(), tx.clone());
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": form_of(qs, which) }));
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": form_of(qs, i) }));
         id
     }
 
@@ -430,8 +425,12 @@ struct Flow<'a, W: Write + Send> {
     srv: &'a Server<W>,
     qs: &'a [Q],
     tx: Sender<Ev>,
-    /// The open form's id and questions.
-    form: Option<(String, Vec<usize>)>,
+    /// The open form's id and question.
+    form: Option<(String, usize)>,
+    /// The questions still to come in the terminal, after the open one.
+    queue: Vec<usize>,
+    /// What the terminal's forms answered so far.
+    from_term: Vec<(String, String)>,
     /// The form was dismissed (Esc, or the client couldn't show it).
     dismissed: bool,
     card: String,
@@ -442,17 +441,51 @@ struct Flow<'a, W: Write + Send> {
 
 impl<'a, W: Write + Send> Flow<'a, W> {
     fn new(srv: &'a Server<W>, qs: &'a [Q], tx: Sender<Ev>) -> Self {
-        Self { srv, qs, tx, form: None, dismissed: false, card: String::new(), phone_live: false, from_phone: Vec::new() }
+        Self {
+            srv,
+            qs,
+            tx,
+            form: None,
+            queue: Vec::new(),
+            from_term: Vec::new(),
+            dismissed: false,
+            card: String::new(),
+            phone_live: false,
+            from_phone: Vec::new(),
+        }
     }
 
-    fn open_form(&mut self, which: Vec<usize>) {
-        let id = self.srv.elicit(self.qs, &which, &self.tx);
-        self.form = Some((id, which));
+    /// Asks `which` in the terminal, one form after the other.
+    fn open_forms(&mut self, mut which: Vec<usize>) {
+        if which.is_empty() {
+            return;
+        }
+        let first = which.remove(0);
+        self.queue = which;
+        let id = self.srv.elicit(self.qs, first, &self.tx);
+        self.form = Some((id, first));
     }
 
-    /// The questions the phone hasn't answered.
+    /// Everything answered so far, the phone's first.
+    fn so_far(&self) -> Vec<(String, String)> {
+        let mut all = self.from_phone.clone();
+        all.extend(self.from_term.iter().filter(|(q, _)| !all.iter().any(|(t, _)| t == q)).cloned().collect::<Vec<_>>());
+        all
+    }
+
+    /// Where the answers so far came from, for the result.
+    fn source(&self) -> &'static str {
+        match (self.from_phone.is_empty(), self.from_term.is_empty()) {
+            (false, false) => "answered on the phone and in the terminal",
+            (true, false) => "answered in the terminal",
+            _ => "answered on the phone",
+        }
+    }
+
+    /// The questions nobody has answered.
     fn rest(&self) -> Vec<usize> {
-        (0..self.qs.len()).filter(|&i| !self.from_phone.iter().any(|(q, _)| *q == self.qs[i].question)).collect()
+        let all = self.so_far();
+        (0..self.qs.len()).filter(|&i| !all.iter().any(|(q, _)| *q == self.qs[i].question)).collect()
     }
 
     /// The phone is out (handed off, timed out, gone): the form, if it
@@ -464,18 +497,18 @@ impl<'a, W: Write + Send> Flow<'a, W> {
         }
         let rest = self.rest();
         if rest.is_empty() {
-            return Some(answered(self.qs, &self.from_phone, "answered on the phone"));
+            return Some(answered(self.qs, &self.so_far(), self.source()));
         }
         if !self.dismissed && self.srv.can_form() {
-            self.open_form(rest);
+            self.open_forms(rest);
             return None;
         }
         Some(self.unanswered())
     }
 
-    /// Nobody answered (all or the rest): what the phone did answer is kept.
+    /// Nobody answered (all or the rest): what was answered is kept.
     fn unanswered(&self) -> Value {
-        if self.from_phone.is_empty() {
+        if self.so_far().is_empty() {
             if self.dismissed {
                 text("The user dismissed the question without answering. Ask in chat if you still need an answer, or continue with your best judgement.")
             } else {
@@ -483,7 +516,7 @@ impl<'a, W: Write + Send> Flow<'a, W> {
             }
         } else {
             let open: Vec<String> = self.rest().iter().map(|&i| format!("\"{}\"", self.qs[i].question)).collect();
-            let mut r = answered(self.qs, &self.from_phone, "answered on the phone");
+            let mut r = answered(self.qs, &self.so_far(), self.source());
             r["content"][0]["text"] = json!(format!(
                 "{} These are still unanswered: {}; ask in chat if you need them.",
                 r["content"][0]["text"].as_str().unwrap_or_default(),
@@ -525,7 +558,7 @@ impl<'a, W: Write + Send> Flow<'a, W> {
     fn wait(&mut self, route: &str, can_form: bool, rx: Receiver<Ev>) -> Option<Value> {
         if !self.phone_live || route == "both" {
             if can_form {
-                self.open_form((0..self.qs.len()).collect());
+                self.open_forms((0..self.qs.len()).collect());
             } else if !self.phone_live {
                 return Some(error_text(CHAT_INSTEAD));
             }
@@ -541,23 +574,23 @@ impl<'a, W: Write + Send> Flow<'a, W> {
                     return None;
                 }
                 Ev::Form(m) => {
-                    let Some((id, which)) = self.form.take() else { continue };
+                    let Some((id, i)) = self.form.take() else { continue };
                     if m["id"] != json!(id) {
-                        self.form = Some((id, which));
+                        self.form = Some((id, i));
                         continue;
                     }
                     // An error (the client couldn't show it) counts as Esc.
                     match m["result"]["action"].as_str().unwrap_or_default() {
                         "accept" => {
+                            self.from_term.push(answer_of(self.qs, i, &m["result"]["content"]));
+                            // The next question's form, as the box's next tab.
+                            if !self.queue.is_empty() {
+                                let next = std::mem::take(&mut self.queue);
+                                self.open_forms(next);
+                                continue;
+                            }
                             self.end_card("terminal", "Answered");
-                            let mut all = self.from_phone.clone();
-                            all.extend(answers_of(self.qs, &which, &m["result"]["content"]));
-                            let source = if self.from_phone.is_empty() {
-                                "answered in the terminal"
-                            } else {
-                                "answered on the phone and in the terminal"
-                            };
-                            return Some(answered(self.qs, &all, source));
+                            return Some(answered(self.qs, &self.so_far(), self.source()));
                         }
                         "decline" => {
                             self.end_card("terminal", "Declined");
@@ -582,9 +615,11 @@ impl<'a, W: Write + Send> Flow<'a, W> {
                             if let Some((id, _)) = self.form.take() {
                                 self.srv.withdraw(&id, "Answered on the phone");
                             }
-                            let mut all = self.from_phone.clone();
-                            all.extend(pairs(&e["answers"]));
-                            return Some(answered(self.qs, &all, "answered on the phone"));
+                            self.queue.clear();
+                            // The phone's answers win; the terminal's count
+                            // for what the phone left out.
+                            self.from_phone.extend(pairs(&e["answers"]));
+                            return Some(answered(self.qs, &self.so_far(), self.source()));
                         }
                         "skip" => {
                             self.phone_live = false;
@@ -1056,7 +1091,9 @@ mod tests {
         old.send(json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
         let r = old.recv();
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
-        assert!(r["result"]["instructions"].as_str().unwrap().contains("instead"));
+        // AskUserQuestion stays Claude's tool; this one only when redirected.
+        let i = r["result"]["instructions"].as_str().unwrap();
+        assert!(i.contains("Use AskUserQuestion as usual") && i.contains("mcp__mira__ask"), "{i}");
         assert_eq!(r["result"]["serverInfo"]["name"], "mira");
     }
 
@@ -1068,24 +1105,46 @@ mod tests {
         assert_eq!(e["method"], "elicitation/create");
         let s = &e["params"]["requestedSchema"];
         assert_eq!(e["params"]["mode"], "form");
+        // One question per form: its words are the message, no header.
+        assert_eq!(e["params"]["message"], "Which theme should Mira use? (1/2)");
         // Only primitives: no oneOf/anyOf/arrays.
         for (k, p) in s["properties"].as_object().unwrap() {
             let t = p["type"].as_str().unwrap();
             assert!(t == "string" || t == "boolean", "{k}: {p}");
             assert!(p.get("oneOf").is_none() && p.get("anyOf").is_none() && p.get("items").is_none(), "{k}");
         }
-        assert_eq!(s["properties"]["q1"]["enum"], json!(["Widget", "Pebble"]));
-        assert_eq!(s["properties"]["q1"]["title"], "Theme");
-        assert_eq!(s["properties"]["q2_o1"], json!({ "type": "boolean", "title": "Integr.: Discord", "description": "voice/mute", "default": false }));
-        assert_eq!(s["properties"]["q2_o3"]["title"], "Integr.: Cider");
-        assert_eq!(s["properties"]["q1_other"]["title"], "Theme: other (optional)");
-        assert_eq!(s["properties"]["q2_other"]["title"], "Integr.: other (optional)");
-        assert_eq!(s["required"], json!(["q1"]));
+        assert_eq!(
+            s["properties"]["choice"],
+            json!({ "type": "string", "title": "Theme", "enum": ["Widget", "Pebble"], "description": "Widget: Apple widget style · Pebble: Rounded pebble style" })
+        );
+        assert_eq!(s["properties"]["other"]["title"], "Type something");
+        assert_eq!(s["properties"].as_object().unwrap().len(), 2);
+        assert!(s.get("required").is_none(), "typed words alone are an answer");
         // The daemon got the ask as AskUserQuestion has it, with where it runs.
         let o = c.seen.lock().unwrap().opened[0].clone();
         assert_eq!(o["questions"], theme_and_integrations()["questions"]);
         assert_eq!((o["profile"].as_str(), o["cwd"].as_str(), o["pid"].as_u64()), (Some("sol"), Some("/home/u/mira"), Some(42)));
         assert_eq!((o["tool_use_id"].as_str(), o["form"].as_bool()), (Some("toolu_1"), Some(true)));
+        // A multi-select: one boolean per option, titled with the label.
+        let qs = questions(&theme_and_integrations());
+        let f = form_of(&qs, 1);
+        assert_eq!(f["message"], "Which integrations first? (2/2)");
+        let p = &f["requestedSchema"]["properties"];
+        assert_eq!(p["o1"], json!({ "type": "boolean", "title": "Discord", "description": "voice/mute", "default": false }));
+        assert_eq!(p["o3"]["title"], "Cider");
+        assert_eq!(p["other"]["title"], "Type something");
+        // A lone question: just its words.
+        assert_eq!(form_of(&qs[..1], 0)["message"], "Which theme should Mira use?");
+        // Descriptions that repeat the label are left out.
+        let same = questions(&json!({ "questions": [{ "question": "Q?", "header": "H", "multiSelect": true,
+            "options": [{ "label": "Apple", "description": "apple" }, { "label": "Kiwi", "description": "green" }] }] }));
+        let p = &form_of(&same, 0)["requestedSchema"]["properties"];
+        assert!(p["o1"].get("description").is_none());
+        assert_eq!(p["o2"]["description"], "green");
+        let one = questions(&json!({ "questions": [{ "question": "Q?", "header": "", "multiSelect": false,
+            "options": [{ "label": "Red", "description": "Red" }, { "label": "Blue", "description": "" }] }] }));
+        let c = &form_of(&one, 0)["requestedSchema"]["properties"]["choice"];
+        assert_eq!((c["title"].as_str(), c["description"].as_str()), (Some("Answer"), Some("Red · Blue")));
     }
 
     #[test]
@@ -1104,25 +1163,47 @@ mod tests {
              You can now continue with the user's answers in mind. (answered on the phone)"
         );
         // A late answer to the withdrawn form changes nothing.
-        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "q1": "Pebble" } } }));
+        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "choice": "Pebble" } } }));
         assert!(c.quiet());
         assert!(c.ended().is_empty(), "the phone ended its own card");
         assert_eq!(c.seen.lock().unwrap().closed, 1);
     }
 
+    /// The terminal answers question by question; the last form's answer
+    /// ends the card.
     #[test]
     fn the_terminal_first_tells_the_daemon() {
         let mut c = Client::start(form_caps(), "both", true);
         c.call();
         let e = c.recv();
-        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept",
-            "content": { "q1": "Pebble", "q2_o2": true, "q2_o3": true, "q2_other": "Spotify" } } }));
+        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "choice": "Pebble" } } }));
+        let e2 = c.recv();
+        assert_eq!(e2["method"], "elicitation/create");
+        assert_eq!(e2["params"]["message"], "Which integrations first? (2/2)");
+        assert!(c.ended().is_empty(), "the card stays while questions remain");
+        c.send(json!({ "jsonrpc": "2.0", "id": e2["id"], "result": { "action": "accept",
+            "content": { "o2": true, "o3": true, "other": "Spotify" } } }));
         let t = Client::result_text(&c.recv());
-        assert!(t.contains("\"Which theme should Mira use?\"=\"Pebble\", \"Which integrations first?\"=\"OBS, Cider, Other: Spotify\""), "{t}");
+        assert!(t.contains("\"Which theme should Mira use?\"=\"Pebble\", \"Which integrations first?\"=\"OBS, Cider, Spotify\""), "{t}");
         assert!(t.ends_with("(answered in the terminal)"), "{t}");
         assert_eq!(c.ended(), [("a7".into(), "terminal".into(), "Answered".into())]);
         // Nothing withdrawn: the form is closed already.
         assert!(c.quiet());
+    }
+
+    /// The phone answers while the terminal is halfway: the phone's answers
+    /// win, the second form is withdrawn.
+    #[test]
+    fn the_phone_answers_halfway_through_the_forms() {
+        let mut c = Client::start(form_caps(), "both", true);
+        c.call();
+        let e = c.recv();
+        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "choice": "Pebble" } } }));
+        let e2 = c.recv();
+        c.phone(json!({ "event": "answer", "answers": [["Which integrations first?", "OBS"]] }));
+        assert_eq!(c.recv()["params"]["requestId"], e2["id"]);
+        let t = Client::result_text(&c.recv());
+        assert!(t.contains("=\"Pebble\", \"Which integrations first?\"=\"OBS\"") && t.ends_with("(answered on the phone and in the terminal)"), "{t}");
     }
 
     #[test]
@@ -1193,10 +1274,8 @@ mod tests {
         c.phone(json!({ "event": "timeout", "answers": [["Which theme should Mira use?", "Widget"]] }));
         let e = c.recv();
         assert_eq!(e["method"], "elicitation/create");
-        let props = e["params"]["requestedSchema"]["properties"].as_object().unwrap();
-        assert!(props.keys().all(|k| k.starts_with("q2")), "only the rest: {props:?}");
-        assert!(e["params"]["requestedSchema"].get("required").is_none());
-        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "q2_o1": true } } }));
+        assert_eq!(e["params"]["message"], "Which integrations first? (2/2)", "only the rest");
+        c.send(json!({ "jsonrpc": "2.0", "id": e["id"], "result": { "action": "accept", "content": { "o1": true } } }));
         let t = Client::result_text(&c.recv());
         assert!(t.contains("=\"Widget\", \"Which integrations first?\"=\"Discord\"") && t.ends_with("(answered on the phone and in the terminal)"), "{t}");
         assert!(c.ended().is_empty(), "the card timed out by itself");
@@ -1206,7 +1285,7 @@ mod tests {
             c.call();
             c.phone(ev);
             let e = c.recv();
-            assert_eq!(e["params"]["requestedSchema"]["required"], json!(["q1"]));
+            assert_eq!(e["params"]["message"], "Which theme should Mira use? (1/2)");
         }
         // "terminal": the form only (the daemon only sends a notice).
         let mut c = Client::start(form_caps(), "terminal", false);
@@ -1236,16 +1315,15 @@ mod tests {
     #[test]
     fn answers_from_booleans_and_the_enum() {
         let qs = questions(&theme_and_integrations());
-        let a = |c: Value| answers_of(&qs, &[0, 1], &c);
-        assert_eq!(
-            a(json!({ "q1": "Widget", "q2_o1": true, "q2_o2": false, "q2_o3": true })),
-            [("Which theme should Mira use?".into(), "Widget".into()), ("Which integrations first?".into(), "Discord, Cider".into())]
-        );
-        let got = a(json!({ "q1": "Pebble", "q1_other": " dark ", "q2_other": "Spotify" }));
-        assert_eq!((got[0].1.as_str(), got[1].1.as_str()), ("Pebble (note: dark)", "Other: Spotify"));
-        let got = a(json!({}));
-        assert_eq!((got[0].1.as_str(), got[1].1.as_str()), ("(no answer)", "(nothing selected)"));
-        assert_eq!(a(json!({ "q1_other": "Neither" }))[0].1, "Other: Neither");
+        let a = |i: usize, c: Value| answer_of(&qs, i, &c).1;
+        assert_eq!(a(0, json!({ "choice": "Widget" })), "Widget");
+        assert_eq!(a(1, json!({ "o1": true, "o2": false, "o3": true })), "Discord, Cider");
+        // Typed words replace a single choice and add to a multi one.
+        assert_eq!(a(0, json!({ "choice": "Pebble", "other": " dark " })), "dark");
+        assert_eq!(a(0, json!({ "other": "Neither" })), "Neither");
+        assert_eq!(a(1, json!({ "o2": true, "other": "Spotify" })), "OBS, Spotify");
+        assert_eq!((a(0, json!({})), a(1, json!({}))), ("(no answer)".into(), "(nothing selected)".into()));
+        assert_eq!(answer_of(&qs, 1, &json!({})).0, "Which integrations first?");
     }
 
     #[test]

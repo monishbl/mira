@@ -4,7 +4,9 @@
 //!
 //!   mira-sim --usb ws://127.0.0.1:7701/link --lan ws://192.168.1.10:7701/link
 //!
-//! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit
+//! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit,
+//! and for AI asks: `answer <id> <question>=<answer> || <question>=<answer>…` (the
+//! phone's answers to a question card), `skip <id>`.
 
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -175,6 +177,25 @@ async fn main() -> anyhow::Result<()> {
                     .map(|(_, c)| c.clone())
             };
             match parts.as_slice() {
+                // The questions hold spaces: split the rest of the line.
+                ["answer", id, ..] => {
+                    let rest = line.trim_start().strip_prefix("answer").unwrap_or_default().trim_start();
+                    let rest = rest.strip_prefix(*id).unwrap_or_default();
+                    let answers: Vec<(String, String)> = rest
+                        .split(" || ")
+                        .filter_map(|p| p.split_once('='))
+                        .map(|(q, a)| (q.trim().to_string(), a.trim().to_string()))
+                        .collect();
+                    println!(">> answering {id}: {answers:?}");
+                    let answer = mira_proto::AgentAnswer::Answers(answers);
+                    let _ = cmd_session.send(encode(&ClientMsg::AgentAnswer { id: id.to_string(), answer })).await;
+                }
+                ["skip", id] => {
+                    let _ = cmd_session
+                        .send(encode(&ClientMsg::AgentAnswer { id: id.to_string(), answer: mira_proto::AgentAnswer::Deny }))
+                        .await;
+                    println!(">> skipped {id}");
+                }
                 ["unplug", p] => match find(p) {
                     Some(c) => {
                         c.plugged.store(false, Ordering::SeqCst);
@@ -290,6 +311,21 @@ async fn main() -> anyhow::Result<()> {
                     Ok(ServerMsg::Welcome { host, os, daemon_version, .. }) => {
                         println!("connected to {host} ({os}), mirad {daemon_version}");
                     }
+                    // One line each, for scripts that answer asks.
+                    Ok(ServerMsg::AgentQueue { asks, ended }) => {
+                        for a in &asks {
+                            println!("ask: {} {} {:?}", a.ask.id, a.ask.kind, a.ask.questions.iter().map(|q| &q.question).collect::<Vec<_>>());
+                        }
+                        for e in &ended {
+                            println!("ended: {} {} {:?}", e.id, e.how, e.result);
+                        }
+                    }
+                    Ok(ServerMsg::AgentNotices(n)) => {
+                        for x in &n {
+                            println!("notice: {} {:?}", x.id, x.text);
+                        }
+                    }
+                    Ok(ServerMsg::AgentAsks(_) | ServerMsg::AgentSteps(_) | ServerMsg::AgentProfiles { .. }) => {}
                     Ok(other) => println!("server: {other:?}"),
                     Err(e) => eprintln!("bad message: {e}"),
                 },

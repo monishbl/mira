@@ -24,12 +24,16 @@
 //! profile, see [`crate::config::AskRoutes`]), turned into a [`Delivery`]
 //! by [`delivery`].
 //!
-//! "Both" for a question can't be done by a hook (Claude Code shows its
-//! dialog only after the hook returns), so the hook denies AskUserQuestion
-//! and points Claude at Mira's MCP tool (`mirad mcp`, see [`crate::mcp`]),
-//! which shows Claude Code's own form (an MCP elicitation) while the card
-//! is on the phone: whichever is answered first wins. That card is opened
-//! with [`Asks::open_both`]: no glance, up for [`BOTH_CAP`].
+//! "Both" for a question can't wait in the hook (Claude Code shows its
+//! dialog only after the hook returns). In a terminal Mira can type into
+//! (kitty with remote control, tmux, WezTerm) the hook returns at once,
+//! Claude Code's own box shows, and a mirror card ([`Asks::open_mirror`])
+//! types the phone's answer into it (see [`crate::termdrive`]). Elsewhere
+//! the hook denies AskUserQuestion and points Claude at Mira's MCP tool
+//! (`mirad mcp`, see [`crate::mcp`]), which shows Claude Code's form (an
+//! MCP elicitation) while the card is on the phone. Either way the first
+//! answer wins, and the card is opened like [`Asks::open_both`]: no glance,
+//! up for [`BOTH_CAP`].
 
 use mira_proto::{AgentAnswer, AgentAsk, AgentAskMore, AgentEnd, AgentNotice, AgentOption, AgentQuestion, AgentScope, AgentStep};
 use serde_json::{Value, json};
@@ -219,6 +223,12 @@ struct Pending {
     wait_for: Duration,
     /// Asked in the terminal at the same time ("both"), for the status line.
     both: bool,
+    /// The tool call's id (PreToolUse's `tool_use_id`): its PostToolUse
+    /// clears exactly this card, whatever its input became.
+    tool_use_id: String,
+    /// A mirror card ([`Asks::open_mirror`]): the terminal Mira types the
+    /// phone's answer into ("kitty", "tmux"…). Empty otherwise.
+    drive: String,
 }
 
 /// What phones show: the waiting asks, oldest first, how recent ones
@@ -258,8 +268,9 @@ fn norm(s: &str) -> String {
 pub enum Live {
     /// Boxed: an ask is much bigger than the answered text. `armed`: the
     /// card was touched (else `left` counts down the [`GLANCE`]). `both`:
-    /// the terminal's form shows it too ([`Asks::open_both`]).
-    Waiting { ask: Box<AgentAskMore>, step: Option<AgentStep>, left: u64, armed: bool, both: bool },
+    /// the terminal shows it too ([`Asks::open_both`], [`Asks::open_mirror`]).
+    /// `drive`: the terminal a mirror card types into, else empty.
+    Waiting { ask: Box<AgentAskMore>, step: Option<AgentStep>, left: u64, armed: bool, both: bool, drive: String },
     /// A phone answered a moment ago ("Allowed", "Music: Spotify"…).
     Answered(String),
 }
@@ -301,7 +312,30 @@ pub struct Asks {
     /// Recent PreToolUse events of the MCP tool: the tool call itself
     /// doesn't know its session (see [`Asks::mcp_session`]).
     mcp_calls: Mutex<VecDeque<McpCall>>,
+    /// Tool calls PostToolUse reported finished (by `tool_use_id`), with
+    /// their final input (an AskUserQuestion's carries `answers`), and when.
+    /// A mirror card confirms its typing with it.
+    tools_done: Mutex<HashMap<String, (Value, Instant)>>,
+    tool_done_now: Notify,
+    /// Per session: the terminal it runs in, as its hooks and status line
+    /// last showed it (for the status line and the admin panel).
+    terms: Mutex<HashMap<String, TermSeen>>,
 }
+
+/// A session's terminal (see [`Asks::note_term`]).
+#[derive(Clone, Debug)]
+pub struct TermSeen {
+    pub found: crate::termdrive::Found,
+    pub cwd: String,
+    pub profile: String,
+    pub at: Instant,
+}
+
+/// How long a finished tool call is remembered (the mirror card waits a
+/// few seconds for it).
+const TOOL_DONE_FOR: Duration = Duration::from_secs(120);
+/// A session not heard from for this long drops out of the terminals list.
+const TERM_FOR: Duration = Duration::from_secs(600);
 
 /// An MCP tool call as its PreToolUse event showed it.
 struct McpCall {
@@ -437,6 +471,9 @@ impl Asks {
             notices: Mutex::new(VecDeque::new()),
             redirected: Mutex::new(HashMap::new()),
             mcp_calls: Mutex::new(VecDeque::new()),
+            tools_done: Mutex::new(HashMap::new()),
+            tool_done_now: Notify::new(),
+            terms: Mutex::new(HashMap::new()),
         }
     }
 
@@ -556,10 +593,95 @@ impl Asks {
                 step_for,
                 wait_for,
                 both: hold == Hold::Both,
+                tool_use_id: String::new(),
+                drive: String::new(),
             },
         );
         self.publish();
         (Ticket { asks: self, id }, rx)
+    }
+
+    /// A "both" card for a question whose box Claude Code shows in a
+    /// terminal Mira can type into (see [`crate::termdrive::mirror`]): up
+    /// like [`Asks::open_both`], cleared by the PostToolUse of call
+    /// `tool_use_id`, and `drive` names the terminal for the status line.
+    pub fn open_mirror(
+        &self,
+        ask: AgentAskMore,
+        input: Value,
+        pid: Option<u32>,
+        tool_use_id: &str,
+        drive: &str,
+    ) -> (Ticket<'_>, oneshot::Receiver<AgentAnswer>) {
+        let (t, rx) = self.open_hold(ask, input, pid, Hold::Both);
+        if let Some(p) = self.pending.lock().unwrap().get_mut(&t.id) {
+            (p.tool_use_id, p.drive) = (tool_use_id.into(), drive.into());
+        }
+        (t, rx)
+    }
+
+    /// How ask `id` ends for phones, whatever was said so far (a mirror
+    /// card whose answer couldn't be typed goes back to the terminal).
+    pub fn set_end(&self, id: &str, how: &'static str, result: &str) {
+        if let Some(p) = self.pending.lock().unwrap().get_mut(id) {
+            p.end = Some((how, result.into()));
+        }
+    }
+
+    /// Remembers a finished tool call from its PostToolUse event `v`.
+    pub fn note_tool_done(&self, v: &Value) {
+        let Some(id) = v["tool_use_id"].as_str().filter(|i| !i.is_empty()) else { return };
+        let mut m = self.tools_done.lock().unwrap();
+        m.retain(|_, (_, at)| at.elapsed() < TOOL_DONE_FOR);
+        m.insert(id.into(), (v["tool_input"].clone(), Instant::now()));
+        drop(m);
+        self.tool_done_now.notify_waiters();
+    }
+
+    /// The final input of tool call `id`, once PostToolUse said it ran.
+    pub fn tool_done(&self, id: &str) -> Option<Value> {
+        self.tools_done.lock().unwrap().get(id).map(|(v, _)| v.clone())
+    }
+
+    /// [`Asks::tool_done`], waiting up to `wait` for it.
+    pub async fn wait_tool_done(&self, id: &str, wait: Duration) -> Option<Value> {
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            let mut n = std::pin::pin!(self.tool_done_now.notified());
+            n.as_mut().enable();
+            if let Some(v) = self.tool_done(id) {
+                return Some(v);
+            }
+            if tokio::time::timeout_at(until, n).await.is_err() {
+                return self.tool_done(id);
+            }
+        }
+    }
+
+    /// Remembers the terminal `session` runs in.
+    pub fn note_term(&self, session: &str, found: crate::termdrive::Found, cwd: &str, profile: &str) {
+        if session.is_empty() {
+            return;
+        }
+        let mut m = self.terms.lock().unwrap();
+        m.retain(|_, t| t.at.elapsed() < TERM_FOR);
+        if m.len() > 256 {
+            m.clear();
+        }
+        m.insert(session.into(), TermSeen { found, cwd: tilde(cwd.trim_end_matches(['/', '\\'])), profile: profile.into(), at: Instant::now() });
+    }
+
+    /// The terminal last seen for `session`.
+    pub fn term(&self, session: &str) -> Option<crate::termdrive::Found> {
+        self.terms.lock().unwrap().get(session).filter(|t| t.at.elapsed() < TERM_FOR).map(|t| t.found.clone())
+    }
+
+    /// Every session's terminal, newest first.
+    pub fn terms(&self) -> Vec<(String, TermSeen)> {
+        let m = self.terms.lock().unwrap();
+        let mut v: Vec<(String, TermSeen)> = m.iter().filter(|(_, t)| t.at.elapsed() < TERM_FOR).map(|(k, t)| (k.clone(), t.clone())).collect();
+        v.sort_by_key(|(_, t)| std::cmp::Reverse(t.at));
+        v
     }
 
     /// [`BOTH_CAP`], or less in tests (the whole wait, in their scale).
@@ -772,6 +894,7 @@ impl Asks {
                     left: p.deadline.saturating_duration_since(now).as_secs(),
                     armed: p.armed,
                     both: p.both,
+                    drive: p.drive.clone(),
                 })
         };
         if waiting.is_some() {
@@ -887,11 +1010,23 @@ impl Asks {
         }
         match v["hook_event_name"].as_str().unwrap_or_default() {
             ev @ ("PostToolUse" | "PostToolUseFailure" | "PermissionDenied") => {
+                self.note_tool_done(v);
                 let tool = v["tool_name"].as_str().unwrap_or_default();
                 let input = &v["tool_input"];
-                let result = if ev == "PermissionDenied" { "Denied" } else { "Allowed" };
+                let id = v["tool_use_id"].as_str().unwrap_or_default();
+                let result = match (ev, tool) {
+                    ("PermissionDenied", _) => "Denied",
+                    (_, "AskUserQuestion") => "Answered",
+                    _ => "Allowed",
+                };
+                // By the call's id where the card has one: an answered
+                // question's input has its answers added.
                 self.remove(
-                    |_, p| p.ask.ask.session == session && p.ask.ask.tool == tool && p.input == *input,
+                    |_, p| {
+                        p.ask.ask.session == session
+                            && p.ask.ask.tool == tool
+                            && if p.tool_use_id.is_empty() { p.input == *input } else { p.tool_use_id == id }
+                    },
                     Some(("terminal", result)),
                 );
             }

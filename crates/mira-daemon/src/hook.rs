@@ -76,6 +76,10 @@ pub fn run(admin: SocketAddr, mode: Mode) {
             {
                 v["mira_pid"] = std::os::unix::process::parent_id().into();
             }
+            // And the terminal it runs in (Claude Code's environment, which
+            // we inherit, though without its tty): in "both" mode the
+            // phone's answer can be typed into Claude Code's own box there.
+            v["mira_term"] = crate::termdrive::env_json();
             let Ok(body) = serde_json::to_vec(&v) else { return };
             ("/api/claude-ask", body, ask_wait())
         }

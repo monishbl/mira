@@ -115,12 +115,38 @@
 		await loadHooks();
 	}
 
+	// "Both" types the phone's answer into Claude Code's own question box when
+	// the session runs in a terminal Mira can drive (kitty with remote control,
+	// tmux, WezTerm); elsewhere it asks through Mira's MCP form. kinds: each
+	// terminal type on this PC; sessions: what each recent session runs in
+	// (from its hooks and status line).
+	type TermKind = { kind: string; found: boolean; ready: boolean; can_enable?: boolean; config?: string | null; note: string };
+	type TermSession = { session: string; title: string; cwd: string; profile: string; kind: string; drivable: boolean; label: string; note: string; age: number };
+	let terms = $state<{ kinds: TermKind[]; sessions: TermSession[] } | null>(null);
+	async function loadTerms() {
+		terms = await fetch('/api/claude-terminals').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+	}
+	onMount(loadTerms);
+	const kindName: Record<string, string> = { kitty: 'kitty', tmux: 'tmux', wezterm: 'WezTerm' };
+	// Appends two lines to kitty.conf where missing (backup first); kitty reads
+	// them at start, so windows opened before keep the old setting.
+	async function enableKitty() {
+		if (!confirm('Add "allow_remote_control socket-only" and a listen_on socket to kitty.conf (backup saved next to it)? Kitty windows must be reopened afterwards.')) return;
+		const r = await fetch('/api/claude-terminals/kitty', { method: 'POST' }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+		msg = r.error
+			? r.error
+			: r.added?.length
+				? `kitty.conf updated (${r.added.join('; ')}). ${r.note}`
+				: `kitty.conf already allows it. ${r.note}`;
+		await loadTerms();
+	}
+
 	// "AI questions go to": config.integrations.ai_questions = { route, profiles: { name: route } };
 	// an unset route means "both", an unset profile follows the default.
 	const routeNames: Record<string, string> = { both: 'Both', phone_first: 'Phone first', terminal: 'Terminal', phone: 'Phone' };
 	const routeLine = (r: string) =>
 		({
-			both: 'Both: the terminal and the phone at once (answer either). Permission prompts and plans: phone first.',
+			both: "Both: the terminal and the phone at once (answer either; the phone's answer is typed into Claude Code's box where the terminal allows). Permission prompts and plans: phone first.",
 			phone_first: 'The phone for 10 s; touching the card keeps it there, 2 min per question.',
 			terminal: 'Only the terminal; the phone shows a short note.',
 			phone: 'The phone, 2 min per question even untouched, then the terminal.'
@@ -636,6 +662,40 @@
 		</table>
 		{#if hookProfiles.length > 1 && hookProfiles.some((p) => p.state !== 'installed')}
 			<button onclick={() => connectClaude(true)}>Install in every profile</button>
+		{/if}
+	{/if}
+	{#if terms}
+		<h3>Terminals for "Both"</h3>
+		<p class="muted small">
+			In kitty (with remote control), tmux or WezTerm, "Both" leaves Claude Code's own question box up and types the
+			phone's answer into it, only into the window that asked and only while that box still waits; anywhere else it asks
+			through Mira's form. The status line says which ("📱 Mira · both (kitty)").
+		</p>
+		<table class="hook-profiles">
+			<tbody>
+				{#each terms.kinds as k (k.kind)}
+					<tr>
+						<td><b>{kindName[k.kind] ?? k.kind}</b>{#if k.config}<br /><code class="small">{k.config}</code>{/if}</td>
+						<td><span class="badge" class:off={!k.ready}>{k.ready ? 'can be driven' : k.found ? 'off' : 'not found'}</span></td>
+						<td class="muted small">{k.note}</td>
+						<td class="actions">{#if k.kind === 'kitty' && k.can_enable}<button onclick={enableKitty}>Enable kitty remote control</button>{/if}</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+		{#if terms.sessions.length}
+			<table class="hook-profiles">
+				<tbody>
+					{#each terms.sessions as t (t.session)}
+						<tr>
+							<td><b>{t.title || t.cwd || t.session.slice(0, 8)}</b><br /><span class="muted small">{t.profile}{t.cwd ? ` · ${t.cwd}` : ''}</span></td>
+							<td><span class="badge" class:off={!t.drivable}>{t.drivable ? kindName[t.kind] ?? t.kind : 'form'}</span></td>
+							<td class="muted small">{t.drivable ? "the phone's answer is typed into Claude Code's box" : t.note || 'no terminal Mira can type into'}</td>
+							<td></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
 		{/if}
 	{/if}
 </section>
