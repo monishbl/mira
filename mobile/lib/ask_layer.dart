@@ -206,7 +206,10 @@ class AskStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final asks = state.agentAsks;
     if (asks.isEmpty) return const SizedBox.shrink();
-    final projects = {for (final a in asks) '${a['project'] ?? ''}'}..remove('');
+    // "sol/mira": the profile too, so asks from two profiles read apart.
+    final projects = {
+      for (final a in asks) [if ('${a['profile'] ?? ''}'.isNotEmpty) a['profile'], if ('${a['project'] ?? ''}'.isNotEmpty) a['project']].join('/'),
+    }..remove('');
     return Padding(
       key: const ValueKey('ask-strip'),
       padding: const EdgeInsets.only(bottom: 10),

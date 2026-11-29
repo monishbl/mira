@@ -4,18 +4,25 @@
 //! 127.0.0.1) and every known Wi-Fi URL, keeps both paths attached, and
 //! starts a fresh session if the old one expires. Dart only sees a stream
 //! of [`LinkEvent`]s and a few input functions.
+//!
+//! The phone never goes online: every URL is checked with
+//! [`mira_link::local`] before it is dialled, so only this device (USB) and
+//! LAN IP addresses are ever reached, never a relay, a public address or a
+//! name that would need DNS.
 
 use crate::frb_generated::StreamSink;
 use mira_link::{
     Event, LinkConfig, PathKind, SessionHandle, connect, keep_path, secure, ws_client,
 };
 use mira_proto::{ClientMsg, InputMsg, MediaCmd, ServerMsg, decode, encode};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub enum LinkEvent {
-    /// Connection state. `active` is "usb", "lan", "remote" or None (offline).
+    /// Connection state. `active` is "usb", "lan" or None (offline). The
+    /// phone never dials a "remote" path.
     Status {
         active: Option<String>,
         usb: bool,
@@ -69,11 +76,10 @@ pub async fn pair(
     device_public: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let identity = identity_of(&device_private, &device_public).ok_or("bad device key")?;
-    let url = if url.contains("://") {
-        url
-    } else {
-        format!("ws://{url}:7701/link")
-    };
+    let url = link_url(url);
+    // Typed by the user for this PC, so a tailnet address is theirs.
+    check_dial(&url, true)?;
+    allow_tailnet(&url);
     rt().spawn(async move {
         let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&url, 64))
             .await
@@ -104,6 +110,46 @@ struct Running {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// A bare IP becomes the PC's link URL.
+fn link_url(url: String) -> String {
+    if url.contains("://") || url.starts_with("unix:") {
+        url
+    } else if url.contains(':') && !url.starts_with('[') {
+        format!("ws://[{url}]:7701/link") // a bare IPv6 address
+    } else {
+        format!("ws://{url}:7701/link")
+    }
+}
+
+/// Refuses any URL that isn't this device or the LAN, before a socket (or a
+/// DNS lookup) happens.
+fn check_dial(url: &str, tailnet_allowed: bool) -> Result<(), String> {
+    if mira_link::local::may_dial(url, tailnet_allowed) {
+        Ok(())
+    } else {
+        Err(format!("{url}: {}", mira_link::local::NOT_LOCAL))
+    }
+}
+
+/// The 100.64/10 addresses the user added themselves (settings, pairing, or
+/// saved by an earlier version from those): the only tailnet addresses ever
+/// dialled. One learned any other way (a PC's Welcome) isn't trusted, since
+/// on mobile data that range is the carrier's.
+fn tailnet_allowed() -> &'static Mutex<HashSet<String>> {
+    static T: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+fn allow_tailnet(url: &str) {
+    if mira_link::local::peer_of(url) == Some(mira_link::local::Peer::Tailnet) {
+        tailnet_allowed().lock().unwrap().insert(url.to_string());
+    }
+}
+
+fn tailnet_ok(url: &str) -> bool {
+    tailnet_allowed().lock().unwrap().contains(url)
+}
+
 fn rt() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
@@ -130,7 +176,14 @@ pub fn init_app() {
 pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
     stop();
     let (tx, rx) = mpsc::unbounded_channel();
-    let lan = Arc::new(Mutex::new(cfg.lan_urls.clone()));
+    // Saved addresses were added by the user or learned from a PC's
+    // Welcome (private addresses only), so a saved tailnet one is the
+    // user's. Anything else that isn't local is dropped here.
+    for u in &cfg.lan_urls {
+        allow_tailnet(u);
+    }
+    let saved: Vec<String> = cfg.lan_urls.iter().filter(|u| check_dial(u, tailnet_ok(u)).is_ok()).cloned().collect();
+    let lan = Arc::new(Mutex::new(saved));
     let task = rt().spawn(run(cfg, sink, rx, lan.clone()));
     *running().lock().unwrap() = Some(Running {
         tx,
@@ -155,11 +208,11 @@ fn send(msg: ClientMsg) {
 /// Adds a Wi-Fi URL (or bare IP) to try, e.g. from settings.
 #[flutter_rust_bridge::frb(sync)]
 pub fn add_lan_url(url: String) {
-    let url = if url.contains("://") {
-        url
-    } else {
-        format!("ws://{url}:7701/link")
-    };
+    let url = link_url(url);
+    if check_dial(&url, true).is_err() {
+        return; // never dialled: not this device or the LAN
+    }
+    allow_tailnet(&url);
     if let Some(r) = running().lock().unwrap().as_ref() {
         let mut l = r.lan.lock().unwrap();
         if !l.contains(&url) {
@@ -301,6 +354,11 @@ impl Dialer {
         let mut last = "no USB address".to_string();
         let mut io = None;
         for url in urls.split('|').filter(|u| !u.is_empty()) {
+            // USB is this device only: the accessory socket or loopback.
+            if mira_link::local::peer_of(url) != Some(mira_link::local::Peer::Device) {
+                last = format!("{url}: not a USB address");
+                continue;
+            }
             match tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192)).await {
                 Ok(Ok(x)) => {
                     io = Some(x);
@@ -325,6 +383,9 @@ impl Dialer {
         };
         let urls = self.lan.lock().unwrap().clone();
         for u in urls {
+            if check_dial(&u, tailnet_ok(&u)).is_err() {
+                continue;
+            }
             let Ok(Ok(io)) = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&u, 8192)).await
             else {
                 continue;
@@ -481,7 +542,9 @@ async fn run(
                                     }
                                     host = Some(h.clone());
                                     let mut l = lan.lock().unwrap();
-                                    for u in lan_urls {
+                                    // Only LAN addresses, whatever the PC
+                                    // sends (an older or odd mirad).
+                                    for u in lan_urls.iter().filter(|u| check_dial(u, false).is_ok()) {
                                         if !l.contains(u) {
                                             l.insert(0, u.clone());
                                         }
@@ -535,5 +598,57 @@ impl Drop for SessionGuard {
         }
         let s = self.session.clone();
         rt().spawn(async move { s.close().await });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The phone never dials the internet: a public address, a name (DNS)
+    /// or a relay is refused before any socket opens.
+    #[test]
+    fn non_local_addresses_are_refused() {
+        for u in ["ws://8.8.8.8:7701/link", "wss://relay.example.com/link", "ws://[2606:4700::1111]:7701/link", "ws://desk.local:7701/link"] {
+            assert!(check_dial(u, true).is_err(), "{u}");
+        }
+        assert!(check_dial("ws://192.168.1.5:7701/link", false).is_ok());
+        assert!(check_dial("unix:@mira-usb", false).is_ok());
+        assert_eq!(link_url("192.168.1.5".into()), "ws://192.168.1.5:7701/link");
+        assert_eq!(link_url("fd00::5".into()), "ws://[fd00::5]:7701/link");
+    }
+
+    /// A tailnet address is dialled only once the user added it.
+    #[test]
+    fn tailnet_needs_the_user() {
+        let u = "ws://100.100.7.8:7701/link";
+        assert!(check_dial(u, tailnet_ok(u)).is_err());
+        allow_tailnet(u);
+        assert!(check_dial(u, tailnet_ok(u)).is_ok());
+    }
+
+    /// Pairing with an internet address fails at once, without dialling.
+    #[tokio::test]
+    async fn pairing_refuses_the_internet() {
+        let (private, public) = generate_identity();
+        let t = std::time::Instant::now();
+        let e = pair("8.8.8.8".into(), "123456".into(), private, public).await.unwrap_err();
+        assert!(e.contains("never goes online"), "{e}");
+        assert!(t.elapsed() < Duration::from_millis(200));
+    }
+
+    /// The Wi-Fi dialler skips every address that isn't local: with only
+    /// internet ones it gives up without trying any.
+    #[tokio::test]
+    async fn lan_dialer_skips_internet_addresses() {
+        let d = Dialer {
+            identity: identity_of(&generate_identity().0, &generate_identity().1),
+            pc_key: Arc::new(Mutex::new(Some([7u8; 32]))),
+            lan: Arc::new(Mutex::new(vec!["ws://8.8.8.8:7701/link".into(), "ws://relay.example.com/link".into()])),
+        };
+        let t = std::time::Instant::now();
+        assert!(d.lan().await.is_err());
+        assert!(t.elapsed() < Duration::from_millis(200), "nothing was dialled");
+        assert!(d.usb("ws://8.8.8.8:7701/link").await.is_err());
     }
 }

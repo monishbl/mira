@@ -143,8 +143,10 @@ pub enum ClientMsg {
     AgentFocus {
         id: String,
     },
-    /// The "Offline (no internet)" switch: the PC stops every internet
-    /// request (saved in its config, echoed back as [`ServerMsg::Offline`]).
+    /// Deprecated (1.13): a no-op. It was the PC's "Offline (no internet)"
+    /// switch (1.11–1.12); the PC now always has the internet and the phone
+    /// is the side that never goes online. Kept so the variant indices after
+    /// it don't move (postcard is positional).
     SetOffline {
         on: bool,
     },
@@ -152,6 +154,13 @@ pub enum ClientMsg {
     /// Cider: reads its API token from Cider's own settings and saves it.
     MusicConnect {
         id: String,
+    },
+    /// The phone needs a cover it was shown (a queue item's `image`, a
+    /// `NowPlaying::art_key`) but hasn't got the bytes of: the PC fetches it
+    /// and answers with [`ServerMsg::Art`]. The phone never fetches images
+    /// itself (it never goes online).
+    WantArt {
+        key: String,
     },
     /// Where the user is in a multi-question ask (`step`: the question on
     /// screen, == the number of questions for the review) and what they
@@ -512,15 +521,22 @@ pub enum ServerMsg {
         asks: Vec<AgentAskMore>,
         ended: Vec<AgentEnd>,
     },
-    /// The PC's offline switch (on connect and on change). While on, the
-    /// PC makes no internet requests: weather is the last known reading,
-    /// internet feeds and AI usage say "Offline".
+    /// Deprecated (1.13): never sent. It carried the PC's old offline
+    /// switch (1.11–1.12), which is gone. Kept so the variant indices after
+    /// it don't move (postcard is positional); phones ignore it.
     Offline {
         on: bool,
     },
     /// Music services the PC can use for the queue and lyrics (on connect
     /// and on change).
     MusicServices(Vec<MusicService>),
+    /// The Claude Code profile ("default", "sol"…) of the sessions with a
+    /// waiting ask, by session id, from the hook's `transcript_path`. Sent
+    /// just before [`ServerMsg::AgentQueue`] (a separate message so phones
+    /// that don't know it still read the queue).
+    AgentProfiles {
+        sessions: std::collections::BTreeMap<String, String>,
+    },
     /// Progress of every multi-step ask (sent with [`ServerMsg::AgentQueue`]),
     /// so all phones show the same question, picks and countdown. A
     /// separate message rather than a field of [`AgentAsk`]: older phones
@@ -551,7 +567,8 @@ pub struct MusicService {
     pub name: String,
     /// "connected" | "found" (running, not connected yet) | "setup"
     /// (running, needs a step in the app first: see `guide`) | "absent"
-    /// (not running / not set up) | "offline" (needs the internet).
+    /// (not running / not set up). ("offline" was sent by 1.11–1.12 while
+    /// the PC's offline switch was on; never now.)
     pub state: String,
     /// One short line, e.g. "Token read from Cider's settings".
     pub detail: String,
@@ -1172,7 +1189,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
-                "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect",
+                "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
                 "AgentProgress",
             ]
         );
@@ -1187,7 +1204,7 @@ mod wire_order {
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
-                "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentSteps",
+                "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
             ]
         );
     }

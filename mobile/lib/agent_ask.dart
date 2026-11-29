@@ -105,6 +105,15 @@ String agentName(Map a) => switch ('${a['agent'] ?? 'claude'}') {
   _ => 'Claude Code',
 };
 
+/// The card's first line: which agent, which Claude Code profile, which
+/// project ("Claude Code · sol · mira"). The profile matters when several
+/// are in use: the same project can ask from two of them.
+String askWho(Map a) => [
+  agentName(a),
+  if ('${a['profile'] ?? ''}'.isNotEmpty) a['profile'],
+  if ('${a['project'] ?? ''}'.isNotEmpty) a['project'],
+].join(' · ');
+
 String _mmss(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 
 /// The order cards stack in, kept from [order] (the ids as the stack last
@@ -223,8 +232,9 @@ class _GlyphPainter extends CustomPainter {
   bool shouldRepaint(_GlyphPainter old) => old.agent != agent;
 }
 
-/// Dictation with Android's own speech recognizer (Speech.kt). Hidden
-/// where the phone has none.
+/// Dictation with Android's on-device speech recognizer (Speech.kt).
+/// Hidden where the phone has none: a network recognizer would send the
+/// audio online, and the phone never goes online.
 class Dictation {
   static const _ch = MethodChannel('mira/speech');
   static Future<bool>? _available;
@@ -437,7 +447,6 @@ class _AgentAskCardState extends State<AgentAskCard> {
 
   Widget _head({String? who, String? sub, bool timer = true}) {
     final (waited, left, total) = _clock;
-    final project = '${a['project'] ?? ''}';
     final title = '${a['session_title'] ?? ''}';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
@@ -450,7 +459,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  who ?? [agentName(a), if (project.isNotEmpty) project].join(' · '),
+                  who ?? askWho(a),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: W.title(13, weight: FontWeight.w600),
@@ -564,7 +573,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
     children: [
       _head(
         who: e.prompt,
-        sub: [agentName(a), if ('${a['project'] ?? ''}'.isNotEmpty) a['project'], e.purpose].join(' · '),
+        sub: [askWho(a), e.purpose].join(' · '),
         timer: false,
       ),
       Padding(
@@ -1181,7 +1190,6 @@ class _AgentAskCardState extends State<AgentAskCard> {
     final steps = RegExp(r'^\s*\d+[.)]\s', multiLine: true).allMatches(plan).length;
     final (waited, _, _) = _clock;
     final title = '${a['session_title'] ?? ''}';
-    final project = '${a['project'] ?? ''}';
     final fb = _feedback;
     return LayoutBuilder(
       builder: (context, c) => SizedBox(
@@ -1190,7 +1198,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _head(
-              who: '${[agentName(a), if (project.isNotEmpty) project].join(' · ')} — plan ready',
+              who: '${askWho(a)} — plan ready',
               sub: [if (title.isNotEmpty) '“$title”', if (steps > 0) '$steps steps', 'waiting ${_mmss(waited)}'].join(' · '),
             ),
             Expanded(

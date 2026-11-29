@@ -1573,9 +1573,8 @@ List<Widget> glanceAlerts(DeckState s) {
       );
     }
   }
-  // Offline the limits are old news (the usage tile says so).
   for (final q
-      in (s.offline ? const [] : (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const []))
+      in (((s.ai?['usage'] as Map?)?['quota'] as List?) ?? const [])
           .cast<Map>()) {
     final pct = (q['used_pct'] as num).toDouble();
     if (pct >= 80)
@@ -1584,7 +1583,7 @@ List<Widget> glanceAlerts(DeckState s) {
           Icons.data_usage_rounded,
           pct >= 95 ? kRed : kOrange,
           '${q['label']} limit at ${pct.round()}%',
-          q['profile'] as String? ?? '',
+          profileLabel(q['profile'] as String? ?? ''),
         ),
       );
   }

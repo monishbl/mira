@@ -196,11 +196,8 @@ pub async fn probe_cider(hub: &Hub, token: &str) -> Probe {
     probe_http(hub, &format!("{CIDER_RPC}/api/v1/playback/active"), auth).await
 }
 
-async fn probe_mpd(addr: &str, offline: bool) -> bool {
+async fn probe_mpd(addr: &str) -> bool {
     use tokio::io::AsyncReadExt;
-    if !crate::feeds::music::mpd_allowed(offline, addr).await {
-        return false;
-    }
     let Ok(Ok(mut s)) = tokio::time::timeout(Duration::from_millis(800), tokio::net::TcpStream::connect(addr)).await else {
         return false;
     };
@@ -342,13 +339,10 @@ pub async fn status_now(hub: &Hub) -> Vec<MusicService> {
 }
 
 async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
-    let (cfg, offline) = {
-        let c = hub.config.borrow();
-        (c.integrations.music.clone().unwrap_or_default(), c.offline)
-    };
+    let cfg = hub.config.borrow().integrations.music.clone().unwrap_or_default();
     let mut out = Vec::new();
 
-    // Cider: local, so offline changes nothing.
+    // Cider: a local app, asked first.
     let file = tokio::task::spawn_blocking(read_settings).await.ok().flatten();
     let file_token = file.as_ref().and_then(|(_, s)| s.token()).map(String::from);
     let stored = cfg.cider.as_deref();
@@ -357,9 +351,7 @@ async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
     out.push(cider_state(stored, live, file_token.as_deref(), running));
 
     // Spotify's Web API is on the internet.
-    let spotify = if offline {
-        svc("spotify", "Spotify", "offline", "Needs the internet", false, "")
-    } else if !cfg.spotify_refresh_token.is_empty() {
+    let spotify = if !cfg.spotify_refresh_token.is_empty() {
         svc("spotify", "Spotify", "connected", "Queue and likes", false, "")
     } else if !cfg.spotify_client_id.is_empty() {
         svc("spotify", "Spotify", "found", "Sign in on the PC", true, "")
@@ -380,7 +372,7 @@ async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
     });
 
     let addr = cfg.mpd.clone().unwrap_or_else(|| MPD_DEFAULT.into());
-    let up = probe_mpd(&addr, offline).await;
+    let up = probe_mpd(&addr).await;
     out.push(match (cfg.mpd.is_some(), up) {
         (true, true) => svc("mpd", "MPD", "connected", &addr, false, ""),
         (true, false) => svc("mpd", "MPD", "connected", &format!("{addr} isn't answering"), false, MPD_GUIDE),
@@ -394,8 +386,8 @@ async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
 ///
 /// Probing first and then changing only `integrations.music` inside a fresh
 /// read-modify-write: probing Cider takes up to a few seconds, and saving a
-/// copy taken before it would undo whatever changed meanwhile (an Offline
-/// toggle, say).
+/// copy taken before it would undo whatever changed meanwhile (a layout
+/// edit, say).
 pub async fn connect(hub: &Arc<Hub>, id: &str) -> Result<String> {
     type Change = Box<dyn FnOnce(&mut crate::feeds::music::MusicCfg) + Send>;
     let (msg, change): (&str, Change) = match id {
@@ -410,9 +402,6 @@ pub async fn connect(hub: &Arc<Hub>, id: &str) -> Result<String> {
             m.mpd.get_or_insert_with(|| MPD_DEFAULT.into());
         })),
         "spotify" => {
-            if hub.offline() {
-                bail!("Spotify needs the internet");
-            }
             let has_id = hub.config.borrow().integrations.music.as_ref().is_some_and(|m| !m.spotify_client_id.is_empty());
             if !has_id {
                 bail!("Add your Spotify client id in the admin panel first");

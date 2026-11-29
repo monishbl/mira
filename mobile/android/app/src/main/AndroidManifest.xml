@@ -1,4 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- INTERNET is only for the link to the PC: Android needs it for any TCP
+         socket, including loopback (USB through `adb reverse` is a TCP
+         connection to 127.0.0.1) and the PC's LAN address. The app never
+         reaches the internet: the Rust link refuses every address that
+         isn't this device or the LAN (mira_link::local), no Dart code makes
+         HTTP requests or loads network images, dictation is on-device only,
+         and updates come from the PC over the link. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Stay connected to the PC while the screen is off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>

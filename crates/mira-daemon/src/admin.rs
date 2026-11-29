@@ -64,7 +64,6 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/rules", get(get_rules).put(put_rules))
         .route("/api/update", get(update_status).put(set_update_url))
         .route("/api/feeds", get(feeds_status))
-        .route("/api/offline", get(get_offline).put(put_offline))
         .route("/api/music/services", get(music_services))
         .route("/api/music/connect", post(music_connect))
         .route("/api/spotify/login", get(spotify_login))
@@ -496,6 +495,7 @@ async fn put_notes(State(st): St, Json(notes): Json<Vec<mira_proto::Note>>) -> R
 /// Claude Code hook events (installed via the admin panel, opt-in).
 async fn claude_hook(State(st): St, Json(v): Json<serde_json::Value>) -> Json<serde_json::Value> {
     st.hub.ai.hook(&v);
+    st.hub.asks.note_profile(&v);
     st.hub.asks.on_event(&v);
     Json(json!({}))
 }
@@ -517,9 +517,11 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     {
         return Json(r);
     }
+    // No phone with a live link: `{}` at once, so the terminal asks now.
     let Some(mut ask) = crate::asks::ask_of(&v, now).filter(|_| asks.has_phone()) else {
         return Json(json!({}));
     };
+    asks.note_profile(&v);
     ask.session_title = st
         .hub
         .ai
@@ -676,39 +678,94 @@ fn hooks_outdated(v: &serde_json::Value) -> bool {
     HOOK_EVENTS.iter().any(|ev| has_handler(v, ev, |c| c.contains(OLD_HOOK_CMD)))
 }
 
+/// One profile's hooks: "installed" (this mirad's, current), "outdated"
+/// (Mira's, but the old curl observer, another mirad path or missing a
+/// part: Update fixes it) or "not installed".
+fn hooks_state(v: Option<&serde_json::Value>, ask: &str) -> &'static str {
+    let Some(v) = v else { return "not installed" };
+    let any = HOOK_EVENTS.iter().chain(&["PermissionRequest"]).any(|ev| has_handler(v, ev, |_| true));
+    if !any {
+        return "not installed";
+    }
+    let current = |c: &str| c == ask || c == observe_cmd(ask);
+    let all_current = v["hooks"].as_object().into_iter().flatten().all(|(ev, _)| !has_handler(v, ev, |c| !current(c)));
+    // An install from before 1.13.1: the decide hooks' short timeout and no
+    // status line (where the user has none of their own). Update fixes both.
+    let decide_current = ["PermissionRequest", "PreToolUse"].iter().all(|ev| {
+        v["hooks"][ev].as_array().into_iter().flatten().flat_map(|g| g["hooks"].as_array().into_iter().flatten()).all(|h| {
+            !(is_mira(h) && h["command"].as_str().is_some_and(|c| c.ends_with("\" hook")))
+                || (h["timeout"] == crate::asks::HOOK_TIMEOUT && h["statusMessage"] == crate::asks::HOOK_STATUS)
+        })
+    });
+    let line_current = match statusline_of(v) {
+        "other" => true,
+        "mira" => v["statusLine"]["command"].as_str() == Some(statusline_cmd(ask).as_str()),
+        _ => false,
+    };
+    if hooks_installed(v) && !hooks_outdated(v) && all_current && decide_current && line_current {
+        "installed"
+    } else {
+        "outdated"
+    }
+}
+
+/// The profile's name as the phone shows it: `~/.claude` → "default",
+/// `~/.claude-sol` → "sol".
+fn profile_name(settings: &std::path::Path) -> String {
+    let dir = settings.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    match dir.as_str() {
+        ".claude" => "default".into(),
+        d => d.strip_prefix(".claude-").unwrap_or(d).to_string(),
+    }
+}
+
 async fn claude_hooks_status() -> Json<serde_json::Value> {
+    let ask = ask_cmd();
     let profiles: Vec<_> = claude_settings()
         .into_iter()
         .map(|p| {
             let v = std::fs::read_to_string(&p)
                 .ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-            let on = v.as_ref().is_some_and(hooks_installed);
-            let old = v.as_ref().is_some_and(hooks_outdated);
-            let line = v.as_ref().map_or("none", statusline_of);
-            json!({ "path": p.display().to_string(), "installed": on, "outdated": old, "statusline": line })
+            let state = hooks_state(v.as_ref(), &ask);
+            json!({
+                "name": profile_name(&p),
+                "path": p.display().to_string(),
+                "state": state,
+                // "mira", "other" (the user's own, never replaced) or "none".
+                "statusline": v.as_ref().map_or("none", statusline_of),
+                // Kept for older admin pages.
+                "installed": state != "not installed",
+                "outdated": state == "outdated",
+            })
         })
         .collect();
-    let installed = !profiles.is_empty() && profiles.iter().all(|p| p["installed"] == true);
-    let outdated = profiles.iter().any(|p| p["outdated"] == true);
+    let installed = !profiles.is_empty() && profiles.iter().all(|p| p["state"] == "installed");
+    let outdated = profiles.iter().any(|p| p["state"] == "outdated");
     Json(json!({ "installed": installed, "outdated": outdated, "profiles": profiles }))
 }
 
-/// Adds Mira's hooks to every Claude Code profile's settings.json (keeps
-/// everything else, writes a backup). Only runs when the user clicks it in
-/// the admin panel.
-async fn install_claude_hooks() -> Response {
+/// `?profile=<name>` picks one profile; without it, every profile.
+#[derive(serde::Deserialize, Default)]
+struct HookTarget {
+    profile: Option<String>,
+}
+
+/// Adds Mira's hooks and status line to the profile's settings.json, or
+/// every profile's (keeps everything else, writes a backup). Only runs when
+/// the user clicks it in the admin panel.
+async fn install_claude_hooks(axum::extract::Query(t): axum::extract::Query<HookTarget>) -> Response {
     let ask = ask_cmd();
     let line = statusline_cmd(&ask);
-    edit_claude_settings(|v| {
+    edit_claude_settings(t.profile.as_deref(), |v| {
         add_hooks(v, &ask);
         add_statusline(v, &line);
     })
 }
 
 /// Takes only Mira's hooks (and status line) out again.
-async fn remove_claude_hooks() -> Response {
-    edit_claude_settings(|v| {
+async fn remove_claude_hooks(axum::extract::Query(t): axum::extract::Query<HookTarget>) -> Response {
+    edit_claude_settings(t.profile.as_deref(), |v| {
         strip_hooks(v);
         strip_statusline(v);
     })
@@ -760,10 +817,10 @@ fn strip_statusline(v: &mut serde_json::Value) {
     }
 }
 
-fn edit_claude_settings(f: impl Fn(&mut serde_json::Value)) -> Response {
-    let paths = claude_settings();
+fn edit_claude_settings(profile: Option<&str>, f: impl Fn(&mut serde_json::Value)) -> Response {
+    let paths: Vec<_> = claude_settings().into_iter().filter(|p| profile.is_none_or(|n| profile_name(p) == n)).collect();
     if paths.is_empty() {
-        return err(StatusCode::NOT_FOUND, "no home directory");
+        return err(StatusCode::NOT_FOUND, profile.map_or("no home directory".into(), |n| format!("no Claude Code profile named {n}")));
     }
     let mut done = Vec::new();
     for path in paths {
@@ -913,6 +970,35 @@ mod hook_tests {
         strip_statusline(&mut v);
         strip_hooks(&mut v);
         assert_eq!(v, json!({ "statusLine": own }));
+    }
+
+    #[test]
+    fn each_profile_has_a_state_and_a_name() {
+        let ask = "\"/usr/bin/mirad\" hook";
+        assert_eq!(hooks_state(None, ask), "not installed");
+        assert_eq!(hooks_state(Some(&json!({ "theme": "dark" })), ask), "not installed");
+        let mut v = json!({});
+        add_hooks(&mut v, ask);
+        assert_eq!(hooks_state(Some(&v), ask), "outdated", "no status line yet");
+        add_statusline(&mut v, &statusline_cmd(ask));
+        assert_eq!(hooks_state(Some(&v), ask), "installed");
+        // The user's own status line doesn't make it outdated.
+        let mut own = v.clone();
+        own["statusLine"] = json!({ "type": "command", "command": "~/line.sh" });
+        assert_eq!(hooks_state(Some(&own), ask), "installed");
+        // A 1.13.0 install (timeout 120, no spinner text): Update.
+        let mut old = v.clone();
+        old["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = json!(120);
+        assert_eq!(hooks_state(Some(&old), ask), "outdated");
+        // Another mirad path (moved, or an old build): Update replaces it.
+        assert_eq!(hooks_state(Some(&v), "\"/opt/mirad\" hook"), "outdated");
+        // Only part of it left.
+        v["hooks"].as_object_mut().unwrap().remove("PermissionRequest");
+        assert_eq!(hooks_state(Some(&v), ask), "outdated");
+        let p = |s: &str| std::path::PathBuf::from(s);
+        assert_eq!(profile_name(&p("/home/u/.claude/settings.json")), "default");
+        assert_eq!(profile_name(&p("/home/u/.claude-sol/settings.json")), "sol");
+        assert_eq!(profile_name(&p("/home/u/.claude-mov/settings.json")), "mov");
     }
 
     #[test]
@@ -1295,22 +1381,6 @@ async fn ai_detail(
     match tokio::task::spawn_blocking(move || ai.detail(&id)).await {
         Ok(Some(d)) => Json(d).into_response(),
         _ => err(StatusCode::NOT_FOUND, "no such session"),
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct OfflineBody {
-    on: bool,
-}
-
-async fn get_offline(State(st): St) -> Json<serde_json::Value> {
-    Json(json!({ "on": st.hub.offline() }))
-}
-
-async fn put_offline(State(st): St, Json(b): Json<OfflineBody>) -> Response {
-    match st.hub.set_offline(b.on) {
-        Ok(()) => Json(json!({ "on": st.hub.offline() })).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 

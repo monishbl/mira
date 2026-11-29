@@ -214,7 +214,7 @@ class _AiSessionScreenState extends State<AiSessionScreen> {
         (s!['model'] as String).replaceFirst('claude-', ''),
       if ((d?['permission_mode'] as String? ?? '').isNotEmpty)
         d!['permission_mode'],
-      if ((s?['profile'] as String? ?? '').isNotEmpty) s!['profile'],
+      if ((s?['profile'] as String? ?? '').isNotEmpty) profileLabel(s!['profile'] as String),
     ].join(' · ');
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -589,10 +589,7 @@ class _AiUsageBody extends StatelessWidget {
 
   Widget _build(BuildContext context) {
     final u = (state.ai?['usage'] as Map?) ?? const {};
-    // Offline the live limits (from Anthropic) can't come: say so instead
-    // of showing old ones; the local 5-hour estimate below still works.
-    final offline = state.offline;
-    final quota = offline ? const <Map>[] : ((u['quota'] as List?) ?? const []).cast<Map>();
+    final quota = ((u['quota'] as List?) ?? const []).cast<Map>();
     final shares = ((u['shares'] as List?) ?? const []).cast<Map>();
     final profiles = ((u['profiles'] as List?) ?? const []).cast<Map>();
     final days = ((u['days'] as List?) ?? const []).cast<Map>();
@@ -629,7 +626,7 @@ class _AiUsageBody extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 4),
                           child: Text(
-                            profile,
+                            profileLabel(profile),
                             style: const TextStyle(
                               color: kMuted,
                               fontSize: 11,
@@ -665,20 +662,12 @@ class _AiUsageBody extends StatelessWidget {
                         if (p['block'] != null)
                           _bar(
                             profiles.length > 1
-                                ? '${p['profile']} · 5h'
+                                ? '${profileLabel('${p['profile']}')} · 5h'
                                 : '5-hour window',
                             _elapsed(p['block'] as List),
                             '${tokens(p['block_tokens'] as num)} · resets ${until(((p['block'] as List)[1] as num).toInt())}',
                           ),
-                    if (offline)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 8),
-                        child: Text(
-                          'Offline · live limits come back with the internet',
-                          style: TextStyle(color: kMuted, fontSize: 11),
-                        ),
-                      )
-                    else if (note.isNotEmpty)
+                    if (note.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: Text(

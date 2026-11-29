@@ -78,7 +78,7 @@ pub async fn refresh_extras(hub: &Hub) {
     let Some(media) = hub.media.as_ref() else { return };
     let (shuffle, repeat) = media.extras().await;
     let spotify = media.now_playing().borrow().as_ref().is_some_and(|n| n.player.to_lowercase().contains("spotify"));
-    let liked = if spotify && !hub.offline() { hub.spotify.liked(hub).await } else { None };
+    let liked = if spotify { hub.spotify.liked(hub).await } else { None };
     hub.extras.send_if_modified(|old| {
         let new = (shuffle, repeat, liked);
         let changed = *old != new;
@@ -107,14 +107,14 @@ fn publish_if_current(tx: &tokio::sync::watch::Sender<Option<Lyrics>>, now: &tok
 }
 
 /// Local first (see crate::lyrics): Cider's own, a file beside the song,
-/// then LRCLIB unless offline. `url` is the song's file as captured when the
+/// then LRCLIB. `url` is the song's file as captured when the
 /// lookup started.
 async fn find_lyrics(hub: &Hub, n: &mira_proto::NowPlaying, url: Option<&str>) -> (bool, Vec<LyricLine>) {
     use crate::lyrics::Source;
     use futures::FutureExt;
     let cider = n.player.to_ascii_lowercase().contains("cider");
     let file = url.and_then(crate::lyrics::file_of).filter(|p| p.is_file());
-    let order = crate::lyrics::order(cider, file.is_some(), hub.offline());
+    let order = crate::lyrics::order(cider, file.is_some());
     let token = hub.config.borrow().integrations.music.as_ref().and_then(|m| m.cider.clone()).unwrap_or_default();
     let found = crate::lyrics::first(&order, |s| match s {
         Source::Cider => crate::feeds::services::cider_lyrics(hub, &token).boxed(),

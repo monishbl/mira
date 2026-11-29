@@ -66,61 +66,20 @@ _Sky _skyOf(int code) => switch (code) {
   _ => _Sky.cloudy,
 };
 
-// Offline there's no reading to wait for: a calm empty card, not the
-// set-up prompt.
-Widget _noWeather(DeckState s) => s.offline
-    ? const Surface()
-    : Surface(
-        glow: W.teal,
-        padding: const EdgeInsets.all(16),
-        child: Center(child: Text('Add your city in the admin panel', textAlign: TextAlign.center, style: W.body(13))),
-      );
-
-/// The widget for a WeatherView tile.
-Widget weatherView(String view, DeckState s) => offlineWeather(
-  s,
-  switch (view) {
-    'sun' => WSunArc(state: s),
-    'hourly' => WHourly(state: s),
-    'week' => WWeek(state: s),
-    'text' => WWords(state: s),
-    _ => WSky(state: s),
-  },
+Widget _noWeather(DeckState s) => Surface(
+  glow: W.teal,
+  padding: const EdgeInsets.all(16),
+  child: Center(child: Text('Add your city in the admin panel', textAlign: TextAlign.center, style: W.body(13))),
 );
 
-/// Offline (the PC's switch): the last reading greyed with a small
-/// "Offline" note, so it doesn't pass for live; with no reading, [empty].
-Widget offlineWeather(DeckState s, Widget child, {Widget empty = const Surface()}) {
-  if (!s.offline) return child;
-  if (s.weather == null) return empty;
-  return Stack(
-    fit: StackFit.expand,
-    children: [
-      ColorFiltered(colorFilter: _greyed, child: child),
-      Positioned(
-        top: 10,
-        right: 10,
-        child: IgnorePointer(
-          child: DecoratedBox(
-            decoration: ShapeDecoration(color: Colors.black.withValues(alpha: 0.55), shape: const StadiumBorder()),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              child: Text('Offline', style: W.body(11, color: W.ink2, weight: FontWeight.w600)),
-            ),
-          ),
-        ),
-      ),
-    ],
-  );
-}
-
-// Greyscale at 60 % brightness, in one layer (cheaper than an Opacity on top).
-const _greyed = ColorFilter.matrix([
-  0.1276, 0.4291, 0.0433, 0, 0,
-  0.1276, 0.4291, 0.0433, 0, 0,
-  0.1276, 0.4291, 0.0433, 0, 0,
-  0, 0, 0, 1, 0,
-]);
+/// The widget for a WeatherView tile.
+Widget weatherView(String view, DeckState s) => switch (view) {
+  'sun' => WSunArc(state: s),
+  'hourly' => WHourly(state: s),
+  'week' => WWeek(state: s),
+  'text' => WWords(state: s),
+  _ => WSky(state: s),
+};
 
 // ---- animated sky ----------------------------------------------------------------------------
 

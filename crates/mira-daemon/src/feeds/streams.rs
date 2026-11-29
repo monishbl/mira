@@ -168,14 +168,6 @@ fn spawn_chat(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             }
-            // Chat is a raw TCP link to Twitch, outside the HTTP guard. The
-            // config is read too: the guard follows it a moment later, and
-            // the cut below fires on the config.
-            if hub.offline() || hub.config.borrow().offline {
-                hub.set_feed_offline("twitch:chat", &format!("#{ch} chat"), false);
-                let _ = cfg_rx.changed().await;
-                continue;
-            }
             let mut log = VecDeque::new();
             hub.set_feed(
                 "twitch:chat",
@@ -185,16 +177,7 @@ fn spawn_chat(hub: Arc<Hub>) {
                     items: vec![],
                 },
             );
-            // An open session only notices a channel change on its next
-            // line, so Offline turning on has to cut it from outside.
-            let r = tokio::select! {
-                r = chat_session(&hub, &ch, &mut log) => r,
-                _ = crate::net::offline_cut(hub.config.subscribe(), TWITCH_IRC) => {
-                    info!("offline: Twitch chat closed");
-                    continue;
-                }
-            };
-            if let Err(e) = r {
+            if let Err(e) = chat_session(&hub, &ch, &mut log).await {
                 warn!("Twitch chat: {e:#}");
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
@@ -437,9 +420,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     c.integrations.youtube.clone(),
                 )
             };
-            let offline = hub.offline();
             match tw.filter(|t| !t.channels.is_empty()) {
-                Some(_) if offline => hub.set_feed_offline("twitch", "Twitch", false),
                 Some(t) if !t.client_id.is_empty() && !t.client_secret.is_empty() => {
                     let res: Result<Value> = async {
                         let tok = twitch_token(&hub, &t, &mut token).await?;
@@ -510,10 +491,6 @@ pub fn spawn(hub: Arc<Hub>) {
                 }
             }
             match yt.filter(|y| !y.channels.is_empty()) {
-                Some(_) if offline => {
-                    hub.set_feed_offline("youtube", "YouTube", false);
-                    yt_at = None;
-                }
                 Some(y) => {
                     // RSS every 5 min; the API key's quota allows that comfortably.
                     if yt_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {

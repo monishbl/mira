@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -13,7 +14,10 @@ import io.flutter.plugin.common.MethodChannel
 
 /**
  * Dictation into a text field with Android's own speech recognizer (no
- * extra library; whatever recognizer the phone has, on-device when it can).
+ * extra library), on-device only: the phone never goes online, and the
+ * default recognizer may send audio to a server. So it's the on-device
+ * recognizer (Android 12+, when the phone has one) or nothing: where only
+ * a network recognizer exists, available() is false and the mic is hidden.
  *
  * Channel "mira/speech": available() → bool, start(), stop().
  * Calls back "words" {text, final} as it hears them, and "end" when it stops.
@@ -26,7 +30,7 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
     init {
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
-                "available" -> result.success(SpeechRecognizer.isRecognitionAvailable(activity))
+                "available" -> result.success(onDevice())
                 "start" -> { start(); result.success(null) }
                 "stop" -> { rec?.stopListening(); result.success(null) }
                 else -> result.notImplemented()
@@ -41,7 +45,12 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
             return
         }
         rec?.destroy()
-        val r = SpeechRecognizer.createSpeechRecognizer(activity)
+        // Never the network one, even if Dart asks anyway.
+        if (!onDevice()) {
+            ch.invokeMethod("end", null)
+            return
+        }
+        val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
         rec = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onPartialResults(b: Bundle?) = send(b, false)
@@ -60,6 +69,8 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // Redundant with the on-device recognizer, but says it twice
+            // in case a vendor's on-device service also has a cloud mode.
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         r.startListening(i)
     }
@@ -75,6 +86,11 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
         if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) start()
         else ch.invokeMethod("end", null)
     }
+
+    /** An on-device recognizer exists (API 31+). Older Android has no way
+     *  to ask for one, so no dictation there. */
+    private fun onDevice(): Boolean =
+        Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
 
     fun release() {
         rec?.destroy()

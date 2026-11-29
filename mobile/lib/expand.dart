@@ -33,7 +33,7 @@ import 'glance.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wmusic_view.dart';
-import 'wweather.dart' show WHourly, WWeek, offlineWeather;
+import 'wweather.dart' show WHourly, WWeek;
 import 'wtiles.dart' show AudioOverlay, WMusic;
 import 'feedback.dart';
 
@@ -1191,14 +1191,12 @@ class _WeatherMorph extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           _bg(fromFill, toFill, t),
-          // Offline there's no reading coming: no set-up prompt either.
-          if (!m.state.offline)
-            const Center(
-              child: Text(
-                'Set a city in the admin panel',
-                style: TextStyle(color: kMuted),
-              ),
+          const Center(
+            child: Text(
+              'Set a city in the admin panel',
+              style: TextStyle(color: kMuted),
             ),
+          ),
         ],
       );
     }
@@ -1213,7 +1211,7 @@ class _WeatherMorph extends StatelessWidget {
         .toList();
     final place = '${w['place']}'.split(',').first;
     // Fully open: the hourly forecast and the week sit below (swipe up).
-    return offlineWeather(m.state, _PullPages(
+    return _PullPages(
       live: m.live,
       onPull: m.onPull,
       onPullEnd: m.onPullEnd,
@@ -1251,7 +1249,7 @@ class _WeatherMorph extends StatelessWidget {
           ),
         ),
       ],
-    ));
+    );
   }
 }
 
@@ -1499,7 +1497,7 @@ List<String> quietLines(DeckState s) {
         .replaceAll('C', '')
         .replaceAll('F', '');
     out.add(
-      '${(w['temp'] as num).round()}$unit · ${wmo((w['code'] as num).toInt(), w['is_day'] == true).$2}${s.offline ? ' · offline' : ''}',
+      '${(w['temp'] as num).round()}$unit · ${wmo((w['code'] as num).toInt(), w['is_day'] == true).$2}',
     );
   }
   return out;

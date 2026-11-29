@@ -16,10 +16,6 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-/// What feeds, AI usage and the music services say while the offline
-/// switch is on.
-pub const OFFLINE: &str = "Offline";
-
 /// Wakes the samplers that sleep while nobody watches (the stats thread,
 /// audio levels), so they need no polling of the watcher counts.
 #[derive(Default)]
@@ -227,7 +223,6 @@ impl Hub {
 
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
-        let offline = cfg.offline;
         let http = http.await.context("starting the HTTP client")??;
         let hub = Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
@@ -249,7 +244,6 @@ impl Hub {
             plugins: std::sync::RwLock::new(Arc::new(crate::plugins::PluginHost::load(
                 &crate::plugins::PluginHost::default_dir(),
                 plugin_cards.clone(),
-                offline,
             ))),
             plugin_cards,
             toasts: tokio::sync::broadcast::channel(16).0,
@@ -285,52 +279,7 @@ impl Hub {
             dnd: crate::system::watch_dnd(),
             apk: watch::Sender::new(None),
         });
-        hub.http.set_offline(offline);
-        hub.spawn_offline_sync();
         Ok(hub)
-    }
-
-    /// Whether the "Offline (no internet)" switch is on.
-    pub fn offline(&self) -> bool {
-        self.http.offline()
-    }
-
-    /// Keeps the network guard (and the plugins' host allowlists) in step
-    /// with the config's offline switch, however the config changed.
-    fn spawn_offline_sync(self: &Arc<Self>) {
-        let hub = Arc::downgrade(self);
-        let mut rx = self.config.subscribe();
-        // What the switch said last (the guard may already have moved:
-        // set_offline flips it before the config goes out).
-        let mut was = self.http.offline();
-        tokio::spawn(async move {
-            while rx.changed().await.is_ok() {
-                let on = rx.borrow_and_update().offline;
-                let Some(hub) = hub.upgrade() else { return };
-                if hub.http.offline() != on {
-                    hub.http.set_offline(on);
-                }
-                if was != on {
-                    was = on;
-                    info!(on, "offline switch");
-                    // mpv streams on its own: stop an internet station.
-                    if on && hub.radio.playing_url().is_some_and(|u| !crate::radio::is_local_url(&u)) {
-                        let _ = hub.radio.toggle(None);
-                    }
-                    // Every feed showing "Offline" (or about to) looks again
-                    // now, not at its next period: the plugins' reload nudges
-                    // the config, which each feed loop wakes on, now that the
-                    // guard agrees; the limits have their own wake.
-                    hub.reload_plugins();
-                    hub.quota_wake.notify_one();
-                }
-            }
-        });
-    }
-
-    /// Flips the offline switch (saved in the config).
-    pub fn set_offline(&self, on: bool) -> anyhow::Result<()> {
-        set_offline_in(&self.http, &self.config_lock, &self.config, &self.config_path, on)
     }
 
     /// Changes the current config in place: `f` sees the config as it is
@@ -346,7 +295,7 @@ impl Hub {
 
     /// Re-scans the plugins folder (new or updated plugins).
     pub fn reload_plugins(&self) {
-        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone(), self.http.offline());
+        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone());
         *self.plugins.write().unwrap() = Arc::new(host);
         self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
     }
@@ -375,10 +324,6 @@ impl Hub {
     /// Checks the update manifest (if configured). Returns an error message.
     pub async fn check_update(&self) -> Option<String> {
         let url = self.config.borrow().update_url.clone()?;
-        // Offline, an update over the internet waits (file:// and LAN still work).
-        if self.offline() && reqwest::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::net::is_local(&u)) {
-            return None;
-        }
         match crate::update::check(&self.http, &url).await {
             Ok(m) => {
                 let newer = crate::update::newer(&m.version, crate::update::VERSION);
@@ -401,15 +346,6 @@ impl Hub {
             m.insert(id.to_string(), feed);
             true
         });
-    }
-
-    /// Marks feed `id` calmly "Offline" (the phone shows the status line).
-    /// `keep`: keep the last items, when they're still true while offline
-    /// (calendar events), rather than stale (live streams, PRs).
-    pub fn set_feed_offline(&self, id: &str, title: &str, keep: bool) {
-        let items = if keep { self.feeds.borrow().get(id).map(|f| f.items.clone()).unwrap_or_default() } else { vec![] };
-        let title = self.feeds.borrow().get(id).map(|f| f.title.clone()).unwrap_or_else(|| title.to_string());
-        self.set_feed(id, mira_proto::Feed { title, status: OFFLINE.into(), items });
     }
 
     pub fn on_feed_tap(&self, prefix: &str, f: FeedTapFn) {
@@ -733,9 +669,6 @@ impl Hub {
                         ),
                         None => None,
                     };
-                    if hub.offline() && st.as_ref().is_some_and(|s| !crate::radio::is_local(s)) {
-                        anyhow::bail!("Offline: internet radio waits until you're back online");
-                    }
                     hub.radio.toggle(st.as_ref())?;
                 }
                 Action::Obs { request, data } => {
@@ -1351,34 +1284,6 @@ fn update_config_in(
     commit_config(tx, path, cfg)
 }
 
-/// [`Hub::set_offline`], on its parts.
-fn set_offline_in(
-    net: &crate::net::Net,
-    lock: &std::sync::Mutex<()>,
-    tx: &watch::Sender<Arc<Config>>,
-    path: &std::path::Path,
-    on: bool,
-) -> anyhow::Result<()> {
-    let r = update_config_in(lock, tx, path, |cfg| {
-        if cfg.offline == on {
-            return false;
-        }
-        cfg.offline = on;
-        // Set the guard before anyone sees the new config: going offline, no
-        // request slips out in between; coming back, every feed that wakes
-        // on the change already finds the way open (and fetches at once
-        // instead of saying "Offline" until its next period).
-        net.set_offline(on);
-        true
-    });
-    if r.is_err() {
-        // The save failed, so the config still says what it said: the guard
-        // must agree, or mirad is offline while every screen says online.
-        net.set_offline(tx.borrow().offline);
-    }
-    r
-}
-
 /// A toggle bound to a mute (`mute:…`) whose press toggles it: tap toggles,
 /// holding flips it only while held.
 fn is_mute_toggle(t: &crate::config::TileCfg) -> bool {
@@ -1482,55 +1387,20 @@ mod config_write_tests {
         d
     }
 
-    /// A save that fails after the guard went up puts the guard back, so
-    /// it matches the config that's still saved.
+    /// An update works on the config as it is when it's applied, so a
+    /// change made while a Connect was probing survives it.
     #[test]
-    fn failed_offline_save_rolls_back_the_guard() {
-        let d = tmp("rollback");
-        // A file where the config's folder should be: create_dir_all fails.
-        std::fs::write(d.join("blocker"), "").unwrap();
-        let path = d.join("blocker").join("config.json");
-        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
-        let tx = watch::Sender::new(Arc::new(Config::starter()));
-        let lock = std::sync::Mutex::new(());
-        assert!(set_offline_in(&net, &lock, &tx, &path, true).is_err());
-        assert!(!net.offline(), "guard rolled back");
-        assert!(!tx.borrow().offline);
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    /// Offline going off opens the guard before the config goes out: a
-    /// feed that wakes on the change fetches at once instead of finding it
-    /// still offline and saying so until its next period.
-    #[test]
-    fn coming_online_opens_the_guard_before_feeds_wake() {
-        let d = tmp("online");
-        let path = d.join("config.json");
-        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
-        let tx = watch::Sender::new(Arc::new(Config::starter()));
-        let lock = std::sync::Mutex::new(());
-        set_offline_in(&net, &lock, &tx, &path, true).unwrap();
-        assert!(net.offline());
-        let mut rx = tx.subscribe();
-        rx.mark_unchanged();
-        set_offline_in(&net, &lock, &tx, &path, false).unwrap();
-        assert!(rx.has_changed().unwrap(), "feeds are woken");
-        assert!(!rx.borrow_and_update().offline);
-        assert!(!net.offline(), "and find the way open");
-        let _ = std::fs::remove_dir_all(d);
-    }
-
-    /// An update works on the config as it is when it's applied, so an
-    /// Offline toggle made while a Connect was probing survives it.
-    #[test]
-    fn update_keeps_a_concurrent_offline_toggle() {
+    fn update_keeps_a_concurrent_change() {
         let d = tmp("update");
         let path = d.join("config.json");
-        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
         let tx = watch::Sender::new(Arc::new(Config::starter()));
         let lock = std::sync::Mutex::new(());
-        // (Connect starts probing here.) Meanwhile, Offline goes on.
-        set_offline_in(&net, &lock, &tx, &path, true).unwrap();
+        // (Connect starts probing here.) Meanwhile, the update URL is set.
+        update_config_in(&lock, &tx, &path, |c| {
+            c.update_url = Some("http://192.168.1.2/mira.json".into());
+            true
+        })
+        .unwrap();
         // The probe ends; only the music settings change.
         update_config_in(&lock, &tx, &path, |c| {
             c.integrations.music.get_or_insert_default().cider = Some("tok".into());
@@ -1538,7 +1408,7 @@ mod config_write_tests {
         })
         .unwrap();
         let saved = Config::load_or_init(&path).unwrap();
-        assert!(saved.offline && tx.borrow().offline, "the toggle survived");
+        assert!(saved.update_url.is_some() && tx.borrow().update_url.is_some(), "the change survived");
         assert_eq!(saved.integrations.music.unwrap().cider.as_deref(), Some("tok"));
         let _ = std::fs::remove_dir_all(d);
     }
