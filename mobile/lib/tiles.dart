@@ -60,6 +60,13 @@ IconData iconFor(String? name) => switch (name) {
   'undo' => Icons.undo_rounded,
   'bolt' => Icons.bolt_rounded,
   'headphones' => Icons.headphones_rounded,
+  'headset_off' => Icons.headset_off_rounded,
+  'call_end' => Icons.call_end_rounded,
+  'pan_tool' => Icons.pan_tool_rounded,
+  'videocam_off' => Icons.videocam_off_rounded,
+  'groups' => Icons.groups_rounded,
+  'pause' => Icons.pause_rounded,
+  'visibility' => Icons.visibility_rounded,
   _ => Icons.circle_outlined,
 };
 
@@ -958,6 +965,8 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'twitch' => Icons.live_tv_rounded,
   'youtube' => Icons.smart_display_rounded,
   'mqtt' => Icons.sensors_rounded,
+  'discord' => Icons.headset_mic_rounded,
+  'obs' => Icons.videocam_rounded,
   _ => Icons.view_list_rounded,
 };
 

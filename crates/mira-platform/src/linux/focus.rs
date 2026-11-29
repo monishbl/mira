@@ -94,3 +94,47 @@ pub fn focus_process(pid: u32) -> bool {
     }
     false
 }
+
+/// One request on Hyprland's command socket (blocking).
+fn hypr_request(cmd: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    let dir = hypr_dir()?;
+    let mut s = std::os::unix::net::UnixStream::connect(dir.join(".socket.sock")).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+    s.write_all(cmd.as_bytes()).ok()?;
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).ok()?;
+    Some(reply)
+}
+
+pub fn windows() -> Vec<crate::focus::Window> {
+    let Some(reply) = hypr_request("j/clients") else {
+        return Vec::new();
+    };
+    let v: serde_json::Value = serde_json::from_str(&reply).unwrap_or_default();
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["mapped"].as_bool() != Some(false))
+        .filter_map(|c| {
+            Some(crate::focus::Window {
+                id: c["address"].as_str()?.to_string(),
+                app: c["class"].as_str().unwrap_or_default().to_lowercase(),
+                title: c["title"].as_str().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn active_id() -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(&hypr_request("j/activewindow")?).ok()?;
+    v["address"].as_str().map(String::from)
+}
+
+pub fn focus_id(id: &str) -> bool {
+    // Addresses are hex ("0x5a3f…"); anything else could smuggle a command.
+    if !id.starts_with("0x") || !id[2..].chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    hypr_request(&format!("dispatch focuswindow address:{id}")).is_some_and(|r| r.trim() == "ok")
+}

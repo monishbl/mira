@@ -34,6 +34,50 @@ pub fn focus_process(pid: u32) -> bool {
     }
 }
 
+/// A top-level window (for finding and focusing meeting apps).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Window {
+    /// Opaque handle for [`focus_window`] (Hyprland address, Windows HWND).
+    pub id: String,
+    /// Window class / process name, lowercase.
+    pub app: String,
+    pub title: String,
+}
+
+/// Every visible top-level window. Empty where unsupported (Linux needs
+/// Hyprland, like the focused-app tracking). Blocking but quick.
+pub fn windows() -> Vec<Window> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::windows();
+    #[cfg(windows)]
+    return crate::windows::focus::windows();
+    #[cfg(not(any(target_os = "linux", windows)))]
+    Vec::new()
+}
+
+/// The focused window's [`Window::id`].
+pub fn active_window() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::active_id();
+    #[cfg(windows)]
+    return crate::windows::focus::active_id();
+    #[cfg(not(any(target_os = "linux", windows)))]
+    None
+}
+
+/// Brings a window from [`windows`] to the front.
+pub fn focus_window(id: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::focus_id(id);
+    #[cfg(windows)]
+    return crate::windows::focus::focus_id(id);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = id;
+        false
+    }
+}
+
 /// Does `info` match any of the page's app patterns? Case-insensitive
 /// substring on the app id, so "code" matches "code-oss".
 pub fn matches(info: &FocusInfo, apps: &[String]) -> bool {

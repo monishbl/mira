@@ -82,6 +82,9 @@ pub struct Hub {
     /// AI agents waiting for the user's answer.
     pub asks: Arc<crate::asks::Asks>,
     pub obs: Arc<crate::integrations::Obs>,
+    pub discord: Arc<crate::discord::Discord>,
+    /// The Zoom / Teams / Meet call that's on, if any.
+    pub meeting: watch::Sender<crate::meetings::MeetingState>,
     pub ha: Arc<crate::integrations::HomeAssistant>,
     pub radio: Arc<crate::radio::Radio>,
     /// Things rules and sessions react to.
@@ -177,6 +180,7 @@ impl Hub {
         });
 
         let plugin_cards = watch::Sender::new(HashMap::new());
+        let secrets = config_path.with_file_name("secrets.json");
         Ok(Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
             config_path,
@@ -222,6 +226,8 @@ impl Hub {
             ai: Arc::new(crate::ai::Ai::new()),
             asks: Default::default(),
             obs: Arc::new(crate::integrations::Obs::new()),
+            discord: Arc::new(crate::discord::Discord::new(secrets)),
+            meeting: watch::Sender::new(Default::default()),
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
             radio: Arc::new(crate::radio::Radio::new()),
             events: tokio::sync::broadcast::channel(64).0,
@@ -608,6 +614,20 @@ impl Hub {
                 Action::Obs { request, data } => {
                     hub.obs.request(&request, data).await?;
                 }
+                // These say on the phone why nothing happened (not set up,
+                // no meeting found…): the tile alone can't show it.
+                Action::Discord { cmd } => {
+                    if let Err(e) = hub.discord_act(cmd).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
+                Action::Meeting { cmd, app } => {
+                    if let Err(e) = crate::meetings::run(&hub, cmd, app.as_deref()).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
                 Action::Mqtt {
                     topic,
                     payload,
@@ -674,6 +694,39 @@ impl Hub {
             }
             Ok(())
         })
+    }
+
+    /// A Discord tile: RPC when connected, else Vesktop, else the user's
+    /// keybinds. Push to talk prefers a real PTT key (keybind, Vesktop)
+    /// over RPC's unmute-while-held.
+    async fn discord_act(self: &Arc<Self>, act: crate::config::DiscordAct) -> anyhow::Result<()> {
+        use crate::config::DiscordAct as D;
+        let keys = self.config.borrow().integrations.discord.clone().unwrap_or_default().keys;
+        let ptt = matches!(act, D::PttDown | D::PttUp);
+        let key = match act {
+            D::Mute => keys.mute,
+            D::Deafen => keys.deafen,
+            D::Leave => keys.leave,
+            D::PttDown | D::PttUp => keys.ptt,
+        };
+        let key = key.trim().to_string();
+        let rpc = self.discord.state.borrow().connected();
+        if rpc && !(ptt && !key.is_empty()) && !(ptt && crate::discord::vesktop_present()) {
+            return self.discord.rpc(act).await;
+        }
+        if !(ptt && !key.is_empty()) && crate::discord::vesktop_present() {
+            return crate::discord::vesktop(act).await;
+        }
+        if key.is_empty() {
+            anyhow::bail!("Connect Discord in the admin panel (or set its keybinds there)");
+        }
+        let combo: Combo = key.parse().map_err(anyhow::Error::msg)?;
+        match act {
+            // Held for as long as the tile is.
+            D::PttDown => self.with_input(move |i| combo.0.iter().try_for_each(|k| i.key(*k, true))).await,
+            D::PttUp => self.with_input(move |i| combo.0.iter().rev().try_for_each(|k| i.key(*k, false))).await,
+            _ => self.with_input(move |i| i.combo(&combo)).await,
+        }
     }
 
     pub async fn set_volume(&self, target: &str, v: f32) -> anyhow::Result<()> {
@@ -763,6 +816,11 @@ impl Hub {
                 (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
                 (_, Some(b)) if b.starts_with("hook:") => self.hooks.borrow().get(&b[5..]).cloned(),
                 (_, Some(b)) if b.starts_with("obs:") => self.obs.bound(&b[4..]).map(TileState::On),
+                (_, Some(b)) if b.starts_with("discord:") => {
+                    self.discord.state.borrow().bound(&b[8..]).map(TileState::On)
+                }
+                (TileKind::Toggle, Some("meeting")) => Some(TileState::On(self.meeting.borrow().app.is_some())),
+                (_, Some("meeting")) => Some(self.meeting.borrow().card()),
                 (_, Some(b)) if b.starts_with("radio:") => Some(TileState::On(
                     self.radio.playing.borrow().as_deref() == Some(&b[6..]),
                 )),

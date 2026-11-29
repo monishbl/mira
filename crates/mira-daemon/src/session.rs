@@ -43,6 +43,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut asks_rx = hub.asks.list.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
+    let mut discord_rx = hub.discord.state.subscribe();
+    let mut meeting_rx = hub.meeting.subscribe();
     let mut dnd_rx = hub.dnd.subscribe();
     let mut apk_rx = hub.apk.subscribe();
     apk_rx.borrow_and_update(); // offered after Hello
@@ -196,6 +198,14 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                         send(ServerMsg::ShowPage { page }).await;
                     }
                 }
+            }
+            Ok(()) = discord_rx.changed() => {
+                discord_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = meeting_rx.changed() => {
+                meeting_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = radio_rx.changed() => {
                 radio_rx.borrow_and_update();

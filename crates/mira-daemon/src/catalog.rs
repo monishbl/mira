@@ -2,7 +2,7 @@
 //! a tile template including its action; adding one copies it into the
 //! layout under a fresh id. Custom actions are set up in the admin panel.
 
-use crate::config::{Action, TileCfg};
+use crate::config::{Action, DiscordAct, MeetingCmd, TileCfg};
 use mira_proto::{CatalogEntry, MediaCmd, TileKind};
 
 pub struct Item {
@@ -40,6 +40,11 @@ fn button(label: &str, icon: &str, action: Action) -> TileCfg {
 
 fn hotkey(keys: &str) -> Action {
     Action::Hotkey { keys: keys.into() }
+}
+
+/// A meeting button for whichever meeting is on.
+fn meeting(cmd: MeetingCmd) -> Action {
+    Action::Meeting { cmd, app: None }
 }
 
 fn media(cmd: MediaCmd) -> Action {
@@ -491,6 +496,103 @@ pub fn items() -> Vec<Item> {
             2,
             tile("Quick toggles", Some("toggle_on"), TileKind::Controls),
         ),
+        // Discord: live state over RPC; Vesktop / keybinds otherwise.
+        item(
+            "discord:mute",
+            "Discord mute",
+            "Discord",
+            1,
+            1,
+            TileCfg {
+                bind: Some("discord:mute".into()),
+                on_press: Some(Action::Discord { cmd: DiscordAct::Mute }),
+                ..tile("Mute", Some("mic_off"), TileKind::Toggle)
+            },
+        ),
+        item(
+            "discord:deafen",
+            "Discord deafen",
+            "Discord",
+            1,
+            1,
+            TileCfg {
+                bind: Some("discord:deaf".into()),
+                on_press: Some(Action::Discord { cmd: DiscordAct::Deafen }),
+                ..tile("Deafen", Some("headset_off"), TileKind::Toggle)
+            },
+        ),
+        item(
+            "discord:ptt",
+            "Discord push to talk (hold)",
+            "Discord",
+            1,
+            1,
+            TileCfg {
+                on_press: Some(Action::Discord { cmd: DiscordAct::PttDown }),
+                on_release: Some(Action::Discord { cmd: DiscordAct::PttUp }),
+                ..tile("Talk", Some("mic"), TileKind::Button)
+            },
+        ),
+        item(
+            "discord:leave",
+            "Discord leave call",
+            "Discord",
+            1,
+            1,
+            button("Leave", "call_end", Action::Discord { cmd: DiscordAct::Leave }),
+        ),
+        item(
+            "feed:discord:4x3",
+            "Discord voice",
+            "Discord",
+            4,
+            3,
+            tile("Discord voice", None, TileKind::Feed { feed: "discord".into() }),
+        ),
+        // Meetings: the app's own shortcuts, sent to the meeting window.
+        item(
+            "meeting:status",
+            "In a meeting",
+            "Meetings",
+            2,
+            1,
+            TileCfg {
+                bind: Some("meeting".into()),
+                ..tile("Meeting", Some("groups"), TileKind::Display)
+            },
+        ),
+        item(
+            "meeting:mute",
+            "Meeting mute",
+            "Meetings",
+            1,
+            1,
+            button("Mute", "mic_off", meeting(MeetingCmd::Mute)),
+        ),
+        item(
+            "meeting:camera",
+            "Meeting camera",
+            "Meetings",
+            1,
+            1,
+            button("Camera", "videocam_off", meeting(MeetingCmd::Camera)),
+        ),
+        item(
+            "meeting:hand",
+            "Raise hand",
+            "Meetings",
+            1,
+            1,
+            button("Hand", "pan_tool", meeting(MeetingCmd::Hand)),
+        ),
+        item(
+            "meeting:leave",
+            "Leave meeting",
+            "Meetings",
+            1,
+            1,
+            button("Leave", "call_end", meeting(MeetingCmd::Leave)),
+        ),
         // Custom
         item(
             "custom",
@@ -590,6 +692,46 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             serde_json::Value::Null,
             "obs:streaming".into(),
         ));
+        v.push(obs_btn(
+            "obs:pause".into(),
+            "Pause recording".into(),
+            "pause",
+            "ToggleRecordPause",
+            serde_json::Value::Null,
+            "obs:paused".into(),
+        ));
+        v.push(obs_btn(
+            "obs:virtualcam".into(),
+            "Virtual camera".into(),
+            "videocam",
+            "ToggleVirtualCam",
+            serde_json::Value::Null,
+            "obs:virtualcam".into(),
+        ));
+        for (feed, name, w, h) in [
+            ("obs:scenes", "Scene switcher", 4, 3),
+            ("obs:inputs", "OBS audio inputs", 4, 3),
+            ("obs:sources", "OBS sources (show / hide)", 4, 3),
+        ] {
+            v.push(Item {
+                id: format!("feed:{feed}:{w}x{h}"),
+                name: name.into(),
+                category: "OBS".into(),
+                w,
+                h,
+                tile: tile(name, None, TileKind::Feed { feed: feed.into() }),
+            });
+        }
+        for (src, ..) in &obs.sources {
+            v.push(obs_btn(
+                format!("obs:source:{src}"),
+                format!("Show {src}"),
+                "visibility",
+                crate::integrations::TOGGLE_SOURCE,
+                serde_json::json!({ "sourceName": src }),
+                format!("obs:source:{src}"),
+            ));
+        }
         for s in &obs.scenes {
             v.push(obs_btn(
                 format!("obs:scene:{s}"),
@@ -813,5 +955,37 @@ mod tests {
         ] {
             assert!(kinds.contains(k), "gallery has no {k}");
         }
+    }
+
+    #[test]
+    fn discord_and_meeting_entries() {
+        let items = items();
+        let get = |id: &str| items.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("no {id}")).tile.clone();
+        let mute = get("discord:mute");
+        assert_eq!((mute.kind, mute.bind.as_deref()), (TileKind::Toggle, Some("discord:mute")));
+        assert_eq!(get("discord:deafen").bind.as_deref(), Some("discord:deaf"));
+        // Push to talk holds: press and release both act.
+        let ptt = get("discord:ptt");
+        assert_eq!(ptt.on_press, Some(Action::Discord { cmd: DiscordAct::PttDown }));
+        assert_eq!(ptt.on_release, Some(Action::Discord { cmd: DiscordAct::PttUp }));
+        assert_eq!(get("feed:discord:4x3").kind, TileKind::Feed { feed: "discord".into() });
+        assert_eq!(get("meeting:status").bind.as_deref(), Some("meeting"));
+        for (id, cmd) in [
+            ("meeting:mute", MeetingCmd::Mute),
+            ("meeting:camera", MeetingCmd::Camera),
+            ("meeting:hand", MeetingCmd::Hand),
+            ("meeting:leave", MeetingCmd::Leave),
+        ] {
+            assert_eq!(get(id).on_press, Some(Action::Meeting { cmd, app: None }));
+        }
+        // The actions keep their JSON shape for config.json and the admin panel.
+        assert_eq!(
+            serde_json::to_value(Action::Discord { cmd: DiscordAct::PttDown }).unwrap(),
+            serde_json::json!({"type":"discord","cmd":"ptt_down"})
+        );
+        assert_eq!(
+            serde_json::from_value::<Action>(serde_json::json!({"type":"meeting","cmd":"hand","app":"zoom"})).unwrap(),
+            Action::Meeting { cmd: MeetingCmd::Hand, app: Some("zoom".into()) }
+        );
     }
 }

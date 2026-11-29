@@ -97,6 +97,61 @@ pub struct Integrations {
     /// Mirror PC notifications to phones (on unless set to false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+    /// Discord voice control (the client secret and tokens live in secrets.json).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discord: Option<DiscordCfg>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DiscordCfg {
+    /// The Discord application's id (empty: RPC off, fallbacks only).
+    #[serde(default)]
+    pub client_id: String,
+    /// Must match a Redirect URI registered for the app.
+    #[serde(default = "discord_redirect")]
+    pub redirect_uri: String,
+    /// Discord's own keybinds, sent when RPC and Vesktop aren't there,
+    /// e.g. "ctrl+shift+m" (empty: none).
+    #[serde(default)]
+    pub keys: DiscordKeys,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DiscordKeys {
+    #[serde(default)]
+    pub mute: String,
+    #[serde(default)]
+    pub deafen: String,
+    #[serde(default)]
+    pub ptt: String,
+    #[serde(default)]
+    pub leave: String,
+}
+
+pub fn discord_redirect() -> String {
+    "http://localhost".into()
+}
+
+/// What a Discord tile does. Mute and deafen toggle.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscordAct {
+    Mute,
+    Deafen,
+    Leave,
+    /// Push to talk: press and release.
+    PttDown,
+    PttUp,
+}
+
+/// A meeting control, sent as the app's own shortcut.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingCmd {
+    Mute,
+    Camera,
+    Hand,
+    Leave,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -325,6 +380,18 @@ pub enum Action {
         headers: BTreeMap<String, String>,
         #[serde(default)]
         body: Option<String>,
+    },
+    /// Discord voice: over RPC when connected, else Vesktop, else the keybinds.
+    Discord {
+        cmd: DiscordAct,
+    },
+    /// Zoom / Teams / Google Meet: focuses the meeting window and sends the
+    /// app's shortcut. `app` "zoom" | "teams" | "meet"; omitted = the meeting
+    /// that's on now.
+    Meeting {
+        cmd: MeetingCmd,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
     },
     /// Calls a WASM plugin's action.
     Plugin {

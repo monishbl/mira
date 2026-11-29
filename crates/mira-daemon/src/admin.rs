@@ -52,6 +52,13 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             "/api/integrations/obs",
             get(obs_status).post(set_obs).delete(clear_obs),
         )
+        .route(
+            "/api/integrations/discord",
+            get(discord_status).post(set_discord).delete(clear_discord),
+        )
+        .route("/api/integrations/discord/connect", post(discord_connect))
+        .route("/api/integrations/discord/signout", post(discord_signout))
+        .route("/api/integrations/meeting", get(meeting_status))
         .route("/api/radio", get(radio_stations).put(put_radio))
         .route("/api/rules", get(get_rules).put(put_rules))
         .route("/api/update", get(update_status).put(set_update_url))
@@ -767,6 +774,8 @@ async fn obs_status(State(st): St) -> Json<serde_json::Value> {
         "port": cfg.as_ref().map(|c| c.port),
         "connected": s.connected, "scene": s.scene, "scenes": s.scenes,
         "recording": s.recording, "streaming": s.streaming,
+        "paused": s.record_paused, "virtualcam": s.virtualcam,
+        "inputs": s.inputs.len(), "sources": s.sources.len(),
     }))
 }
 
@@ -776,6 +785,98 @@ async fn set_obs(State(st): St, Json(c): Json<crate::config::ObsCfg>) -> Respons
 
 async fn clear_obs(State(st): St) -> Response {
     save_integration(&st, |i| i.obs = None).await
+}
+
+/// Discord settings and live state. Never the secret or the tokens.
+async fn discord_status(State(st): St) -> Json<serde_json::Value> {
+    use crate::discord::Link;
+    let cfg = st.hub.config.borrow().integrations.discord.clone();
+    let secrets = st.hub.discord.secrets.get();
+    let s = st.hub.discord.state.borrow().clone();
+    let (link, error) = match &s.link {
+        Link::Off => ("off", None),
+        Link::NotRunning => ("not_running", None),
+        Link::Authorizing => ("authorizing", None),
+        Link::Declined => ("declined", None),
+        Link::Connected => ("connected", None),
+        Link::Failed(e) => ("failed", Some(e.clone())),
+    };
+    Json(json!({
+        "configured": cfg.as_ref().is_some_and(|c| !c.client_id.is_empty()),
+        "client_id": cfg.as_ref().map(|c| c.client_id.clone()).unwrap_or_default(),
+        "redirect_uri": cfg.as_ref().map(|c| c.redirect_uri.clone()).unwrap_or_else(crate::config::discord_redirect),
+        "keys": cfg.map(|c| c.keys).unwrap_or_default(),
+        "has_secret": !secrets.client_secret.is_empty(),
+        "signed_in": secrets.token.is_some(),
+        "link": link, "error": error, "user": s.user,
+        "mute": s.mute, "deaf": s.deaf, "vesktop": s.vesktop,
+        "channel": s.channel.as_ref().map(|c| c.name.clone()),
+        "members": s.channel.as_ref().map(|c| c.members.len()).unwrap_or(0),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+struct DiscordForm {
+    #[serde(default)]
+    client_id: String,
+    /// Empty keeps the saved one.
+    #[serde(default)]
+    client_secret: String,
+    #[serde(default = "crate::config::discord_redirect")]
+    redirect_uri: String,
+    #[serde(default)]
+    keys: crate::config::DiscordKeys,
+}
+
+async fn set_discord(State(st): St, Json(f): Json<DiscordForm>) -> Response {
+    let id = f.client_id.trim().to_string();
+    if !id.is_empty() && !id.chars().all(|c| c.is_ascii_digit()) {
+        return err(StatusCode::BAD_REQUEST, "the application id is a number (General Information → Application ID)");
+    }
+    let secret = f.client_secret.trim().to_string();
+    if !secret.is_empty() {
+        st.hub.discord.secrets.update(|s| s.client_secret = secret);
+    }
+    let cfg = crate::config::DiscordCfg {
+        client_id: id,
+        redirect_uri: match f.redirect_uri.trim() {
+            "" => crate::config::discord_redirect(),
+            r => r.to_string(),
+        },
+        keys: f.keys,
+    };
+    let r = save_integration(&st, |i| i.discord = Some(cfg)).await;
+    st.hub.discord.connect_now();
+    r
+}
+
+async fn clear_discord(State(st): St) -> Response {
+    st.hub.discord.secrets.update(|s| *s = Default::default());
+    let r = save_integration(&st, |i| i.discord = None).await;
+    st.hub.discord.sign_out();
+    r
+}
+
+/// Try now and allow Discord's Authorize prompt again.
+async fn discord_connect(State(st): St) -> Json<serde_json::Value> {
+    st.hub.discord.connect_now();
+    Json(json!({ "ok": true }))
+}
+
+async fn discord_signout(State(st): St) -> Json<serde_json::Value> {
+    st.hub.discord.sign_out();
+    Json(json!({ "ok": true }))
+}
+
+async fn meeting_status(State(st): St) -> Json<serde_json::Value> {
+    let m = st.hub.meeting.borrow().clone();
+    Json(json!({
+        "app": m.app.map(|a| a.name()),
+        "mic": m.mic,
+        "mic_any": m.mic_any,
+        "windows_visible": m.window.is_some()
+            || !tokio::task::spawn_blocking(mira_platform::focus::windows).await.unwrap_or_default().is_empty(),
+    }))
 }
 
 async fn ha_status(State(st): St) -> Json<serde_json::Value> {

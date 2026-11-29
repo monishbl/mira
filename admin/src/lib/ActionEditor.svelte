@@ -26,6 +26,8 @@
 		delay: 'Wait',
 		http: 'HTTP request',
 		obs: 'OBS',
+		discord: 'Discord',
+		meeting: 'Meeting (Zoom / Teams / Meet)',
 		radio: 'Radio station',
 		show_page: 'Show screen on phones',
 		toast: 'Message on phones',
@@ -44,6 +46,8 @@
 		delay: { type: 'delay', ms: 100 },
 		http: { type: 'http', method: 'POST', url: '', headers: {}, body: '' },
 		obs: { type: 'obs', request: 'ToggleRecord', data: null },
+		discord: { type: 'discord', cmd: 'mute' },
+		meeting: { type: 'meeting', cmd: 'mute' },
 		radio: { type: 'radio', station: '' },
 		show_page: { type: 'show_page', page: '' },
 		toast: { type: 'toast', text: '' },
@@ -194,8 +198,12 @@
 		<input type="text" placeholder="station name (empty = stop)" bind:value={action.station} />
 	{:else if action.type === 'obs'}
 		<select bind:value={action.request}>
-			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'SaveReplayBuffer', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}
+			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'ToggleSourceVisibility', 'SaveReplayBuffer', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}
 		</select>
+		{#if action.request === 'ToggleSourceVisibility'}
+			<input type="text" placeholder="source name (in the current scene)" value={(action.data as Record<string, string>)?.sourceName ?? ''}
+				onchange={(e) => (action.data = { sourceName: (e.currentTarget as HTMLInputElement).value })} />
+		{/if}
 		{#if action.request === 'SetCurrentProgramScene'}
 			<input type="text" placeholder="scene name" value={(action.data as Record<string, string>)?.sceneName ?? ''}
 				onchange={(e) => (action.data = { sceneName: (e.currentTarget as HTMLInputElement).value })} />
@@ -203,6 +211,29 @@
 			<input type="text" placeholder="input name (e.g. Mic/Aux)" value={(action.data as Record<string, string>)?.inputName ?? ''}
 				onchange={(e) => (action.data = { inputName: (e.currentTarget as HTMLInputElement).value })} />
 		{/if}
+	{:else if action.type === 'discord'}
+		<select bind:value={action.cmd}>
+			<option value="mute">Toggle mute</option>
+			<option value="deafen">Toggle deafen</option>
+			<option value="leave">Leave voice channel</option>
+			<option value="ptt_down">Push to talk: press</option>
+			<option value="ptt_up">Push to talk: release</option>
+		</select>
+	{:else if action.type === 'meeting'}
+		<div class="row">
+			<select bind:value={action.cmd}>
+				<option value="mute">Mute / unmute</option>
+				<option value="camera">Camera on / off</option>
+				<option value="hand">Raise / lower hand</option>
+				<option value="leave">Leave</option>
+			</select>
+			<select value={(action.app as string) ?? ''} onchange={(e) => { const v = (e.currentTarget as HTMLSelectElement).value; if (v) action.app = v; else delete action.app; }}>
+				<option value="">The meeting that's on</option>
+				<option value="zoom">Zoom</option>
+				<option value="teams">Teams</option>
+				<option value="meet">Google Meet</option>
+			</select>
+		</div>
 	{:else if action.type === 'home_assistant'}
 		<div class="row">
 			<input type="text" placeholder="service, e.g. light.toggle" bind:value={action.service} />

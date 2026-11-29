@@ -86,7 +86,7 @@
 	}
 
 	// OBS & Home Assistant
-	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; host?: string; port?: number } | null>(null);
+	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; paused?: boolean; virtualcam?: boolean; host?: string; port?: number } | null>(null);
 	let obsForm = $state({ host: '127.0.0.1', port: 4455, password: '' });
 	let ha = $state<{ configured: boolean; url?: string; entities: number } | null>(null);
 	let haForm = $state({ url: 'http://homeassistant.local:8123', token: '' });
@@ -111,6 +111,49 @@
 		msg = r.error ? r.error : 'Saved.';
 		loadInt();
 	}
+
+	// Discord: the app id is saved in the config, the secret goes to the
+	// PC's secrets file (the status never returns it).
+	type DiscordStatus = {
+		configured: boolean; client_id: string; redirect_uri: string; has_secret: boolean; signed_in: boolean;
+		keys: { mute: string; deafen: string; ptt: string; leave: string };
+		link: 'off' | 'not_running' | 'authorizing' | 'declined' | 'connected' | 'failed'; error: string | null;
+		user: string; mute: boolean; deaf: boolean; vesktop: boolean; channel: string | null; members: number;
+	};
+	let discord = $state<DiscordStatus | null>(null);
+	let dForm = $state({ client_id: '', client_secret: '', redirect_uri: 'http://localhost', keys: { mute: '', deafen: '', ptt: '', leave: '' } });
+	let dLoaded = false;
+	async function loadDiscord() {
+		discord = await fetch('/api/integrations/discord').then((r) => r.json()).catch(() => null);
+		if (discord && !dLoaded) {
+			dLoaded = true;
+			dForm = { client_id: discord.client_id, client_secret: '', redirect_uri: discord.redirect_uri, keys: { ...discord.keys } };
+		}
+	}
+	const discordBadge = $derived(
+		!discord ? 'off'
+		: discord.link === 'connected' ? `connected${discord.user ? ' · ' + discord.user : ''}`
+		: discord.link === 'authorizing' ? 'authorize in Discord'
+		: discord.link === 'not_running' ? 'Discord not running'
+		: discord.link === 'declined' ? 'not authorized'
+		: discord.link === 'failed' ? 'error'
+		: discord.vesktop ? 'Vesktop only' : 'off'
+	);
+	async function saveDiscord() {
+		await post('/api/integrations/discord', { ...$state.snapshot(dForm), client_id: dForm.client_id.trim() });
+		dForm.client_secret = '';
+		loadDiscord();
+	}
+	let meeting = $state<{ app: string | null; mic: boolean; mic_any: boolean | null; windows_visible: boolean } | null>(null);
+	onMount(() => {
+		const tick = async () => {
+			loadDiscord();
+			meeting = await fetch('/api/integrations/meeting').then((r) => r.json()).catch(() => null);
+		};
+		tick();
+		const t = setInterval(tick, 3000);
+		return () => clearInterval(t);
+	});
 
 	// Radio
 	type Station = { name: string; url: string };
@@ -344,9 +387,9 @@
 	<div class="row"><h2>OBS Studio</h2><span class="grow"></span>
 		<span class="badge" class:off={!obs?.connected}>{obs?.connected ? 'connected' : obs?.configured ? 'not reachable' : 'off'}</span>
 	</div>
-	<p class="muted">OBS → Tools → WebSocket Server Settings: enable it, copy the password. Scenes, Record, Go live and mic mutes then appear in the control gallery.</p>
+	<p class="muted">OBS → Tools → WebSocket Server Settings: enable it, copy the password. The control gallery (OBS) then offers a scene switcher, Record, Pause recording, Go live, Virtual camera, mutes for each audio input and show / hide for the current scene's sources, all with live state.</p>
 	{#if obs?.connected}
-		<p class="small">Scene <b>{obs.scene}</b> · {obs.scenes.length} scenes · {obs.recording ? '● recording' : 'not recording'} · {obs.streaming ? '● live' : 'offline'}</p>
+		<p class="small">Scene <b>{obs.scene}</b> · {obs.scenes.length} scenes · {obs.recording ? (obs.paused ? '❚❚ recording paused' : '● recording') : 'not recording'} · {obs.streaming ? '● live' : 'offline'} · virtual camera {obs.virtualcam ? 'on' : 'off'}</p>
 	{/if}
 	<div class="row">
 		<input class="txt sm" bind:value={obsForm.host} placeholder="host" />
@@ -355,6 +398,57 @@
 		<button class="primary" onclick={() => post('/api/integrations/obs', $state.snapshot(obsForm))}>Save</button>
 		{#if obs?.configured}<button onclick={() => post('/api/integrations/obs', undefined, 'DELETE')}>Remove</button>{/if}
 	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Discord</h2><span class="grow"></span>
+		<span class="badge" class:off={discord?.link !== 'connected'}>{discordBadge}</span>
+	</div>
+	<p class="muted">Mute, deafen, push to talk, leave call and a voice widget (channel, members, who's speaking) are in the control gallery under Discord. With your own Discord application Mira talks to the Discord app on this PC directly and shows live state; the only internet call is the one-time sign-in.</p>
+	<ol class="small steps">
+		<li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">discord.com/developers/applications</a> → <b>New Application</b>, name it “Mira”.</li>
+		<li><b>OAuth2</b> → <b>Redirects</b> → add <code>{dForm.redirect_uri || 'http://localhost'}</code> → Save Changes.</li>
+		<li><b>OAuth2</b>: copy the <b>Client ID</b>; <b>Reset Secret</b> and copy the <b>Client Secret</b>.</li>
+		<li><b>App Testers</b>: add your own Discord account and accept the invite. Discord only lets testers use voice control in apps it hasn't reviewed.</li>
+		<li>Paste both below and Save. With Discord open, it asks once to <b>Authorize</b> Mira. Click Authorize. After that Mira signs in silently.</li>
+	</ol>
+	{#if discord?.link === 'connected'}
+		<p class="small">Signed in as <b>{discord.user}</b> · {discord.mute ? 'muted' : 'mic on'}{discord.deaf ? ' · deafened' : ''} · {discord.channel ? `in ${discord.channel} (${discord.members})` : 'not in a voice channel'}</p>
+	{:else if discord?.link === 'failed' && discord.error}
+		<p class="small err">{discord.error}</p>
+	{:else if discord?.link === 'declined'}
+		<p class="small">Not authorized yet. Press Connect, then Authorize in Discord.</p>
+	{/if}
+	<div class="row">
+		<input class="txt sm" bind:value={dForm.client_id} placeholder="application (client) id" />
+		<input class="txt sm" type="password" bind:value={dForm.client_secret} placeholder={discord?.has_secret ? 'client secret (saved)' : 'client secret'} />
+		<input class="txt sm" bind:value={dForm.redirect_uri} placeholder="http://localhost" title="Redirect URI: the same one you added under OAuth2 → Redirects" />
+		<button class="primary" onclick={saveDiscord}>Save</button>
+		{#if discord?.configured && discord.link !== 'connected'}<button onclick={() => post('/api/integrations/discord/connect')}>Connect</button>{/if}
+		{#if discord?.signed_in}<button onclick={() => post('/api/integrations/discord/signout')}>Sign out</button>{/if}
+		{#if discord?.configured}<button onclick={() => post('/api/integrations/discord', undefined, 'DELETE')}>Remove</button>{/if}
+	</div>
+	<p class="muted">Without the app: <b>Vesktop</b> works with no setup ({discord?.vesktop ? 'found on this PC' : 'not running'}). Mira uses its control socket to toggle mute and deafen, push to talk and leave. Vesktop can't report state, so those tiles don't light up. Otherwise Mira presses Discord's own keybinds (Discord → Settings → Keybinds; on Linux Discord only sees them while focused):</p>
+	<div class="row">
+		<input class="txt xs" bind:value={dForm.keys.mute} placeholder="mute keys" title="e.g. ctrl+shift+m" />
+		<input class="txt xs" bind:value={dForm.keys.deafen} placeholder="deafen keys" title="e.g. ctrl+shift+d" />
+		<input class="txt xs" bind:value={dForm.keys.ptt} placeholder="push-to-talk key" title="held while the tile is held" />
+		<input class="txt xs" bind:value={dForm.keys.leave} placeholder="leave keys" />
+		<button onclick={saveDiscord}>Save keybinds</button>
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Meetings (Zoom, Teams, Google Meet)</h2><span class="grow"></span>
+		<span class="badge" class:off={!meeting?.app}>{meeting?.app ? `in ${meeting.app}` : 'no meeting'}</span>
+	</div>
+	<p class="muted">The control gallery (Meetings) has Mute, Camera, Raise hand, Leave and an “In a meeting” indicator. A tap brings the meeting window to the front, presses the app's own shortcut (Zoom Alt+A / Alt+V / Alt+Y / Alt+Q, Teams Ctrl+Shift+M / O / K / H, Meet Ctrl+D / Ctrl+E / Ctrl+Alt+H) and gives focus back. Google Meet has no leave shortcut.
+		Mira spots a meeting from the window titles (“Zoom Meeting”, a Teams meeting or call window, a “Meet - …” tab that's showing) and, on Linux, which app records from the microphone. Teams' local API was retired in June 2026, so there's no live mute state from the apps.</p>
+	{#if meeting && !meeting.windows_visible}
+		<p class="small">Mira can't list windows on this desktop (on Linux it needs Hyprland), so meeting buttons and the indicator won't work here.</p>
+	{:else if meeting}
+		<p class="small">{meeting.app ? `${meeting.app} meeting` : 'No meeting'}{meeting.mic_any == null ? '' : meeting.mic || meeting.mic_any ? ' · microphone in use' : ' · microphone idle'}</p>
+	{/if}
 </section>
 
 <section class="card plugins">
@@ -506,6 +600,9 @@
 	.plugin { border-top: 1px solid var(--line); padding: 12px 0; display: flex; flex-direction: column; gap: 6px; }
 	.small { font-size: 12px; }
 	.ok { color: var(--ok); }
+	.err { color: var(--danger, #ff453a); }
+	.steps { margin: 4px 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
+	.row:has(.xs) { flex-wrap: wrap; }
 	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); max-width: 420px; }
 	label input { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 	.item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0;
