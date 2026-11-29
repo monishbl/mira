@@ -8,14 +8,6 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tracing::info;
 
-/// A station on the LAN (still playable with the offline switch on).
-pub fn is_local(st: &Station) -> bool {
-    is_local_url(&st.url)
-}
-
-pub fn is_local_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|u| crate::net::is_local(&u))
-}
 
 pub struct Radio {
     child: Mutex<Option<Child>>,

@@ -327,7 +327,7 @@ class QueuePage extends StatelessWidget {
               const SizedBox(height: 12),
               Expanded(
                 child: next.isEmpty
-                    ? Center(child: Text(state.feeds['queue']?['status'] == 'Offline' ? 'Offline' : 'Nothing queued', style: W.body(14, color: W.ink3)))
+                    ? Center(child: Text('Nothing queued', style: W.body(14, color: W.ink3)))
                     : GridView.extent(
                         maxCrossAxisExtent: 420,
                         childAspectRatio: 5,
@@ -345,7 +345,7 @@ class QueuePage extends StatelessWidget {
                                       dimension: 48,
                                       child: q['image'] == null
                                           ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4))
-                                          : Image(image: state.cover(q['image'] as String), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
+                                          : _coverOr(state.cover(q['image'] as String)),
                                     ),
                                   ),
                                   const SizedBox(width: 12),
@@ -752,7 +752,7 @@ class WUpNext extends StatelessWidget {
             dimension: d,
             child: q['image'] == null
                 ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4))
-                : Image(image: state.cover(q['image'] as String), fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised)),
+                : _coverOr(state.cover(q['image'] as String)),
           ),
         );
         return Surface(
@@ -766,7 +766,7 @@ class WUpNext extends StatelessWidget {
               SizedBox(height: pad * 0.6),
               Expanded(
                 child: next.isEmpty
-                    ? Center(child: Text(state.feeds['queue']?['status'] == 'Offline' ? 'Offline' : 'Nothing queued', style: W.body(13, color: W.ink3)))
+                    ? Center(child: Text('Nothing queued', style: W.body(13, color: W.ink3)))
                     : wide
                     ? LayoutBuilder(
                         // As many covers as truly fit.
@@ -1036,3 +1036,8 @@ class _Spinner {
     _t = null;
   }
 }
+
+/// A queue cover, or the plain tile while the PC hasn't sent it yet.
+Widget _coverOr(ImageProvider? img) => img == null
+    ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4))
+    : Image(image: img, fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const ColoredBox(color: W.raised));

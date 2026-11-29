@@ -58,14 +58,12 @@ export const api = {
 	reloadPlugins: () => req<{ ok: true; loaded: number }>('POST', '/api/plugins/reload'),
 	pluginSettings: (id: string, values: Record<string, string>) =>
 		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values),
-	offline: () => req<{ on: boolean }>('GET', '/api/offline'),
-	setOffline: (on: boolean) => req<{ on: boolean }>('PUT', '/api/offline', { on }),
 	musicServices: () => req<MusicService[]>('GET', '/api/music/services'),
 	musicConnect: (id: string) => req<{ ok: true; message: string }>('POST', '/api/music/connect', { id })
 };
 
 /** "found": running, not connected yet; "setup": running, needs a step in the app (see guide). */
-export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'offline' | 'closed';
+export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'closed';
 export type MusicService = {
 	id: 'cider' | 'spotify' | 'ytmusic' | 'mpd';
 	name: string;

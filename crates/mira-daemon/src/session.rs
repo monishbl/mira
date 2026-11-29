@@ -67,6 +67,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
 
     let mut sent_states: HashMap<String, TileState> = HashMap::new();
     let mut sent_art: HashSet<String> = HashSet::new();
+    // Counts this phone for asks while its link is up (just accepted: it is).
+    let mut link = crate::asks::PhoneLink::new(hub.asks.clone());
 
     let send = |msg: ServerMsg| {
         let s = session.clone();
@@ -102,8 +104,6 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut sent = Sent::default();
     let cfg = cfg_rx.borrow_and_update().clone();
     send_notes(&send, &cfg, &mut sent).await;
-    let mut sent_offline = hub.offline();
-    send(ServerMsg::Offline { on: sent_offline }).await;
     let services = services_rx.borrow_and_update().clone();
     send(ServerMsg::MusicServices(services)).await;
     let recent: Vec<_> = hub.notifications.lock().unwrap().iter().cloned().collect();
@@ -148,7 +148,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                         }
                         Err(e) => warn!(session = %id, %e, "undecodable message"),
                     },
-                    Event::ActivePath(k) => info!(session = %id, active = ?k, "active path"),
+                    Event::ActivePath(k) => {
+                        info!(session = %id, active = ?k, "active path");
+                        link.set(k.is_some());
+                    }
                     Event::Datagram { stream, payload } => {
                         if let Some(sink) = media.sinks.get(&stream) {
                             sink.push(payload);
@@ -168,11 +171,6 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 // every tile state to every phone.
                 let cfg = cfg_rx.borrow_and_update().clone();
                 send_notes(&send, &cfg, &mut sent).await;
-                let offline = cfg.offline;
-                if offline != sent_offline {
-                    sent_offline = offline;
-                    send(ServerMsg::Offline { on: offline }).await;
-                }
                 if let Some(f) = form.as_deref() {
                     send_view(&hub, &send, &cfg, f, &mut sent).await;
                 }
@@ -541,9 +539,21 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
-        ClientMsg::SetOffline { on } => {
-            if let Err(e) = hub.set_offline(on) {
-                send(ServerMsg::Toast { text: format!("{e:#}") }).await;
+        // Deprecated (1.11–1.12 phones): the PC no longer has an offline
+        // mode, so the old switch does nothing.
+        ClientMsg::SetOffline { .. } => {}
+        ClientMsg::WantArt { key } => {
+            // Only covers the PC itself referenced (the queue, what's
+            // playing): the phone can't make the PC fetch any URL.
+            let known = hub.feeds.borrow().values().any(|f| f.items.iter().any(|i| i.image.as_deref() == Some(key.as_str())))
+                || hub.media.as_ref().is_some_and(|m| m.now_playing().borrow().as_ref().and_then(|n| n.art_key.as_deref()) == Some(key.as_str()));
+            if known {
+                let (hub, send_art) = (hub.clone(), media.session.clone());
+                tokio::spawn(async move {
+                    if let Some(bytes) = hub.art(&key).await {
+                        let _ = send_art.send(encode(&ServerMsg::Art { key, bytes })).await;
+                    }
+                });
             }
         }
         ClientMsg::MusicConnect { id } => {
@@ -670,7 +680,7 @@ const AI_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What makes an AI overview update urgent: sessions and their status.
 /// What goes to the phone at once when it changes: statuses, and the
-/// live limits ("Offline" must not linger after the switch goes off).
+/// live limits (a rate-limit note or fresh numbers show at once).
 fn ai_key(a: &mira_proto::AiOverview) -> String {
     let mut k: String = a.sessions.iter().map(|s| format!("{}:{}:{}|", s.id, s.status, s.detail)).collect();
     k.push_str(&a.usage.quota_note);
@@ -862,8 +872,9 @@ async fn push_feeds<F, Fut>(
             })
             .await;
             // Covers in the up-next queue: the PC fetches them and sends the
-            // bytes (keyed by their URL), so they show without internet on
-            // the phone.
+            // bytes (keyed by their URL), since the phone never goes online.
+            // Any it misses (past the first 40, a failed fetch) the phone
+            // asks for with WantArt.
             if id == "queue" {
                 images.extend(feed.items.iter().filter_map(|i| i.image.clone()));
             }
@@ -871,7 +882,7 @@ async fn push_feeds<F, Fut>(
         }
     }
     for url in images.into_iter().take(40) {
-        if sent_art.contains(&url) || !(url.starts_with("https://") || url.starts_with("http://")) {
+        if sent_art.contains(&url) {
             continue;
         }
         if let Some(bytes) = hub.art(&url).await {
@@ -912,6 +923,8 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     send(ServerMsg::AgentAsks(q.asks.iter().map(|a| a.ask.clone()).collect())).await;
+    // Before the queue, so a card shows its profile from the first frame.
+    send(ServerMsg::AgentProfiles { sessions: q.profiles }).await;
     send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
 }
 
@@ -920,15 +933,15 @@ mod ai_key_tests {
     use super::ai_key;
     use mira_proto::{AiOverview, AiQuota};
 
-    /// The limits changing (Offline going off, fresh numbers) is sent at
-    /// once, not held back with the token counts.
+    /// The limits changing (a new note, fresh numbers) is sent at once,
+    /// not held back with the token counts.
     #[test]
     fn limits_changing_goes_out_at_once() {
         let mut a = AiOverview::default();
-        a.usage.quota_note = crate::hub::OFFLINE.into();
-        let offline = ai_key(&a);
+        a.usage.quota_note = "Anthropic asked to wait".into();
+        let noted = ai_key(&a);
         a.usage.quota_note.clear();
-        assert_ne!(ai_key(&a), offline);
+        assert_ne!(ai_key(&a), noted);
         let empty = ai_key(&a);
         a.usage.quota.push(AiQuota { label: "5h".into(), used_pct: 40.0, ..Default::default() });
         assert_ne!(ai_key(&a), empty);

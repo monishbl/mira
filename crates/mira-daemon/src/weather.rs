@@ -164,28 +164,17 @@ fn clock(v: &Value) -> String {
 }
 
 /// Keeps `hub.weather` fresh; refetches right away when the place changes.
-/// Offline it fetches nothing: the last reading stays (phones grey it),
-/// after a restart the one saved beside the config.
+/// A failed fetch keeps the last reading; right after a restart (the PC's
+/// network not up yet) that's the one saved beside the config.
 pub fn spawn(hub: Arc<Hub>) {
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
         let cache = hub.config_path.with_file_name("weather-cache.json");
         loop {
-            let (cfg, offline) = {
-                let c = cfg_rx.borrow_and_update();
-                (c.integrations.weather.clone(), c.offline)
-            };
+            let cfg = cfg_rx.borrow_and_update().integrations.weather.clone();
             match &cfg {
                 None => {
                     hub.weather.send_replace(None);
-                }
-                Some(w) if offline => {
-                    if hub.weather.borrow().is_none()
-                        && let Some((info, forecast)) = load_cache(&cache, w)
-                    {
-                        hub.forecast.send_replace(Some(forecast));
-                        hub.weather.send_replace(Some(info));
-                    }
                 }
                 Some(w) => match fetch(&hub.http, w).await {
                     Ok((info, forecast)) => {
@@ -193,7 +182,15 @@ pub fn spawn(hub: Arc<Hub>) {
                         hub.forecast.send_replace(Some(forecast));
                         hub.weather.send_replace(Some(info));
                     }
-                    Err(e) => warn!("weather: {e:#}"),
+                    Err(e) => {
+                        warn!("weather: {e:#}");
+                        if hub.weather.borrow().is_none()
+                            && let Some((info, forecast)) = load_cache(&cache, w)
+                        {
+                            hub.forecast.send_replace(Some(forecast));
+                            hub.weather.send_replace(Some(info));
+                        }
+                    }
                 },
             }
             // Wait for the refresh interval or a config change to the place.
@@ -204,8 +201,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     _ = &mut deadline => break,
                     r = cfg_rx.changed() => {
                         if r.is_err() { return; }
-                        let c = cfg_rx.borrow();
-                        if c.integrations.weather != cfg || c.offline != offline { break; }
+                        if cfg_rx.borrow().integrations.weather != cfg { break; }
                     }
                 }
             }

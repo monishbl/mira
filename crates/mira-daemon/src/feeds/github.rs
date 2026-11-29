@@ -160,12 +160,6 @@ pub fn spawn(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             };
-            if hub.offline() {
-                hub.set_feed_offline("github", "GitHub", false);
-                last_ci = None;
-                let _ = cfg_rx.changed().await;
-                continue;
-            }
             match fetch(&hub.http, &cfg).await {
                 Ok(data) => {
                     let (feed, ci) = to_feed(&data);

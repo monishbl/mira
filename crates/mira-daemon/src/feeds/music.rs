@@ -600,17 +600,7 @@ fn ytm_req(
 
 // ---- MPD -----------------------------------------------------------------------
 
-/// MPD is a raw socket, outside the HTTP guard: offline, only an MPD whose
-/// address is on the LAN.
-pub async fn mpd_allowed(offline: bool, addr: &str) -> bool {
-    !offline || crate::net::socket_host_ok(crate::net::addr_host(addr)).await
-}
-
-async fn mpd(hub: &Hub, addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
-    // The config too: the guard follows it a moment later.
-    if !mpd_allowed(hub.offline() || hub.config.borrow().offline, addr).await {
-        bail!("Offline: MPD at {addr} is on the internet");
-    }
+async fn mpd(addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
     let stream = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
         .await??;
     let (r, mut w) = stream.into_split();
@@ -722,12 +712,12 @@ async fn read(hub: &Hub, spotify: &Spotify, cfg: &MusicCfg, src: Source) -> Resu
         }
         Source::Mpd => {
             let addr = cfg.mpd.clone().unwrap_or_else(|| "127.0.0.1:6600".into());
-            let cur = mpd(hub, &addr, "status")
+            let cur = mpd(&addr, "status")
                 .await?
                 .into_iter()
                 .find(|(k, _)| k == "song")
                 .and_then(|(_, v)| v.parse().ok());
-            Ok(parse_mpd(&mpd(hub, &addr, "playlistinfo").await?, cur))
+            Ok(parse_mpd(&mpd(&addr, "playlistinfo").await?, cur))
         }
     }
 }
@@ -812,7 +802,6 @@ async fn jump_inner(hub: Arc<Hub>, spotify_upcoming: usize, tap: String) -> Resu
         }
         Source::Mpd => {
             mpd(
-                &hub,
                 cfg.mpd.as_deref().unwrap_or("127.0.0.1:6600"),
                 &format!("play {idx}"),
             )
@@ -861,12 +850,8 @@ pub fn spawn(hub: Arc<Hub>) {
                 .as_ref()
                 .and_then(|m| m.now_playing().borrow().clone())
                 .map(|n| n.player);
-            let offline = hub.offline();
             let playing = player.as_deref().and_then(Source::for_player);
             let mut order = sources.clone();
-            if offline {
-                order.retain(|s| *s != Source::Spotify);
-            }
             if let Some(p) = playing
                 && let Some(i) = order.iter().position(|s| *s == p)
             {
@@ -894,9 +879,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     }
                 }
             }
-            if !shown && offline && sources.contains(&Source::Spotify) && (order.is_empty() || playing == Some(Source::Spotify)) {
-                hub.set_feed_offline("queue", "Up next · Spotify", false);
-            } else if !shown {
+            if !shown {
                 let status = if failures.is_empty() {
                     "nothing playing".to_string()
                 } else {
@@ -941,16 +924,6 @@ mod tests {
         assert_eq!(spotify_url(a("0.0.0.0:9000"), "callback"), "http://127.0.0.1:9000/api/spotify/callback");
         assert_eq!(spotify_url(a("[::]:9000"), "callback"), "http://[::1]:9000/api/spotify/callback");
         assert_eq!(spotify_url(a("100.64.1.2:7700"), "login"), "http://100.64.1.2:7700/api/spotify/login");
-    }
-
-    #[tokio::test]
-    async fn mpd_offline_only_on_the_lan() {
-        assert!(mpd_allowed(true, "127.0.0.1:6600").await);
-        assert!(mpd_allowed(true, "192.168.1.9:6600").await);
-        assert!(mpd_allowed(true, "[fd00::9]:6600").await);
-        assert!(!mpd_allowed(true, "8.8.8.8:6600").await);
-        assert!(!mpd_allowed(true, "[2606:4700::1111]:6600").await);
-        assert!(mpd_allowed(false, "8.8.8.8:6600").await);
     }
 
     #[test]

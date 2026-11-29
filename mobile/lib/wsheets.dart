@@ -904,7 +904,6 @@ class _MusicService extends StatelessWidget {
       sub: m['detail'] as String?,
       value: switch (state) {
         'connected' => 'Connected',
-        'offline' => 'Offline',
         _ => null,
       },
       trailing: m['can_connect'] == true
@@ -1198,18 +1197,6 @@ class _SettingsState extends State<_Settings> {
                   trailing: pc.key == s.activePc ? const Icon(Icons.check_rounded, color: W.blue) : _Mini(icon: Icons.close_rounded, onTap: () => s.forgetPc(pc.key)),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
                 ),
-            ],
-          ),
-          WGroup(
-            title: 'Internet',
-            children: [
-              WRow(
-                icon: Icons.cloud_off_rounded,
-                iconColor: s.offline ? W.orange : W.raised,
-                title: 'Offline (no internet)',
-                sub: 'The PC makes no internet requests. Media, controls and stats keep working.',
-                trailing: wSwitch(s.offline, s.setOffline),
-              ),
             ],
           ),
           WGroup(

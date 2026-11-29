@@ -68,10 +68,9 @@ class _SideMenuState extends State<SideMenu> {
     final (icon, color) = switch (s.path) {
       LinkPath.usb => (Icons.usb_rounded, kGreen),
       LinkPath.wifi => (Icons.wifi_rounded, const Color(0xFF64D2FF)),
-      LinkPath.remote => (Icons.public_rounded, kOrange),
       LinkPath.offline => (Icons.link_off_rounded, kRed),
     };
-    final how = linkChipText(s.path, wifiUp: s.wifiUp, pcOffline: s.offline);
+    final how = linkChipText(s.path, wifiUp: s.wifiUp);
     final now = clockNow();
     final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
     final count = widget.deck.pages.length;
@@ -273,15 +272,10 @@ class _PagePreview extends StatelessWidget {
   );
 }
 
-/// The side menu's status chip: how the phone reaches the PC, plus "Offline"
-/// while the PC's no-internet switch is on (else the chip reads as if
-/// everything were reachable). With no link at all it just says "Offline".
-String linkChipText(LinkPath path, {required bool wifiUp, required bool pcOffline}) {
-  final how = switch (path) {
-    LinkPath.usb => wifiUp ? 'USB · Wi‑Fi ready' : 'USB',
-    LinkPath.wifi => 'Wi‑Fi',
-    LinkPath.remote => 'Remote',
-    LinkPath.offline => 'Offline',
-  };
-  return pcOffline && path != LinkPath.offline ? '$how · Offline' : how;
-}
+/// The side menu's status chip: how the phone reaches the PC. With no link
+/// at all it says "Offline" (no PC), never anything about the internet.
+String linkChipText(LinkPath path, {required bool wifiUp}) => switch (path) {
+  LinkPath.usb => wifiUp ? 'USB · Wi‑Fi ready' : 'USB',
+  LinkPath.wifi => 'Wi‑Fi',
+  LinkPath.offline => 'Offline',
+};

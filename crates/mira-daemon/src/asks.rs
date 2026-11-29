@@ -17,9 +17,9 @@
 
 use mira_proto::{AgentAnswer, AgentAsk, AgentAskMore, AgentEnd, AgentOption, AgentQuestion, AgentScope};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, oneshot, watch};
 
@@ -53,6 +53,10 @@ struct Pending {
 pub struct Queue {
     pub asks: Vec<AgentAskMore>,
     pub ended: Vec<AgentEnd>,
+    /// The Claude Code profile of each waiting ask's session ("default",
+    /// "sol"…), sent as [`mira_proto::ServerMsg::AgentProfiles`]: with
+    /// several profiles in use, the card must say which one asks.
+    pub profiles: BTreeMap<String, String>,
 }
 
 pub struct Asks {
@@ -64,6 +68,47 @@ pub struct Asks {
     /// Each phone session holds a receiver.
     pub list: watch::Sender<Queue>,
     next: AtomicU64,
+    /// Phones whose link is up right now. A phone's session outlives its
+    /// paths for a while (waiting for it to come back), and a phone in that
+    /// state can't answer: it must not hold the terminal up.
+    live: AtomicUsize,
+    /// Wakes waiting asks when the last phone's link goes down.
+    no_phone: Notify,
+    /// Session id → profile, from the hook payload's `transcript_path`.
+    profiles: Mutex<HashMap<String, String>>,
+}
+
+/// A phone session's share of [`Asks::has_phone`]: counts while its link
+/// is up, and stops counting when dropped (the session ended).
+pub struct PhoneLink {
+    asks: Arc<Asks>,
+    up: bool,
+}
+
+impl PhoneLink {
+    pub fn new(asks: Arc<Asks>) -> Self {
+        asks.live.fetch_add(1, Ordering::SeqCst);
+        Self { asks, up: true }
+    }
+
+    /// The session's active path changed: `up` = it has one.
+    pub fn set(&mut self, up: bool) {
+        if up == self.up {
+            return;
+        }
+        self.up = up;
+        if up {
+            self.asks.live.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.asks.went_down();
+        }
+    }
+}
+
+impl Drop for PhoneLink {
+    fn drop(&mut self) {
+        self.set(false);
+    }
 }
 
 /// Removes its ask when dropped: answered, timed out, or the hook went
@@ -87,6 +132,9 @@ impl Default for Asks {
             plan_accept: Mutex::new(HashMap::new()),
             list: watch::Sender::new(Queue::default()),
             next: AtomicU64::new(1),
+            live: AtomicUsize::new(0),
+            no_phone: Notify::new(),
+            profiles: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -111,9 +159,35 @@ fn unix_now() -> u64 {
 }
 
 impl Asks {
-    /// Any phone connected to answer?
+    /// Any phone connected to answer? Only phones whose link is up count
+    /// (see [`PhoneLink`]); with none, the hook replies `{}` at once and the
+    /// terminal asks, instead of waiting out [`GLANCE`] for nobody.
     pub fn has_phone(&self) -> bool {
-        self.list.receiver_count() > 0
+        self.live.load(Ordering::SeqCst) > 0
+    }
+
+    fn went_down(&self) {
+        if self.live.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.no_phone.notify_waiters();
+        }
+    }
+
+    /// Remembers which Claude Code profile `session` runs in, from the hook
+    /// payload (see [`profile_of`]).
+    pub fn note_profile(&self, v: &Value) {
+        let (Some(session), Some(path)) = (v["session_id"].as_str(), v["transcript_path"].as_str()) else {
+            return;
+        };
+        let p = profile_of(path);
+        if p.is_empty() {
+            return;
+        }
+        let mut m = self.profiles.lock().unwrap();
+        // Bounded: sessions come and go over days.
+        if m.len() > 256 && !m.contains_key(session) {
+            m.clear();
+        }
+        m.insert(session.to_string(), p);
     }
 
     pub fn open(
@@ -157,6 +231,14 @@ impl Asks {
         let seen = self.pending.lock().unwrap().get(&ticket.id)?.seen.clone();
         let mut until = start + glance;
         loop {
+            // Registered before the check, so a link going down in between
+            // still wakes this.
+            let mut gone = std::pin::pin!(self.no_phone.notified());
+            gone.as_mut().enable();
+            if !self.has_phone() {
+                self.set_end(&ticket.id, "timeout", String::new());
+                return None;
+            }
             tokio::select! {
                 r = &mut rx => return r.ok(),
                 () = tokio::time::sleep_until(until) => {
@@ -164,6 +246,8 @@ impl Asks {
                     return None;
                 }
                 () = seen.notified(), if until < start + full => until = start + full,
+                // The last phone went away: the terminal asks now.
+                () = &mut gone => {}
             }
         }
     }
@@ -295,7 +379,35 @@ impl Asks {
             e.retain(|x| x.at + ENDED_FOR >= now);
             e.iter().cloned().collect()
         };
-        self.list.send_replace(Queue { asks, ended });
+        let profiles = {
+            let m = self.profiles.lock().unwrap();
+            asks.iter()
+                .filter_map(|a| Some((a.ask.session.clone(), m.get(&a.ask.session)?.clone())))
+                .collect()
+        };
+        self.list.send_replace(Queue { asks, ended, profiles });
+    }
+}
+
+/// The Claude Code profile a transcript belongs to: `~/.claude/projects/…`
+/// is "default", `~/.claude-sol/projects/…` is "sol" (the config dirs used
+/// with CLAUDE_CONFIG_DIR), any other config dir its own name. Empty when
+/// the path has no `projects` folder to go by.
+pub fn profile_of(transcript_path: &str) -> String {
+    let parts: Vec<&str> = transcript_path.split(['/', '\\']).collect();
+    let Some(i) = parts.iter().rposition(|p| *p == "projects") else {
+        return String::new();
+    };
+    let Some(dir) = i.checked_sub(1).and_then(|j| parts.get(j)) else {
+        return String::new();
+    };
+    match *dir {
+        "" => String::new(),
+        ".claude" | "claude" => "default".into(),
+        d => {
+            let d = d.trim_start_matches('.');
+            d.strip_prefix("claude-").filter(|n| !n.is_empty()).unwrap_or(d).to_string()
+        }
     }
 }
 
@@ -986,7 +1098,8 @@ mod tests {
 
     #[tokio::test]
     async fn unanswered_asks_time_out() {
-        let asks = Asks::default();
+        let asks = std::sync::Arc::new(Asks::default());
+        let _phone = PhoneLink::new(asks.clone());
         let got = asks
             .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_millis(30), Duration::from_secs(5))
             .await;
@@ -994,6 +1107,7 @@ mod tests {
         assert!(asks.list.borrow().asks.is_empty());
         // Answered in time.
         let asks = std::sync::Arc::new(Asks::default());
+        let _phone = PhoneLink::new(asks.clone());
         let a2 = asks.clone();
         let mut rx = asks.list.subscribe();
         let answer = tokio::spawn(async move {
@@ -1011,6 +1125,7 @@ mod tests {
     #[tokio::test]
     async fn a_touch_on_the_phone_waits_longer() {
         let asks = std::sync::Arc::new(Asks::default());
+        let _phone = PhoneLink::new(asks.clone());
         let a2 = asks.clone();
         let mut rx = asks.list.subscribe();
         let toucher = tokio::spawn(async move {
@@ -1028,6 +1143,67 @@ mod tests {
             .await;
         assert!(toucher.await.unwrap());
         assert_eq!(got, Some(AgentAnswer::Approve));
+    }
+
+    /// No phone (or only one whose link is down, its session lingering):
+    /// the hook gets `{}` at once and the terminal asks, not after GLANCE.
+    #[tokio::test]
+    async fn no_phone_means_no_wait() {
+        let asks = std::sync::Arc::new(Asks::default());
+        assert!(!asks.has_phone());
+        let t = std::time::Instant::now();
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, GLANCE, WAIT).await;
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_millis(200));
+
+        // A phone that's connected counts; unplugged (session lingering),
+        // it doesn't; plugged back in, it does again.
+        let mut phone = PhoneLink::new(asks.clone());
+        assert!(asks.has_phone());
+        phone.set(false);
+        assert!(!asks.has_phone());
+        phone.set(true);
+        assert!(asks.has_phone());
+        drop(phone);
+        assert!(!asks.has_phone(), "session ended");
+    }
+
+    /// The last phone going away mid-wait hands the ask back at once.
+    #[tokio::test]
+    async fn the_last_phone_leaving_ends_the_wait() {
+        let asks = std::sync::Arc::new(Asks::default());
+        let mut phone = PhoneLink::new(asks.clone());
+        let mut rx = asks.list.subscribe();
+        let leaver = tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            phone.set(false);
+            phone
+        });
+        let t = std::time::Instant::now();
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, GLANCE, WAIT).await;
+        assert_eq!(got, None);
+        assert!(t.elapsed() < Duration::from_secs(2), "not the full glance");
+        drop(leaver.await.unwrap());
+    }
+
+    #[test]
+    fn profiles_come_from_the_transcript_path() {
+        assert_eq!(profile_of("/home/u/.claude/projects/-home-u-mira/abc.jsonl"), "default");
+        assert_eq!(profile_of("/home/u/.claude-sol/projects/-home-u-mira/abc.jsonl"), "sol");
+        assert_eq!(profile_of("/home/u/.claude-mov/projects/x/abc.jsonl"), "mov");
+        assert_eq!(profile_of("C:\\Users\\u\\.claude-work\\projects\\p\\a.jsonl"), "work");
+        assert_eq!(profile_of("/srv/claude-team/projects/p/a.jsonl"), "team");
+        assert_eq!(profile_of("/tmp/a.jsonl"), "");
+        assert_eq!(profile_of(""), "");
+
+        // Each waiting ask's session gets its profile in the queue.
+        let asks = Asks::default();
+        let mut v = bash();
+        v["transcript_path"] = json!("/home/u/.claude-sol/projects/-home-u-proj/s1.jsonl");
+        asks.note_profile(&v);
+        let (_t, _rx) = asks.open(ask_of(&v, 1).unwrap(), json!({}), None);
+        let q = asks.list.borrow().clone();
+        assert_eq!(q.profiles.get("s1").map(String::as_str), Some("sol"));
     }
 
     #[test]

@@ -67,30 +67,39 @@
 		loadWeather();
 	}
 
-	let hooksInstalled = $state<boolean | null>(null);
-	// Installed by an older Mira (observer through curl): reconnecting swaps
-	// in the faster `mirad hook --observe`.
-	let hooksOutdated = $state(false);
-	onMount(async () => {
-		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }));
-		hooksInstalled = s.installed;
-		hooksOutdated = !!s.outdated;
-	});
-	// Adds (or removes) only Mira's entries in every profile's settings.json;
-	// the daemon backs each file up first (settings.json.mira-backup).
-	async function connectClaude(on: boolean) {
-		const r = await fetch('/api/claude-hooks', { method: on ? 'POST' : 'DELETE' })
+	// Every Claude Code profile (~/.claude is "default", ~/.claude-sol is
+	// "sol"…) with its own state, since each has its own settings.json and a
+	// profile without the hooks never asks on the phone. "outdated": Mira's
+	// hooks from an older build or another mirad path; Update replaces them.
+	type HookProfile = { name: string; path: string; state: 'installed' | 'outdated' | 'not installed' };
+	let hookProfiles = $state<HookProfile[] | null>(null);
+	async function loadHooks() {
+		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => null);
+		hookProfiles = s?.profiles
+			? s.profiles.map((p: Partial<HookProfile> & { installed?: boolean; outdated?: boolean }) => ({
+					name: p.name ?? p.path ?? '',
+					path: p.path ?? '',
+					// A daemon older than the per-profile state.
+					state: p.state ?? (p.outdated ? 'outdated' : p.installed ? 'installed' : 'not installed')
+				}))
+			: null;
+	}
+	onMount(loadHooks);
+	// Adds (or removes) only Mira's entries in that profile's settings.json
+	// (all of them without a name); the daemon backs each file up first
+	// (settings.json.mira-backup).
+	async function connectClaude(on: boolean, profile?: string) {
+		const q = profile ? `?profile=${encodeURIComponent(profile)}` : '';
+		const r = await fetch('/api/claude-hooks' + q, { method: on ? 'POST' : 'DELETE' })
 			.then((r) => r.json())
 			.catch((e) => ({ error: String(e) }));
+		const which = profile ? `Profile ${profile}` : 'Claude Code';
 		msg = r.error
 			? r.error
 			: on
-				? 'Claude Code connected. New sessions ask on the phone (backup saved next to each settings.json).'
-				: "Claude Code disconnected. Mira's hooks are gone; your other hooks are untouched.";
-		if (!r.error) {
-			hooksInstalled = on;
-			hooksOutdated = false;
-		}
+				? `${which} connected. New sessions ask on the phone (backup saved next to settings.json).`
+				: `${which} disconnected. Mira's hooks are gone; your other hooks are untouched.`;
+		await loadHooks();
 	}
 
 	// OBS & Home Assistant
@@ -281,18 +290,6 @@
 		return saveInt('music', v);
 	}
 
-	// Offline: mirad makes no internet requests; local things keep working.
-	let offline = $state<boolean | null>(null);
-	let offlineErr = $state(false);
-	async function setOffline(on: boolean) {
-		try {
-			offline = (await api.setOffline(on)).on;
-			msg = offline ? 'Offline: Mira makes no internet requests.' : 'Back online.';
-		} catch (e) {
-			msg = (e as Error).message;
-		}
-	}
-
 	// Polled so "Cider found" shows up as soon as Cider starts. A fixed order
 	// (and a fallback when the daemon predates this) keeps the settings rows put.
 	const musicIds = ['spotify', 'cider', 'ytmusic', 'mpd'] as const;
@@ -300,11 +297,10 @@
 	let services = $state<MusicService[] | null>(null);
 	let connecting = $state('');
 	const svc = (id: string) => services?.find((s) => s.id === id);
-	const stateLabel: Record<MusicState, string> = { connected: 'connected', found: 'found', setup: 'needs setup', absent: 'not running', offline: 'Offline', closed: 'closed · token saved' };
+	const stateLabel: Record<MusicState, string> = { connected: 'connected', found: 'found', setup: 'needs setup', absent: 'not running', closed: 'closed · token saved' };
 	onMount(() => {
 		const tick = async () => {
 			services = await api.musicServices().catch(() => services);
-			await api.offline().then((r) => { offline = r.on; offlineErr = false; }).catch(() => (offlineErr = offline === null));
 		};
 		tick();
 		const t = setInterval(tick, 3000);
@@ -323,21 +319,7 @@
 	}
 </script>
 
-{#snippet paused()}
-	{#if offline}<p class="paused small">Paused while Mira is offline.</p>{/if}
-{/snippet}
-
 <h1>Integrations</h1>
-<section class="card plugins">
-	<div class="row"><h2>Offline (no internet)</h2><span class="grow"></span>
-		{#if offline !== null}
-			<label class="inline switch"><input type="checkbox" checked={offline} onchange={(e) => setOffline((e.currentTarget as HTMLInputElement).checked)} /> {offline ? 'On' : 'Off'}</label>
-		{/if}
-	</div>
-	<p class="muted">When on, Mira makes no internet requests: weather keeps its last reading; calendars, GitHub, Twitch, YouTube, Claude usage, the Spotify queue, lyrics and update checks pause. Media, audio, controls, stats, notifications, OBS, MQTT, Discord, local music players and phone updates from this PC keep working.</p>
-	{#if offlineErr}<p class="muted small">This daemon doesn't support offline mode.</p>{/if}
-</section>
-
 <section class="card plugins">
 	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
 		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
@@ -374,7 +356,6 @@
 <section class="card plugins">
 	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
 	<p class="muted">Paste a private iCal link. Google: calendar settings → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish → ICS. iCloud: share calendar → Public calendar. Phones get a reminder 5 minutes before events.</p>
-	{@render paused()}
 	{#each ints.calendars ?? [] as c, i (c.url)}
 		<div class="row st"><b class="grow">{c.name}</b><span class="muted small">{c.url.slice(0, 48)}…</span>
 			<button onclick={() => saveInt('calendars', (ints.calendars as Int[]).filter((_, j) => j !== i))}>Remove</button></div>
@@ -389,7 +370,6 @@
 <section class="card plugins">
 	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
 	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read).</p>
-	{@render paused()}
 	<div class="row">
 		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
 		<button class="primary" onclick={() => saveInt('github', ghToken.trim() ? { token: ghToken.trim() } : {})}>{ints.github ? 'Save' : 'Turn on'}</button>
@@ -405,7 +385,7 @@
 		<div class="svc">
 			<div class="row">
 				<b>{s?.name ?? musicNames[id]}</b>
-				{#if s}<span class="badge {s.state}" class:off={s.state === 'absent' || s.state === 'offline' || s.state === 'closed'}>{stateLabel[s.state] ?? s.state}</span>{/if}
+				{#if s}<span class="badge {s.state}" class:off={s.state === 'absent' || s.state === 'closed'}>{stateLabel[s.state] ?? s.state}</span>{/if}
 				<span class="muted small grow">{s?.detail ?? ''}</span>
 				{#if id === 'spotify'}
 					<!-- Spotify signs in through the browser (OAuth), not /api/music/connect. -->
@@ -424,7 +404,6 @@
 			{#if id === 'spotify'}
 				<label>App client id: developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:{location.port || '7700'}/api/spotify/callback</code>, Web API. Works with free accounts. Save, then Connect.
 					<input type="text" bind:value={music.spotify_client_id} placeholder="client id" /></label>
-				{@render paused()}
 			{:else if id === 'cider'}
 				<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.cider} /> Use Cider</label>
 					{#if music.cider || s?.state === 'setup'}<input class="txt sm" type="password" bind:value={music.cider_token} oninput={() => (music.cider = true)} placeholder="API token (if Mira can't read it)" />{/if}</div>
@@ -443,7 +422,6 @@
 <section class="card plugins">
 	<div class="row"><h2>Twitch</h2><span class="grow"></span><span class="badge" class:off={!ints.twitch}>{ints.twitch ? fstat('twitch') || 'on' : 'off'}</span></div>
 	<p class="muted">Chat needs no account. Live status and viewers need a free app from dev.twitch.tv/console (client id + secret). A toast when a channel goes live.</p>
-	{@render paused()}
 	<div class="row"><input class="txt" bind:value={tw.channels} placeholder="channels, comma separated" />
 		<input class="txt sm" bind:value={tw.chat} placeholder="chat channel (default: first)" /></div>
 	<div class="row"><input class="txt sm" bind:value={tw.client_id} placeholder="client id (optional)" />
@@ -455,7 +433,6 @@
 <section class="card plugins">
 	<div class="row"><h2>YouTube</h2><span class="grow"></span><span class="badge" class:off={!ints.youtube}>{ints.youtube ? fstat('youtube') || 'on' : 'off'}</span></div>
 	<p class="muted">Latest uploads from channels' public feeds (no key). Add a free YouTube Data API key for live status and viewer counts. Channel ids start with UC (channel page → Share → Copy channel ID).</p>
-	{@render paused()}
 	<div class="row"><textarea class="txt" rows="2" bind:value={yt.channels} placeholder="UC… one per line"></textarea>
 		<input class="txt sm" type="password" bind:value={yt.api_key} placeholder="API key (optional)" />
 		<button class="primary" disabled={!yt.channels.trim()} onclick={() => saveInt('youtube', { channels: lines(yt.channels), api_key: yt.api_key.trim() })}>Save</button>
@@ -574,11 +551,28 @@
 		<code>/usage</code> makes. It never refreshes or stores the token. Without it, the AI screen shows estimates from local logs.
 		{#if feedStatus && ints.claude_quota}<br />{/if}
 	</p>
-	{#if ints.claude_quota}{@render paused()}{/if}
-	{#if hooksInstalled}
-		<div class="row"><p class="ok">Claude Code connected.</p>{#if hooksOutdated}<button onclick={() => connectClaude(true)}>Update hooks</button>{/if}<button onclick={() => connectClaude(false)}>Disconnect</button></div>
-	{:else if hooksInstalled === false}
-		<button onclick={() => connectClaude(true)}>Connect Claude Code</button>
+	{#if hookProfiles}
+		<table class="hook-profiles">
+			<tbody>
+				{#each hookProfiles as p (p.path)}
+					<tr>
+						<td><b>{p.name}</b><br /><code class="small">{p.path}</code></td>
+						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span></td>
+						<td class="actions">
+							{#if p.state === 'not installed'}
+								<button onclick={() => connectClaude(true, p.name)}>Install</button>
+							{:else}
+								{#if p.state === 'outdated'}<button onclick={() => connectClaude(true, p.name)}>Update</button>{/if}
+								<button onclick={() => connectClaude(false, p.name)}>Remove</button>
+							{/if}
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+		{#if hookProfiles.length > 1 && hookProfiles.some((p) => p.state !== 'installed')}
+			<button onclick={() => connectClaude(true)}>Install in every profile</button>
+		{/if}
 	{/if}
 </section>
 
@@ -592,7 +586,6 @@
 <section class="card plugins">
 	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
 	<p class="muted">Open-Meteo, free and keyless. Only the place you set is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>
-	{#if offline && weatherNow}<p class="paused small">Paused while Mira is offline; phones keep the last reading.</p>{/if}
 	<div class="row">
 		<input class="txt" type="text" placeholder="City, e.g. Bengaluru" bind:value={weatherPlace} />
 		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
@@ -693,7 +686,9 @@
 	.small { font-size: 12px; }
 	.ok { color: var(--ok); }
 	.err { color: var(--danger, #ff453a); }
-	.paused { margin: 4px 0; color: var(--muted); padding: 4px 8px; border-left: 2px solid var(--line); }
+	.hook-profiles { width: 100%; margin: 8px 0; border-collapse: collapse; }
+	.hook-profiles td { padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
+	.hook-profiles .actions { text-align: right; white-space: nowrap; }
 	.switch { color: var(--text); font-weight: 600; }
 	.svc { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 6px; }
 	.badge.found, .badge.setup { background: transparent; border: 1px solid var(--warn); color: var(--warn); }

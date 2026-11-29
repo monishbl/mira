@@ -1,6 +1,7 @@
 //! Where lyrics come from, local first even when online: the player's own
 //! (Cider), then a `.lrc` beside the song or lyrics embedded in it, and only
-//! then LRCLIB on the internet (never with the offline switch on).
+//! then LRCLIB on the internet. Local first because it's faster, matches
+//! the exact recording, and works when the PC's internet is down.
 
 use mira_proto::LyricLine;
 use std::future::Future;
@@ -15,7 +16,7 @@ pub enum Source {
 }
 
 /// The sources worth asking, best first.
-pub fn order(cider: bool, local_file: bool, offline: bool) -> Vec<Source> {
+pub fn order(cider: bool, local_file: bool) -> Vec<Source> {
     let mut v = Vec::new();
     if cider {
         v.push(Source::Cider);
@@ -23,9 +24,7 @@ pub fn order(cider: bool, local_file: bool, offline: bool) -> Vec<Source> {
     if local_file {
         v.push(Source::Local);
     }
-    if !offline {
-        v.push(Source::Lrclib);
-    }
+    v.push(Source::Lrclib);
     v
 }
 
@@ -484,18 +483,18 @@ mod tests {
         assert_eq!((l[1].ms, l[3].ms), (12_300, 62_000));
     }
 
-    /// Local first: Cider, then the file, then LRCLIB, which offline never
-    /// gets asked.
+    /// Local first: Cider, then the file, then LRCLIB, which is only asked
+    /// when nothing local had lines.
     #[tokio::test]
     async fn sources_go_local_first() {
         use std::sync::Mutex;
-        assert_eq!(order(true, true, false), [Source::Cider, Source::Local, Source::Lrclib]);
-        assert_eq!(order(false, true, true), [Source::Local]);
-        assert_eq!(order(true, false, true), [Source::Cider]);
+        assert_eq!(order(true, true), [Source::Cider, Source::Local, Source::Lrclib]);
+        assert_eq!(order(false, true), [Source::Local, Source::Lrclib]);
+        assert_eq!(order(false, false), [Source::Lrclib]);
 
         let line = |t: &str| vec![LyricLine { ms: 0, text: t.into() }];
         let asked = Mutex::new(Vec::new());
-        let got = first(&order(true, true, false), |s| {
+        let got = first(&order(true, true), |s| {
             asked.lock().unwrap().push(s);
             let r = match s {
                 Source::Cider => None,                       // nothing from Cider
@@ -509,15 +508,20 @@ mod tests {
         assert_eq!((got.0, texts(&got.2)), (Source::Local, vec!["local"]));
         assert_eq!(*asked.lock().unwrap(), [Source::Cider, Source::Local]); // LRCLIB never asked
 
-        // Empty answers fall through; offline, nothing reaches LRCLIB.
+        // Empty local answers fall through to LRCLIB.
         asked.lock().unwrap().clear();
-        let got = first(&order(true, true, true), |s| {
+        let got = first(&order(true, true), |s| {
             asked.lock().unwrap().push(s);
-            async move { Some((false, vec![LyricLine { ms: 0, text: String::new() }])) }
+            let r = match s {
+                Source::Lrclib => Some((true, line("web"))),
+                _ => Some((false, vec![LyricLine { ms: 0, text: String::new() }])),
+            };
+            async move { r }
         })
-        .await;
-        assert!(got.is_none());
-        assert!(!asked.lock().unwrap().contains(&Source::Lrclib));
+        .await
+        .unwrap();
+        assert_eq!(got.0, Source::Lrclib);
+        assert_eq!(*asked.lock().unwrap(), [Source::Cider, Source::Local, Source::Lrclib]);
     }
 
     #[test]

@@ -32,10 +32,10 @@ pub struct Config {
     /// Per-plugin settings (plugin id -> key -> value).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
-    /// "Offline (no internet)": mirad makes no internet requests at all
-    /// (enforced in net.rs); LAN and local apps keep working.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub offline: bool,
+    // `offline` (1.11–1.12) is gone: the PC always has the internet and
+    // the phone is the side that never goes online. An old config's
+    // `"offline": true` is ignored on load (serde skips unknown keys) and
+    // dropped at the next save.
 }
 
 /// A landscape grid that fills the screen (portrait shows it transposed).
@@ -465,7 +465,6 @@ impl Config {
                         notes: default_notes(),
                         rules: vec![],
                         update_url: None,
-                        offline: false,
                     };
                     cfg.save(path)?;
                     cfg
@@ -690,6 +689,23 @@ fn backup(path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 1.11–1.12 config with the old PC offline switch on still loads,
+    /// the switch is ignored (the PC always has the internet), and the next
+    /// save drops it.
+    #[test]
+    fn old_offline_key_is_ignored_and_dropped() {
+        let d = std::env::temp_dir().join(format!("mira-cfg-offline-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("config.json");
+        let mut v = serde_json::to_value(Config::starter()).unwrap();
+        v["offline"] = serde_json::Value::Bool(true);
+        std::fs::write(&path, v.to_string()).unwrap();
+        let c = Config::load_or_init(&path).unwrap();
+        c.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"offline\""));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn starter_is_valid() {

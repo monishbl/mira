@@ -712,7 +712,12 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     for (final q in items) {
       final u = q is Map ? q['image'] : null;
       if (u is String && u.isNotEmpty && _precached.add(u)) {
-        precacheImage(state.cover(u), context, onError: (_, _) {});
+        final img = state.cover(u);
+        if (img != null) {
+          precacheImage(img, context, onError: (_, _) {});
+        } else {
+          _precached.remove(u); // not here yet: precache when it comes
+        }
       }
     }
     if (_precached.length > 400) _precached.clear();

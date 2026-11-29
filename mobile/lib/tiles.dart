@@ -550,13 +550,10 @@ class WeatherTile extends StatelessWidget {
     if (w == null) {
       return Module(
         circle: false,
-        // Offline there's no reading coming: no set-up prompt either.
-        child: state.offline
-            ? const SizedBox()
-            : const Center(
-                child: Text('Set a city in the admin panel\n(Integrations → Weather)',
-                    textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
-              ),
+        child: const Center(
+          child: Text('Set a city in the admin panel\n(Integrations → Weather)',
+              textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
+        ),
       );
     }
     final day = w['is_day'] == true;
@@ -565,7 +562,7 @@ class WeatherTile extends StatelessWidget {
     final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
     String t(num v) => '${v.round()}$unit';
     final hourly = (w['hourly'] as List).cast<List>();
-    return offlineWeather(state, Module(
+    return Module(
       circle: false,
       child: LayoutBuilder(
         builder: (context, c) {
@@ -620,7 +617,7 @@ class WeatherTile extends StatelessWidget {
           );
         },
       ),
-    ));
+    );
   }
 }
 
@@ -735,7 +732,7 @@ class _AiCard extends StatelessWidget {
               maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: kText, fontWeight: FontWeight.w700)),
           Text(
-              [s['project'], s['branch'], if (agents > 0) '$agents agent${agents == 1 ? '' : 's'}', if (toks > 0) tokens(toks)]
+              [profileLabel('${s['profile'] ?? ''}'), s['project'], s['branch'], if (agents > 0) '$agents agent${agents == 1 ? '' : 's'}', if (toks > 0) tokens(toks)]
                   .where((x) => (x as String).isNotEmpty)
                   .join(' · '),
               maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: kMuted, fontSize: 12)),
@@ -1015,8 +1012,7 @@ class FeedTile extends StatelessWidget {
               child: f == null
                   ? const Center(child: Text('Not set up — see Integrations', style: TextStyle(color: kMuted)))
                   : items.isEmpty
-                      // The PC sends internet feeds empty with status "Offline".
-                      ? Center(child: Text(f['status'] == 'Offline' ? 'Back when the PC is online' : 'Nothing here', style: const TextStyle(color: kMuted)))
+                      ? const Center(child: Text('Nothing here', style: TextStyle(color: kMuted)))
                       : ListView.separated(
                           physics: embedded ? const NeverScrollableScrollPhysics() : null,
                           primary: embedded ? false : null,

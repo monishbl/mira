@@ -5,7 +5,7 @@ import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, NetworkImage, ResizeImage, ResizeImagePolicy;
+import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, ResizeImage, ResizeImagePolicy;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -122,7 +122,10 @@ class Audio {
   );
 }
 
-enum LinkPath { offline, usb, wifi, remote }
+/// How the phone reaches the PC. Only USB and the LAN: the phone never
+/// goes online, so there's no "remote" path (the Rust link refuses any
+/// address that isn't this device or the LAN).
+enum LinkPath { offline, usb, wifi }
 
 /// A PC this phone has paired with (F5: one phone, several PCs).
 class PcEntry {
@@ -143,6 +146,15 @@ class PcEntry {
 /// place, so the same cover is one cache entry (and no swap flash) as it
 /// moves between Home, the player and the queue; smaller places (40 px
 /// thumbnails) pass their own.
+/// A Claude Code profile as people name it: the config dir `claude`
+/// (~/.claude) is "default", `claude-sol` (~/.claude-sol) is "sol".
+String profileLabel(String p) {
+  final d = p.startsWith('.') ? p.substring(1) : p;
+  if (d.isEmpty) return '';
+  if (d == 'claude') return 'default';
+  return d.startsWith('claude-') && d.length > 7 ? d.substring(7) : d;
+}
+
 ImageProvider artImage(Uint8List bytes, {int max = 768}) => _bounded(MemoryImage(bytes), max);
 
 ImageProvider _bounded(ImageProvider p, [int max = 768]) =>
@@ -197,10 +209,6 @@ class DeckState extends ChangeNotifier {
   /// Tracks played before the current one (newest last), for the Glance carousel.
   final List<NowPlaying> history = [];
   Map<String, dynamic>? weather;
-
-  /// The PC's "Offline (no internet)" switch (last value kept here, so the
-  /// widgets look right before the PC says).
-  bool offline = false;
 
   /// Settings → Widgets → Music services: {id, name, state, detail,
   /// can_connect, guide} each; empty from a PC older than 1.11.
@@ -257,7 +265,23 @@ class DeckState extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> askEnds = {};
   bool _richAsks = false;
 
+  /// Session id → Claude Code profile ("default", "sol"…) of waiting asks.
+  Map<String, String> agentProfiles = {};
+
+  /// The profile an ask came from: the PC's word for it (from the hook's
+  /// transcript path), else the AI overview's for the session.
+  String _profileOf(Map a) {
+    final p = agentProfiles['${a['session']}'];
+    if (p != null && p.isNotEmpty) return p;
+    final s = ((ai?['sessions'] as List?) ?? const []).cast<Map>().where((s) => s['id'] == a['session']).firstOrNull;
+    return profileLabel('${s?['profile'] ?? ''}');
+  }
+
   void _takeAsks(List<Map<String, dynamic>> list) {
+    for (final a in list) {
+      final p = _profileOf(a);
+      if (p.isNotEmpty) a['profile'] = p;
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     final fresh = list.where((a) => !askGot.containsKey(a['id'])).toList();
     for (final a in fresh) {
@@ -391,12 +415,18 @@ class DeckState extends ChangeNotifier {
   /// Cover art the PC sent, by key; bounded by bytes (see [ArtCache]).
   final art = ArtCache();
 
-  /// A cover by its URL: the copy the PC sent if there is one (works with no
-  /// internet on the phone), else fetched from the web.
-  ImageProvider cover(String url) {
+  /// A cover by its URL (or other art key): the copy the PC sent, or null
+  /// until it comes (callers show a placeholder). The phone never fetches
+  /// it itself, since it never goes online: a missing one is asked of the
+  /// PC (WantArt), once per key per session.
+  ImageProvider? cover(String url) {
     final b = art[url];
-    return b != null ? artImage(b) : _bounded(NetworkImage(url));
+    if (b != null) return artImage(b);
+    if (_artAsked.add(url)) _sendMsg({'WantArt': {'key': url}});
+    return null;
   }
+
+  final Set<String> _artAsked = {};
   LinkPath path = LinkPath.offline;
   bool usbUp = false, wifiUp = false;
   String? host;
@@ -601,14 +631,6 @@ class DeckState extends ChangeNotifier {
     if (i == clockFace) return;
     clockFace = i;
     _prefs?.setInt('clock_face', i);
-  }
-
-  /// Optimistic: the PC echoes Offline back.
-  void setOffline(bool on) {
-    offline = on;
-    _sendMsg({'SetOffline': {'on': on}});
-    _prefs?.setBool('offline', on);
-    notifyListeners();
   }
 
   /// The PC answers with fresh MusicServices (and maybe a Toast).
@@ -839,7 +861,9 @@ class DeckState extends ChangeNotifier {
     clockFace = _prefs!.getInt('clock_face') ?? 0;
     askMode = _prefs!.getString('ask_mode') ?? 'popup';
     askSound = _prefs!.getBool('ask_sound') ?? true;
-    offline = _prefs!.getBool('offline') ?? false;
+    // The 1.11–1.12 PC offline switch is gone (the PC always has the
+    // internet); drop its saved copy.
+    _prefs!.remove('offline');
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -960,7 +984,6 @@ class DeckState extends ChangeNotifier {
   String get statusText => switch (path) {
     LinkPath.usb => 'Connected to ${host ?? 'your PC'} over USB${wifiUp ? ' · Wi-Fi ready' : ''}',
     LinkPath.wifi => 'Connected to ${host ?? 'your PC'} over Wi-Fi',
-    LinkPath.remote => 'Connected to ${host ?? 'your PC'} remotely',
     LinkPath.offline => 'Looking for your PC…',
   };
 
@@ -1003,7 +1026,6 @@ class DeckState extends ChangeNotifier {
         path = switch (active) {
           'usb' => LinkPath.usb,
           'lan' => LinkPath.wifi,
-          'remote' => LinkPath.remote,
           _ => LinkPath.offline,
         };
         usbUp = usb;
@@ -1027,6 +1049,7 @@ class DeckState extends ChangeNotifier {
       case link.LinkEvent_Art(:final key, :final bytes):
         art.put(key, bytes);
       case link.LinkEvent_Reset():
+        _artAsked.clear(); // a new session: the PC forgot what it sent
         tileStates.clear();
         nowPlaying = null;
         phoneMedia.onReset();
@@ -1110,9 +1133,8 @@ class DeckState extends ChangeNotifier {
           setWorldCities(pc, fromPc: true);
         }
         _prefs?.setBool('world_cities_on_pc', true);
-      case 'Offline':
-        offline = body['on'] as bool;
-        _prefs?.setBool('offline', offline);
+      // 'Offline' (1.11–1.12 PCs) is deprecated: the PC no longer has an
+      // offline mode, so it's ignored.
       case 'MusicServices':
         musicServices = [for (final m in body as List) Map<String, dynamic>.from(m as Map)];
       case 'Dnd':
@@ -1200,6 +1222,9 @@ class DeckState extends ChangeNotifier {
       case 'AgentAsks':
         // Newer PCs follow it with AgentQueue, which says more.
         if (!_richAsks) _takeAsks([for (final a in body as List) Map<String, dynamic>.from(a)]);
+      case 'AgentProfiles':
+        // Comes just before AgentQueue: session id → Claude Code profile.
+        agentProfiles = {for (final e in (body['sessions'] as Map).entries) e.key as String: '${e.value}'};
       case 'AgentQueue':
         _richAsks = true;
         for (final e in body['ended'] as List? ?? const []) {
