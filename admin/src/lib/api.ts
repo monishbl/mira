@@ -80,7 +80,9 @@ export type CatalogItem = { id: string; name: string; category: string; w: numbe
 export const ICONS = [
 	'play_pause', 'skip_previous', 'skip_next', 'mic', 'mic_off', 'volume_up', 'volume_off', 'screenshot',
 	'public', 'edit', 'do_not_disturb', 'terminal', 'code', 'lock', 'power', 'folder', 'music', 'videocam',
-	'home', 'light', 'keyboard', 'touchpad', 'copy', 'paste', 'undo', 'bolt'
+	'home', 'light', 'keyboard', 'touchpad', 'copy', 'paste', 'undo', 'bolt',
+	// App mutes: drawn as a mic, but never the PC microphone.
+	'discord_mute', 'obs_mute', 'headset_off'
 ];
 
 export const fmtBytes = (n: number) => {

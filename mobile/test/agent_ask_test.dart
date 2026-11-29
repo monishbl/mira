@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/agent_ask.dart';
@@ -103,7 +104,7 @@ class _Deck extends StatelessWidget {
   );
 }
 
-Future<void> _layer(WidgetTester tester, DeckState s) async {
+Future<void> _layer(WidgetTester tester, DeckState s, {Widget home = const _Deck()}) async {
   tester.view.physicalSize = const Size(800, 360) * 3;
   tester.view.devicePixelRatio = 3;
   addTearDown(tester.view.reset);
@@ -113,7 +114,7 @@ Future<void> _layer(WidgetTester tester, DeckState s) async {
     debugShowCheckedModeBanner: false,
     theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Inter'),
     builder: (context, child) => Stack(children: [?child, const Positioned.fill(child: AgentAskLayer())]),
-    home: const _Deck(),
+    home: home,
   ));
 }
 
@@ -179,6 +180,35 @@ void main() {
     expect([for (final a in askOrder([{'id': 'p', 'kind': 'permission', 'since': 2}, {'id': 'x', 'kind': 'plan', 'since': 1}])) a['id']], ['x', 'p']);
   });
 
+  test('stack order holds: what peeked next comes next', () {
+    final asks = [
+      {'id': 'bash', 'kind': 'permission', 'since': 1},
+      {'id': 'edit', 'kind': 'permission', 'since': 2},
+      {'id': 'plan', 'kind': 'plan', 'since': 3},
+      {'id': 'rm', 'kind': 'permission', 'since': 4},
+    ];
+    var o = askStack([], asks);
+    expect(o, ['bash', 'plan', 'edit', 'rm']);
+    o = askStack(o, asks.skip(1).toList());
+    expect(o, ['plan', 'edit', 'rm'], reason: 'the plan was promised next: the Edit stays behind it');
+    final q = {'id': 'q', 'kind': 'question', 'since': 5};
+    o = askStack(o, [...asks.skip(1), q], front: 'plan');
+    expect(o, ['plan', 'q', 'edit', 'rm'], reason: 'a new question goes right behind the front card');
+    final q2 = {'id': 'q2', 'kind': 'question', 'since': 6};
+    o = askStack(o, [...asks.skip(1), q, q2], front: 'edit');
+    expect(o, ['plan', 'q', 'edit', 'q2', 'rm'], reason: 'behind the card looked at');
+    expect(askStack(o, [...asks.skip(1), q, q2, {'id': 'p9', 'kind': 'permission', 'since': 0}]).last, 'p9', reason: 'a permission joins the back');
+  });
+
+  test('a goodbye names the action: the command, or the file of an edit', () {
+    final bash = _ask('permission', preview: 'npm run build');
+    final flat = {...bash['ask'] as Map<String, dynamic>, ...bash}..remove('ask');
+    expect(endText({'how': 'terminal', 'result': 'Allowed'}, flat).$2, 'Allowed · npm run build');
+    final edit = {...flat, 'tool': 'Edit', 'preview': '@@ 41 41\n- old\n+ new', 'file': 'crates/mira-daemon/src/weather.rs'};
+    expect(endText({'how': 'terminal', 'result': 'Allowed'}, edit).$2, 'Allowed · weather.rs');
+    expect(endText({'how': 'terminal', 'result': 'Denied'}, {...edit, 'tool': 'Write', 'file': r'C:\src\Settings.tsx'}).$2, 'Denied · Settings.tsx');
+  });
+
   group('permission', () {
     testWidgets('Allow, and the header', (tester) async {
       final sent = <String>[];
@@ -226,10 +256,16 @@ void main() {
       sent = <String>[];
       s = _state(sent, [_ask('permission', scopes: _scopes)]);
       await _card(tester, s);
+      expect(find.text('Always allow'), findsOneWidget, reason: 'the narrowest: plain');
       await tester.tap(find.byKey(const ValueKey('ask-scopes')));
       await tester.pump();
       expect(find.text('Any cargo build in this project'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('ask-scope-1')));
+      await tester.pump();
+      expect(sent, isEmpty, reason: 'a row only picks the scope');
+      expect(find.byKey(const ValueKey('ask-scope-menu')), findsNothing);
+      expect(find.text('Always allow cargo build:*'), findsOneWidget, reason: 'the button says which');
+      await tester.tap(find.byKey(const ValueKey('ask-always')));
       expect(_answers(sent), [{'AlwaysAllowAt': 0}], reason: "the agent's own index");
 
       // An older PC: no list, its first suggestion.
@@ -380,6 +416,36 @@ void main() {
     });
   });
 
+  testWidgets('a step slides 24 dp sideways the way it goes, out the other side', (tester) async {
+    final s = _state([], [
+      _ask('question', questions: [
+        _q('Where should the undo history live?', header: 'Storage'),
+        _q('What should one undo step cover?', header: 'Scope'),
+        _q('Which extras?', header: 'Extras', multi: true),
+      ]),
+    ]);
+    await _card(tester, s, width: 680);
+    const one = 'Where should the undo history live?', two = 'What should one undo step cover?';
+    final x0 = tester.getTopLeft(find.text(one)).dx;
+    await tester.tap(find.byKey(const ValueKey('ask-opt-React')));
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump(const Duration(milliseconds: 140));
+    var (out, inc) = (tester.getTopLeft(find.text(one)).dx - x0, tester.getTopLeft(find.text(two)).dx - x0);
+    expect(out, lessThan(-8), reason: 'Next: the old step leaves to the left');
+    expect(inc, greaterThan(0), reason: 'the new one comes from the right');
+    expect(inc - out, greaterThan(16), reason: 'never at one x');
+    await _run(tester, 600);
+    expect(tester.getTopLeft(find.text(two)).dx, closeTo(x0, 0.01));
+    await tester.tap(find.byKey(const ValueKey('ask-back')));
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pump(const Duration(milliseconds: 140));
+    (out, inc) = (tester.getTopLeft(find.text(two)).dx - x0, tester.getTopLeft(find.text(one)).dx - x0);
+    expect(out, greaterThan(8), reason: 'Back: it leaves to the right');
+    expect(inc, lessThan(0));
+    expect(out - inc, greaterThan(16));
+  });
+
   testWidgets('plan approval', (tester) async {
     for (final (key, typed, answer) in [
       ('ask-approve-auto', '', 'ApproveAcceptEdits'),
@@ -449,6 +515,119 @@ void main() {
       expect(find.text('2 of 2'), findsOneWidget);
     });
 
+    testWidgets('the stack advances in the order the peeks showed', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [
+        _ask('permission', id: 'bash', since: 100),
+        _ask('permission', id: 'edit', since: 101, tool: 'Edit', project: 'admin'),
+        _ask('plan', id: 'plan', since: 102, project: 'site', preview: '1. Do it'),
+        _ask('permission', id: 'rm', since: 103, preview: 'rm -rf build/', project: 'notes'),
+      ]);
+      await _layer(tester, s);
+      await _run(tester);
+      expect(find.text('1 of 4'), findsOneWidget);
+      // The first peek sits lower (closer to the front card) than the second.
+      expect(tester.getTopLeft(find.text('Claude Code · site')).dy, greaterThan(tester.getTopLeft(find.text('Claude Code · admin')).dy), reason: 'the plan peeks next');
+      await tester.tap(find.byKey(const ValueKey('ask-allow')));
+      await _run(tester, 800);
+      expect(find.text('Claude Code · site — plan ready'), findsOneWidget, reason: 'what peeked next came next');
+      expect(find.text('1 of 3'), findsOneWidget);
+      expect(tester.getTopLeft(find.text('Claude Code · admin')).dy, greaterThan(tester.getTopLeft(find.text('Claude Code · notes')).dy));
+      await tester.tap(find.byKey(const ValueKey('ask-approve')));
+      await _run(tester, 800);
+      expect(find.text('Edit'), findsWidgets, reason: 'then the Edit, still in its place');
+      expect(find.text('Claude Code · admin'), findsOneWidget);
+    });
+
+    testWidgets('an ask ended elsewhere folds frozen and the next slides in', (tester) async {
+      askNow = () => _t0 + 19000;
+      final sent = <String>[];
+      final s = _state(sent, [
+        _ask('permission', id: 'a', since: 100),
+        _ask('permission', id: 'b', since: 101, project: 'website', agent: 'codex'),
+        _ask('permission', id: 'c', since: 102, project: 'notes', agent: 'opencode'),
+      ]);
+      s.askGot['b'] = _t0 + 15000;
+      s.askGot['c'] = _t0 + 15000;
+      await _layer(tester, s);
+      await _run(tester);
+      expect(find.text('“feedback sliders” · waiting 0:19'), findsOneWidget);
+      s.applyMessage({'AgentQueue': {'asks': [_ask('permission', id: 'b', since: 101, project: 'website', agent: 'codex'), _ask('permission', id: 'c', since: 102, project: 'notes', agent: 'opencode')], 'ended': [{'id': 'a', 'how': 'terminal', 'result': 'Allowed', 'at': 1}]}});
+      for (var ms = 0; ms < 450; ms += 50) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('“feedback sliders” · waiting 0:19'), findsOneWidget, reason: 'its header stays as it was ($ms ms)');
+        expect(find.text('“feedback sliders” · waiting 0:00'), findsNothing);
+        expect(find.text('1 of 3'), findsOneWidget, reason: 'and its place in the stack');
+        expect(find.text('1:41'), findsOneWidget, reason: 'and its ring');
+      }
+      var sawResult = false;
+      for (var ms = 450; ms < 2600; ms += 50) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('Codex needs you'), findsNothing, reason: 'no arrival from scratch ($ms ms)');
+        expect(askRecede.value, greaterThan(0.99), reason: 'Home never shows between the cards ($ms ms)');
+        sawResult |= find.text('Answered on the PC').evaluate().isNotEmpty && find.text('Allowed · cargo test -p mira-daemon -- history').evaluate().isNotEmpty;
+      }
+      expect(sawResult, isTrue);
+      expect(find.text('Codex · website'), findsOneWidget);
+      expect(find.text('1 of 2'), findsOneWidget);
+      expect(find.byKey(const ValueKey('l-leaving')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('ask-allow')));
+      expect((jsonDecode(sent.last.substring(4)) as Map)['AgentAnswer']['id'], 'b');
+    });
+
+    testWidgets('alone, its goodbye keeps the clock it had', (tester) async {
+      askNow = () => _t0 + 19000;
+      final s = _state([], [_ask('permission')]);
+      await _layer(tester, s);
+      await _run(tester);
+      s.applyMessage({'AgentQueue': {'asks': [], 'ended': [{'id': 'a1', 'how': 'timeout', 'result': '', 'at': 1}]}});
+      for (var ms = 0; ms < 500; ms += 50) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('“feedback sliders” · waiting 0:19'), findsOneWidget);
+        expect(find.text('1:41'), findsOneWidget);
+      }
+    });
+
+    testWidgets('a tall diff opened to see all fits its content', (tester) async {
+      final a = _ask('permission', tool: 'Write', preview: '@@ 41 41\n- old\n+ new\n+ more', risk: '', riskLabel: '');
+      a['file'] = 'admin/src/Settings.tsx';
+      final s = _state([], [a]);
+      await _layer(tester, s);
+      await _run(tester);
+      await tester.tap(find.byKey(const ValueKey('ask-diff')));
+      await _run(tester, 600);
+      expect(find.text('+0 −0 · tap to shrink', findRichText: true), findsOneWidget);
+      final card = tester.getRect(find.byKey(const ValueKey('ask-card')));
+      final allow = tester.getRect(find.byKey(const ValueKey('ask-allow')));
+      expect(card.bottom - allow.bottom, closeTo(14, 1), reason: 'no empty space under the buttons');
+    });
+
+    testWidgets('from the AI widget: it lights up first, then grows into the card', (tester) async {
+      final s = _state([], [_ask('permission')]);
+      await _layer(
+        tester,
+        s,
+        home: ColoredBox(
+          color: Colors.black,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SizedBox(width: 300, height: 200, child: AskAttention(state: s, child: const ColoredBox(color: Color(0xFF25213A)))),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('ask-widget')), findsOneWidget, reason: 'the widget shows it needs you');
+      expect(find.byKey(const ValueKey('ask-card')), findsNothing, reason: 'the attention beat comes first');
+      expect(find.text('Claude Code needs you'), findsNothing, reason: 'no capsule: the widget is the origin');
+      expect(askShowing.value, isTrue);
+      await _run(tester, 1600);
+      expect(find.byKey(const ValueKey('ask-allow')), findsOneWidget);
+    });
+
     for (final (how, result, text) in [
       ('terminal', 'Allowed', 'Answered on the PC'),
       ('timeout', '', 'Back in the terminal — nothing was decided'),
@@ -463,6 +642,9 @@ void main() {
         s.applyMessage({'AgentQueue': {'asks': [], 'ended': [{'id': 'a1', 'how': how, 'result': result, 'at': 1}]}});
         await _run(tester, 900);
         expect(find.text(text), findsOneWidget);
+        final rp = tester.renderObject<RenderParagraph>(find.text(text));
+        expect(rp.didExceedMaxLines, isFalse, reason: 'all of its words');
+        expect(tester.getRect(find.byKey(const ValueKey('l-leaving'))).width, lessThanOrEqualTo(800 - 20));
         if (result.isNotEmpty) expect(find.textContaining(result), findsOneWidget);
         await _run(tester, 1200);
         expect(find.text(text), findsNothing);

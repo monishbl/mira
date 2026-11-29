@@ -747,7 +747,8 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             v.push(obs_btn(
                 format!("obs:mute:{i}"),
                 format!("Mute {i}"),
-                "mic_off",
+                // Not "mic_off": that draws as the PC microphone on the phone.
+                "obs_mute",
                 "ToggleInputMute",
                 serde_json::json!({ "inputName": i }),
                 format!("obs:mute:{i}"),

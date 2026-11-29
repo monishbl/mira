@@ -60,13 +60,36 @@ String agentName(Map a) => switch ('${a['agent'] ?? 'claude'}') {
 
 String _mmss(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 
-/// The order cards stack in: oldest first, except that a plan or a
-/// question never waits behind more than one permission prompt.
-List<Map<String, dynamic>> askOrder(List<Map<String, dynamic>> asks) {
-  final l = [...asks]..sort((a, b) => ((a['since'] as num? ?? 0).compareTo(b['since'] as num? ?? 0)));
-  final i = l.indexWhere((a) => a['kind'] != 'permission');
-  if (i >= 2) l.insert(1, l.removeAt(i));
+/// The order cards stack in, kept from [order] (the ids as the stack last
+/// stood) so a card never moves once placed: asks still waiting keep their
+/// places, new ones join oldest first at the back, except that a plan or a
+/// question goes right behind the card in front ([front], else the first)
+/// and the plans and questions already there, so it never waits behind
+/// more than one permission prompt.
+List<String> askStack(List<String> order, List<Map<String, dynamic>> asks, {String? front}) {
+  final byId = {for (final a in asks) a['id'] as String: a};
+  final l = [for (final id in order) if (byId.containsKey(id)) id];
+  final fresh = [for (final a in asks) if (!l.contains(a['id'])) a]
+    ..sort((a, b) => (a['since'] as num? ?? 0).compareTo(b['since'] as num? ?? 0));
+  for (final a in fresh) {
+    final id = a['id'] as String;
+    if (a['kind'] == 'permission' || l.isEmpty) {
+      l.add(id);
+      continue;
+    }
+    var j = l.indexOf(front ?? '').clamp(0, l.length - 1) + 1;
+    while (j < l.length && byId[l[j]]!['kind'] != 'permission') {
+      j++;
+    }
+    l.insert(j, id);
+  }
   return l;
+}
+
+/// [asks] stacked from scratch (see [askStack]).
+List<Map<String, dynamic>> askOrder(List<Map<String, dynamic>> asks) {
+  final byId = {for (final a in asks) a['id'] as String: a};
+  return [for (final id in askStack(const [], asks)) byId[id]!];
 }
 
 /// The clock the cards count with (tests set it).
@@ -74,11 +97,11 @@ int Function() askNow = () => DateTime.now().millisecondsSinceEpoch;
 
 /// Seconds an ask has waited on this phone, and seconds left until the PC
 /// hands it back to the terminal (from when it got here, so the two
-/// clocks needn't agree).
-(int waited, int left, int total) askClock(DeckState s, Map a) {
+/// clocks needn't agree). [got] and [now] stop it for an ask that ended.
+(int waited, int left, int total) askClock(DeckState s, Map a, {int? got, int? now}) {
   final total = ((a['until'] as num? ?? 0) - (a['since'] as num? ?? 0)).toInt().clamp(1, 1 << 30);
-  final now = askNow();
-  final got = s.askGot[a['id']] ?? now;
+  now ??= askNow();
+  got ??= s.askGot[a['id']] ?? now;
   final waited = ((now - got) ~/ 1000).clamp(0, 1 << 30);
   return (waited, (total - waited).clamp(0, total), total);
 }
@@ -207,6 +230,7 @@ class AgentAskCard extends StatefulWidget {
     this.typing,
     this.onExpand,
     this.expanded = false,
+    this.frozen,
   });
   final DeckState state;
   final Map<String, dynamic> ask;
@@ -232,6 +256,9 @@ class AgentAskCard extends StatefulWidget {
   /// Show a long preview on the whole screen (or back).
   final ValueChanged<bool>? onExpand;
   final bool expanded;
+
+  /// An ask that ended: its clock as it last stood (it no longer counts).
+  final (int waited, int left, int total)? frozen;
 
   @override
   State<AgentAskCard> createState() => _AgentAskCardState();
@@ -263,6 +290,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   String get id => a['id'] as String;
   String get kind => a['kind'] as String? ?? 'permission';
   List<Map<String, dynamic>> get _qs => [for (final q in (a['questions'] as List? ?? const [])) Map<String, dynamic>.from(q)];
+  (int, int, int) get _clock => widget.frozen ?? askClock(widget.state, a);
   List<Map<String, dynamic>> get _scopes => [for (final s in (a['scopes'] as List? ?? const [])) Map<String, dynamic>.from(s)];
 
   @override
@@ -349,7 +377,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   }
 
   Widget _head({String? who, String? sub, bool timer = true}) {
-    final (waited, left, total) = askClock(widget.state, a);
+    final (waited, left, total) = _clock;
     final project = '${a['project'] ?? ''}';
     final title = '${a['session_title'] ?? ''}';
     return Padding(
@@ -591,29 +619,38 @@ class _AgentAskCardState extends State<AgentAskCard> {
                 ),
               ])
             else
+              // The right group packs to the right; "Always allow …" gives
+              // way (ellipsis) when a scope's name is long.
               _actions([
                 _pcButton(),
-                const Spacer(),
-                _Btn(
-                  key: const ValueKey('ask-deny'),
-                  label: 'Deny…',
-                  style: _B.danger,
-                  onTap: () {
-                    Fb.tick();
-                    setState(() {
-                      _scopesOpen = false;
-                      _deny = _Entry(
-                        purpose: 'Deny',
-                        prompt: 'Tell ${agentName(a).split(' ').first} what to do instead',
-                        hint: 'Tell ${agentName(a).split(' ').first} what to do instead (optional)',
-                        sendLabel: 'Deny',
-                        onSend: (t) => _send({'DenyWith': t}),
-                      );
-                    });
-                  },
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _Btn(
+                        key: const ValueKey('ask-deny'),
+                        label: 'Deny…',
+                        style: _B.danger,
+                        onTap: () {
+                          Fb.tick();
+                          setState(() {
+                            _scopesOpen = false;
+                            _deny = _Entry(
+                              purpose: 'Deny',
+                              prompt: 'Tell ${agentName(a).split(' ').first} what to do instead',
+                              hint: 'Tell ${agentName(a).split(' ').first} what to do instead (optional)',
+                              sendLabel: 'Deny',
+                              onSend: (t) => _send({'DenyWith': t}),
+                            );
+                          });
+                        },
+                      ),
+                      if (scopes.isNotEmpty || a['can_always'] == true) ...[const SizedBox(width: 8), Flexible(child: _always(scopes))],
+                      const SizedBox(width: 8),
+                      _Btn(key: const ValueKey('ask-allow'), label: risky ? 'Allow once' : 'Allow', style: _B.primary, onTap: () => _send('Allow')),
+                    ],
+                  ),
                 ),
-                if (scopes.isNotEmpty || a['can_always'] == true) _always(scopes),
-                _Btn(key: const ValueKey('ask-allow'), label: risky ? 'Allow once' : 'Allow', style: _B.primary, onTap: () => _send('Allow')),
               ]),
           ],
         ),
@@ -623,12 +660,21 @@ class _AgentAskCardState extends State<AgentAskCard> {
     );
   }
 
-  /// "Always allow ▾": the narrowest of the agent's suggestions, the
-  /// arrow for the others.
+  /// What "Always allow" says for a scope: plain for the narrowest (this
+  /// exact command), else the rule it adds ("Always allow rm:*").
+  static String alwaysLabel(String scope) {
+    if (scope.isEmpty || scope.startsWith('This exact') || scope.startsWith('These ')) return 'Always allow';
+    if (scope.startsWith('Allow ') || scope.startsWith('Switch to ')) return scope;
+    if (scope.startsWith('Every ')) return 'Always allow every ${scope.substring(6)}';
+    return 'Always allow $scope';
+  }
+
+  /// "Always allow ▾": the narrowest of the agent's suggestions; the arrow
+  /// picks another (the button then says which, and sends it).
   Widget _always(List<Map<String, dynamic>> scopes) {
     if (scopes.isEmpty) return _Btn(key: const ValueKey('ask-always'), label: 'Always allow', onTap: () => _send('AlwaysAllow'));
     final s = scopes[_scope.clamp(0, scopes.length - 1)];
-    final label = scopes.first['label'] == 'Allow all edits' && scopes.length == 1 ? 'Allow all edits' : 'Always allow';
+    final label = alwaysLabel('${s['label'] ?? ''}');
     final main = _Btn(
       key: const ValueKey('ask-always'),
       label: label,
@@ -639,7 +685,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        main,
+        Flexible(child: main),
         const SizedBox(width: 1),
         _Btn(
           key: const ValueKey('ask-scopes'),
@@ -675,12 +721,13 @@ class _AgentAskCardState extends State<AgentAskCard> {
             sub: '${s['detail']}',
             on: i == _scope,
             flat: true,
+            // Only picks: the split button sends it.
             onTap: () {
+              Fb.tick();
               setState(() {
                 _scope = i;
                 _scopesOpen = false;
               });
-              _send({'AlwaysAllowAt': s['index']});
             },
           ),
       ],
@@ -742,7 +789,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   Widget _question() {
     final n = _qs.length;
     final review = _step >= n;
-    final (waited, _, _) = askClock(widget.state, a);
+    final (waited, _, _) = _clock;
     final content = review ? _review() : _ask(_step);
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -757,20 +804,24 @@ class _AgentAskCardState extends State<AgentAskCard> {
             alignment: Alignment.topCenter,
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 280),
-              switchInCurve: W.ease,
-              switchOutCurve: W.ease,
               layoutBuilder: (cur, prev) => Stack(alignment: Alignment.topCenter, children: [...prev, ?cur]),
               transitionBuilder: (child, t) {
-                // In from the side it's going, out the other way.
+                // Scene 4: in from the side it's going, out the other way,
+                // 24 dp each. Linear switcher curves and the ease applied
+                // here per side: a front-loaded curve run in reverse kept
+                // the outgoing step still until the end, so both titles sat
+                // at one x. The fades overlap only in the middle.
                 final incoming = child.key == ValueKey('ask-step-$_step');
-                final dx = (incoming ? 24.0 : -24.0) * _dir;
-                return FadeTransition(
-                  opacity: t,
-                  child: AnimatedBuilder(
-                    animation: t,
-                    builder: (context, c) => Transform.translate(offset: Offset(dx * (1 - t.value), 0), child: c),
-                    child: child,
-                  ),
+                return AnimatedBuilder(
+                  animation: t,
+                  builder: (context, c) {
+                    final p = incoming ? t.value : 1 - t.value;
+                    final k = const Cubic(0.25, 0.8, 0.25, 1).transform(p);
+                    final dx = incoming ? 24 * _dir * (1 - k) : -24 * _dir * k;
+                    final o = incoming ? ((p - 0.3) / 0.7).clamp(0.0, 1.0) : 1 - (p / 0.6).clamp(0.0, 1.0);
+                    return Opacity(opacity: o, child: Transform.translate(offset: Offset(dx, 0), child: c));
+                  },
+                  child: child,
                 );
               },
               child: KeyedSubtree(key: ValueKey('ask-step-$_step'), child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(18, 2, 18, 0), child: content)),
@@ -978,7 +1029,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   Widget _plan() {
     final plan = '${a['preview'] ?? ''}';
     final steps = RegExp(r'^\s*\d+[.)]\s', multiLine: true).allMatches(plan).length;
-    final (waited, _, _) = askClock(widget.state, a);
+    final (waited, _, _) = _clock;
     final title = '${a['session_title'] ?? ''}';
     final project = '${a['project'] ?? ''}';
     final fb = _feedback;

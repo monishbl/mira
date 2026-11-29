@@ -1117,6 +1117,9 @@ class _WallpaperState extends State<Wallpaper> {
 /// The PC audio target a control drives, from its icon or name (mic → the
 /// default input; volume/speakers → the default output); null otherwise.
 String? audioTarget(String? icon, [String label = '']) {
+  // An app's own mute (Discord, an OBS input) is never the PC's, whatever
+  // its label says ("Mute Mic/Aux").
+  if (const {'discord_mute', 'obs_mute'}.contains(icon)) return null;
   final i = '${icon ?? ''} ${label.toLowerCase()}';
   if (i.contains('mic') || i.contains('input')) return 'in:default';
   if (i.contains('volume') || i.contains('speaker') || i.contains('headphones') || i.contains('output') || i.contains('sound')) return 'out:default';
