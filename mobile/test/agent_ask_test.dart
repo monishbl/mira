@@ -360,6 +360,24 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('ask-next')));
       expect(_answers(sent2), [{'Answers': [['Why?', 'Because']]}]);
     });
+    testWidgets('stepping between two text questions keeps each its own field', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('question', questions: [_q('Why?', opts: []), _q('How?', opts: [])])]);
+      await _card(tester, s);
+      await tester.enterText(find.byType(TextField), 'Because');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('ask-next')));
+      // Mid cross-fade both steps' fields are in the tree.
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byType(TextField, skipOffstage: false), findsNWidgets(2));
+      await _run(tester, 700);
+      await tester.enterText(find.byType(TextField), 'Carefully');
+      await tester.tap(find.byKey(const ValueKey('ask-back')));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _run(tester, 700);
+      expect(find.text('Because'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets('plan approval', (tester) async {
@@ -469,6 +487,26 @@ void main() {
       await _run(tester, 4000);
       expect(_answers(sent), ['OpenOnPc']);
       expect(find.text('Opened on the PC'), findsNothing);
+    });
+
+    testWidgets('a chip whose ask went meanwhile goes, and the next ask still comes', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('permission')]);
+      await _layer(tester, s);
+      await _run(tester);
+      await tester.tap(find.byKey(const ValueKey('ask-pc')));
+      await _run(tester, 1500);
+      s.applyMessage({'AgentQueue': {'asks': [], 'ended': [{'id': 'a1', 'how': 'timeout', 'result': '', 'at': 1}]}});
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('ask-chip')));
+      await _run(tester, 1500);
+      expect(find.byKey(const ValueKey('ask-chip')), findsNothing, reason: 'not stranded');
+      final next = _ask('permission')..['id'] = 'a2';
+      s.applyMessage({'AgentQueue': {'asks': [next], 'ended': []}});
+      s.askGot['a2'] = _t0;
+      await _run(tester, 3000);
+      expect(find.byKey(const ValueKey('ask-card')), findsOneWidget, reason: 'later asks still show');
+      expect(_answers(sent), isEmpty);
     });
 
     testWidgets('typing in landscape docks a compact card above the keyboard', (tester) async {

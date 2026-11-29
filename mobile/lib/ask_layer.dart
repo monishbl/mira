@@ -572,7 +572,13 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
 
   void _chipBack() {
     _chipTimer?.cancel();
-    if (!_has(_front)) return;
+    // The ask went while it waited (timed out, answered elsewhere, agent
+    // stopped): nothing to come back to, so leave the chip, not strand it.
+    if (!_has(_front)) {
+      _setPhase(_Phase.none);
+      _sync();
+      return;
+    }
     Fb.click();
     _open(_chipRect, 22, capsule: false);
     setState(() {});

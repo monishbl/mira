@@ -483,17 +483,24 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       _fast = true;
       state.applyFrameRate(state.frameRate);
     }
-    _slowDown?.cancel();
-    _slowDown = Timer(const Duration(seconds: 3), () {
-      if (_fingers > 0) return _awake();
-      _fast = false;
-      state.applyFrameRate(60);
-    });
+    _slowSoon();
     if (!fxAwake.value) fxAwake.value = true;
     _fxSleep?.cancel();
     _fxSleep = Timer(const Duration(seconds: 15), () {
       if (_fingers > 0) return _awake();
       fxAwake.value = false;
+    });
+  }
+
+  void _slowSoon() {
+    _slowDown?.cancel();
+    _slowDown = Timer(const Duration(seconds: 3), () {
+      if (_fingers > 0) return _awake();
+      // An ask's card keeps the fast rate while it is up; _onAskShowing
+      // starts the countdown again when it goes.
+      if (askShowing.value) return;
+      _fast = false;
+      state.applyFrameRate(60);
     });
   }
 
@@ -708,9 +715,13 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   Timer? _saverBack;
 
   void _onAskShowing() {
-    if (!saverState.value) return;
+    if (!saverState.value) {
+      if (!askShowing.value && _fast) _slowSoon();
+      return;
+    }
     _saverBack?.cancel();
     if (askShowing.value) {
+      _fast = true; // so a touch on the card doesn't think it must speed up
       state.saverBacklight(false);
       state.applyFrameRate(state.frameRate);
       return;
@@ -718,6 +729,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     _saverBack = Timer(const Duration(seconds: 4), () {
       if (!saverState.value || askShowing.value) return;
       state.saverBacklight(true);
+      _slowDown?.cancel();
+      _fast = false;
       state.applyFrameRate(60);
     });
   }

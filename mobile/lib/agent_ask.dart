@@ -187,6 +187,9 @@ class _Entry {
   final int lines;
   final void Function(String text) onSend;
   final controller = TextEditingController();
+
+  // Its own focus: two steps' fields share the tree while they cross-fade.
+  final focus = FocusNode();
 }
 
 /// The answer card for one ask.
@@ -236,8 +239,9 @@ class AgentAskCard extends StatefulWidget {
 
 class _AgentAskCardState extends State<AgentAskCard> {
   Timer? _tick;
-  final _focus = FocusNode();
-  final _fieldKey = GlobalKey();
+  // Every entry a field was shown for: disposed with the card, since an
+  // outgoing step can still hold its field after the entry is dropped.
+  final _shown = <_Entry>{};
   bool _mic = false, _listening = false;
 
   // Permission.
@@ -271,10 +275,6 @@ class _AgentAskCardState extends State<AgentAskCard> {
     for (final (i, q) in _qs.indexed) {
       if ((q['options'] as List? ?? const []).isEmpty || q['text'] == true) _other[i] = _textEntry(i, q, text: true);
     }
-    _focus.addListener(() {
-      widget.typing?.value = _focus.hasFocus;
-      if (mounted) setState(() {});
-    });
     Dictation.available.then((v) {
       if (mounted && v) setState(() => _mic = true);
     });
@@ -286,22 +286,33 @@ class _AgentAskCardState extends State<AgentAskCard> {
     _advance?.cancel();
     if (_listening) Dictation.stop();
     widget.typing?.value = false;
-    for (final e in [..._other, _deny, _feedback]) {
-      e?.controller.dispose();
+    for (final e in {..._shown, ..._other, _deny, _feedback}.nonNulls) {
+      e.controller.dispose();
+      e.focus.dispose();
     }
-    _focus.dispose();
     super.dispose();
+  }
+
+  void _unfocus() {
+    for (final e in _shown) {
+      e.focus.unfocus();
+    }
+  }
+
+  void _focusChanged() {
+    widget.typing?.value = _shown.any((e) => e.focus.hasFocus);
+    if (mounted) setState(() {});
   }
 
   void _send(Object answer) {
     Fb.click();
-    _focus.unfocus();
+    _unfocus();
     widget.state.answerAsk(id, answer);
   }
 
   void _openOnPc() {
     Fb.click();
-    _focus.unfocus();
+    _unfocus();
     if (widget.onOpenOnPc != null) return widget.onOpenOnPc!();
     widget.state.focusAsk(id);
     widget.state.answerAsk(id, 'OpenOnPc');
@@ -374,7 +385,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
               key: const ValueKey('ask-later'),
               onTap: () {
                 Fb.tick();
-                _focus.unfocus();
+                _unfocus();
                 widget.onLater!();
               },
               child: const Icon(Icons.close_rounded, size: 16, color: A.ink2),
@@ -400,10 +411,10 @@ class _AgentAskCardState extends State<AgentAskCard> {
 
   /// The text field of [e], with the mic when the phone can dictate.
   Widget _field(_Entry e, {bool autofocus = false, bool mic = true}) {
+    if (_shown.add(e)) e.focus.addListener(_focusChanged);
     final field = TextField(
-      key: _fieldKey,
       controller: e.controller,
-      focusNode: _focus,
+      focusNode: e.focus,
       autofocus: autofocus,
       minLines: e.lines,
       maxLines: e.lines == 1 ? 1 : e.lines + 2,
@@ -705,7 +716,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
 
   void _go(int step) {
     _advance?.cancel();
-    _focus.unfocus();
+    _unfocus();
     setState(() {
       _dir = step >= _step ? 1 : -1;
       _step = step;
@@ -874,7 +885,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
         // A pick replaces a typed answer.
         if (_other[i] != null && !_isText(i)) {
           _other[i] = null;
-          _focus.unfocus();
+          _unfocus();
         }
       }
     });
@@ -905,7 +916,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
             setState(() {
               if (hasOther) {
                 _other[i] = null;
-                _focus.unfocus();
+                _unfocus();
               } else {
                 _other[i] = _textEntry(i, _qs[i]);
                 if (!multi) _picks[i].clear();
