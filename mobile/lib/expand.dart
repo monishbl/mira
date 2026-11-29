@@ -279,9 +279,11 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   late final AnimationController _p = AnimationController(vsync: this);
 
   /// The screensaver's dim (and night warmth): fades in on sleep, out on wake.
+  /// 1 s (was 1.8 s): each saver start drew ~100 frames just for this fade;
+  /// it's still a slow, eased dim.
   late final AnimationController _dim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 1800),
+    duration: const Duration(milliseconds: 1000),
     reverseDuration: const Duration(milliseconds: 500),
   );
   bool _closing = false;
@@ -790,7 +792,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   Widget _tinted(Widget child) => Stack(
     fit: StackFit.passthrough,
     children: [
-      child,
+      // Its own layer, so each frame of the dim re-records one rect over it
+      // instead of repainting the whole view. (Not the multiply painter
+      // itself: a cached layer of it would lose the blend with what's under.)
+      RepaintBoundary(child: child),
       Positioned.fill(
         child: IgnorePointer(
           child: CustomPaint(
@@ -1161,7 +1166,7 @@ TextStyle get widgetDateStyle => TextStyle(
   letterSpacing: 1.4,
   height: 1.2,
 );
-final widgetTimeStyle = W.display(200, weight: FontWeight.w200);
+final widgetTimeStyle = W.display(200, weight: FontWeight.w300);
 const _panelColor = Color(0xFF141416);
 
 // ---- weather ---------------------------------------------------------------------------------
@@ -1527,19 +1532,60 @@ class _ClockMorphState extends State<_ClockMorph> {
     widget.m.state.setClockFace(i);
     Fb.tick();
     setState(() {});
+    _schedule(); // the analog face needs seconds, the others don't
+  }
+
+  /// Seconds are on show: the analog face's hand, or the digits face's
+  /// hairline (open, not the screensaver). Otherwise the clock only needs
+  /// redrawing as the minute turns: the screensaver redrew every second
+  /// (1.7 % CPU against 0.8 % for idle Home) for digits that change once a
+  /// minute.
+  bool get _seconds {
+    final m = widget.m;
+    final face = m.state.clockFace.clamp(0, 3);
+    return face == 2 || (face == 0 && _hairline(m));
   }
 
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      final n = clockNow();
-      // Seconds matter for the analog hand and while open (the hairline).
-      final m = widget.m;
-      final seconds = m.state.clockFace == 2 || m.t > 0.01 || m.saver;
-      if ((seconds || n.minute != _now.minute) && mounted)
-        setState(() => _now = n);
-    });
+    _schedule();
+  }
+
+  /// One timer, due at the next second or minute boundary (whichever is
+  /// on show), not a 1 s tick checked each time.
+  void _schedule() {
+    _tick?.cancel();
+    final n = clockNow();
+    final wait = _seconds
+        ? Duration(milliseconds: 1000 - n.millisecond)
+        : Duration(seconds: 60 - n.second, milliseconds: -n.millisecond);
+    _tick = Timer(
+      wait < const Duration(milliseconds: 20)
+          ? const Duration(milliseconds: 20)
+          : wait,
+      () {
+        if (!mounted) return;
+        // Hidden: keep the time, skip the redraw (showing again rebuilds).
+        shownAt(context)
+            ? setState(() => _now = clockNow())
+            : _now = clockNow();
+        _schedule();
+      },
+    );
+  }
+
+  @override
+  void didUpdateWidget(_ClockMorph old) {
+    super.didUpdateWidget(old);
+    // Opening (the hairline arrives) or a face change: from minutes to
+    // seconds at once, and back.
+    final was = old.m.state.clockFace.clamp(0, 3) == 2 ||
+        (old.m.state.clockFace.clamp(0, 3) == 0 && _hairline(old.m));
+    if (was != _seconds) {
+      _now = clockNow();
+      _schedule();
+    }
   }
 
   @override
@@ -1883,8 +1929,9 @@ extension on _ClockMorphState {
           _at(dateC, dateF, t, _fit(widgetDate(_now), dateStyle, align: align)),
           _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: align)),
           if (lines.isNotEmpty) quiet(),
-          // The seconds hairline arrives as it opens.
-          if (t > 0.3)
+          // The seconds hairline arrives as it opens (not on the
+          // screensaver: it would redraw the clock every second).
+          if (_hairline(m))
             _at(
               // Travels with the time, from under it in the widget.
               Rect.fromLTWH(
@@ -1914,6 +1961,10 @@ extension on _ClockMorphState {
     }
   }
 }
+
+/// The digits face shows its seconds hairline: opening or open, not as the
+/// screensaver.
+bool _hairline(MorphView m) => m.t > 0.3 && !m.saver;
 
 /// A world-clock row: city, how far ahead/behind, its time.
 class _CityRow extends StatelessWidget {
@@ -2075,7 +2126,7 @@ class _MusicMorph extends StatelessWidget {
       side = radius / 0.055;
     }
     final art = bytes != null
-        ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
+        ? Image(image: artImage(bytes), fit: BoxFit.cover, gaplessPlayback: true)
         : const DecoratedBox(
             decoration: BoxDecoration(
               // Same as the cover-flow's placeholder (no colour pop when it takes over).

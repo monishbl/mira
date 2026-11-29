@@ -5,7 +5,7 @@ import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, NetworkImage;
+import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, NetworkImage, ResizeImage, ResizeImagePolicy;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -136,6 +136,58 @@ class PcEntry {
 }
 
 // ---- state ------------------------------------------------------------------
+
+/// Album art from [bytes], decoded no larger than [max] px a side. Covers
+/// were decoded at full size (often far bigger than any place they're
+/// shown) and kept that way in the image cache. One size for every big
+/// place, so the same cover is one cache entry (and no swap flash) as it
+/// moves between Home, the player and the queue; smaller places (40 px
+/// thumbnails) pass their own.
+ImageProvider artImage(Uint8List bytes, {int max = 768}) => _bounded(MemoryImage(bytes), max);
+
+ImageProvider _bounded(ImageProvider p, [int max = 768]) =>
+    ResizeImage(p, width: max, height: max, policy: ResizeImagePolicy.fit);
+
+/// Cover art bytes by key, least recently used out first, bounded by total
+/// bytes as well as count: a queue of large covers (some PCs send 600 px+
+/// JPEGs) held 120 arrays forever, tens of MB of native heap.
+class ArtCache {
+  ArtCache({this.maxBytes = 8 << 20, this.maxCount = 120});
+  final int maxBytes, maxCount;
+  final _m = <String, Uint8List>{}; // insertion order = use order
+  int _bytes = 0;
+
+  int get bytes => _bytes;
+  int get length => _m.length;
+  bool containsKey(String key) => _m.containsKey(key);
+
+  /// A hit becomes the most recently used (what's on screen stays).
+  Uint8List? operator [](String? key) {
+    if (key == null) return null;
+    final b = _m.remove(key);
+    if (b != null) _m[key] = b;
+    return b;
+  }
+
+  void operator []=(String key, Uint8List bytes) => put(key, bytes);
+
+  void put(String key, Uint8List bytes) {
+    final old = _m.remove(key);
+    if (old != null) _bytes -= old.length;
+    _m[key] = bytes;
+    _bytes += bytes.length;
+    // Keep at least the newest (a single huge cover still shows).
+    while (_m.length > 1 && (_bytes > maxBytes || _m.length > maxCount)) {
+      final k = _m.keys.first;
+      _bytes -= _m.remove(k)!.length;
+    }
+  }
+
+  void clear() {
+    _m.clear();
+    _bytes = 0;
+  }
+}
 
 class DeckState extends ChangeNotifier {
   DeckLayout? layout;
@@ -336,13 +388,14 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setString('tile_styles', jsonEncode(tileStyles));
     notifyListeners();
   }
-  final Map<String, Uint8List> art = {};
+  /// Cover art the PC sent, by key; bounded by bytes (see [ArtCache]).
+  final art = ArtCache();
 
   /// A cover by its URL: the copy the PC sent if there is one (works with no
   /// internet on the phone), else fetched from the web.
   ImageProvider cover(String url) {
     final b = art[url];
-    return b != null ? MemoryImage(b) : NetworkImage(url);
+    return b != null ? artImage(b) : _bounded(NetworkImage(url));
   }
   LinkPath path = LinkPath.offline;
   bool usbUp = false, wifiUp = false;
@@ -448,6 +501,38 @@ class DeckState extends ChangeNotifier {
     if (displayRate.value == fps) return;
     displayRate.value = fps;
     _native.invokeMethod('frameRate', {'fps': fps, 'save': false}).catchError((_) => null);
+  }
+
+  /// Back in front: asks for [displayRate] again, even though it hasn't
+  /// changed here. Android may have reset the window's display mode while
+  /// the app was away; [applyFrameRate] would skip an unchanged rate, so the
+  /// display could stay at 120 Hz while this side believes it asked for 60.
+  void resendFrameRate() =>
+      _native.invokeMethod('frameRate', {'fps': displayRate.value, 'save': false}).catchError((_) => null);
+
+  /// The power locks the link needs now (Locks.kt holds them): the CPU
+  /// while something streams to or from the PC or an AI ask waits (only
+  /// matters with the screen off), and Wi-Fi low-latency while Wi-Fi
+  /// carries the link, or is about to because USB went down. Re-checked on
+  /// every change; sent only when it differs.
+  ({bool cpu, bool wifi}) get wantedLocks => (
+    cpu: phoneMedia.mic || phoneMedia.camera || phoneMedia.pcAudio || agentAsks.isNotEmpty,
+    wifi: path == LinkPath.wifi || (wifiUp && !usbUp),
+  );
+  ({bool cpu, bool wifi})? _locksSent;
+
+  void _syncLocks() {
+    final want = wantedLocks;
+    if (want == _locksSent) return;
+    _locksSent = want;
+    if (pressSink != null) return; // tests and previews: no phone
+    _native.invokeMethod('locks', {'cpu': want.cpu, 'wifi': want.wifi}).catchError((_) => null);
+  }
+
+  @override
+  void notifyListeners() {
+    _syncLocks();
+    super.notifyListeners();
   }
 
   /// Screensaver: the backlight dims (null = back to the system's).
@@ -940,12 +1025,7 @@ class DeckState extends ChangeNotifier {
         final p = key.split(':');
         unawaited(_apkChunk(int.parse(p[1]), int.parse(p[2]), bytes));
       case link.LinkEvent_Art(:final key, :final bytes):
-        // Oldest out first (queue covers arrive in batches; never drop them all).
-        art.remove(key);
-        while (art.length >= 120) {
-          art.remove(art.keys.first);
-        }
-        art[key] = bytes;
+        art.put(key, bytes);
       case link.LinkEvent_Reset():
         tileStates.clear();
         nowPlaying = null;

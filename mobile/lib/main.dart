@@ -51,6 +51,10 @@ Future<void> main() async {
   await RustLib.init();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   WakelockPlus.enable(); // a desk panel should stay on
+  // Decoded images (album art mostly) were allowed the default 100 MB and
+  // kept after every full view closed; covers are now decoded at display
+  // size, so this holds a whole queue's worth.
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
   runApp(const MiraApp());
 }
 
@@ -167,7 +171,9 @@ class _PageFade extends StatelessWidget {
       final t = d.clamp(0.0, 1.0);
       return Opacity(opacity: 1 - t * t * (3 - 2 * t), child: child);
     },
-    child: child,
+    // Its own layer: while the opacity changes (every frame of a swipe's
+    // last 40 %), the page's tiles are composited again, not repainted.
+    child: RepaintBoundary(child: child),
   );
 }
 
@@ -640,8 +646,11 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _life = AppLifecycleListener(
-      onHide: AudioOverlay.dismiss,
-    ); // the phone sleeps / app hides
+      onHide: AudioOverlay.dismiss, // the phone sleeps / app hides
+      // Back in front: ask for the rate this side believes is set (Android
+      // may have changed the window's mode while away; see resendFrameRate).
+      onResume: state.resendFrameRate,
+    );
     _menu.addStatusListener(_menuStatus);
     state.addListener(_onState);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncAmbient());
@@ -930,11 +939,15 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                 // A black floor, so skipping Home never shows the window colour.
                 return ColoredBox(
                   color: Colors.black,
-                  // Fully covered: laid out and kept, not painted (Offstage).
+                  // Fully covered: laid out and kept, not painted (Offstage),
+                  // and its animations and second-timers paused (TickerMode;
+                  // Offstage alone left them rebuilding Home unseen).
                   child: SizedBox.expand(
                     child: Offstage(
                       offstage: o >= 0.999,
-                      child: Stack(
+                      child: TickerMode(
+                        enabled: o < 0.999,
+                        child: Stack(
                         fit: StackFit.passthrough,
                         children: [
                           Transform.scale(scale: 1 - 0.04 * o, child: child),
@@ -945,6 +958,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                             ),
                           ),
                         ],
+                      ),
                       ),
                     ),
                   ),
@@ -1127,10 +1141,11 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                         : const PageScrollPhysics(),
                                     itemCount: deck.pages.length,
                                     onPageChanged: (i) {
+                                      // The PC first, then the local feedback.
+                                      state.setVisiblePage(deck.pages[i].id);
                                       Fb.tick();
                                       AudioOverlay.dismiss();
                                       setState(() => page = i);
-                                      state.setVisiblePage(deck.pages[i].id);
                                     },
                                     // 6 px each side: screens sit one grid gap (12) apart.
                                     itemBuilder: (context, i) => _PageFade(

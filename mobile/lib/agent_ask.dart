@@ -342,7 +342,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => mounted ? setState(() {}) : null);
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => mounted && shownAt(context) ? setState(() {}) : null);
     _picks = [for (final _ in _qs) <String>{}];
     _other = List.filled(_qs.length, null, growable: false);
     // A question with nothing to pick is a text answer.

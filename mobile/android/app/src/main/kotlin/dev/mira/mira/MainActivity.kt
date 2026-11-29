@@ -26,13 +26,22 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
+     * The rate Dart asked for last (its idle 60 or your rate), saved or not.
+     * onResume re-applies this, not the saved choice: re-applying the saved
+     * 120 while Dart still believed it had asked for 60 left the display
+     * (and the dimmed screensaver) stuck at 120 Hz until the next touch.
+     */
+    private var wantFps: Float? = null
+
+    /**
      * Ask for the panel's fast refresh rate. Some phones (ColorOS) hold
      * apps at 60 Hz unless the window asks for a faster display mode.
-     * [fps] null: the saved choice (default 90).
+     * [fps] null: the current wanted rate, else the saved choice (default 120).
      */
     fun applyFrameRate(fps: Float? = null, save: Boolean = true) {
         val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
-        val want = fps ?: prefs.getFloat("fps", 120f)
+        if (fps != null) wantFps = fps
+        val want = fps ?: wantFps ?: prefs.getFloat("fps", 120f)
         if (fps != null && save) prefs.edit().putFloat("fps", fps).apply()
         @Suppress("DEPRECATION")
         val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
@@ -98,7 +107,15 @@ class MainActivity : FlutterActivity() {
         stayAwake()
         applyFrameRate()
         UsbLink.start(this)
+        Locks.foreground(this, true)
         media?.onResume() // after a call: mic and camera come back
+    }
+
+    // Behind another app or screen off: Wi-Fi low-latency mode no longer
+    // applies, and only streaming keeps the CPU awake (see Locks).
+    override fun onPause() {
+        Locks.foreground(this, false)
+        super.onPause()
     }
 
     private fun accessoryOf(i: Intent?): UsbAccessory? {
@@ -114,6 +131,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        Locks.foreground(this, false)
         media?.stopAll()
         feedback?.release()
         speech?.release()

@@ -41,10 +41,19 @@ class SideMenu extends StatefulWidget {
 class _SideMenuState extends State<SideMenu> {
   Timer? _tick;
 
+  // The clock and link state refresh every 10 s, only while the menu is
+  // open: closed, it stays built (offstage, TickerMode off) and this timer
+  // rebuilt it unseen every 10 s.
   @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 10), (_) => setState(() {}));
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final open = shownAt(context);
+    if (open && _tick == null) {
+      _tick = Timer.periodic(const Duration(seconds: 10), (_) => setState(() {}));
+    } else if (!open) {
+      _tick?.cancel();
+      _tick = null;
+    }
   }
 
   @override
@@ -130,7 +139,7 @@ extension on _SideMenuState {
                     ),
                     Text(
                       '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
-                      style: W.display(36, weight: FontWeight.w200),
+                      style: W.display(36, weight: FontWeight.w300),
                     ),
                   ],
                 ),
@@ -203,7 +212,7 @@ extension on _SideMenuState {
                         borderRadius: BorderRadius.circular(10),
                         child: SizedBox.square(
                           dimension: 40,
-                          child: bytes == null ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4, size: 20)) : Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+                          child: bytes == null ? const ColoredBox(color: W.raised, child: Icon(Icons.music_note_rounded, color: W.ink4, size: 20)) : Image(image: artImage(bytes, max: 160), fit: BoxFit.cover, gaplessPlayback: true),
                         ),
                       ),
                       const SizedBox(width: 10),

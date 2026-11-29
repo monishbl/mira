@@ -49,7 +49,9 @@ class _TickerState extends State<Ticker> {
     final wait = widget.seconds ? Duration(milliseconds: 1000 - n.millisecond) : Duration(seconds: 60 - n.second, milliseconds: -n.millisecond);
     _t = Timer(wait < const Duration(milliseconds: 20) ? const Duration(milliseconds: 20) : wait, () {
       if (!mounted) return;
-      setState(() => _now = clockNow());
+      // Hidden (covered Home, closed menu): keep the time, skip the redraw;
+      // showing again rebuilds with it.
+      shownAt(context) ? setState(() => _now = clockNow()) : _now = clockNow();
       _schedule();
     });
   }
@@ -180,7 +182,7 @@ class _WMusicState extends State<WMusic> {
     _sampleArt();
     final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
     final bytes = np?.artKey == null ? null : s.art[np!.artKey];
-    final img = bytes == null ? null : MemoryImage(bytes);
+    final img = bytes == null ? null : artImage(bytes);
     // Artless: leave the art's place empty (only when there is art to move).
     final bare = widget.artless && img != null;
     final playing = np?.playing ?? false;
@@ -359,7 +361,7 @@ class _ProgressState extends State<_Progress> {
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
+      if (mounted && shownAt(context) && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
     });
   }
 

@@ -156,7 +156,7 @@ class _LyricsPageState extends State<LyricsPage> {
   }
 
   void _follow() {
-    if (!mounted) return;
+    if (!mounted || !shownAt(context)) return;
     final s = widget.state;
     final lines = s.currentLyrics;
     final np = s.nowPlaying;
@@ -222,16 +222,86 @@ class _LyricsPageState extends State<LyricsPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (bytes != null)
-          ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 60, sigmaY: 60),
-            child: Image(image: ResizeImage(MemoryImage(bytes), width: 64, height: 64), fit: BoxFit.cover, gaplessPlayback: true),
-          ),
+        if (bytes != null) _BlurredArt(bytes: bytes),
         ColoredBox(color: Colors.black.withValues(alpha: bytes == null ? 0.9 : 0.55)),
         list,
       ],
     );
   }
+}
+
+/// The cover, heavily blurred, filling the lyrics' background. Blurred once
+/// per song into a 64 px image and stretched, instead of a sigma-60 blur
+/// over the whole screen redone at every frame the lyrics scrolled or
+/// changed line. A blur that wide leaves nothing a 64 px copy can't hold.
+class _BlurredArt extends StatefulWidget {
+  const _BlurredArt({required this.bytes});
+  final Uint8List bytes;
+  @override
+  State<_BlurredArt> createState() => _BlurredArtState();
+}
+
+class _BlurredArtState extends State<_BlurredArt> {
+  static const _px = 64;
+  ui.Image? _img;
+  double _side = 0; // the cover's on-screen side it was blurred for
+  int _job = 0;
+
+  @override
+  void didUpdateWidget(_BlurredArt old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.bytes, widget.bytes)) _side = 0; // a new song: again
+  }
+
+  Future<void> _make(double side) async {
+    final job = ++_job;
+    _side = side;
+    try {
+      final codec = await ui.instantiateImageCodec(widget.bytes, targetWidth: _px, targetHeight: _px);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      final src = frame.image;
+      if (!mounted || job != _job) {
+        src.dispose();
+        return;
+      }
+      // Sigma 60 on screen is 60 / (side / 64) in the small image.
+      final sigma = 60 * _px / side;
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawImage(src, Offset.zero, Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: TileMode.clamp));
+      final pic = rec.endRecording();
+      final out = pic.toImageSync(_px, _px);
+      pic.dispose();
+      src.dispose();
+      setState(() {
+        _img?.dispose();
+        _img = out;
+      });
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _job++;
+    _img?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      // BoxFit.cover: the square cover's side is the longer screen side.
+      final side = math.max(c.maxWidth, c.maxHeight);
+      if (side.isFinite && side > 0 && (side - _side).abs() > 1) {
+        final s = side;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && (s - _side).abs() > 1) _make(s);
+        });
+      }
+      final img = _img;
+      return img == null ? const SizedBox.expand() : RawImage(image: img, fit: BoxFit.cover, filterQuality: FilterQuality.medium);
+    },
+  );
 }
 
 // ---- queue ------------------------------------------------------------------------------------
@@ -322,7 +392,7 @@ NowPlaying? _np(DeckState s) => (s.nowPlaying?.title.isNotEmpty ?? false) ? s.no
 ImageProvider? _art(DeckState s) {
   final np = _np(s);
   final b = np?.artKey == null ? null : s.art[np!.artKey];
-  return b == null ? null : MemoryImage(b);
+  return b == null ? null : artImage(b);
 }
 
 Widget _titleBlock(NowPlaying? np, {double size = 15}) => Column(
@@ -780,7 +850,7 @@ class _MusicCapsuleState extends State<MusicCapsule> {
     super.initState();
     musicTouch.addListener(_touched);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _shown && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
+      if (mounted && _shown && shownAt(context) && (widget.state.nowPlaying?.playing ?? false)) setState(() {});
     });
     _touched();
   }

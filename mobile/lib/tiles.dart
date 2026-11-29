@@ -206,6 +206,10 @@ class _PressTileState extends State<PressTile> {
 
   void _set(bool down) {
     if (_down == down) return;
+    // Plain PC buttons go out first, before any local work (feedback,
+    // rebuild); phone-side toggles below still act on their own.
+    final plain = !widget.opensTouchpad && !const {'PhoneMic', 'PhoneCamera', 'PcAudioHere'}.contains(widget.tile.kind);
+    if (plain) down ? widget.state.press(widget.tile.id) : widget.state.release(widget.tile.id);
     setState(() => _down = down);
     if (down) Fb.click();
     // Mute toggles: holding flips them only while held (push to talk /
@@ -233,7 +237,6 @@ class _PressTileState extends State<PressTile> {
         if (!down) m.togglePcAudio();
         return;
     }
-    down ? widget.state.press(widget.tile.id) : widget.state.release(widget.tile.id);
   }
 
   @override

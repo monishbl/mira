@@ -346,6 +346,12 @@ class _Glow extends StatelessWidget {
   }
 }
 
+/// Whether [context] is on show and animating (TickerMode): false under a
+/// fully covered Home or in the closed side menu. Periodic redraws (second
+/// hands, progress bars) skip their frame there; the TickerMode dependency
+/// rebuilds them with fresh values as soon as they show again.
+bool shownAt(BuildContext context) => TickerMode.valuesOf(context).enabled;
+
 /// Seconds since the app started, advancing ~20 times a second while the
 /// "Gentle living" motion is on (one clock for every ambient animation).
 final ambient = ValueNotifier<double>(0);

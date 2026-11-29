@@ -21,8 +21,13 @@ class Background {
       iosNotificationOptions: const IOSNotificationOptions(showNotification: false),
       foregroundTaskOptions: ForegroundTaskOptions(
         eventAction: ForegroundTaskEventAction.nothing(),
-        allowWakeLock: true,
-        allowWifiLock: true, // keep the Wi-Fi backup path alive with the screen off
+        // No locks held for the service's whole life (a CPU wake lock all
+        // the time was ~1.5 % background CPU). The service keeps the
+        // process alive and unfrozen; Locks.kt holds the CPU and Wi-Fi only
+        // while something needs them (streaming, an AI ask, Wi-Fi carrying
+        // the link). See DeckState.wantedLocks.
+        allowWakeLock: false,
+        allowWifiLock: false,
         stopWithTask: true,
       ),
     );

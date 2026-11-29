@@ -4,6 +4,7 @@
 // only while "Widget effects" is on and such a widget is on screen.
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
@@ -146,8 +147,19 @@ class WSky extends StatefulWidget {
 }
 
 class _WSkyState extends State<WSky> with FxUser {
+  // The art's blurred shapes, drawn once as images (released with the
+  // widget: a full view's big cloud goes when the view closes).
+  final _sprites = _Sprites();
+
+  @override
+  void dispose() {
+    _sprites.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
     final w = widget.state.weather;
     if (w == null) return _noWeather(widget.state);
     final code = (w['code'] as num).toInt();
@@ -158,8 +170,8 @@ class _WSkyState extends State<WSky> with FxUser {
     final animate = look.effects && look.gradient != 'off';
     Widget art(Alignment focus, double scale) => RepaintBoundary(
       child: animate
-          ? ValueListenableBuilder<double>(valueListenable: fxClock, builder: (context, t, _) => CustomPaint(painter: _ArtPainter(scene, t, focus, scale)))
-          : CustomPaint(painter: _ArtPainter(scene, 3.3, focus, scale)),
+          ? ValueListenableBuilder<double>(valueListenable: fxClock, builder: (context, t, _) => CustomPaint(painter: _ArtPainter(scene, t, focus, scale, _sprites, dpr)))
+          : CustomPaint(painter: _ArtPainter(scene, 3.3, focus, scale, _sprites, dpr)),
     );
     return LayoutBuilder(
       builder: (context, c) {
@@ -257,11 +269,15 @@ class _HourRow extends StatelessWidget {
 /// sun with thin rays, a soft moon, falling rain and snow, lightning that
 /// lights the cloud from inside. No hard edges. [focus] places the art.
 class _ArtPainter extends CustomPainter {
-  _ArtPainter(this.scene, this.t, this.focus, [this.scale = 0.62]);
+  _ArtPainter(this.scene, this.t, this.focus, [this.scale = 0.62, this.sprites, this.dpr = 2]);
   final _Scene scene;
   final double t;
   final Alignment focus;
   final double scale;
+
+  /// Where the blurred shapes are kept as images (null: drawn directly).
+  final _Sprites? sprites;
+  final double dpr;
 
   static double _r(int i, int salt) {
     final x = math.sin(i * 12.9898 + salt * 78.233) * 43758.5453;
@@ -274,27 +290,52 @@ class _ArtPainter extends CustomPainter {
     (-0.58, 0.20, 0.20), (0.60, 0.22, 0.21), (-0.30, 0.22, 0.26), (0.30, 0.24, 0.27), (0.0, 0.26, 0.28),
   ];
 
+  /// Draws [shape] (centred on the origin, [half] its half-size with the
+  /// blur) at [c], scaled by [k]: from [sprites] as an image when there is
+  /// one. Every puff is a radial gradient under a blur, which the GPU redid
+  /// at every frame of the sky (a big cloud in the full view: 11 large
+  /// blurs, 15 times a second); as an image it's one textured quad. A
+  /// shape whose blur scales with it scales exactly, so the breathing looks
+  /// the same.
+  void _shape(Canvas canvas, String id, Offset c, Size half, double k, void Function(Canvas) shape) {
+    final sp = sprites;
+    if (sp == null) {
+      canvas.save();
+      canvas.translate(c.dx, c.dy);
+      canvas.scale(k);
+      shape(canvas);
+      canvas.restore();
+      return;
+    }
+    sp.draw(canvas, id, c, half, k, dpr, shape);
+  }
+
   void _cloud(Canvas canvas, Offset c, double s, {required Color lit, required Color shade, double inner = 0}) {
+    final tone = '${lit.toARGB32()}/${shade.toARGB32()}';
     for (final (i, (x, y, r)) in _puffs.indexed) {
       final breathe = 1 + 0.018 * math.sin(t * 0.6 + i * 1.7);
       final center = c + Offset(x * s, y * s);
-      final rad = r * s * breathe;
+      final rad = r * s;
+      final ext = rad * 1.2; // the blur (3 sigma) reaches 18 % past the edge
       // Each puff: lit at the top-left, falling into shadow underneath.
-      final paint = Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.35, -0.55),
-          radius: 1.05,
-          colors: [lit, Color.lerp(lit, shade, 0.55)!, shade],
-          stops: const [0, 0.55, 1],
-        ).createShader(Rect.fromCircle(center: center, radius: rad))
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, rad * 0.06);
-      canvas.drawCircle(center, rad, paint);
+      _shape(canvas, 'puff$i/$tone', center, Size(ext, ext), breathe, (canvas) {
+        final paint = Paint()
+          ..shader = RadialGradient(
+            center: const Alignment(-0.35, -0.55),
+            radius: 1.05,
+            colors: [lit, Color.lerp(lit, shade, 0.55)!, shade],
+            stops: const [0, 0.55, 1],
+          ).createShader(Rect.fromCircle(center: Offset.zero, radius: rad))
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, rad * 0.06);
+        canvas.drawCircle(Offset.zero, rad, paint);
+      });
     }
     // A soft shadow along the base ties the puffs together.
-    final base = Rect.fromCenter(center: c + Offset(0, s * 0.34), width: s * 1.5, height: s * 0.22);
-    canvas.drawOval(base, Paint()
-      ..color = shade.withValues(alpha: 0.55)
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, s * 0.08));
+    _shape(canvas, 'base/$tone', c + Offset(0, s * 0.34), Size(s * 0.75 + s * 0.26, s * 0.11 + s * 0.26), 1, (canvas) {
+      canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: s * 1.5, height: s * 0.22), Paint()
+        ..color = shade.withValues(alpha: 0.55)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, s * 0.08));
+    });
     if (inner > 0) {
       // Lightning: the cloud lit from inside.
       canvas.drawCircle(c, s * 0.6, Paint()
@@ -316,21 +357,26 @@ class _ArtPainter extends CustomPainter {
       final len = (i.isEven ? 0.75 : 0.45) + 0.12 * math.sin(t * 0.9 + i);
       canvas.drawLine(c + d * r * 1.45, c + d * r * (1.45 + len), ray);
     }
-    canvas.drawCircle(c, r, Paint()
-      ..shader = RadialGradient(center: const Alignment(-0.3, -0.3), colors: const [Color(0xFFFFF6D8), Color(0xFFFFC85A), Color(0xFFFF9F2E)], stops: const [0, 0.6, 1]).createShader(Rect.fromCircle(center: c, radius: r))
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.08));
+    _shape(canvas, 'sun', c, Size(r * 1.25, r * 1.25), 1, (canvas) {
+      canvas.drawCircle(Offset.zero, r, Paint()
+        ..shader = RadialGradient(center: const Alignment(-0.3, -0.3), colors: const [Color(0xFFFFF6D8), Color(0xFFFFC85A), Color(0xFFFF9F2E)], stops: const [0, 0.6, 1]).createShader(Rect.fromCircle(center: Offset.zero, radius: r))
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.08));
+    });
   }
 
   void _moon(Canvas canvas, Offset c, double r) {
     canvas.drawCircle(c, r * 3, Paint()..shader = RadialGradient(colors: [const Color(0x33C9D6FF), const Color(0x00C9D6FF)]).createShader(Rect.fromCircle(center: c, radius: r * 3)));
-    canvas.saveLayer(Rect.fromCircle(center: c, radius: r * 1.3), Paint());
-    canvas.drawCircle(c, r, Paint()
-      ..shader = RadialGradient(center: const Alignment(-0.4, -0.4), colors: const [Color(0xFFF4F6FF), Color(0xFFB9C3DE)]).createShader(Rect.fromCircle(center: c, radius: r))
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.05));
-    canvas.drawCircle(c + Offset(r * 0.5, -r * 0.28), r * 0.92, Paint()
-      ..blendMode = BlendMode.dstOut
-      ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.12));
-    canvas.restore();
+    // The crescent (a layer and two blurs): one image.
+    _shape(canvas, 'moon', c, Size(r * 1.3, r * 1.3), 1, (canvas) {
+      canvas.saveLayer(Rect.fromCircle(center: Offset.zero, radius: r * 1.3), Paint());
+      canvas.drawCircle(Offset.zero, r, Paint()
+        ..shader = RadialGradient(center: const Alignment(-0.4, -0.4), colors: const [Color(0xFFF4F6FF), Color(0xFFB9C3DE)]).createShader(Rect.fromCircle(center: Offset.zero, radius: r))
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.05));
+      canvas.drawCircle(Offset(r * 0.5, -r * 0.28), r * 0.92, Paint()
+        ..blendMode = BlendMode.dstOut
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.12));
+      canvas.restore();
+    });
   }
 
   @override
@@ -403,6 +449,53 @@ class _ArtPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ArtPainter old) => old.t != t || old.scene.kind != scene.kind || old.scene.day != scene.day || old.focus != focus;
+}
+
+/// The sky art's blurred shapes as images, drawn once per size and tone.
+/// Owned by one widget and disposed with it, so nothing outlives the view.
+class _Sprites {
+  final _m = <String, (ui.Image, Size)>{};
+
+  /// At most 2 px per logical px: the shapes are soft, and a 3x copy of the
+  /// full view's cloud would be ~2x the memory for nothing visible.
+  void draw(Canvas canvas, String id, Offset c, Size half, double k, double dpr, void Function(Canvas) shape) {
+    var hit = _m[id];
+    // Drawn at another size: reuse it within 10 % (scaled), else redraw.
+    if (hit != null) {
+      final ratio = half.width / hit.$2.width;
+      if (ratio < 0.9 || ratio > 1.1) {
+        hit.$1.dispose();
+        _m.remove(id);
+        hit = null;
+      }
+    }
+    if (hit == null) {
+      if (_m.length >= 24) dispose(); // tones of past scenes
+      final px = math.min(dpr, 2.0);
+      final w = (half.width * 2 * px).ceil().clamp(1, 4096), h = (half.height * 2 * px).ceil().clamp(1, 4096);
+      final rec = ui.PictureRecorder();
+      final pc = Canvas(rec);
+      pc.scale(px);
+      pc.translate(half.width, half.height);
+      shape(pc);
+      final pic = rec.endRecording();
+      final img = pic.toImageSync(w, h);
+      pic.dispose();
+      hit = (img, half);
+      _m[id] = hit;
+    }
+    final (img, at) = hit;
+    final f = k * half.width / at.width;
+    final dst = Rect.fromCenter(center: c, width: at.width * 2 * f, height: at.height * 2 * f);
+    canvas.drawImageRect(img, Offset.zero & Size(img.width.toDouble(), img.height.toDouble()), dst, Paint()..filterQuality = FilterQuality.low);
+  }
+
+  void dispose() {
+    for (final (img, _) in _m.values) {
+      img.dispose();
+    }
+    _m.clear();
+  }
 }
 
 /// Drops on the glass: soft lenses with a highlight; a few run down.

@@ -9,7 +9,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import 'theme.dart' show SafeClamp;
+import 'theme.dart' show SafeClamp, shownAt;
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
@@ -88,7 +88,7 @@ String _artistOf(Map q) =>
     // Same picture the card had in the queue (no swap flash when it starts).
     image:
         (q == null ? null : img(q)) ??
-        (nowBytes != null ? MemoryImage(nowBytes) : null),
+        (nowBytes != null ? artImage(nowBytes) : null),
     current: true,
   );
   if (queue.isNotEmpty && queue.any((q) => q['accent'] == 'green')) {
@@ -130,7 +130,7 @@ String _artistOf(Map q) =>
         title: h.title,
         artist: h.artist,
         image: h.artKey != null && s.art[h.artKey] != null
-            ? MemoryImage(s.art[h.artKey]!)
+            ? artImage(s.art[h.artKey]!)
             : null,
       ),
   ];
@@ -1649,8 +1649,8 @@ class _LiveBarState extends State<_LiveBar> {
   void initState() {
     super.initState();
     _t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && (widget.state.nowPlaying?.playing ?? false))
-        setState(() {}); // paused: nothing moves
+      if (mounted && shownAt(context) && (widget.state.nowPlaying?.playing ?? false))
+        setState(() {}); // paused or hidden: nothing moves
     });
   }
 
