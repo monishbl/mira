@@ -1045,14 +1045,46 @@ class DeckState extends ChangeNotifier {
   // ---- editing (daemon applies, saves and echoes the new layout) -------------
 
   void setEditing(bool on) {
+    if (on == editing) return;
     editing = on;
+    if (on) {
+      // A fresh history for this edit session (kept on the PC).
+      _send(jsonEncode('BeginEdit'));
+      undoSteps = 0;
+      redoSteps = 0;
+    }
+    notifyListeners();
+  }
+
+  /// Edit mode: how many changes can be undone / redone (this session).
+  int undoSteps = 0, redoSteps = 0;
+
+  void undo() {
+    if (undoSteps == 0) return;
+    _send(jsonEncode('Undo'));
+    undoSteps--;
+    redoSteps++;
+    notifyListeners();
+  }
+
+  void redo() {
+    if (redoSteps == 0) return;
+    _send(jsonEncode('Redo'));
+    redoSteps--;
+    undoSteps++;
     notifyListeners();
   }
 
   /// Tests capture layout edits here instead of sending them.
   void Function(String json)? editSink;
   void _send(String json) => editSink != null ? editSink!(json) : link.edit(json: json);
-  void _edit(Map<String, dynamic> op) => _send(jsonEncode(op));
+  void _edit(Map<String, dynamic> op) {
+    _send(jsonEncode(op));
+    if (editing) {
+      undoSteps++;
+      redoSteps = 0;
+    }
+  }
 
   /// Commits new positions for tiles on [page] (already applied locally).
   void place(String page, List<TileDef> tiles) {

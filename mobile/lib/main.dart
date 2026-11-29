@@ -160,6 +160,10 @@ class _PageFade extends StatelessWidget {
   );
 }
 
+/// Bumped to drop any widget being dragged in edit mode (a two-finger
+/// swipe took over).
+final cancelTileDrags = ValueNotifier<int>(0);
+
 /// Shows a short message at the bottom. Replaces the current one (no queue)
 /// and always times out, even with an action button.
 void showToast(
@@ -313,14 +317,36 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
   }
 
+  // Edit mode: two fingers swiping sideways change screens (one finger
+  // moves widgets).
+  bool _twoSwiped = false;
+
   void _pointerMove(PointerMoveEvent e) {
     final o = _down[e.pointer];
     if (o != null && (e.position - o).distance > 24) _twoMoved = true;
+    if (!state.editing || _down.length != 2 || _twoSwiped || !pager.hasClients) return;
+    final moved = [for (final k in _down.keys) (k == e.pointer ? e.position : _lastPos[k] ?? _down[k]!) - _down[k]!];
+    _lastPos[e.pointer] = e.position;
+    final dx = moved.map((d) => d.dx).reduce((a, b) => a + b) / 2;
+    final dy = moved.map((d) => d.dy).reduce((a, b) => a + b) / 2;
+    if (dx.abs() > 70 && dx.abs() > dy.abs() * 1.5) {
+      _twoSwiped = true;
+      cancelTileDrags.value++; // the first finger may have picked up a widget
+      final to = (page + (dx < 0 ? 1 : -1)).within(0, _deckPages.length - 1);
+      if (to != page) {
+        HapticFeedback.selectionClick();
+        pager.animateToPage(to, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
+      }
+    }
   }
+
+  final _lastPos = <int, Offset>{};
 
   void _pointerUp(PointerEvent e) {
     _down.remove(e.pointer);
     _downAt.remove(e.pointer);
+    _lastPos.remove(e.pointer);
+    if (_down.isEmpty) _twoSwiped = false;
     final at = _twoAt;
     if (_down.isEmpty && at != null) {
       _twoAt = null;
@@ -626,8 +652,37 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     return pages[page.within(0, pages.length - 1)].id;
   }
 
+  /// Back: closes the top thing (edit mode, the menu), then goes Home; on
+  /// Home, a second back within 2 s exits (one shows a hint).
+  DateTime? _backAt;
+  void _back() {
+    if (state.editing) {
+      state.setEditing(false);
+    } else if (_menu.value > 0) {
+      _closeMenu();
+    } else if (page != 0 && pager.hasClients) {
+      pager.animateToPage(0, duration: const Duration(milliseconds: 420), curve: Curves.easeInOutCubic);
+    } else {
+      final now = DateTime.now();
+      if (_backAt != null && now.difference(_backAt!) < const Duration(seconds: 2)) {
+        SystemNavigator.pop();
+        return;
+      }
+      _backAt = now;
+      showToast(context, 'Back again to leave Mira', seconds: 2);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _back();
+    },
+    child: _deck(context),
+  );
+
+  Widget _deck(BuildContext context) {
     _idle ?? _touched();
     return Listener(
       behavior: HitTestBehavior.translucent,
@@ -828,21 +883,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 2),
               child: Column(
                 children: [
-                  // Only while editing; otherwise everything lives in the left menu.
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                    child: state.editing
-                        ? Padding(
-                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
-                            child: _TopStrip(
-                              state: state,
-                              onAdd: () => _gallery(context),
-                              onScreens: () => _screens(context),
-                            ),
-                          )
-                        : const SizedBox(width: double.infinity),
-                  ),
                   Expanded(
                     child: layout == null
                         ? _Waiting(state: state)
@@ -907,7 +947,19 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                             },
                           ),
                   ),
-                  if (layout != null && deck.pages.length > 1)
+                  if (layout != null && state.editing)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                      child: _EditBar(
+                        state: state,
+                        deck: deck,
+                        page: page,
+                        onPage: (i) => pager.animateToPage(i, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic),
+                        onAdd: () => _gallery(context),
+                        onScreens: () => _screens(context),
+                      ),
+                    )
+                  else if (layout != null && deck.pages.length > 1)
                     _Dots(
                       count: deck.pages.length,
                       index: page,
@@ -997,83 +1049,137 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
 // ---- top strip & page dots ---------------------------------------------------------
 
-class _TopStrip extends StatelessWidget {
-  const _TopStrip({
+/// Edit mode's bottom bar: your screens (tap to go, hold for the screens
+/// sheet, + for a new one) and Undo · Redo · Add · Done.
+class _EditBar extends StatelessWidget {
+  const _EditBar({
     required this.state,
+    required this.deck,
+    required this.page,
+    required this.onPage,
     required this.onAdd,
     required this.onScreens,
   });
   final DeckState state;
+  final DeckLayout deck;
+  final int page;
+  final ValueChanged<int> onPage;
   final VoidCallback onAdd, onScreens;
 
-  Widget _pillButton(
-    IconData icon,
-    String label,
-    VoidCallback onTap, {
-    bool primary = false,
-  }) => GestureDetector(
-    onTap: () {
-      HapticFeedback.selectionClick();
-      onTap();
-    },
-    child: Container(
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      decoration: ShapeDecoration(
-        color: primary ? Colors.white : W.raised,
-        shape: const StadiumBorder(),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (!primary) ...[
-            Icon(icon, size: 18, color: W.ink),
-            const SizedBox(width: 6),
-          ],
-          Text(
-            label,
-            style: W.body(
-              14,
-              color: primary ? Colors.black : W.ink,
-              weight: FontWeight.w600,
-            ),
-          ),
-        ],
+  Widget _round(IconData icon, VoidCallback? onTap, {String? tip}) => Opacity(
+    opacity: onTap == null ? 0.35 : 1,
+    child: GestureDetector(
+      onTap: onTap == null
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              onTap();
+            },
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: const ShapeDecoration(color: W.raised, shape: CircleBorder()),
+        child: Icon(icon, size: 21, color: W.ink, semanticLabel: tip),
       ),
     ),
   );
 
   @override
   Widget build(BuildContext context) {
-    if (state.editing) {
-      return SizedBox(
-        height: 40,
-        child: Row(
-          children: [
-            _pillButton(Icons.add_rounded, 'Add widget', onAdd),
-            const SizedBox(width: 8),
-            _pillButton(Icons.view_carousel_rounded, 'Screens', onScreens),
-            Expanded(
-              child: Text(
-                'DRAG TO MOVE  ·  TAP TO EDIT  ·  HOLD AT AN EDGE FOR THE NEXT SCREEN',
-                maxLines: 1,
-                textAlign: TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-                style: W.eyebrow(10),
-              ),
+    final aspect = deck.cols / deck.rows * 1.1;
+    return SizedBox(
+      height: 56,
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              children: [
+                for (var i = 0; i < deck.pages.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onPage(i);
+                      },
+                      onLongPress: onScreens,
+                      child: AnimatedContainer(
+                        duration: W.quick,
+                        width: 48 * aspect,
+                        padding: const EdgeInsets.all(4),
+                        decoration: ShapeDecoration(
+                          color: i == page ? W.raised : Colors.transparent,
+                          shape: RoundedSuperellipseBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(color: i == page ? Colors.white : W.hairline, width: i == page ? 1.5 : 1),
+                          ),
+                        ),
+                        child: CustomPaint(painter: _MiniScreen(deck, deck.pages[i])),
+                      ),
+                    ),
+                  ),
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    state.addPage('Screen ${deck.pages.length + 1}');
+                  },
+                  child: Container(
+                    width: 48 * aspect,
+                    decoration: ShapeDecoration(
+                      shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(12), side: const BorderSide(color: W.hairline)),
+                    ),
+                    child: const Icon(Icons.add_rounded, color: W.ink2, size: 22),
+                  ),
+                ),
+              ],
             ),
-            _pillButton(
-              Icons.check_rounded,
-              'Done',
-              () => state.setEditing(false),
-              primary: true,
+          ),
+          const SizedBox(width: 12),
+          _round(Icons.undo_rounded, state.undoSteps > 0 ? state.undo : null, tip: 'Undo'),
+          const SizedBox(width: 8),
+          _round(Icons.redo_rounded, state.redoSteps > 0 ? state.redo : null, tip: 'Redo'),
+          const SizedBox(width: 8),
+          _round(Icons.add_rounded, onAdd, tip: 'Add widget'),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              state.setEditing(false);
+            },
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 22),
+              alignment: Alignment.center,
+              decoration: const ShapeDecoration(color: Colors.white, shape: StadiumBorder()),
+              child: Text('Done', style: W.body(15, color: Colors.black, weight: FontWeight.w600)),
             ),
-          ],
-        ),
-      );
-    }
-    return const SizedBox.shrink(); // shown only while editing
+          ),
+        ],
+      ),
+    );
   }
+}
+
+/// A screen's widgets as outlines (the edit bar's thumbnails).
+class _MiniScreen extends CustomPainter {
+  _MiniScreen(this.deck, this.page);
+  final DeckLayout deck;
+  final PageDef page;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cw = size.width / deck.cols, ch = size.height / deck.rows;
+    final fill = Paint()..color = const Color(0x40FFFFFF);
+    for (final t in page.tiles) {
+      final r = Rect.fromLTWH(t.x * cw, t.y * ch, t.w * cw, t.h * ch).deflate(1);
+      canvas.drawRRect(RRect.fromRectAndRadius(r, Radius.circular(math.min(r.shortestSide * 0.25, 5))), fill);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MiniScreen old) => old.page != page || old.deck != deck;
 }
 
 /// A screen and the pages under it: swipe up/down between them (vertical
@@ -1294,7 +1400,18 @@ class _DeckGridState extends State<DeckGrid>
   Timer? _edgeTimer;
 
   @override
+  void initState() {
+    super.initState();
+    cancelTileDrags.addListener(_cancelDrag);
+  }
+
+  void _cancelDrag() {
+    if (_id != null && mounted) _reset();
+  }
+
+  @override
   void dispose() {
+    cancelTileDrags.removeListener(_cancelDrag);
     _edgeTimer?.cancel();
     _jiggle.dispose();
     super.dispose();
@@ -1345,6 +1462,7 @@ class _DeckGridState extends State<DeckGrid>
   }
 
   void _update(TileDef t, DragUpdateDetails d, double cw, double ch) {
+    if (_id != t.id) return; // dropped (a two-finger swipe took over)
     _delta += d.delta;
     _travel += d.delta.distance;
     if (_travel > 6 && _travel - d.delta.distance <= 6)

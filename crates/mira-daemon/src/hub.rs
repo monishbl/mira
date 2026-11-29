@@ -73,6 +73,8 @@ pub struct Hub {
     pub mqtt: crate::feeds::mqtt::Mqtt,
     /// The last removed tile (layout key, page id, tile), for undo.
     last_removed: std::sync::Mutex<Option<(String, String, crate::config::TileCfg)>>,
+    /// Edit-mode history per layout key: (undo, redo) snapshots.
+    history: std::sync::Mutex<HashMap<String, (Vec<crate::config::LayoutCfg>, Vec<crate::config::LayoutCfg>)>>,
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
@@ -212,6 +214,7 @@ impl Hub {
             spotify: crate::feeds::music::Spotify::new(),
             mqtt: Default::default(),
             last_removed: Default::default(),
+            history: Default::default(),
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
@@ -447,7 +450,34 @@ impl Hub {
                 .position(|p| p.id == id)
                 .ok_or_else(|| anyhow!("no page `{id}`"))
         };
+        // Edit history: every change can be undone until edit mode closes.
+        match &edit {
+            E::BeginEdit => {
+                self.history.lock().unwrap().insert(key, Default::default());
+                return Ok(());
+            }
+            E::Undo | E::Redo => {
+                let mut h = self.history.lock().unwrap();
+                let (undo, redo) = h.entry(key.clone()).or_default();
+                let (from, to) = if matches!(edit, E::Undo) { (undo, redo) } else { (redo, undo) };
+                let Some(prev) = from.pop() else { anyhow::bail!("nothing to {}", if matches!(edit, E::Undo) { "undo" } else { "redo" }) };
+                to.push(layout);
+                drop(h);
+                cfg.layouts.insert(key, prev);
+                return self.replace_config(cfg);
+            }
+            _ => {
+                let mut h = self.history.lock().unwrap();
+                let (undo, redo) = h.entry(key.clone()).or_default();
+                undo.push(layout.clone());
+                if undo.len() > 200 {
+                    undo.remove(0);
+                }
+                redo.clear();
+            }
+        }
         match edit {
+            E::BeginEdit | E::Undo | E::Redo => unreachable!(),
             E::Place { page, tiles } => {
                 let i = page_mut(&mut layout, &page)?;
                 for p in tiles {

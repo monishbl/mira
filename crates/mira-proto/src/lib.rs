@@ -222,6 +222,11 @@ pub enum LayoutEdit {
         tile: String,
         view: String,
     },
+    /// Edit mode opened: start a fresh undo history.
+    BeginEdit,
+    /// Step back / forward through this edit session's changes.
+    Undo,
+    Redo,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
