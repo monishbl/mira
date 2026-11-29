@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mira — answering AI agents on the phone (design)</title>
+<style>
+  :root {
+    --bg: #0b0b0d; --deck: #000; --card: #1c1c1f; --raised: #2a2a2e; --control: #323236;
+    --hair: rgba(255,255,255,.08); --ink: #fff; --ink2: rgba(255,255,255,.72); --ink3: rgba(255,255,255,.48);
+    --amber: #ffb340; --green: #32d74b; --red: #ff6961; --blue: #64a8ff; --purple: #bf5af2;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: Inter, -apple-system, "SF Pro Text", system-ui, sans-serif;
+    --spring: cubic-bezier(.2,.9,.25,1.12); --ease: cubic-bezier(.25,.8,.25,1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #111114; color: var(--ink); font: 15px/1.45 var(--sans); }
+  header.doc { max-width: 1180px; margin: 0 auto; padding: 48px 32px 8px; }
+  h1 { font-size: 34px; margin: 0 0 8px; letter-spacing: -.02em; }
+  header.doc p { color: var(--ink2); max-width: 820px; margin: 6px 0; }
+  .principles { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-top: 22px; }
+  .principles div { background: #18181b; border: 1px solid var(--hair); border-radius: 16px; padding: 14px 16px; }
+  .principles b { display: block; margin-bottom: 4px; }
+  .principles span { color: var(--ink3); font-size: 13px; }
+  section.scene { max-width: 1180px; margin: 0 auto; padding: 40px 32px 8px; }
+  section.scene h2 { font-size: 22px; margin: 0 0 4px; letter-spacing: -.01em; }
+  section.scene > p { color: var(--ink2); margin: 0 0 16px; max-width: 860px; }
+  .row { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
+  .notes { flex: 1 1 260px; min-width: 260px; color: var(--ink2); font-size: 13.5px; }
+  .notes h4 { margin: 0 0 6px; color: var(--ink); font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
+  .notes ul { margin: 0 0 14px; padding-left: 18px; } .notes li { margin: 3px 0; }
+  .notes code { font: 12px var(--mono); color: var(--amber); }
+  .replay { margin-top: 8px; background: var(--raised); color: var(--ink); border: 0; border-radius: 999px; padding: 8px 16px; font: 600 13px var(--sans); cursor: pointer; }
+  .replay:hover { background: var(--control); }
+
+  /* ---------- the phone (landscape, 800×360 dp = 2400×1080 px at 3×) ---------- */
+  .phone { position: relative; width: 800px; height: 360px; border-radius: 34px; background: var(--deck);
+    box-shadow: 0 0 0 10px #1a1a1d, 0 0 0 11px #2c2c30, 0 30px 80px rgba(0,0,0,.6); overflow: hidden; flex: none; }
+  .phone::before { content: ""; position: absolute; left: 12px; top: 50%; width: 10px; height: 10px; margin-top: -5px;
+    border-radius: 50%; background: #0a0a0a; box-shadow: 0 0 0 2px #141414; z-index: 50; } /* camera cutout */
+  .safe { position: absolute; inset: 8px 10px 6px 40px; } /* clear of the cutout, like the app */
+  .deck { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(4, 1fr); gap: 8px; transition: transform .45s var(--ease), filter .45s var(--ease), opacity .45s; }
+  .w { border-radius: 22px; background: linear-gradient(160deg,#2b2b52,#171724 60%,#0e0e12); border: 1px solid var(--hair); position: relative; overflow: hidden; }
+  .w.clock { grid-column: 5 / span 4; grid-row: 1 / span 2; background: linear-gradient(160deg,#25213a,#121216 55%); padding: 14px 18px; }
+  .w.clock .d { color: #ff7a6e; font: 600 10px var(--mono); letter-spacing: .18em; }
+  .w.clock .t { font-size: 64px; font-weight: 300; line-height: 1; letter-spacing: -.03em; margin-top: 4px; }
+  .w.music { grid-column: 1 / span 4; grid-row: 1 / span 4; background: radial-gradient(120% 90% at 30% 20%, #4d5aa8 0%, #2e2650 45%, #121218 100%); }
+  .w.ai { grid-column: 5 / span 2; grid-row: 3 / span 2; background: linear-gradient(170deg,#2a2412,#151412 60%); padding: 12px 14px; }
+  .w.ai .eyebrow { font: 600 9.5px var(--mono); letter-spacing: .16em; color: var(--ink3); }
+  .w.ai .big { font-size: 30px; font-weight: 300; margin-top: 2px; }
+  .w.ai .sub { font-size: 11px; color: var(--ink2); }
+  .w.ctl { grid-row: 3 / span 2; border-radius: 999px; background: #2c2c30; }
+  .w.c1 { grid-column: 7; } .w.c2 { grid-column: 8; }
+  .dim .deck { transform: scale(.965); filter: brightness(.38) saturate(.7); }
+  .saverdim .deck { filter: brightness(.12); }
+
+  /* ---------- the card ---------- */
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.25); opacity: 0; transition: opacity .35s; pointer-events: none; }
+  .dim .scrim { opacity: 1; }
+  .card { position: absolute; left: 50%; top: 50%; width: 600px; max-height: 316px; transform: translate(-50%,-50%);
+    background: #1c1c1f; border: 1px solid rgba(255,255,255,.1);
+    border-radius: 30px; box-shadow: 0 24px 60px rgba(0,0,0,.55); display: flex; flex-direction: column; overflow: hidden; z-index: 10; }
+  .card.wide { width: 680px; } .card.full { width: 728px; height: 330px; max-height: none; }
+  .head { display: flex; align-items: center; gap: 10px; padding: 14px 16px 6px 16px; }
+  .glyph { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(160deg,#e48b5c,#c0653d); flex: none; }
+  .glyph svg { width: 17px; height: 17px; }
+  .who { line-height: 1.2; min-width: 0; flex: 1; }
+  .who b { font-size: 13px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .who span { font-size: 11.5px; color: var(--ink3); }
+  .timer { position: relative; width: 30px; height: 30px; flex: none; }
+  .timer svg { transform: rotate(-90deg); }
+  .timer .n { position: absolute; inset: 0; display: grid; place-items: center; font: 600 9.5px var(--mono); color: var(--ink3); }
+  .x { width: 30px; height: 30px; border-radius: 50%; background: var(--raised); border: 0; color: var(--ink2); display: grid; place-items: center; cursor: pointer; flex: none; }
+  .body { padding: 2px 18px 0; overflow: auto; flex: 1; }
+  .title { font-size: 19px; font-weight: 650; letter-spacing: -.01em; margin: 2px 0 8px; }
+  .why { color: var(--ink2); font-size: 13px; margin: -4px 0 8px; }
+  .cmd { background: #0f0f11; border: 1px solid var(--hair); border-radius: 16px; padding: 10px 12px; font: 12.5px/1.55 var(--mono); color: #e8e8ea; white-space: pre-wrap; word-break: break-all; }
+  .cmd .k { color: #ff9f6b; } .cmd .s { color: #a5d6a7; } .cmd .f { color: #8ab4ff; } .cmd .c { color: var(--ink3); }
+  .meta { display: flex; gap: 6px; margin: 8px 0 2px; flex-wrap: wrap; }
+  .chip { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--raised); color: var(--ink2); }
+  .chip.risk { background: rgba(255,105,97,.16); color: #ffb0ab; }
+  .chip.okc { background: rgba(50,215,75,.14); color: #9be8a8; }
+  .actions { display: flex; gap: 8px; padding: 12px 16px 14px; align-items: center; }
+  .btn { height: 44px; border-radius: 999px; border: 0; padding: 0 18px; font: 600 14.5px var(--sans); cursor: pointer; color: var(--ink); background: var(--raised); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .btn.primary { background: #fff; color: #000; }
+  .btn.danger { color: #ff8a80; }
+  .btn.ghost { background: transparent; color: var(--ink2); padding: 0 10px; }
+  .btn.grow { flex: 1; justify-content: center; }
+  .btn svg { width: 16px; height: 16px; }
+  .split { display: inline-flex; }
+  .split .btn:first-child { border-radius: 999px 0 0 999px; padding-right: 14px; }
+  .split .btn:last-child { border-radius: 0 999px 999px 0; padding: 0 12px; margin-left: 1px; }
+  .spacer { flex: 1; }
+
+  /* diff */
+  .diff { background: #0f0f11; border: 1px solid var(--hair); border-radius: 16px; font: 12px/1.6 var(--mono); overflow: hidden; }
+  .diff .fh { display: flex; justify-content: space-between; padding: 7px 12px; border-bottom: 1px solid var(--hair); color: var(--ink2); font-family: var(--sans); font-size: 12px; }
+  .diff .l { padding: 0 12px; white-space: pre; } .diff .a { background: rgba(50,215,75,.12); color: #b7f0c1; } .diff .r { background: rgba(255,105,97,.12); color: #ffc2bd; }
+  .diff .n { display: inline-block; width: 26px; color: var(--ink3); }
+
+  /* questions */
+  .steps { display: flex; gap: 6px; padding: 2px 18px 8px; }
+  .step { font-size: 11.5px; padding: 4px 10px; border-radius: 999px; background: var(--raised); color: var(--ink3); white-space: nowrap; }
+  .step.on { background: #fff; color: #000; font-weight: 600; }
+  .step.done { color: var(--ink); } .step.done::before { content: "✓ "; color: var(--green); }
+  .opts { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  .opt { text-align: left; background: var(--raised); border: 1.5px solid transparent; border-radius: 18px; padding: 10px 12px; color: var(--ink); font: 14px var(--sans); cursor: pointer; display: flex; gap: 10px; align-items: flex-start; transition: border-color .15s, background .15s, transform .15s var(--spring); }
+  .opt:active { transform: scale(.98); }
+  .opt b { display: block; font-size: 14px; } .opt small { color: var(--ink3); font-size: 12px; display: block; margin-top: 1px; }
+  .opt .tick { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--ink3); flex: none; margin-top: 1px; display: grid; place-items: center; }
+  .opt.multi .tick { border-radius: 6px; }
+  .opt.sel { border-color: #fff; background: #333338; } .opt.sel .tick { background: #fff; border-color: #fff; }
+  .opt.sel .tick::after { content: ""; width: 9px; height: 5px; border: 2px solid #000; border-top: 0; border-right: 0; transform: rotate(-45deg) translate(1px,-1px); }
+  .opt.rec b::after { content: "Recommended"; margin-left: 6px; font: 600 9.5px var(--sans); letter-spacing: .04em; text-transform: uppercase; color: var(--amber); }
+  .other { display: flex; gap: 8px; margin-top: 8px; }
+  .field { flex: 1; height: 44px; border-radius: 14px; background: #0f0f11; border: 1px solid var(--hair); color: var(--ink); padding: 0 14px; font: 14px var(--sans); }
+  .field::placeholder { color: var(--ink3); }
+  textarea.field { height: 92px; padding: 10px 14px; resize: none; line-height: 1.45; }
+  .mic { width: 44px; height: 44px; border-radius: 50%; background: var(--raised); border: 0; display: grid; place-items: center; color: var(--ink); cursor: pointer; flex: none; }
+  .quick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .quick button { background: var(--raised); border: 0; color: var(--ink2); border-radius: 999px; padding: 6px 12px; font: 12.5px var(--sans); cursor: pointer; }
+  .review { display: grid; gap: 6px; }
+  .review div { display: flex; justify-content: space-between; gap: 12px; background: var(--raised); border-radius: 14px; padding: 9px 12px; font-size: 13.5px; }
+  .review span { color: var(--ink3); } .review a { color: var(--blue); text-decoration: none; font-size: 12.5px; }
+
+  /* plan */
+  .plan { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; height: 100%; padding: 0 16px 14px; }
+  .planbody { background: #0f0f11; border: 1px solid var(--hair); border-radius: 18px; padding: 12px 14px; overflow: auto; font-size: 13px; color: var(--ink2); }
+  .planbody h5 { margin: 0 0 6px; font-size: 14px; color: var(--ink); }
+  .planbody ol { margin: 0; padding-left: 18px; } .planbody li { margin: 4px 0; } .planbody code { font: 11.5px var(--mono); color: var(--amber); }
+  .plancol { display: flex; flex-direction: column; gap: 8px; }
+  .plancol .btn { justify-content: center; }
+
+  /* queue */
+  .stack .card.behind1 { transform: translate(-50%, calc(-50% - 40px)) scale(.94); opacity: .75; z-index: 9; filter: brightness(.7); }
+  .stack .card.behind2 { transform: translate(-50%, calc(-50% - 74px)) scale(.88); opacity: .45; z-index: 8; filter: brightness(.6); }
+  .pager { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; z-index: 12; }
+  .pager i { width: 6px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.3); }
+  .pager i.on { width: 18px; background: #fff; }
+  .badge { position: absolute; top: 10px; right: 12px; z-index: 12; background: var(--amber); color: #000; font: 700 11px var(--sans); border-radius: 999px; padding: 3px 9px; }
+
+  /* capsule (arrival / leaving) */
+  .capsule { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); height: 40px; width: 300px; border-radius: 999px; background: #000; border: 1px solid rgba(255,255,255,.12); display: flex; align-items: center; gap: 10px; padding: 0 6px 0 6px; z-index: 20; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  .capsule .glyph { width: 28px; height: 28px; border-radius: 50%; }
+  .capsule b { font-size: 12.5px; } .capsule span { font-size: 12px; color: var(--ink3); margin-left: auto; padding-right: 10px; }
+  .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 0 rgba(255,179,64,.6); animation: pulse 1.6s infinite; flex: none; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,179,64,.55); } 70% { box-shadow: 0 0 0 8px rgba(255,179,64,0); } 100% { box-shadow: 0 0 0 0 rgba(255,179,64,0); } }
+
+  /* keyboard */
+  .kbd { position: absolute; left: 0; right: 0; bottom: 0; height: 168px; background: #1b1b1e; border-top: 1px solid var(--hair); display: grid; grid-template-rows: repeat(4, 1fr); gap: 6px; padding: 8px 60px; z-index: 30; }
+  .kbd div { display: flex; gap: 5px; } .kbd span { flex: 1; background: #3a3a3e; border-radius: 6px; }
+
+  /* result states */
+  .card .after { opacity: 0; position: absolute; left: 0; right: 0; bottom: 0; }
+  .result { display: flex; align-items: center; gap: 10px; padding: 16px 18px; font-size: 15px; }
+  .result .ok { width: 30px; height: 30px; border-radius: 50%; background: rgba(50,215,75,.18); display: grid; place-items: center; color: var(--green); }
+  .result small { display: block; color: var(--ink3); font-size: 12px; }
+
+  /* ---------- motion (replayable) ---------- */
+  .play .a-arrive-capsule { animation: capIn .42s var(--spring) both, capGrow .5s .55s var(--spring) both; }
+  @keyframes capIn { from { transform: translate(-50%,-60px) scale(.6); opacity: 0; } to { transform: translate(-50%,0) scale(1); opacity: 1; } }
+  @keyframes capGrow { from { width: 300px; } to { width: 300px; } }
+  .play .a-arrive-card { animation: cardFromCap .55s 1.0s var(--spring) both; }
+  @keyframes cardFromCap {
+    0% { width: 300px; max-height: 40px; top: 10px; transform: translate(-50%,0); border-radius: 20px; opacity: .0; }
+    15% { opacity: 1; }
+    100% { width: 600px; max-height: 316px; top: 50%; transform: translate(-50%,-50%); border-radius: 30px; opacity: 1; }
+  }
+  .play .a-arrive-card .body, .play .a-arrive-card .actions, .play .a-arrive-card .head { animation: fadeUp .32s 1.32s var(--ease) both; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .play .a-hide-capsule { animation: capOut .25s 1.0s var(--ease) both; }
+  @keyframes capOut { to { opacity: 0; } }
+  .play .a-dim .deck { animation: dimIn .5s .95s var(--ease) both; }
+  @keyframes dimIn { from { transform: none; filter: none; } to { transform: scale(.965); filter: brightness(.38) saturate(.7); } }
+
+  .play .a-from-widget { animation: fromWidget .6s .2s var(--spring) both; }
+  @keyframes fromWidget {
+    0% { left: 480px; top: 186px; width: 150px; max-height: 166px; transform: none; border-radius: 22px; opacity: 1; }
+    100% { left: 50%; top: 50%; width: 600px; max-height: 316px; transform: translate(-50%,-50%); border-radius: 30px; opacity: 1; }
+  }
+  .play .a-from-widget > * { animation: fadeUp .3s .55s var(--ease) both; }
+
+  .play .a-answered { animation: answered 1.8s var(--ease) both; }
+  @keyframes answered {
+    0%, 35% { width: 600px; max-height: 316px; top: 50%; transform: translate(-50%,-50%); border-radius: 30px; opacity: 1; }
+    65% { width: 360px; max-height: 64px; top: 50%; transform: translate(-50%,-50%); border-radius: 32px; opacity: 1; }
+    85% { width: 300px; max-height: 40px; top: 10px; transform: translate(-50%,0); border-radius: 20px; opacity: 1; }
+    100% { width: 300px; max-height: 40px; top: -60px; transform: translate(-50%,0); border-radius: 20px; opacity: 0; }
+  }
+  .play .a-answered .before { animation: hideEarly 1.8s var(--ease) both; }
+  .play .a-answered .after { animation: showMid 1.8s var(--ease) both; }
+  @keyframes hideEarly { 0%, 30% { opacity: 1; } 40%, 100% { opacity: 0; height: 0; overflow: hidden; } }
+  @keyframes showMid { 0%, 38% { opacity: 0; } 48%, 80% { opacity: 1; } 100% { opacity: 0; } }
+
+  .play .a-to-pc { animation: toPc 1.4s var(--ease) both; }
+  @keyframes toPc {
+    0%, 20% { width: 600px; max-height: 316px; top: 50%; left: 50%; transform: translate(-50%,-50%); border-radius: 30px; }
+    70%, 100% { width: 250px; max-height: 44px; top: 300px; left: 50%; transform: translate(-50%,0); border-radius: 22px; }
+  }
+  .play .a-to-pc .before { animation: hideEarly 1.4s var(--ease) both; }
+  .play .a-to-pc .after { animation: showLate 1.4s var(--ease) both; }
+  @keyframes showLate { 0%, 50% { opacity: 0; } 75%, 100% { opacity: 1; } }
+
+  .play .a-next { animation: nextIn .5s var(--spring) both; }
+  @keyframes nextIn { from { transform: translate(calc(-50% + 140px), -50%) scale(.96); opacity: 0; } to { transform: translate(-50%,-50%); opacity: 1; } }
+
+  .play .a-saver .deck { animation: wake .6s var(--ease) both; }
+  @keyframes wake { from { filter: brightness(.12); } to { filter: brightness(.38) saturate(.7); transform: scale(.965); } }
+  .play .a-saver .card { animation: rise .55s .3s var(--spring) both; }
+  @keyframes rise { from { transform: translate(-50%, -30%) scale(.94); opacity: 0; } to { transform: translate(-50%,-50%); opacity: 1; } }
+
+  .play .a-kbd .kbd { animation: kbdUp .35s var(--ease) both; }
+  @keyframes kbdUp { from { transform: translateY(100%); } to { transform: none; } }
+  .a-kbd .card { top: 8px; transform: translate(-50%,0); }
+  .play .a-kbd .card { animation: dockTop .35s var(--ease) both; }
+  @keyframes dockTop { from { top: 50%; transform: translate(-50%,-50%); } to { top: 8px; transform: translate(-50%,0); } }
+
+  .play .a-widget-attn .w.ai { animation: attn 1.2s var(--ease) both; }
+  @keyframes attn { 0% { box-shadow: 0 0 0 0 rgba(255,179,64,0); } 40% { box-shadow: 0 0 0 3px rgba(255,179,64,.65); } 100% { box-shadow: 0 0 0 1.5px rgba(255,179,64,.55); } }
+
+  .timeline { display: flex; gap: 0; margin-top: 10px; font-size: 11.5px; color: var(--ink3); }
+  .timeline div { flex: 1; border-top: 2px solid var(--raised); padding-top: 4px; }
+  .timeline div.hot { border-color: var(--amber); color: var(--ink2); }
+  body.static .a-hide-capsule { display: none; }
+  body.static *, body.static *::before, body.static *::after { animation: none !important; transition: none !important; }
+  footer { max-width: 1180px; margin: 30px auto 60px; padding: 0 32px; color: var(--ink3); font-size: 13px; }
+</style>
+</head>
+<body>
+
+<header class="doc">
+  <h1>Answering AI agents from the phone</h1>
+  <p>Designs for Mira's landscape phone (800×360 dp). An agent (Claude Code, Codex, OpenCode) needs you: a tool permission, one or more questions, a text answer, or a plan to approve. The phone shows it, you answer, the terminal continues. Every scene below is drawn at real size; press <b>Replay</b> on scenes with motion.</p>
+  <div class="principles">
+    <div><b>One card, every kind</b><span>Same frame for permissions, questions, text, plans. Header always says which agent, which project, how long it waited.</span></div>
+    <div><b>Grows from where it lives</b><span>From the AI widget if one is on screen; else a capsule drops from the top and opens into the card. Never a hard cut.</span></div>
+    <div><b>Never answers for you</b><span>Timeout hands back to the terminal (no auto-allow). Answer in the terminal and the phone card closes itself, saying so.</span></div>
+    <div><b>Big, readable, thumb-first</b><span>44 dp targets, 19 pt titles, monospace previews with syntax colour, primary action on the right thumb.</span></div>
+  </div>
+</header>
+
+<!-- 1. Arrival -->
+<section class="scene" id="s1">
+  <h2>1 · Arrival: capsule → card</h2>
+  <p>No AI widget on this screen. A black capsule drops from the top edge (like a notification island), holds for a beat so the eye finds it, then opens into the card while Home recedes. Soft sound + light haptic on the capsule, nothing on the open.</p>
+  <div class="row">
+    <div class="phone a-dim dim" data-anim>
+      <div class="safe">
+        <div class="deck">
+          <div class="w music"></div><div class="w clock"><div class="d">SUNDAY 29 NOV</div><div class="t">14:32</div></div>
+          <div class="w" style="grid-column:5/span 2;grid-row:3/span 2;background:linear-gradient(170deg,#3b6fb8,#1e3557)"></div>
+          <div class="w ctl c1"></div><div class="w ctl c2"></div>
+        </div>
+      </div>
+      <div class="capsule a-arrive-capsule a-hide-capsule">
+        <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+        <b>Claude Code needs you</b><span>mira</span>
+      </div>
+      <div class="card a-arrive-card">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · mira</b><span>“feedback sliders” · waiting 0:04</span></div>
+          <div class="timer"><svg width="30" height="30"><circle cx="15" cy="15" r="12" stroke="#333" stroke-width="2.5" fill="none"/><circle cx="15" cy="15" r="12" stroke="#ffb340" stroke-width="2.5" fill="none" stroke-dasharray="75.4" stroke-dashoffset="8"/></svg><div class="n">1:56</div></div>
+        </div>
+        <div class="body">
+          <div class="title">Run this command?</div>
+          <div class="cmd"><span class="k">cargo</span> test -p mira-daemon <span class="s">--</span> history</div>
+          <div class="meta"><span class="chip">Bash</span><span class="chip">~/Projects/Personal/mira</span><span class="chip okc">Read-only</span></div>
+        </div>
+        <div class="actions">
+          <button class="btn ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Open on PC</button>
+          <span class="spacer"></span>
+          <button class="btn danger">Deny</button>
+          <span class="split"><button class="btn">Always allow</button><button class="btn" aria-label="Always allow options">▾</button></span>
+          <button class="btn primary">Allow</button>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h4>Motion</h4>
+      <ul>
+        <li>Capsule: spring in from y −60 (stiffness 520, damping 30, ~0.42 s), haptic <code>tick</code>, soft sound.</li>
+        <li>Hold 0.5 s, then the capsule's frame becomes the card's frame (same element, shape morph 0.55 s spring, slight overshoot).</li>
+        <li>Content fades up 8 dp after the frame is 70 % open (never stretched while morphing).</li>
+        <li>Home: scale 0.965 + dim to 38 %, same spring, so the card reads as "on top", not "instead".</li>
+      </ul>
+      <h4>Layout</h4>
+      <ul><li>Card 600 dp wide, centred in the safe area (clear of the camera). Primary "Allow" white, rightmost; "Deny" red text; "Open on PC" quiet, far left.</li>
+      <li>Ring timer = time until it hands back to the terminal.</li></ul>
+      <div class="timeline"><div class="hot">0–0.4 capsule</div><div>0.4–0.95 hold</div><div class="hot">0.95–1.5 open</div><div>1.3–1.6 content</div></div>
+      <button class="replay">Replay</button>
+    </div>
+  </div>
+</section>
+
+<!-- 2. From the AI widget -->
+<section class="scene" id="s2">
+  <h2>2 · Arrival from the AI widget (attention, then open)</h2>
+  <p>When an AI widget is on screen, the widget itself lights up (amber ring + count). Setting "In the AI widget" stops here; "Pop-up card" continues: the widget grows into the card — same element, like opening any widget.</p>
+  <div class="row">
+    <div class="phone a-widget-attn" data-anim>
+      <div class="safe">
+        <div class="deck">
+          <div class="w music"></div><div class="w clock"><div class="d">SUNDAY 29 NOV</div><div class="t">14:33</div></div>
+          <div class="w ai"><div class="eyebrow">CLAUDE CODE</div><div class="big">2</div><div class="sub" style="display:flex;align-items:center;gap:6px"><i class="pulse"></i>need you · mira, admin</div></div>
+          <div class="w ctl c1"></div><div class="w ctl c2"></div>
+        </div>
+      </div>
+    </div>
+    <div class="phone dim" data-anim>
+      <div class="safe">
+        <div class="deck">
+          <div class="w music"></div><div class="w clock"><div class="d">SUNDAY 29 NOV</div><div class="t">14:33</div></div>
+          <div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div>
+        </div>
+      </div>
+      <div class="scrim"></div>
+      <div class="card a-from-widget">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · admin</b><span>“settings page” · waiting 0:21</span></div>
+          <span class="chip" style="margin-right:4px">1 of 2</span>
+          <button class="x" aria-label="Later">✕</button>
+        </div>
+        <div class="body">
+          <div class="title">Write to <span style="font-family:var(--mono);font-size:16px">admin/src/Settings.tsx</span>?</div>
+          <div class="diff">
+            <div class="fh"><span>admin/src/Settings.tsx</span><span><b style="color:var(--green)">+12</b> <b style="color:var(--red)">−3</b> · tap to see all</span></div>
+            <div class="l r"><span class="n">41</span>-  const [theme, setTheme] = useState('dark')</div>
+            <div class="l a"><span class="n">41</span>+  const [theme, setTheme] = useState&lt;Theme&gt;(saved ?? 'dark')</div>
+            <div class="l a"><span class="n">42</span>+  useEffect(() =&gt; save('theme', theme), [theme])</div>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn ghost">Open on PC</button><span class="spacer"></span>
+          <button class="btn danger">Deny…</button><button class="btn">Allow all edits</button><button class="btn primary">Allow</button>
+        </div>
+      </div>
+    </div>
+    <div class="notes" style="flex-basis:100%">
+      <h4>Notes</h4>
+      <ul>
+        <li>Left: "In the AI widget" mode — amber ring pulses once, a small pulsing dot stays; count = agents waiting. Tap the widget to open the same card.</li>
+        <li>Right: "Pop-up" mode — the widget's frame grows into the card (0.6 s spring); content fades in at 70 %.</li>
+        <li>"Deny…" opens an inline "Tell Claude what to do instead" field (Claude Code passes the reason back). "Allow all edits" = accept edits for this session.</li>
+        <li>✕ = "Later": card collapses back into the widget (or a capsule), the request stays waiting.</li>
+      </ul>
+      <button class="replay">Replay</button>
+    </div>
+  </div>
+</section>
+
+<!-- 3. Bash with risk + always-allow scope -->
+<section class="scene" id="s3">
+  <h2>3 · Permission: a risky command, "Always allow" scope</h2>
+  <p>The card explains what the command does in plain words when it's destructive, and "Always allow" asks how far (this exact command, or every Bash command in this project).</p>
+  <div class="row">
+    <div class="phone dim">
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · mira</b><span>“release build” · waiting 0:09</span></div>
+          <div class="timer"><svg width="30" height="30"><circle cx="15" cy="15" r="12" stroke="#333" stroke-width="2.5" fill="none"/><circle cx="15" cy="15" r="12" stroke="#ffb340" stroke-width="2.5" fill="none" stroke-dasharray="75.4" stroke-dashoffset="18"/></svg><div class="n">1:51</div></div>
+        </div>
+        <div class="body">
+          <div class="title">Run this command?</div>
+          <div class="why">Deletes the <b>build/</b> folder, then builds the release.</div>
+          <div class="cmd"><span class="k">rm</span> -rf <span class="f">build/</span> <span class="c">&amp;&amp;</span> <span class="k">cargo</span> build --release</div>
+          <div class="meta"><span class="chip">Bash</span><span class="chip risk">Deletes files</span><span class="chip">~/Projects/Personal/mira</span></div>
+        </div>
+        <div class="actions" style="position:relative">
+          <button class="btn ghost">Open on PC</button><span class="spacer"></span>
+          <button class="btn danger">Deny…</button>
+          <span class="split"><button class="btn">Always allow</button><button class="btn" aria-label="Always allow options">▾</button></span>
+          <button class="btn primary">Allow once</button>
+          <div style="position:absolute;right:104px;bottom:60px;width:270px;background:#2c2c30;border-radius:18px;padding:6px;box-shadow:0 14px 34px rgba(0,0,0,.5);border:1px solid var(--hair)">
+            <button class="opt sel" style="width:100%;background:transparent;border:0;padding:8px 10px"><span class="tick"></span><span><b>This exact command</b><small>rm -rf build/ &amp;&amp; cargo build --release</small></span></button>
+            <button class="opt" style="width:100%;background:transparent;border:0;padding:8px 10px"><span class="tick"></span><span><b>cargo build:*</b><small>Any cargo build in this project</small></span></button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h4>Rules</h4>
+      <ul>
+        <li>Plain-words line only for commands Mira can explain (rm, git push --force, chmod, network…); risk chip red.</li>
+        <li>Risky commands: the primary button says "Allow once"; "Always allow" defaults to the narrowest scope.</li>
+        <li>Long commands wrap; over 6 lines the block scrolls with a fade, tap expands the card to full screen.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- 4. Multiple questions -->
+<section class="scene" id="s4">
+  <h2>4 · Several questions at once (step by step, then review)</h2>
+  <p>Claude Code can ask up to four questions in one go, each with a short header, 2–4 options (single or multi-select) and an "Other" answer. One question per step; chips at the top show progress and let you jump back; a final review sends everything together.</p>
+  <div class="row">
+    <div class="phone dim" id="qphone">
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card wide">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · mira</b><span>asks 3 questions · waiting 0:12</span></div>
+          <button class="x" aria-label="Later">✕</button>
+        </div>
+        <div class="steps" id="qsteps"></div>
+        <div class="body" id="qbody"></div>
+        <div class="actions" id="qact"></div>
+      </div>
+    </div>
+    <div class="notes">
+      <h4>Interaction (try it)</h4>
+      <ul>
+        <li>Single-select: tapping an option selects it and moves to the next step after 250 ms (feel: tick).</li>
+        <li>Multi-select: checkboxes; "Next" appears once at least one is picked.</li>
+        <li>"Other…" turns into a text field (keyboard: scene 6) with the phone's mic for dictation.</li>
+        <li>Step change: content slides 24 dp sideways + fades (0.28 s); the card's height springs to fit.</li>
+        <li>Review lists every answer with "Change"; "Send answers" is the only primary.</li>
+      </ul>
+      <button class="replay" onclick="qReset()">Restart</button>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Free text -->
+<section class="scene" id="s5">
+  <h2>5 · A question that needs words</h2>
+  <p>Open questions ("What should the error message say?") get a text field first, dictation on the phone's mic, and quick replies from the agent's options when it gave any.</p>
+  <div class="row">
+    <div class="phone dim">
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card">
+        <div class="head">
+          <div class="glyph" style="background:linear-gradient(160deg,#6aa9ff,#3c6fd1)"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M4 17l6-6-6-6M12 19h8"/></svg></div>
+          <div class="who"><b>Codex · website</b><span>asks you · waiting 0:30</span></div>
+          <button class="x" aria-label="Later">✕</button>
+        </div>
+        <div class="body">
+          <div class="title">What should the empty-cart message say?</div>
+          <div class="other" style="margin-top:0"><textarea class="field" placeholder="Type or dictate your answer…">Your cart is empty — find something you'll love.</textarea></div>
+          <div class="quick"><button>Keep the current text</button><button>Something shorter</button><button>Ask me later</button></div>
+        </div>
+        <div class="actions">
+          <button class="mic" aria-label="Dictate"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+          <button class="btn ghost">Open on PC</button><span class="spacer"></span>
+          <button class="btn primary">Send</button>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <h4>Notes</h4>
+      <ul><li>The field is focused only when tapped (no surprise keyboard). Dictation streams words into the field live; tap again to stop.</li>
+      <li>Send is disabled while empty. Quick replies send immediately.</li></ul>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Keyboard -->
+<section class="scene" id="s6">
+  <h2>6 · Typing in landscape: the card docks above the keyboard</h2>
+  <p>The keyboard takes the bottom half. The card jumps to the top edge and becomes compact (question + field + Send in one row) so you see what you type.</p>
+  <div class="row">
+    <div class="phone dim a-kbd" data-anim>
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card wide" style="max-height:170px">
+        <div class="head" style="padding-bottom:2px"><div class="who"><b>Which config file should the flag live in?</b><span>Claude Code · mira · Other answer</span></div></div>
+        <div class="other" style="padding:0 16px 14px;margin:0"><input class="field" value="crates/mira-daemon/src/config.rs, next to frame_rate|"><button class="btn primary">Send</button></div>
+      </div>
+      <div class="kbd"><div><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><div style="padding:0 18px"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><div style="padding:0 40px"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><div style="padding:0 90px"><span></span></div></div>
+    </div>
+    <div class="notes"><h4>Motion</h4><ul><li>Keyboard slide 0.35 s; the card moves to top 8 dp in the same curve (never covered, never jumping after).</li><li>Done / Send closes the keyboard and the card returns to centre.</li></ul><button class="replay">Replay</button></div>
+  </div>
+</section>
+
+<!-- 7. Plan approval -->
+<section class="scene" id="s7">
+  <h2>7 · Plan approval (full width)</h2>
+  <p>Plans are long, so this one opens wide: the plan scrolls on the left, decisions on the right. "Keep planning" asks what to change.</p>
+  <div class="row">
+    <div class="phone dim">
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card full">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · mira — plan ready</b><span>“offline switch” · 7 steps · waiting 1:02</span></div>
+          <button class="x" aria-label="Later">✕</button>
+        </div>
+        <div class="plan">
+          <div class="planbody">
+            <h5>Offline switch + local-first lyrics</h5>
+            <ol>
+              <li>Add <code>offline</code> to <code>Config</code> and the admin panel.</li>
+              <li>Wrap the shared <code>reqwest::Client</code>: refuse requests when offline.</li>
+              <li>Weather: keep the last value, mark it stale.</li>
+              <li>Lyrics: Cider API → <code>.lrc</code> → embedded tags → LRCLIB.</li>
+              <li>Phone: Settings → Connection → "Offline".</li>
+              <li>Tests: guard refuses, lyrics order, config parse.</li>
+              <li>Build, install, check on the phone.</li>
+            </ol>
+          </div>
+          <div class="plancol">
+            <button class="btn primary">Approve · auto-accept edits</button>
+            <button class="btn">Approve · ask before edits</button>
+            <button class="btn">Keep planning…</button>
+            <span class="spacer"></span>
+            <button class="btn ghost">Open on PC</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="notes"><h4>Notes</h4><ul><li>Plan text rendered as markdown (headings, lists, code), selectable, scrolls with momentum.</li><li>"Keep planning…" opens the text field with the keyboard (scene 6).</li></ul></div>
+  </div>
+</section>
+
+<!-- 8. Queue -->
+<section class="scene" id="s8">
+  <h2>8 · Several agents waiting (a stack)</h2>
+  <p>Requests queue as a stack: the front card is live, the next ones peek behind it. Answering one slides the next in from the right; swipe sideways to look ahead without answering.</p>
+  <div class="row">
+    <div class="phone dim stack" data-anim>
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="badge">3 waiting</div>
+      <div class="card behind2"><div class="head"><div class="who"><b>OpenCode · notes</b></div></div><div style="height:180px"></div></div>
+      <div class="card behind1"><div class="head"><div class="who"><b>Codex · website</b></div></div><div style="height:200px"></div></div>
+      <div class="card a-next">
+        <div class="head">
+          <div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div>
+          <div class="who"><b>Claude Code · mira</b><span>“git” · waiting 0:47</span></div>
+          <span class="chip">1 of 3</span>
+        </div>
+        <div class="body"><div class="title">Run this command?</div><div class="cmd"><span class="k">git</span> push origin <span class="f">feat/offline</span></div><div class="meta"><span class="chip">Bash</span><span class="chip">Sends to GitHub</span></div></div>
+        <div class="actions"><button class="btn ghost">Open on PC</button><span class="spacer"></span><button class="btn danger">Deny</button><button class="btn">Always allow</button><button class="btn primary">Allow</button></div>
+      </div>
+      <div class="pager"><i class="on"></i><i></i><i></i></div>
+    </div>
+    <div class="notes"><h4>Order & motion</h4><ul><li>Oldest first; a plan or a question never hides behind permissions for more than one card.</li><li>Next card: in from +140 dp with a spring (0.5 s); the stack behind steps forward.</li><li>The badge also shows on the AI widget and the capsule.</li></ul><button class="replay">Replay</button></div>
+  </div>
+</section>
+
+<!-- 9. Hand-offs -->
+<section class="scene" id="s9">
+  <h2>9 · Hand-offs: answered on the PC, timed out, "Open on PC"</h2>
+  <p>The phone always shows what happened, briefly, then gets out of the way.</p>
+  <div class="row">
+    <div class="phone dim" data-anim>
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card a-answered">
+        <div class="before">
+          <div class="head"><div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div><div class="who"><b>Claude Code · mira</b><span>waiting 0:31</span></div></div>
+          <div class="body"><div class="title">Run this command?</div><div class="cmd"><span class="k">npm</span> run build</div></div>
+          <div class="actions"><span class="spacer"></span><button class="btn danger">Deny</button><button class="btn primary">Allow</button></div>
+        </div>
+        <div class="after result"><div class="ok">✓</div><div><b>Answered on the PC</b><small>Allowed · npm run build</small></div></div>
+      </div>
+    </div>
+    <div class="phone dim" data-anim>
+      <div class="safe"><div class="deck"><div class="w music"></div><div class="w clock"></div><div class="w ai"></div><div class="w ctl c1"></div><div class="w ctl c2"></div></div></div>
+      <div class="scrim"></div>
+      <div class="card a-to-pc">
+        <div class="before">
+          <div class="head"><div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div><div class="who"><b>Claude Code · mira</b><span>asks 3 questions</span></div></div>
+          <div class="body"><div class="title">Which approach for the cache?</div></div>
+          <div class="actions"><button class="btn ghost" style="outline:1.5px solid #fff">Open on PC</button></div>
+        </div>
+        <div class="after result" style="padding:10px 16px;font-size:13.5px"><div class="ok" style="width:24px;height:24px;background:rgba(100,168,255,.18);color:var(--blue)">↗</div><b>Opened on the PC</b></div>
+      </div>
+    </div>
+    <div class="notes" style="flex-basis:100%">
+      <h4>States</h4>
+      <ul>
+        <li><b>Answered elsewhere</b> (left): the buttons fade, the card shrinks to a one-line result ("Answered on the PC · Allowed"), then lifts into the top capsule and leaves. 1.8 s total, soft tick.</li>
+        <li><b>Open on PC</b> (right): mirad focuses that terminal window; the card shrinks into a chip at the bottom ("Opened on the PC") that stays 2 s. The request keeps waiting — the phone card returns if you tap the chip.</li>
+        <li><b>Timed out</b>: same as "answered elsewhere" with "Back in the terminal — nothing was decided". Never auto-allow.</li>
+        <li><b>Agent gone</b> (session closed): "Claude Code stopped asking" and leaves.</li>
+      </ul>
+      <button class="replay">Replay both</button>
+    </div>
+  </div>
+</section>
+
+<!-- 10. From the screensaver -->
+<section class="scene" id="s10">
+  <h2>10 · Over the screensaver</h2>
+  <p>A request wakes the deck: the saver's dim lifts to the card's dim (not full brightness), the card rises in place; answering returns to the saver after 4 s of no touch.</p>
+  <div class="row">
+    <div class="phone dim a-saver" data-anim>
+      <div class="safe"><div class="deck" style="display:flex;align-items:center;justify-content:center;flex-direction:column"><div style="color:#ff7a6e;font:600 12px var(--mono);letter-spacing:.2em">SUNDAY 29 NOV</div><div style="font-size:150px;font-weight:200;letter-spacing:-.04em;line-height:1">14:41</div></div></div>
+      <div class="card" style="width:560px">
+        <div class="head"><div class="glyph"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg></div><div class="who"><b>Claude Code · mira</b><span>waiting 0:02</span></div></div>
+        <div class="body"><div class="title">Edit 2 files?</div><div class="meta"><span class="chip">lib/main.dart +14 −2</span><span class="chip">lib/grid.dart +40</span></div></div>
+        <div class="actions"><button class="btn ghost">Review…</button><span class="spacer"></span><button class="btn danger">Deny</button><button class="btn primary">Allow</button></div>
+      </div>
+    </div>
+    <div class="notes"><h4>Power</h4><ul><li>The display goes back to the fast rate while the card is up; the saver's 1 fps resumes after.</li><li>Backlight: from saver dim to normal over 0.6 s.</li></ul><button class="replay">Replay</button></div>
+  </div>
+</section>
+
+<footer>Mira design · AI agent questions · motion values are the targets for the Flutter build (springs: stiffness 420–520, damping ratio 0.8–0.9; fades 0.25–0.32 s).</footer>
+
+<script>
+  // Replay: restart CSS animations in a scene.
+  document.querySelectorAll('.replay').forEach(b => b.addEventListener('click', () => {
+    const scene = b.closest('section');
+    scene.classList.remove('play'); void scene.offsetWidth; scene.classList.add('play');
+  }));
+  if (location.hash === '#static') document.body.classList.add('static');
+  document.querySelectorAll('section.scene').forEach(s => s.classList.add('play'));
+
+  // Scene 4: interactive multi-question flow.
+  const Q = [
+    { h: 'Storage', q: 'Where should the undo history live?', multi: false, opts: [
+      { t: 'On the PC', d: 'Survives phone restarts; one place for every device', rec: true },
+      { t: 'On the phone', d: 'Works offline; lost when the app restarts' } ] },
+    { h: 'Scope', q: 'What should one undo step cover?', multi: false, opts: [
+      { t: 'One gesture', d: 'A move to another screen is one step', rec: true },
+      { t: 'Every edit', d: 'Finest control, more taps' },
+      { t: 'Whole session', d: 'Undo resets to when you entered edit mode' } ] },
+    { h: 'Extras', q: 'Which extras do you want? (pick any)', multi: true, opts: [
+      { t: 'Redo', d: 'Step forward again' }, { t: 'History list', d: 'See every change and jump to one' },
+      { t: 'Shake to undo', d: 'Like iOS' }, { t: 'Undo toast', d: '"Moved to Screen 2 · Undo"' } ] },
+  ];
+  let step = 0, answers = [[], [], []], other = false;
+  const $ = id => document.getElementById(id);
+  function qReset() { step = 0; answers = [[], [], []]; other = false; qRender(); }
+  function pick(i) {
+    const q = Q[step];
+    if (q.multi) { const a = answers[step]; const k = a.indexOf(i); k < 0 ? a.push(i) : a.splice(k, 1); qRender(); }
+    else { answers[step] = [i]; qRender(); setTimeout(() => { step++; other = false; qRender(); }, 250); }
+  }
+  function qRender() {
+    $('qsteps').innerHTML = Q.map((q, i) => `<span class="step ${i === step ? 'on' : (answers[i].length ? 'done' : '')}">${q.h}</span>`).join('') +
+      `<span class="step ${step === Q.length ? 'on' : ''}">Review</span>`;
+    const body = $('qbody'), act = $('qact');
+    if (step === Q.length) {
+      body.innerHTML = `<div class="title">Send these answers?</div><div class="review">` + Q.map((q, i) =>
+        `<div><span>${q.h}</span><b>${answers[i].map(j => q.opts[j].t).join(', ') || '—'}</b><a href="#" onclick="step=${i};qRender();return false">Change</a></div>`).join('') + `</div>`;
+      act.innerHTML = `<button class="btn ghost">Open on PC</button><span class="spacer"></span><button class="btn" onclick="step--;qRender()">Back</button><button class="btn primary">Send answers</button>`;
+      return;
+    }
+    const q = Q[step];
+    body.innerHTML = `<div class="title">${q.q}</div><div class="opts">` + q.opts.map((o, i) =>
+      `<button class="opt ${q.multi ? 'multi' : ''} ${answers[step].includes(i) ? 'sel' : ''} ${o.rec ? 'rec' : ''}" onclick="pick(${i})"><span class="tick"></span><span><b>${o.t}</b><small>${o.d}</small></span></button>`).join('') +
+      `</div>` + (other ? `<div class="other"><input class="field" placeholder="Your own answer…" autofocus><button class="mic" aria-label="Dictate">🎙</button></div>` : '');
+    act.innerHTML = `<button class="btn ghost" onclick="other=!other;qRender()">Other…</button><span class="spacer"></span>` +
+      (step > 0 ? `<button class="btn" onclick="step--;qRender()">Back</button>` : '') +
+      (q.multi || other ? `<button class="btn primary" ${answers[step].length || other ? '' : 'disabled style="opacity:.4"'} onclick="step++;other=false;qRender()">Next</button>` : '');
+  }
+  qRender();
+</script>
+</body>
+</html>
