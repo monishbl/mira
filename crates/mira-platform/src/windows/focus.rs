@@ -1,7 +1,12 @@
 use ::windows::Win32::Foundation::{HWND, LPARAM};
+use ::windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    VK_MENU,
+};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsGUIThread, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow,
 };
 use ::windows::core::BOOL;
 use mira_proto::FocusInfo;
@@ -79,9 +84,71 @@ pub fn focus_id(id: &str) -> bool {
     let Ok(n) = id.parse::<usize>() else { return false };
     let hwnd = HWND(n as *mut _);
     unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return false;
+        }
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        SetForegroundWindow(hwnd).as_bool()
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+        // mirad is a background process, so Windows' foreground lock refuses
+        // a plain SetForegroundWindow (it only flashes the taskbar). Sharing
+        // the foreground thread's input state for the call lifts the lock.
+        if with_foreground_input(|| raise(hwnd)) {
+            return true;
+        }
+        // Still refused (e.g. the foreground app is hung or elevated): holding
+        // Alt makes us the process with the last input, which the lock
+        // allows. Released only after the switch, so the old window doesn't
+        // open its menu bar.
+        let held = alt(false);
+        let ok = raise(hwnd);
+        if held {
+            alt(true);
+        }
+        ok
     }
+}
+
+unsafe fn raise(hwnd: HWND) -> bool {
+    unsafe {
+        let _ = BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd
+    }
+}
+
+/// Runs `f` with this thread's input attached to the foreground window's thread.
+unsafe fn with_foreground_input(f: impl FnOnce() -> bool) -> bool {
+    unsafe {
+        // AttachThreadInput needs a thread with a message queue; a tokio
+        // worker has none until it is made a GUI thread.
+        let _ = IsGUIThread(true);
+        let me = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let other = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let attached = other != 0 && other != me && AttachThreadInput(me, other, true).as_bool();
+        let ok = f();
+        if attached {
+            let _ = AttachThreadInput(me, other, false);
+        }
+        ok
+    }
+}
+
+fn alt(up: bool) -> bool {
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) == 1 }
 }

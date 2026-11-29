@@ -337,6 +337,17 @@ impl Token {
     }
 }
 
+/// The token endpoint said no for good (vs. offline or a timeout, which
+/// keep the saved tokens for the next try).
+#[derive(Debug)]
+pub struct Rejected(pub String);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Rejected {}
+
 pub enum Grant {
     Code(String),
     Refresh(String),
@@ -378,10 +389,15 @@ impl OAuth for HttpOAuth {
             let status = r.status();
             let v: Value = r.json().await.unwrap_or_default();
             if !status.is_success() {
-                bail!(
+                let msg = format!(
                     "Discord refused the token request ({status}: {})",
                     v["error_description"].as_str().or(v["error"].as_str()).unwrap_or("check the client secret and redirect URI")
                 );
+                // 4xx (invalid_grant, a revoked app) is final; 5xx and 429 may pass.
+                if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    return Err(Rejected(msg).into());
+                }
+                bail!(msg);
             }
             Token::from_response(&v)
         })
@@ -583,7 +599,10 @@ where
                         authed = Some(d);
                     }
                 }
-                Err(e) => debug!("Discord token refresh: {e:#}"),
+                Err(e) if e.is::<Rejected>() => debug!("Discord token refresh: {e:#}"),
+                // Offline, discord.com down, a timeout: the tokens are still
+                // good, so keep them and let the 5 s retry sign in silently.
+                Err(e) => return Err(e.context("couldn't renew the Discord sign-in, retrying")),
             }
         }
         if authed.is_none() {
@@ -992,16 +1011,29 @@ mod tests {
         }
     }
 
-    /// Hands out "tok-<n>" and records each grant.
-    struct FakeOAuth(Mutex<Vec<String>>);
+    #[derive(Clone, Copy, PartialEq)]
+    enum Refresh {
+        Works,
+        Offline,
+        Revoked,
+    }
+
+    /// Hands out "tok-<n>" and records each grant; refreshes go as `.1` says.
+    struct FakeOAuth(Mutex<Vec<String>>, Refresh);
     impl OAuth for FakeOAuth {
         fn token(&self, grant: Grant) -> BoxFuture<'_, Result<Token>> {
             Box::pin(async move {
                 let mut log = self.0.lock().unwrap();
+                let refresh = matches!(grant, Grant::Refresh(_));
                 log.push(match grant {
                     Grant::Code(c) => format!("code:{c}"),
                     Grant::Refresh(r) => format!("refresh:{r}"),
                 });
+                match self.1 {
+                    Refresh::Offline if refresh => bail!("reaching discord.com: dns error"),
+                    Refresh::Revoked if refresh => return Err(Rejected("invalid_grant".into()).into()),
+                    _ => {}
+                }
                 Ok(Token { access_token: format!("tok-{}", log.len()), refresh_token: "r".into(), expires_at: now() + 3600 })
             })
         }
@@ -1049,10 +1081,20 @@ mod tests {
     }
 
     async fn run(store: Option<Token>, good: &'static str, authorize: bool, prompt: bool) -> (Result<DiscordState>, Vec<String>, Option<Token>) {
+        run_with(store, good, authorize, prompt, Refresh::Works).await
+    }
+
+    async fn run_with(
+        store: Option<Token>,
+        good: &'static str,
+        authorize: bool,
+        prompt: bool,
+        refresh: Refresh,
+    ) -> (Result<DiscordState>, Vec<String>, Option<Token>) {
         let (a, b) = tokio::io::duplex(1 << 16);
         let server = tokio::spawn(fake_discord(b, good, authorize));
         let store = MemStore(Mutex::new(store));
-        let oauth = FakeOAuth(Mutex::new(Vec::new()));
+        let oauth = FakeOAuth(Mutex::new(Vec::new()), refresh);
         let state = watch::Sender::new(DiscordState::default());
         let (tx, mut rx) = mpsc::channel(4);
         let mut st = state.subscribe();
@@ -1115,6 +1157,29 @@ mod tests {
         assert!(res.unwrap().connected());
         assert_eq!(log, ["refresh:r0"]);
         assert_eq!(tok.unwrap().access_token, "tok-1");
+    }
+
+    #[tokio::test]
+    async fn offline_refresh_keeps_the_tokens_and_never_prompts() {
+        let t = Token { access_token: "old".into(), refresh_token: "r0".into(), expires_at: 0 };
+        // Prompting allowed (daemon start): still no Authorize, just a retryable error.
+        let (res, log, tok) = run_with(Some(t.clone()), "tok-1", true, true, Refresh::Offline).await;
+        let e = res.unwrap_err();
+        assert!(!e.is::<Declined>(), "{e:#}");
+        assert_eq!(log, ["refresh:r0"]);
+        assert_eq!(tok, Some(t.clone()));
+        // Back online: the kept refresh token signs in silently.
+        let (res, ..) = run(Some(t), "tok-1", false, false).await;
+        assert!(res.unwrap().connected());
+    }
+
+    #[tokio::test]
+    async fn revoked_refresh_forgets_the_tokens() {
+        let t = Token { access_token: "old".into(), refresh_token: "r0".into(), expires_at: 0 };
+        let (res, log, tok) = run_with(Some(t), "tok-1", false, false, Refresh::Revoked).await;
+        assert!(res.unwrap_err().is::<Declined>());
+        assert_eq!(log, ["refresh:r0"]);
+        assert!(tok.is_none());
     }
 
     #[tokio::test]
