@@ -1098,6 +1098,8 @@ class DeckState extends ChangeNotifier {
       case 'EditRejected':
         lastError = body['reason'];
         errorSeq++;
+        if (_stepPending && undoSteps > 0) undoSteps--;
+        _stepPending = false;
       case 'Toast':
         lastToast = body['text'];
         toastSeq++;
@@ -1161,6 +1163,7 @@ class DeckState extends ChangeNotifier {
   void undo() {
     if (undoSteps == 0) return;
     _send(jsonEncode('Undo'));
+    _stepPending = false;
     undoSteps--;
     redoSteps++;
     notifyListeners();
@@ -1169,6 +1172,7 @@ class DeckState extends ChangeNotifier {
   void redo() {
     if (redoSteps == 0) return;
     _send(jsonEncode('Redo'));
+    _stepPending = false;
     redoSteps--;
     undoSteps++;
     notifyListeners();
@@ -1178,8 +1182,10 @@ class DeckState extends ChangeNotifier {
   void Function(String json)? editSink;
   void _send(String json) => editSink != null ? editSink!(json) : link.edit(json: json);
   /// Edits made inside [batch] go to the PC as one change (one undo step).
+  /// [join]: they finish the change before them (no step of their own),
+  /// e.g. a widget carried onto the screen just made for it.
   List<Object>? _batch;
-  void batch(void Function() edits) {
+  void batch(void Function() edits, {bool join = false}) {
     final outer = _batch == null;
     _batch ??= [];
     edits();
@@ -1187,19 +1193,26 @@ class DeckState extends ChangeNotifier {
     final ops = _batch!;
     _batch = null;
     if (ops.isEmpty) return;
-    if (ops.length == 1) return _edit(ops.first as Map<String, dynamic>);
+    if (join) return _edit({'Join': {'edits': ops}}, join: true);
+    if (ops.length == 1) return _edit(ops.first);
     _edit({'Batch': {'edits': ops}});
   }
 
-  void _edit(Map<String, dynamic> op) {
+  /// The last edit sent made an undo step here (the PC refusing it takes
+  /// that step back: it only keeps changes that happened).
+  bool _stepPending = false;
+
+  void _edit(Object op, {bool join = false}) {
     if (_batch != null) {
       _batch!.add(op);
       return;
     }
     _send(jsonEncode(op));
-    if (editing) {
+    _stepPending = false;
+    if (editing && (!join || undoSteps == 0)) {
       undoSteps++;
       redoSteps = 0;
+      _stepPending = true;
     }
   }
 
@@ -1242,7 +1255,7 @@ class DeckState extends ChangeNotifier {
     return parent != null && (layout?.pages.any((p) => p.id == parent) ?? false);
   }
   void removePage(String page) => _edit({'RemovePage': {'page': page}});
-  void undoRemove() => _send(jsonEncode('UndoRemove'));
+  void undoRemove() => _edit('UndoRemove'); // a change of its own on the PC
   void moveTileToPage(String tile, String page) => _edit({'MoveToPage': {'tile': tile, 'page': page}});
   void setTileView(String tile, String view) => _edit({'SetView': {'tile': tile, 'view': view}});
   void setTileLabel(String tile, String label) => _edit({'SetLabel': {'tile': tile, 'label': label}});

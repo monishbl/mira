@@ -58,7 +58,7 @@ Future<TestGesture> _drag(WidgetTester tester, Offset from, Offset by) async {
 Iterable<Object?> _edits(List<String> sent) sync* {
   for (final e in sent) {
     final j = jsonDecode(e);
-    if (j case {'Batch': {'edits': final List es}}) {
+    if (j case {'Batch': {'edits': final List es}} || {'Join': {'edits': final List es}}) {
       yield* es;
     } else {
       yield j;
@@ -127,7 +127,9 @@ void main() {
     await _frames(tester, 500);
     await g.up();
     await _frames(tester, 400);
-    expect(sent, anyElement(allOf(startsWith('{"Batch"'), contains('{"MoveToPage":{"tile":"a","page":"two"}}'))));
+    // Making the screen and moving there are one change (one undo step).
+    expect(sent, anyElement(allOf(startsWith('{"Join"'), contains('{"MoveToPage":{"tile":"a","page":"two"}}'))));
+    expect(s.undoSteps, 1);
     final p = _placed(sent, 'two').single;
     expect(p['tile'], 'a');
     expect((p['w'], p['h']), (1, 1));

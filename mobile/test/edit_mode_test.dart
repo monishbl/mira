@@ -147,6 +147,11 @@ void main() {
     await _frames(tester, 400);
     // One change (one undo step): the move travels inside a Batch.
     expect(sent, anyElement(allOf(startsWith('{"Batch"'), contains('{"MoveToPage":{"tile":"a","page":"two"}}'))));
+    expect(sent.where((e) => !e.contains('BeginEdit')), hasLength(1));
+    expect(s.undoSteps, 1);
+    // The PC refusing it (no room after all): no step to undo.
+    s.applyMessage({'EditRejected': {'reason': 'no room'}});
+    expect(s.undoSteps, 0);
   });
 
   testWidgets('gallery: tapping a whole card places it in the largest free area', (tester) async {

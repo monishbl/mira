@@ -73,8 +73,8 @@ pub struct Hub {
     pub mqtt: crate::feeds::mqtt::Mqtt,
     /// The last removed tile (layout key, page id, tile), for undo.
     last_removed: std::sync::Mutex<Option<(String, String, crate::config::TileCfg)>>,
-    /// Edit-mode history per layout key: (undo, redo) snapshots.
-    history: std::sync::Mutex<HashMap<String, (Vec<crate::config::LayoutCfg>, Vec<crate::config::LayoutCfg>)>>,
+    /// Edit-mode history per layout key.
+    history: std::sync::Mutex<HashMap<String, EditHistory>>,
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
@@ -437,283 +437,32 @@ impl Hub {
 
     /// Applies a layout edit from a device and broadcasts the result.
     pub fn apply_edit(&self, form: &str, edit: mira_proto::LayoutEdit) -> anyhow::Result<()> {
-        self.apply_edit_inner(form, edit, true)
-    }
-
-    fn apply_edit_inner(&self, form: &str, edit: mira_proto::LayoutEdit, record: bool) -> anyhow::Result<()> {
         use mira_proto::LayoutEdit as E;
-        // A batch: one history step, then each edit in turn (stopping at
-        // the first that fails; what applied so far stays, and undoes as one).
-        if let E::Batch { edits } = edit {
-            if record {
-                let cfg = self.config.borrow().clone();
-                let key = cfg.layout_for(form).0.to_string();
-                let layout = cfg.layouts[&key].clone();
-                let key = if crate::config::FORMS.contains(&form) { form.to_string() } else { key };
-                let mut h = self.history.lock().unwrap();
-                let (undo, redo) = h.entry(key).or_default();
-                undo.push(layout);
-                redo.clear();
-            }
-            for e in edits {
-                self.apply_edit_inner(form, e, false)?;
-            }
-            return Ok(());
-        }
         let mut cfg = (**self.config.borrow()).clone();
-        // Editing a fallback layout gives this form its own copy.
-        let key = cfg.layout_for(form).0.to_string();
-        let mut layout = cfg.layouts[&key].clone();
-        let key = if crate::config::FORMS.contains(&form) {
-            form.to_string()
-        } else {
-            key
-        };
-        let page_mut = |l: &mut crate::config::LayoutCfg, id: &str| -> anyhow::Result<usize> {
-            l.pages
-                .iter()
-                .position(|p| p.id == id)
-                .ok_or_else(|| anyhow!("no page `{id}`"))
-        };
-        // Edit history: every change can be undone until edit mode closes.
-        match &edit {
+        let key = history_key(&cfg, form);
+        let now = cfg.layouts[cfg.layout_for(form).0].clone();
+        match edit {
+            // Edit history: every change can be undone until edit mode closes.
             E::BeginEdit => {
                 self.history.lock().unwrap().insert(key, Default::default());
-                return Ok(());
+                Ok(())
             }
             E::Undo | E::Redo => {
-                let mut h = self.history.lock().unwrap();
-                let (undo, redo) = h.entry(key.clone()).or_default();
-                let (from, to) = if matches!(edit, E::Undo) { (undo, redo) } else { (redo, undo) };
-                let Some(prev) = from.pop() else { anyhow::bail!("nothing to {}", if matches!(edit, E::Undo) { "undo" } else { "redo" }) };
-                to.push(layout);
-                drop(h);
+                let back = matches!(edit, E::Undo);
+                let prev = self.history.lock().unwrap().entry(key.clone()).or_default().step(back, now)?;
                 cfg.layouts.insert(key, prev);
-                return self.replace_config(cfg);
+                self.replace_config(cfg)
             }
-            _ if !record => {}
-            _ => {
-                let mut h = self.history.lock().unwrap();
-                let (undo, redo) = h.entry(key.clone()).or_default();
-                undo.push(layout.clone());
-                if undo.len() > 200 {
-                    undo.remove(0);
-                }
-                redo.clear();
-            }
-        }
-        match edit {
-            E::BeginEdit | E::Undo | E::Redo | E::Batch { .. } => unreachable!(),
-            E::Place { page, tiles } => {
-                let i = page_mut(&mut layout, &page)?;
-                for p in tiles {
-                    let t = layout.pages[i]
-                        .tiles
-                        .iter_mut()
-                        .find(|t| t.id == p.tile)
-                        .ok_or_else(|| anyhow!("no tile `{}` on that page", p.tile))?;
-                    (t.x, t.y, t.w, t.h) = (p.x, p.y, p.w, p.h);
-                }
-            }
-            E::Add { page, catalog, at } => {
-                let i = page_mut(&mut layout, &page)?;
-                // Same list the gallery shows (incl. OBS, Home Assistant, feeds…).
-                let item = crate::catalog::all(self)
-                    .into_iter()
-                    .find(|c| c.id == catalog)
-                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
-                let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
-                let (x, y) = match at {
-                    // Dropped on a spot (admin drag & drop): it has to fit there.
-                    Some((x, y)) => {
-                        let p = &layout.pages[i];
-                        let free = x + w <= layout.cols
-                            && y + h <= layout.rows
-                            && !p.tiles.iter().any(|o| {
-                                o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h
-                            });
-                        if !free {
-                            anyhow::bail!("no room for a {w}x{h} control there");
-                        }
-                        (x, y)
-                    }
-                    None => layout
-                        .free_spot(&layout.pages[i], w, h)
-                        .ok_or_else(|| anyhow!("no room for a {w}x{h} control on this screen"))?,
-                };
-                let mut tile = item.tile;
-                tile.id = unique_id(&layout, &catalog);
-                (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
-                layout.pages[i].tiles.push(tile);
-            }
-            E::AddAt { page, catalog, x, y, w, h } => {
-                let i = page_mut(&mut layout, &page)?;
-                let item = crate::catalog::all(self)
-                    .into_iter()
-                    .find(|c| c.id == catalog)
-                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
-                let p = &layout.pages[i];
-                let fits = w >= 1
-                    && h >= 1
-                    && x + w <= layout.cols
-                    && y + h <= layout.rows
-                    && !p.tiles.iter().any(|o| o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h);
-                if !fits {
-                    anyhow::bail!("no room for a {w}x{h} widget there");
-                }
-                let mut tile = item.tile;
-                tile.id = unique_id(&layout, &catalog);
-                (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
-                layout.pages[i].tiles.push(tile);
-            }
-            E::Remove { tile } => {
-                let mut removed = None;
-                for p in &mut layout.pages {
-                    if let Some(i) = p.tiles.iter().position(|t| t.id == tile) {
-                        removed = Some((p.id.clone(), p.tiles.remove(i)));
-                    }
-                }
-                let (page, t) = removed.ok_or_else(|| anyhow!("no tile `{tile}`"))?;
-                *self.last_removed.lock().unwrap() = Some((key.clone(), page, t));
-            }
-            E::UndoRemove => {
-                let (lkey, page, mut t) = self
-                    .last_removed
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or_else(|| anyhow!("nothing to undo"))?;
-                if lkey != key {
-                    anyhow::bail!("nothing to undo on this device");
-                }
-                let i = page_mut(&mut layout, &page)?;
-                let p = &layout.pages[i];
-                let free = !p.tiles.iter().any(|o| {
-                    o.x < t.x + t.w && t.x < o.x + o.w && o.y < t.y + t.h && t.y < o.y + o.h
-                });
-                if !free {
-                    (t.x, t.y) = layout
-                        .free_spot(p, t.w, t.h)
-                        .ok_or_else(|| anyhow!("no room to put it back"))?;
-                }
-                if layout
-                    .pages
-                    .iter()
-                    .any(|p| p.tiles.iter().any(|o| o.id == t.id))
-                {
-                    t.id = unique_id(&layout, &t.id);
-                }
-                layout.pages[i].tiles.push(t);
-            }
-            E::MoveToPage { tile, page } => {
-                let to = page_mut(&mut layout, &page)?;
-                let from = layout
-                    .pages
-                    .iter()
-                    .position(|p| p.tiles.iter().any(|t| t.id == tile))
-                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
-                if from != to {
-                    let ti = layout.pages[from]
-                        .tiles
-                        .iter()
-                        .position(|t| t.id == tile)
-                        .unwrap();
-                    let mut t = layout.pages[from].tiles.remove(ti);
-                    let (x, y) =
-                        layout
-                            .free_spot(&layout.pages[to], t.w, t.h)
-                            .ok_or_else(|| {
-                                anyhow!(
-                                    "no room for a {}x{} control on “{}”",
-                                    t.w,
-                                    t.h,
-                                    layout.pages[to].name
-                                )
-                            })?;
-                    (t.x, t.y) = (x, y);
-                    layout.pages[to].tiles.push(t);
-                }
-            }
-            E::SetLabel { tile, label } => {
-                let t = layout
-                    .pages
-                    .iter_mut()
-                    .flat_map(|p| p.tiles.iter_mut())
-                    .find(|t| t.id == tile)
-                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
-                t.label = label.trim().chars().take(40).collect();
-            }
-            E::SetView { tile, view } => {
-                let t = layout
-                    .pages
-                    .iter_mut()
-                    .flat_map(|p| p.tiles.iter_mut())
-                    .find(|t| t.id == tile)
-                    .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
-                const WEATHER: [&str; 5] = ["sky", "sun", "hourly", "week", "text"];
-                const MUSIC: [&str; 4] = ["vinyl", "visualizer", "lyrics", "upnext"];
-                let weather = matches!(t.kind, TileKind::Weather | TileKind::WeatherView { .. });
-                let music = matches!(t.kind, TileKind::NowPlaying | TileKind::MusicView { .. });
-                t.kind = match view.as_str() {
-                    "weather" if weather => TileKind::Weather,
-                    v if weather && WEATHER.contains(&v) => TileKind::WeatherView { view: v.into() },
-                    "player" if music => TileKind::NowPlaying,
-                    v if music && MUSIC.contains(&v) => TileKind::MusicView { view: v.into() },
-                    _ => anyhow::bail!("`{tile}` can't be shown as `{view}`"),
-                };
-            }
-            E::AddPage { name } => {
-                let id = unique_id(&layout, "page");
-                layout.pages.push(crate::config::PageCfg {
-                    id,
-                    name,
-                    apps: vec![],
-                    tiles: vec![],
-                    parent: None,
-                });
-            }
-            E::AddPageBelow { name, parent } => {
-                let i = page_mut(&mut layout, &parent)?;
-                // Sub-pages hang off a top-level screen.
-                let parent = layout.pages[i].parent.clone().unwrap_or(parent);
-                let id = unique_id(&layout, "page");
-                // After the parent's last sub-page.
-                let at = layout.pages.iter().rposition(|p| p.id == parent || p.parent.as_deref() == Some(parent.as_str())).map_or(layout.pages.len(), |k| k + 1);
-                layout.pages.insert(at, crate::config::PageCfg { id, name, apps: vec![], tiles: vec![], parent: Some(parent) });
-            }
-            E::RemovePage { page } => {
-                if layout.pages.len() <= 1 {
-                    anyhow::bail!("can't remove the last screen");
-                }
-                let i = page_mut(&mut layout, &page)?;
-                let gone = layout.pages.remove(i);
-                // Its sub-pages become screens of their own.
-                for p in layout.pages.iter_mut().filter(|p| p.parent.as_deref() == Some(gone.id.as_str())) {
-                    p.parent = None;
-                }
-            }
-            E::RenamePage { page, name } => {
-                let i = page_mut(&mut layout, &page)?;
-                layout.pages[i].name = name;
-            }
-            E::SetPageApps { page, apps } => {
-                let i = page_mut(&mut layout, &page)?;
-                layout.pages[i].apps = apps
-                    .into_iter()
-                    .map(|a| a.trim().to_lowercase())
-                    .filter(|a| !a.is_empty())
-                    .collect();
-            }
-            E::MovePage { page, index } => {
-                let i = page_mut(&mut layout, &page)?;
-                let p = layout.pages.remove(i);
-                layout
-                    .pages
-                    .insert((index as usize).min(layout.pages.len()), p);
+            edit => {
+                let join = matches!(edit, E::Join { .. });
+                // On a copy: a batch that fails part-way changes nothing.
+                edit_layout(&mut cfg, form, edit, &|| crate::catalog::all(self), &self.last_removed)?;
+                self.replace_config(cfg)?;
+                // Only a change that happened is a step (a refused one isn't).
+                self.history.lock().unwrap().entry(key).or_default().record(now, join);
+                Ok(())
             }
         }
-        cfg.layouts.insert(key, layout);
-        self.replace_config(cfg)
     }
 
     // ---- tile events -----------------------------------------------------
@@ -1092,6 +841,283 @@ fn spawn_input_thread() -> std::sync::mpsc::Sender<InputJob> {
     tx
 }
 
+/// One device's edit-mode history: layouts to go back / forward to.
+#[derive(Default)]
+struct EditHistory {
+    undo: Vec<crate::config::LayoutCfg>,
+    redo: Vec<crate::config::LayoutCfg>,
+}
+
+impl EditHistory {
+    /// A change was made from [before]; a joined one is part of the step
+    /// before it (no new step).
+    fn record(&mut self, before: crate::config::LayoutCfg, join: bool) {
+        if !join || self.undo.is_empty() {
+            self.undo.push(before);
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    /// Undo ([back]) or redo from [now]: the layout to show instead.
+    fn step(&mut self, back: bool, now: crate::config::LayoutCfg) -> anyhow::Result<crate::config::LayoutCfg> {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let prev = from.pop().ok_or_else(|| anyhow!("nothing to {}", if back { "undo" } else { "redo" }))?;
+        to.push(now);
+        Ok(prev)
+    }
+}
+
+/// Where a form's edits (and their history) go: phones and tablets get
+/// their own layout the first time they change a shared one.
+fn history_key(cfg: &Config, form: &str) -> String {
+    if crate::config::FORMS.contains(&form) { form.to_string() } else { cfg.layout_for(form).0.to_string() }
+}
+
+/// Applies [edit] to [form]'s layout in [cfg], without history. A batch
+/// stops at the first edit that fails (the caller drops the copy).
+fn edit_layout(
+    cfg: &mut Config,
+    form: &str,
+    edit: mira_proto::LayoutEdit,
+    items: &dyn Fn() -> Vec<crate::catalog::Item>,
+    last_removed: &std::sync::Mutex<Option<(String, String, crate::config::TileCfg)>>,
+) -> anyhow::Result<()> {
+    use mira_proto::LayoutEdit as E;
+    let edit = match edit {
+        E::Batch { edits } | E::Join { edits } => {
+            for e in edits {
+                edit_layout(cfg, form, e, items, last_removed)?;
+            }
+            return Ok(());
+        }
+        E::BeginEdit | E::Undo | E::Redo => anyhow::bail!("{edit:?} can't be part of a change"),
+        e => e,
+    };
+    // Editing a fallback layout gives this form its own copy.
+    let key = history_key(cfg, form);
+    let mut layout = cfg.layouts[cfg.layout_for(form).0].clone();
+    let page_mut = |l: &mut crate::config::LayoutCfg, id: &str| -> anyhow::Result<usize> {
+        l.pages
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| anyhow!("no page `{id}`"))
+    };
+    match edit {
+        E::BeginEdit | E::Undo | E::Redo | E::Batch { .. } | E::Join { .. } => unreachable!(),
+        E::Place { page, tiles } => {
+            let i = page_mut(&mut layout, &page)?;
+            for p in tiles {
+                let t = layout.pages[i]
+                    .tiles
+                    .iter_mut()
+                    .find(|t| t.id == p.tile)
+                    .ok_or_else(|| anyhow!("no tile `{}` on that page", p.tile))?;
+                (t.x, t.y, t.w, t.h) = (p.x, p.y, p.w, p.h);
+            }
+        }
+        E::Add { page, catalog, at } => {
+            let i = page_mut(&mut layout, &page)?;
+            // Same list the gallery shows (incl. OBS, Home Assistant, feeds…).
+            let item = items()
+                .into_iter()
+                .find(|c| c.id == catalog)
+                .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+            let (w, h) = (item.w.min(layout.cols), item.h.min(layout.rows));
+            let (x, y) = match at {
+                // Dropped on a spot (admin drag & drop): it has to fit there.
+                Some((x, y)) => {
+                    let p = &layout.pages[i];
+                    let free = x + w <= layout.cols
+                        && y + h <= layout.rows
+                        && !p.tiles.iter().any(|o| {
+                            o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h
+                        });
+                    if !free {
+                        anyhow::bail!("no room for a {w}x{h} control there");
+                    }
+                    (x, y)
+                }
+                None => layout
+                    .free_spot(&layout.pages[i], w, h)
+                    .ok_or_else(|| anyhow!("no room for a {w}x{h} control on this screen"))?,
+            };
+            let mut tile = item.tile;
+            tile.id = unique_id(&layout, &catalog);
+            (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
+            layout.pages[i].tiles.push(tile);
+        }
+        E::AddAt { page, catalog, x, y, w, h } => {
+            let i = page_mut(&mut layout, &page)?;
+            let item = items()
+                .into_iter()
+                .find(|c| c.id == catalog)
+                .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+            let p = &layout.pages[i];
+            let fits = w >= 1
+                && h >= 1
+                && x + w <= layout.cols
+                && y + h <= layout.rows
+                && !p.tiles.iter().any(|o| o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h);
+            if !fits {
+                anyhow::bail!("no room for a {w}x{h} widget there");
+            }
+            let mut tile = item.tile;
+            tile.id = unique_id(&layout, &catalog);
+            (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
+            layout.pages[i].tiles.push(tile);
+        }
+        E::Remove { tile } => {
+            let mut removed = None;
+            for p in &mut layout.pages {
+                if let Some(i) = p.tiles.iter().position(|t| t.id == tile) {
+                    removed = Some((p.id.clone(), p.tiles.remove(i)));
+                }
+            }
+            let (page, t) = removed.ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+            *last_removed.lock().unwrap() = Some((key.clone(), page, t));
+        }
+        E::UndoRemove => {
+            let (lkey, page, mut t) = last_removed
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| anyhow!("nothing to undo"))?;
+            if lkey != key {
+                anyhow::bail!("nothing to undo on this device");
+            }
+            let i = page_mut(&mut layout, &page)?;
+            let p = &layout.pages[i];
+            let free = !p.tiles.iter().any(|o| {
+                o.x < t.x + t.w && t.x < o.x + o.w && o.y < t.y + t.h && t.y < o.y + o.h
+            });
+            if !free {
+                (t.x, t.y) = layout
+                    .free_spot(p, t.w, t.h)
+                    .ok_or_else(|| anyhow!("no room to put it back"))?;
+            }
+            if layout
+                .pages
+                .iter()
+                .any(|p| p.tiles.iter().any(|o| o.id == t.id))
+            {
+                t.id = unique_id(&layout, &t.id);
+            }
+            layout.pages[i].tiles.push(t);
+        }
+        E::MoveToPage { tile, page } => {
+            let to = page_mut(&mut layout, &page)?;
+            let from = layout
+                .pages
+                .iter()
+                .position(|p| p.tiles.iter().any(|t| t.id == tile))
+                .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+            if from != to {
+                let ti = layout.pages[from]
+                    .tiles
+                    .iter()
+                    .position(|t| t.id == tile)
+                    .unwrap();
+                let mut t = layout.pages[from].tiles.remove(ti);
+                let (x, y) =
+                    layout
+                        .free_spot(&layout.pages[to], t.w, t.h)
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "no room for a {}x{} control on “{}”",
+                                t.w,
+                                t.h,
+                                layout.pages[to].name
+                            )
+                        })?;
+                (t.x, t.y) = (x, y);
+                layout.pages[to].tiles.push(t);
+            }
+        }
+        E::SetLabel { tile, label } => {
+            let t = layout
+                .pages
+                .iter_mut()
+                .flat_map(|p| p.tiles.iter_mut())
+                .find(|t| t.id == tile)
+                .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+            t.label = label.trim().chars().take(40).collect();
+        }
+        E::SetView { tile, view } => {
+            let t = layout
+                .pages
+                .iter_mut()
+                .flat_map(|p| p.tiles.iter_mut())
+                .find(|t| t.id == tile)
+                .ok_or_else(|| anyhow!("no tile `{tile}`"))?;
+            const WEATHER: [&str; 5] = ["sky", "sun", "hourly", "week", "text"];
+            const MUSIC: [&str; 4] = ["vinyl", "visualizer", "lyrics", "upnext"];
+            let weather = matches!(t.kind, TileKind::Weather | TileKind::WeatherView { .. });
+            let music = matches!(t.kind, TileKind::NowPlaying | TileKind::MusicView { .. });
+            t.kind = match view.as_str() {
+                "weather" if weather => TileKind::Weather,
+                v if weather && WEATHER.contains(&v) => TileKind::WeatherView { view: v.into() },
+                "player" if music => TileKind::NowPlaying,
+                v if music && MUSIC.contains(&v) => TileKind::MusicView { view: v.into() },
+                _ => anyhow::bail!("`{tile}` can't be shown as `{view}`"),
+            };
+        }
+        E::AddPage { name } => {
+            let id = unique_id(&layout, "page");
+            layout.pages.push(crate::config::PageCfg {
+                id,
+                name,
+                apps: vec![],
+                tiles: vec![],
+                parent: None,
+            });
+        }
+        E::AddPageBelow { name, parent } => {
+            let i = page_mut(&mut layout, &parent)?;
+            // Sub-pages hang off a top-level screen.
+            let parent = layout.pages[i].parent.clone().unwrap_or(parent);
+            let id = unique_id(&layout, "page");
+            // After the parent's last sub-page.
+            let at = layout.pages.iter().rposition(|p| p.id == parent || p.parent.as_deref() == Some(parent.as_str())).map_or(layout.pages.len(), |k| k + 1);
+            layout.pages.insert(at, crate::config::PageCfg { id, name, apps: vec![], tiles: vec![], parent: Some(parent) });
+        }
+        E::RemovePage { page } => {
+            if layout.pages.len() <= 1 {
+                anyhow::bail!("can't remove the last screen");
+            }
+            let i = page_mut(&mut layout, &page)?;
+            let gone = layout.pages.remove(i);
+            // Its sub-pages become screens of their own.
+            for p in layout.pages.iter_mut().filter(|p| p.parent.as_deref() == Some(gone.id.as_str())) {
+                p.parent = None;
+            }
+        }
+        E::RenamePage { page, name } => {
+            let i = page_mut(&mut layout, &page)?;
+            layout.pages[i].name = name;
+        }
+        E::SetPageApps { page, apps } => {
+            let i = page_mut(&mut layout, &page)?;
+            layout.pages[i].apps = apps
+                .into_iter()
+                .map(|a| a.trim().to_lowercase())
+                .filter(|a| !a.is_empty())
+                .collect();
+        }
+        E::MovePage { page, index } => {
+            let i = page_mut(&mut layout, &page)?;
+            let p = layout.pages.remove(i);
+            layout
+                .pages
+                .insert((index as usize).min(layout.pages.len()), p);
+        }
+    }
+    cfg.layouts.insert(key, layout);
+    Ok(())
+}
+
 /// `<prefix>-<n>` not used by any tile or page in the layout.
 fn unique_id(layout: &crate::config::LayoutCfg, prefix: &str) -> String {
     let taken: std::collections::HashSet<&str> = layout
@@ -1127,5 +1153,75 @@ mod hold_tests {
         assert!(super::is_mute_toggle(speaker));
         let clock = c.tile("phone", "home-clock").unwrap();
         assert!(!super::is_mute_toggle(clock));
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use mira_proto::LayoutEdit as E;
+
+    fn apply(cfg: &mut Config, edit: E) -> anyhow::Result<()> {
+        edit_layout(cfg, "phone", edit, &Vec::new, &Default::default())
+    }
+
+    fn pages(cfg: &Config) -> Vec<(String, Vec<String>)> {
+        cfg.layouts[cfg.layout_for("phone").0].pages.iter().map(|p| (p.id.clone(), p.tiles.iter().map(|t| t.id.clone()).collect())).collect()
+    }
+
+    #[test]
+    fn carrying_onto_a_new_screen_is_one_step() {
+        let mut cfg = Config::starter();
+        let start = cfg.layouts[cfg.layout_for("phone").0].clone();
+        let first = start.pages[0].id.clone();
+        let tile = start.pages[0].tiles[0].id.clone();
+        let mut h = EditHistory::default();
+        // Held at the edge: a new screen…
+        let before = cfg.layouts[cfg.layout_for("phone").0].clone();
+        apply(&mut cfg, E::AddPage { name: "Screen 9".into() }).unwrap();
+        h.record(before, false);
+        let new = pages(&cfg).last().unwrap().0.clone();
+        // …and the widget let go there (moved, then placed where the finger was).
+        let before = cfg.layouts["phone"].clone();
+        let moved = E::Join { edits: vec![E::MoveToPage { tile: tile.clone(), page: new.clone() }] };
+        apply(&mut cfg, moved).unwrap();
+        h.record(before, true);
+        assert!(pages(&cfg).iter().any(|(p, ts)| *p == new && ts.contains(&tile)));
+        assert_eq!(h.undo.len(), 1, "one step");
+        // One undo: back to before the screen was made.
+        let back = h.step(true, cfg.layouts["phone"].clone()).unwrap();
+        assert_eq!(back.pages.len(), start.pages.len());
+        assert!(back.pages.iter().any(|p| p.id == first && p.tiles.iter().any(|t| t.id == tile)));
+        assert!(h.step(true, back).is_err(), "nothing more to undo");
+    }
+
+    #[test]
+    fn a_batch_is_all_or_nothing() {
+        let mut cfg = Config::starter();
+        let l = cfg.layouts[cfg.layout_for("phone").0].clone();
+        let (a, b) = (l.pages[0].id.clone(), l.pages.get(1).map(|p| p.id.clone()));
+        let tile = l.pages[0].tiles[0].id.clone();
+        let mut copy = cfg.clone();
+        let edits = vec![
+            E::MoveToPage { tile: tile.clone(), page: b.clone().unwrap_or(a.clone()) },
+            E::Place { page: "nowhere".into(), tiles: vec![] },
+        ];
+        assert!(apply(&mut copy, E::Batch { edits }).is_err());
+        // The caller keeps its own copy: nothing moved.
+        assert_eq!(pages(&cfg), pages(&Config::starter()));
+        // Undo/redo can't hide inside a batch.
+        assert!(apply(&mut cfg, E::Batch { edits: vec![E::Undo] }).is_err());
+    }
+
+    #[test]
+    fn a_join_with_nothing_before_it_is_a_step() {
+        let mut h = EditHistory::default();
+        let l = Config::starter().layouts.values().next().unwrap().clone();
+        h.record(l.clone(), true);
+        assert_eq!(h.undo.len(), 1);
+        h.redo.push(l.clone());
+        h.record(l, true);
+        assert_eq!(h.undo.len(), 1);
+        assert!(h.redo.is_empty(), "a change clears redo");
     }
 }

@@ -270,6 +270,11 @@ pub enum LayoutEdit {
     Batch {
         edits: Vec<LayoutEdit>,
     },
+    /// Several edits that finish the change before them (no undo step of
+    /// their own): a widget carried onto the screen made for it.
+    Join {
+        edits: Vec<LayoutEdit>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -1044,6 +1049,17 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks",
+            ]
+        );
+    }
+
+    #[test]
+    fn layout_edits_keep_their_places() {
+        assert_eq!(
+            names::<LayoutEdit>(),
+            [
+                "Place", "Add", "Remove", "AddPage", "RemovePage", "RenamePage", "MovePage", "SetPageApps", "MoveToPage",
+                "SetLabel", "UndoRemove", "AddPageBelow", "SetView", "BeginEdit", "Undo", "Redo", "AddAt", "Batch", "Join",
             ]
         );
     }
