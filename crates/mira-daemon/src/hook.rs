@@ -1,0 +1,257 @@
+//! `mirad hook`: the Claude Code hook client.
+//!
+//! Claude Code runs it for every tool call, so it has to start and finish
+//! fast. It runs before the tokio runtime, clap and logging are set up, and
+//! talks plain HTTP/1.1 over a std `TcpStream` to the admin port on
+//! loopback: building a reqwest client alone (OpenSSL, CA store) cost ~8 ms
+//! of the old ~12 ms per call, for a request that never uses TLS.
+//!
+//! Semantics are unchanged: any problem (daemon not running, bad input,
+//! timeout, non-2xx answer) prints nothing, which leaves the decision to the
+//! terminal. It never answers "allow" on its own.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+/// What to do with the hook event on stdin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Decision hook: wait for the phone's answer and print it.
+    Ask,
+    /// Observer hook (session status for the AI widget): fire and forget,
+    /// print nothing. Replaces the `curl … /api/claude-hook` command.
+    Observe,
+}
+
+/// The `hook` subcommand, found without clap: `mirad [--admin ADDR] hook
+/// [--observe]`. `None` when this isn't a hook call (or has something we
+/// don't parse here), so the normal startup and clap handle it.
+pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
+    let mut admin: SocketAddr = ([127, 0, 0, 1], 7700).into();
+    let mut it = args.iter().skip(1);
+    let mut hook = false;
+    let mut mode = Mode::Ask;
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--admin" => admin = it.next()?.parse().ok()?,
+            s if s.starts_with("--admin=") => admin = s["--admin=".len()..].parse().ok()?,
+            "hook" if !hook => hook = true,
+            "--observe" if hook => mode = Mode::Observe,
+            _ => return None,
+        }
+    }
+    hook.then_some((admin, mode))
+}
+
+pub fn run(admin: SocketAddr, mode: Mode) {
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() {
+        return;
+    }
+    let (path, body, wait) = match mode {
+        // Sent as is, like curl did: the daemon parses it.
+        Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
+        Mode::Ask => {
+            let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&input) else {
+                return;
+            };
+            // Our parent is Claude Code (or a shell it started): its terminal
+            // is what "Open on PC" brings forward.
+            #[cfg(unix)]
+            {
+                v["mira_pid"] = std::os::unix::process::parent_id().into();
+            }
+            let Ok(body) = serde_json::to_vec(&v) else { return };
+            ("/api/claude-ask", body, ask_wait())
+        }
+    };
+    if let Some(answer) = post(admin, path, &body, wait)
+        && mode == Mode::Ask
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&answer);
+        let _ = out.flush();
+    }
+}
+
+/// How long the observer may take (curl had `-m 2`).
+const OBSERVE_WAIT: Duration = Duration::from_secs(2);
+
+/// A little longer than the daemon waits, and shorter than Claude Code's
+/// timeout for the hook.
+pub fn ask_wait() -> Duration {
+    crate::asks::WAIT + Duration::from_secs(5)
+}
+
+/// POSTs JSON and returns the body of a 2xx answer. `None` on any failure
+/// or when the whole exchange takes longer than `wait`.
+fn post(addr: SocketAddr, path: &str, body: &[u8], wait: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + wait;
+    let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+    let mut s = TcpStream::connect_timeout(&addr, left()?).ok()?;
+    let _ = s.set_nodelay(true);
+    s.set_write_timeout(left()).ok()?;
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    // One write: header and body in the same segment.
+    let mut req = head.into_bytes();
+    req.extend_from_slice(body);
+    s.write_all(&req).ok()?;
+    let mut resp = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        s.set_read_timeout(left()).ok()?;
+        match s.read(&mut buf) {
+            Ok(0) => return parse_response(&resp, true).flatten(),
+            Ok(n) => resp.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None, // timed out or reset: no answer
+        }
+        // Done as soon as the whole answer is in (no wait for the close).
+        if let Some(r) = parse_response(&resp, false) {
+            return r;
+        }
+        if resp.len() > 16 << 20 {
+            return None;
+        }
+    }
+}
+
+/// `None`: not complete yet. `Some(None)`: complete, but no answer (not a
+/// 2xx, malformed). `Some(Some(body))`: the answer. `eof`: the server
+/// closed, so a body without a length ends here (and a short one is cut off).
+fn parse_response(resp: &[u8], eof: bool) -> Option<Option<Vec<u8>>> {
+    let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return eof.then_some(None);
+    };
+    let Ok(head) = std::str::from_utf8(&resp[..end]) else { return Some(None) };
+    let rest = &resp[end + 4..];
+    let mut lines = head.split("\r\n");
+    let status = lines.next().and_then(|l| l.split(' ').nth(1)).and_then(|c| c.parse::<u16>().ok());
+    if !status.is_some_and(|c| (200..300).contains(&c)) {
+        return Some(None);
+    }
+    let mut len = None;
+    let mut chunked = false;
+    for l in lines {
+        let Some((k, v)) = l.split_once(':') else { return Some(None) };
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("content-length") {
+            let Ok(n) = v.parse::<usize>() else { return Some(None) };
+            len = Some(n);
+        } else if k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        }
+    }
+    let done = if chunked {
+        dechunk(rest)
+    } else if let Some(n) = len {
+        (rest.len() >= n).then(|| rest[..n].to_vec())
+    } else if eof {
+        Some(rest.to_vec())
+    } else {
+        None
+    };
+    match done {
+        Some(b) => Some(Some(b)),
+        None => eof.then_some(None),
+    }
+}
+
+fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let eol = b.windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(&b[..eol]).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        b = &b[eol + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if b.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&b[..size]);
+        b = &b[size + 2..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn finds_hook_calls_only() {
+        let def: SocketAddr = "127.0.0.1:7700".parse().unwrap();
+        assert_eq!(fast_args(&args(&["mirad", "hook"])), Some((def, Mode::Ask)));
+        assert_eq!(fast_args(&args(&["mirad", "hook", "--observe"])), Some((def, Mode::Observe)));
+        let a: SocketAddr = "127.0.0.1:17700".parse().unwrap();
+        assert_eq!(fast_args(&args(&["mirad", "--admin", "127.0.0.1:17700", "hook"])), Some((a, Mode::Ask)));
+        assert_eq!(fast_args(&args(&["mirad", "--admin=127.0.0.1:17700", "hook", "--observe"])), Some((a, Mode::Observe)));
+        assert_eq!(fast_args(&args(&["mirad"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "--no-tray"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "autostart", "on"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "hook", "--help"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "--observe", "hook"])), None);
+    }
+
+    #[test]
+    fn parses_answers() {
+        let p = |b: &[u8]| parse_response(b, false);
+        let ok = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}";
+        assert_eq!(p(ok), Some(Some(b"{}".to_vec())));
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\n\r\n";
+        assert_eq!(p(chunked), Some(Some(b"{\"a\":1}".to_vec())));
+        // Not all there yet: keep reading. Cut off by the close: no answer.
+        let short = b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n{}";
+        assert_eq!(p(short), None);
+        assert_eq!(parse_response(short, true), Some(None));
+        assert_eq!(p(b"HTTP/1.1 200 OK\r\n"), None);
+        // Not a success: no answer (the terminal decides).
+        assert_eq!(p(b"HTTP/1.1 500 Internal\r\ncontent-length: 2\r\n\r\n{}"), Some(None));
+        // No length: the body runs to the close.
+        assert_eq!(parse_response(b"HTTP/1.0 200 OK\r\n\r\n{}", true), Some(Some(b"{}".to_vec())));
+    }
+
+    #[test]
+    fn round_trip_and_timeout() {
+        use std::net::TcpListener;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            {
+                let (mut c, _) = l.accept().unwrap();
+                let mut got = Vec::new();
+                let mut b = [0u8; 1024];
+                while !got.ends_with(b"{\"x\":1}") {
+                    let n = c.read(&mut b).unwrap();
+                    got.extend_from_slice(&b[..n]);
+                }
+                assert!(got.starts_with(b"POST /api/claude-ask HTTP/1.1\r\n"));
+                // The answer may come in pieces; the connection stays open.
+                c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n{\"y\"").unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                c.write_all(b"}").unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            // A second connection that never answers.
+            let (_c2, _) = l.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        let t0 = Instant::now();
+        let r = post(addr, "/api/claude-ask", b"{\"x\":1}", Duration::from_secs(5));
+        assert_eq!(r, Some(b"{\"y\"}".to_vec()));
+        assert!(t0.elapsed() < Duration::from_millis(250), "returned once complete");
+        let t0 = Instant::now();
+        assert_eq!(post(addr, "/api/claude-ask", b"{}", Duration::from_millis(150)), None);
+        assert!(t0.elapsed() < Duration::from_millis(450));
+        t.join().unwrap();
+    }
+}

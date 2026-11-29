@@ -20,31 +20,41 @@ pub struct Pactl {
 }
 
 impl Pactl {
+    /// Returns at once; the state fills in from the background. Reading it
+    /// takes five pactl calls (~40 ms), and while PipeWire is restarting or
+    /// not up yet (e.g. a Bluetooth device just connected, or right after
+    /// login) it can take seconds: the daemon shouldn't wait for either
+    /// before it listens. Phones get the state as soon as it's read.
     pub async fn start() -> Result<Self> {
-        // PipeWire may be restarting right now (e.g. a Bluetooth device just
-        // connected): retry for a few seconds rather than give up on audio.
-        let mut initial = None;
-        for attempt in 0..10 {
-            match read_state().await {
-                Ok(st) => {
-                    initial = Some(st);
-                    break;
-                }
-                // No pactl at all: audio control really isn't available.
-                Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(PlatformError::Io(e));
-                }
-                Err(e) => {
-                    debug!(%e, attempt, "audio not ready yet");
-                    tokio::time::sleep(Duration::from_millis(800)).await;
+        // No pactl at all: audio control really isn't available.
+        if !on_path("pactl") {
+            return Err(PlatformError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "pactl not found",
+            )));
+        }
+        let (tx, rx) = watch::channel(AudioState::default());
+        tokio::spawn(async move {
+            // Retry for a few seconds rather than give up on audio; the
+            // watch loop keeps trying after that.
+            for attempt in 0..10 {
+                match read_state().await {
+                    Ok(st) => {
+                        tx.send_replace(st);
+                        break;
+                    }
+                    Err(e) if attempt == 9 => {
+                        debug!(%e, "audio not ready yet");
+                        warn!("audio server not reachable yet; will keep trying");
+                    }
+                    Err(e) => {
+                        debug!(%e, attempt, "audio not ready yet");
+                        tokio::time::sleep(Duration::from_millis(800)).await;
+                    }
                 }
             }
-        }
-        if initial.is_none() {
-            warn!("audio server not reachable yet; will keep trying");
-        }
-        let (tx, rx) = watch::channel(initial.unwrap_or_default());
-        tokio::spawn(watch_loop(tx));
+            watch_loop(tx).await;
+        });
         Ok(Self { state: rx })
     }
 
@@ -125,6 +135,12 @@ impl Pactl {
             }
         })
     }
+}
+
+/// Whether `exe` is a file in one of the PATH directories (what spawning it
+/// would find), without spawning anything.
+fn on_path(exe: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
 }
 
 async fn watch_loop(tx: watch::Sender<AudioState>) {

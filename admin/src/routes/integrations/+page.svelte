@@ -68,8 +68,13 @@
 	}
 
 	let hooksInstalled = $state<boolean | null>(null);
+	// Installed by an older Mira (observer through curl): reconnecting swaps
+	// in the faster `mirad hook --observe`.
+	let hooksOutdated = $state(false);
 	onMount(async () => {
-		hooksInstalled = (await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }))).installed;
+		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }));
+		hooksInstalled = s.installed;
+		hooksOutdated = !!s.outdated;
 	});
 	// Adds (or removes) only Mira's entries in every profile's settings.json;
 	// the daemon backs each file up first (settings.json.mira-backup).
@@ -82,7 +87,10 @@
 			: on
 				? 'Claude Code connected. New sessions ask on the phone (backup saved next to each settings.json).'
 				: "Claude Code disconnected. Mira's hooks are gone; your other hooks are untouched.";
-		if (!r.error) hooksInstalled = on;
+		if (!r.error) {
+			hooksInstalled = on;
+			hooksOutdated = false;
+		}
 	}
 
 	// OBS & Home Assistant
@@ -568,7 +576,7 @@
 	</p>
 	{#if ints.claude_quota}{@render paused()}{/if}
 	{#if hooksInstalled}
-		<div class="row"><p class="ok">Claude Code connected.</p><button onclick={() => connectClaude(false)}>Disconnect</button></div>
+		<div class="row"><p class="ok">Claude Code connected.</p>{#if hooksOutdated}<button onclick={() => connectClaude(true)}>Update hooks</button>{/if}<button onclick={() => connectClaude(false)}>Disconnect</button></div>
 	{:else if hooksInstalled === false}
 		<button onclick={() => connectClaude(true)}>Connect Claude Code</button>
 	{/if}

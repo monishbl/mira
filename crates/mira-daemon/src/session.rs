@@ -99,10 +99,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     }
     let feeds = feeds_rx.borrow_and_update().clone();
     push_feeds(&hub, &send, feeds, &mut sent_feeds, &mut sent_art).await;
-    let notes = hub.config.borrow().notes.clone();
-    send(ServerMsg::Notes(notes)).await;
-    let cities = hub.config.borrow().integrations.world_cities.clone();
-    send(ServerMsg::WorldCities { cities }).await;
+    let mut sent = Sent::default();
+    let cfg = cfg_rx.borrow_and_update().clone();
+    send_notes(&send, &cfg, &mut sent).await;
     let mut sent_offline = hub.offline();
     send(ServerMsg::Offline { on: sent_offline }).await;
     let services = services_rx.borrow_and_update().clone();
@@ -131,7 +130,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             if let ClientMsg::Hello { device_name: n, .. } = &msg {
                                 device_name = n.clone();
                             }
-                            handle(&hub, &send, msg, &mut form, &mut media, peer).await;
+                            handle(&hub, &send, msg, &mut form, &mut media, &mut sent, peer).await;
                             if !had_form && form.is_some() {
                                 let _ = hub.events.send(crate::hub::HubEvent::PhoneConnected(device_name.clone()));
                             }
@@ -164,25 +163,24 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 }
             }
             Ok(()) = cfg_rx.changed() => {
-                let notes = cfg_rx.borrow().notes.clone();
-                send(ServerMsg::Notes(notes)).await;
-                let cities = cfg_rx.borrow().integrations.world_cities.clone();
-                send(ServerMsg::WorldCities { cities }).await;
-                let offline = cfg_rx.borrow().offline;
+                // Only what changed goes out: an edit on one screen used to
+                // resend notes, cities, the whole layout, the gallery and
+                // every tile state to every phone.
+                let cfg = cfg_rx.borrow_and_update().clone();
+                send_notes(&send, &cfg, &mut sent).await;
+                let offline = cfg.offline;
                 if offline != sent_offline {
                     sent_offline = offline;
                     send(ServerMsg::Offline { on: offline }).await;
                 }
-                let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
-                if let Some(layout) = layout {
-                    send(ServerMsg::Layout(layout)).await;
-                    let links = form.as_deref().map(|f| cfg_rx.borrow().page_parents(f)).unwrap_or_default();
-                    send(ServerMsg::PageParents { links }).await;
-                    let catalog = catalog_for(&hub);
-                    send(ServerMsg::Catalog(catalog)).await;
-                    send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(&hub) }).await;
+                if let Some(f) = form.as_deref() {
+                    send_view(&hub, &send, &cfg, f, &mut sent).await;
                 }
-                sent_states.clear();
+                // Changed states only: the phone keeps tile states across a
+                // new layout (it drops them only on a new session), and a
+                // new tile has no state here yet, so it gets one. Resending
+                // all of them made a one-tile edit dozens of messages, each a
+                // redraw on the phone.
                 push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = apk_rx.changed() => {
@@ -198,8 +196,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             Ok(()) = obs_rx.changed() => {
                 obs_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
-                let catalog = catalog_for(&hub);
-                send(ServerMsg::Catalog(catalog)).await; // scenes may have changed
+                if form.is_some() {
+                    send_catalog(&hub, &send, &mut sent).await; // scenes may have changed
+                }
             }
             Ok(e) = hub_events.recv() => {
                 if let (crate::hub::HubEvent::ShowPage(p), Some(f)) = (e, form.as_deref()) {
@@ -343,6 +342,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 if media.stats.is_some() {
                     send(ServerMsg::Sensors(se)).await;
                 }
+                // What this PC can show follows the sensors (read once at
+                // start, in the background).
+                if form.is_some() {
+                    send_unsupported(&hub, &send, &mut sent).await;
+                }
             }
         }
     }
@@ -389,6 +393,7 @@ async fn handle<F, Fut>(
     msg: ClientMsg,
     form: &mut Option<String>,
     media: &mut Media,
+    sent: &mut Sent,
     peer: mira_link::secure::Peer,
 ) where
     F: Fn(ServerMsg) -> Fut,
@@ -417,13 +422,10 @@ async fn handle<F, Fut>(
             if let Some(k) = peer.key() {
                 hub.security.trust(&k, &device_name); // keeps the name fresh
             }
-            let layout = hub.config.borrow().layout(&device_form);
-            send(ServerMsg::Layout(layout)).await;
-            let links = hub.config.borrow().page_parents(&device_form);
-            send(ServerMsg::PageParents { links }).await;
-            let catalog = catalog_for(hub);
-            send(ServerMsg::Catalog(catalog)).await;
-            send(ServerMsg::Unsupported { catalog: crate::catalog::unsupported(hub) }).await;
+            // A (re-)Hello gets the whole view.
+            sent.clear_view();
+            let cfg = hub.config.borrow().clone();
+            send_view(hub, send, &cfg, &device_form, sent).await;
             let on = *hub.dnd.borrow();
             send(ServerMsg::Dnd { on }).await;
             let offer = hub.apk.borrow().clone();
@@ -749,8 +751,85 @@ fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<Strin
         .map(|p| p.id)
 }
 
-fn catalog_for(hub: &Hub) -> Vec<mira_proto::CatalogEntry> {
-    crate::catalog::entries(hub)
+/// What this phone last got of the config-derived messages, so a change
+/// sends only the parts that differ. `None`: not sent yet.
+#[derive(Default)]
+struct Sent {
+    notes: Option<Vec<mira_proto::Note>>,
+    cities: Option<Vec<String>>,
+    layout: Option<mira_proto::Layout>,
+    parents: Option<Vec<(String, String)>>,
+    catalog: Option<Arc<Vec<mira_proto::CatalogEntry>>>,
+    unsupported: Option<Vec<String>>,
+}
+
+impl Sent {
+    fn clear_view(&mut self) {
+        (self.layout, self.parents, self.catalog, self.unsupported) = (None, None, None, None);
+    }
+}
+
+/// Checklists and world clock cities, when they changed.
+async fn send_notes<F, Fut>(send: &F, cfg: &crate::config::Config, sent: &mut Sent)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    if sent.notes.as_ref() != Some(&cfg.notes) {
+        sent.notes = Some(cfg.notes.clone());
+        send(ServerMsg::Notes(cfg.notes.clone())).await;
+    }
+    let cities = &cfg.integrations.world_cities;
+    if sent.cities.as_ref() != Some(cities) {
+        sent.cities = Some(cities.clone());
+        send(ServerMsg::WorldCities { cities: cities.clone() }).await;
+    }
+}
+
+/// Layout, sub-page links, gallery and unsupported entries, each only when
+/// it changed (in the order a Hello always sent them).
+async fn send_view<F, Fut>(hub: &Hub, send: &F, cfg: &crate::config::Config, form: &str, sent: &mut Sent)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let layout = cfg.layout(form);
+    if sent.layout.as_ref() != Some(&layout) {
+        sent.layout = Some(layout.clone());
+        send(ServerMsg::Layout(layout)).await;
+    }
+    let links = cfg.page_parents(form);
+    if sent.parents.as_ref() != Some(&links) {
+        sent.parents = Some(links.clone());
+        send(ServerMsg::PageParents { links }).await;
+    }
+    send_catalog(hub, send, sent).await;
+}
+
+/// The gallery (and so what this PC can't show), if it changed.
+async fn send_catalog<F, Fut>(hub: &Hub, send: &F, sent: &mut Sent)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let catalog = crate::catalog::entries(hub);
+    if !sent.catalog.as_ref().is_some_and(|c| Arc::ptr_eq(c, &catalog) || **c == *catalog) {
+        sent.catalog = Some(catalog.clone());
+        send(ServerMsg::Catalog((*catalog).clone())).await;
+    }
+    send_unsupported(hub, send, sent).await;
+}
+
+async fn send_unsupported<F, Fut>(hub: &Hub, send: &F, sent: &mut Sent)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let un = crate::catalog::unsupported(hub);
+    if sent.unsupported.as_ref() != Some(&un) {
+        sent.unsupported = Some(un.clone());
+        send(ServerMsg::Unsupported { catalog: un }).await;
+    }
 }
 
 /// Sends only the feeds that changed since the last push.

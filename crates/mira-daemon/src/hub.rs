@@ -119,6 +119,11 @@ pub enum HubEvent {
 
 impl Hub {
     pub async fn start(config_path: PathBuf, lan_urls: Vec<String>) -> anyhow::Result<Arc<Self>> {
+        // Building the HTTP client loads the TLS library and the system's CA
+        // certificates (~8 ms): alongside the rest of the start, not before it.
+        let http = tokio::task::spawn_blocking(|| {
+            crate::net::Net::new(reqwest::Client::builder().timeout(Duration::from_secs(5)))
+        });
         let cfg = Config::load_or_init(&config_path)
             .with_context(|| format!("loading {}", config_path.display()))?;
         info!(path = %config_path.display(), "config loaded");
@@ -143,11 +148,6 @@ impl Hub {
 
         let (stats_tx, stats_rx) = watch::channel(SysStats::default());
         let (sensors_tx, sensors_rx) = watch::channel(mira_proto::Sensors::default());
-        // One look at the sensors at start: what this PC can show.
-        let sensors_once = tokio::task::spawn_blocking(|| mira_platform::stats::Sampler::new().map(|mut s| s.sensors()).unwrap_or_default())
-            .await
-            .unwrap_or_default();
-        sensors_tx.send_replace(sensors_once);
         let stats_watchers: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let stats_admin: Arc<std::sync::atomic::AtomicU64> = Arc::default();
         let (w, a) = (stats_watchers.clone(), stats_admin.clone());
@@ -159,6 +159,10 @@ impl Hub {
                     return;
                 }
             };
+            // One look at the sensors at start: what this PC can show. Here
+            // rather than awaited in Hub::start: the hwmon scan takes ~90 ms,
+            // and phones learn of changes through the watch anyway.
+            sensors_tx.send_replace(sampler.sensors());
             let mut idle = true;
             let mut n = 0u32;
             while !stats_tx.is_closed() {
@@ -191,6 +195,7 @@ impl Hub {
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
         let offline = cfg.offline;
+        let http = http.await.context("starting the HTTP client")??;
         let hub = Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
             config_path,
@@ -204,7 +209,7 @@ impl Hub {
             toggles: watch::Sender::new(HashMap::new()),
             held: std::sync::Mutex::new(HashMap::new()),
             input: spawn_input_thread(),
-            http: crate::net::Net::new(reqwest::Client::builder().timeout(Duration::from_secs(5)))?,
+            http,
             lan_urls,
             focus: mira_platform::focus::watch(),
             plugins: std::sync::RwLock::new(Arc::new(crate::plugins::PluginHost::load(
@@ -1258,12 +1263,19 @@ fn unique_id(layout: &crate::config::LayoutCfg, prefix: &str) -> String {
 /// How long a press must last to count as a hold.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(350);
 
-/// A toggle bound to a mute (`mute:…`) whose press toggles it: tap toggles,
-/// holding flips it only while held.
+/// Broadcasts first, then saves: phones (on other workers) start sending
+/// the change while the backup and the write happen here. The save still
+/// completes before this returns, under the caller's config lock, so saves
+/// stay in order. If it fails, the old config comes back, so memory, disk
+/// and phones agree again, as when nothing was broadcast before the save.
 fn commit_config(tx: &watch::Sender<Arc<Config>>, path: &std::path::Path, cfg: Config) -> anyhow::Result<()> {
     cfg.validate().map_err(anyhow::Error::msg)?;
-    cfg.save(path)?;
-    tx.send_replace(Arc::new(cfg));
+    let cfg = Arc::new(cfg);
+    let old = tx.send_replace(cfg.clone());
+    if let Err(e) = cfg.save(path) {
+        tx.send_replace(old);
+        return Err(e);
+    }
     info!("config updated");
     Ok(())
 }
@@ -1311,6 +1323,8 @@ fn set_offline_in(
     r
 }
 
+/// A toggle bound to a mute (`mute:…`) whose press toggles it: tap toggles,
+/// holding flips it only while held.
 fn is_mute_toggle(t: &crate::config::TileCfg) -> bool {
     t.kind == TileKind::Toggle
         && t.bind.as_deref().is_some_and(|b| b.starts_with("mute:"))

@@ -9,6 +9,7 @@ mod catalog;
 mod config;
 mod discord;
 mod feeds;
+mod hook;
 mod hub;
 mod integrations;
 mod extras;
@@ -82,7 +83,12 @@ enum Cmd {
     },
     /// Claude Code decision hook: forwards the request on stdin to the
     /// running daemon and prints its answer (nothing = ask in the terminal).
-    Hook,
+    Hook {
+        /// Observer hook: only tell the daemon (AI widget status), print
+        /// nothing.
+        #[arg(long)]
+        observe: bool,
+    },
 }
 
 pub struct AppState {
@@ -90,16 +96,46 @@ pub struct AppState {
     pub hub: Arc<Hub>,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
-    // The Spotify sign-in redirects back to the admin panel, wherever it is.
-    feeds::music::set_admin_addr(args.admin);
-    // Before logging starts: Claude Code reads this command's stdout.
-    if let Some(Cmd::Hook) = &args.cmd {
-        hook(args.admin).await;
+fn main() -> anyhow::Result<()> {
+    // `mirad hook` runs on every Claude Code tool call: answer it before
+    // building the runtime, parsing with clap or starting logging (its
+    // stdout is read by Claude Code).
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some((admin, mode)) = hook::fast_args(&argv) {
+        hook::run(admin, mode);
         return Ok(());
     }
+    let args = Args::parse();
+    if let Some(Cmd::Hook { observe }) = &args.cmd {
+        let mode = if *observe { hook::Mode::Observe } else { hook::Mode::Ask };
+        hook::run(args.admin, mode);
+        return Ok(());
+    }
+    runtime().block_on(daemon(args))
+}
+
+/// The daemon's runtime. Two workers are plenty: the work is many small
+/// I/O-bound tasks, and with a worker per CPU (12 here) under the unit's
+/// MALLOC_ARENA_MAX=2 the workers fought over the allocator: ~300 context
+/// switches and ~2 ms CPU per /api/catalog request under load, against
+/// ~1 and ~0.2 ms with two. Blocking work (pactl, plugins, sensors) goes to
+/// the blocking pool, capped so a burst can't grow hundreds of threads.
+/// TOKIO_WORKER_THREADS still overrides the worker count.
+fn runtime() -> tokio::runtime::Runtime {
+    let mut b = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
+        b.worker_threads(cpus.clamp(1, 2));
+    }
+    b.max_blocking_threads(64)
+        .enable_all()
+        .build()
+        .expect("building the tokio runtime")
+}
+
+async fn daemon(args: Args) -> anyhow::Result<()> {
+    // The Spotify sign-in redirects back to the admin panel, wherever it is.
+    feeds::music::set_admin_addr(args.admin);
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -166,7 +202,13 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
-    let (server, mut incoming) = Server::new(LinkConfig::default());
+    // A phone whose connection was closed (the app was killed) doesn't stay
+    // listed for a minute; one that went quiet (Wi-Fi drop, phone asleep)
+    // still gets the full linger to come back and resume.
+    let (server, mut incoming) = Server::new(LinkConfig {
+        linger_closed: std::time::Duration::from_secs(10),
+        ..LinkConfig::default()
+    });
     let state = Arc::new(AppState {
         server,
         hub: hub.clone(),
@@ -339,44 +381,4 @@ async fn bind_retry(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener
             r => return r,
         }
     }
-}
-
-/// `mirad hook`: never fails or blocks Claude Code for long. Any problem
-/// (daemon not running, bad input) prints nothing, which leaves the
-/// decision to the terminal.
-async fn hook(admin: SocketAddr) {
-    use std::io::Read;
-    let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_err() {
-        return;
-    }
-    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&input) else {
-        return;
-    };
-    // Our parent is Claude Code (or a shell it started): its terminal is
-    // what "Open on PC" brings forward.
-    #[cfg(unix)]
-    {
-        v["mira_pid"] = std::os::unix::process::parent_id().into();
-    }
-    let Ok(http) = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(ai_hook_wait())
-        .build()
-    else {
-        return;
-    };
-    let url = format!("http://{admin}/api/claude-ask");
-    if let Ok(r) = http.post(url).json(&v).send().await
-        && r.status().is_success()
-        && let Ok(body) = r.text().await
-    {
-        print!("{body}");
-    }
-}
-
-/// A little longer than the daemon waits, and shorter than Claude Code's
-/// timeout for the hook.
-fn ai_hook_wait() -> std::time::Duration {
-    asks::WAIT + std::time::Duration::from_secs(5)
 }

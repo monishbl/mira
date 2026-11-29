@@ -207,6 +207,9 @@ pub(crate) fn spawn(id: SessionId, token: Token, cfg: LinkConfig) -> (SessionHan
 
 type PathId = u64;
 
+/// Why a path went down when its transport ended (vs. a heartbeat timeout).
+const CLOSED: &str = "transport closed";
+
 struct PathState {
     kind: PathKind,
     tx: mpsc::Sender<Frame>,
@@ -419,7 +422,7 @@ impl Actor {
 
     fn on_frame(&mut self, pid: PathId, frame: Option<Frame>) {
         let Some(frame) = frame else {
-            self.kill_path(pid, "transport closed");
+            self.kill_path(pid, CLOSED);
             return;
         };
         let Some(p) = self.paths.get_mut(&pid) else {
@@ -534,7 +537,8 @@ impl Actor {
             self.emit(Event::PathDown(p.kind));
         }
         if self.paths.is_empty() && self.linger_deadline.is_none() {
-            self.linger_deadline = Some(Instant::now() + self.cfg.linger);
+            let linger = if why == CLOSED { self.cfg.linger_closed } else { self.cfg.linger };
+            self.linger_deadline = Some(Instant::now() + linger);
         }
         if self.active == Some(pid) {
             self.active = None;

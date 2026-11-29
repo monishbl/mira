@@ -12,7 +12,8 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 mira-link = { path = "crates/mira-link" }
 mira-proto = { path = "crates/mira-proto" }
-tokio = { version = "1", features = ["full"] }
+# Everything but `signal` and `parking_lot` ("full" minus what no crate here uses).
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "io-std", "fs"] }
 futures = "0.3"
 bytes = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
@@ -25,11 +26,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.9"
 axum = { version = "0.8", features = ["ws"] }
-tokio-tungstenite = "0.30"
+# Same version axum 0.8 uses, so only one tungstenite is built.
+tokio-tungstenite = "0.29"
 clap = { version = "4", features = ["derive"] }
 
-# Small, fast release builds (mirad and the phone's Rust library).
+# Small, fast release builds (mirad and the phone's Rust library). Fat LTO
+# with one codegen unit: smaller and a little faster than thin/4, for a
+# longer release build (debug builds are unaffected). panic stays "unwind":
+# tokio contains a panicking task instead of taking the daemon down.
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
 strip = true

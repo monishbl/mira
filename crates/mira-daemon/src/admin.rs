@@ -230,12 +230,10 @@ async fn run_action(State(st): St, Json(action): Json<Action>) -> Response {
     }
 }
 
-async fn catalog(State(st): St) -> Json<serde_json::Value> {
-    let items: Vec<_> = crate::catalog::all(&st.hub)
-        .into_iter()
-        .map(|i| json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
-        .collect();
-    Json(json!(items))
+/// Built and encoded once per gallery change (see [`crate::catalog::built`]).
+async fn catalog(State(st): St) -> Response {
+    let body = crate::catalog::built(&st.hub).admin_json.clone();
+    ([(axum::http::header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -548,7 +546,10 @@ async fn ai_overview(State(st): St) -> Json<mira_proto::AiOverview> {
     Json(st.hub.ai.overview.borrow().clone())
 }
 
-const HOOK_CMD: &str = "curl -s -m 2 -X POST http://127.0.0.1:7700/api/claude-hook -H 'content-type: application/json' --data-binary @- >/dev/null 2>&1 || true";
+/// The observer hook used before `mirad hook --observe` (spawning curl took
+/// ~4 ms per event, two events per tool call). Still recognised, so it is
+/// replaced on the next connect and removed on disconnect.
+const OLD_HOOK_CMD: &str = "/api/claude-hook";
 const HOOK_EVENTS: &[&str] = &[
     "Notification",
     "Stop",
@@ -589,10 +590,19 @@ fn ask_cmd() -> String {
     format!("\"{exe}\" hook")
 }
 
+/// The observer hook: the same mirad, posting the event and printing
+/// nothing (it reads the event on stdin, like the decision hook). `|| true`
+/// as with curl before: an observer must never fail a tool call (an older
+/// mirad at this path would reject `--observe` with exit code 2, which
+/// Claude Code treats as "block").
+fn observe_cmd(ask: &str) -> String {
+    format!("{ask} --observe || true")
+}
+
 /// One of Mira's handlers (the observer or the decision hook)?
 fn is_mira(h: &serde_json::Value) -> bool {
     let c = h["command"].as_str().unwrap_or_default();
-    c.contains("/api/claude-hook") || (c.contains("mirad") && c.ends_with("\" hook"))
+    c.contains(OLD_HOOK_CMD) || (c.contains("mirad") && (c.ends_with("\" hook") || c.contains("\" hook --observe")))
 }
 
 fn has_handler(v: &serde_json::Value, event: &str, f: impl Fn(&str) -> bool) -> bool {
@@ -601,24 +611,34 @@ fn has_handler(v: &serde_json::Value, event: &str, f: impl Fn(&str) -> bool) -> 
     })
 }
 
+fn is_observer(c: &str) -> bool {
+    c.contains(OLD_HOOK_CMD) || c.contains("\" hook --observe")
+}
+
 fn hooks_installed(v: &serde_json::Value) -> bool {
-    has_handler(v, "Notification", |c| c.contains("/api/claude-hook"))
-        && has_handler(v, "PermissionRequest", |c| c.ends_with("\" hook"))
+    has_handler(v, "Notification", is_observer) && has_handler(v, "PermissionRequest", |c| c.ends_with("\" hook"))
+}
+
+/// Installed, but with the old curl observer: connecting again updates it.
+fn hooks_outdated(v: &serde_json::Value) -> bool {
+    HOOK_EVENTS.iter().any(|ev| has_handler(v, ev, |c| c.contains(OLD_HOOK_CMD)))
 }
 
 async fn claude_hooks_status() -> Json<serde_json::Value> {
     let profiles: Vec<_> = claude_settings()
         .into_iter()
         .map(|p| {
-            let on = std::fs::read_to_string(&p)
+            let v = std::fs::read_to_string(&p)
                 .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .is_some_and(|v| hooks_installed(&v));
-            json!({ "path": p.display().to_string(), "installed": on })
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+            let on = v.as_ref().is_some_and(hooks_installed);
+            let old = v.as_ref().is_some_and(hooks_outdated);
+            json!({ "path": p.display().to_string(), "installed": on, "outdated": old })
         })
         .collect();
     let installed = !profiles.is_empty() && profiles.iter().all(|p| p["installed"] == true);
-    Json(json!({ "installed": installed, "profiles": profiles }))
+    let outdated = profiles.iter().any(|p| p["outdated"] == true);
+    Json(json!({ "installed": installed, "outdated": outdated, "profiles": profiles }))
 }
 
 /// Adds Mira's hooks to every Claude Code profile's settings.json (keeps
@@ -707,8 +727,9 @@ fn add_hooks(v: &mut serde_json::Value, ask: &str) {
         Some(a) => a.push(entry),
         None => v["hooks"][ev] = json!([entry]),
     };
+    let observe = observe_cmd(ask);
     for ev in HOOK_EVENTS {
-        add(ev, json!({ "matcher": "", "hooks": [{ "type": "command", "command": HOOK_CMD }] }));
+        add(ev, json!({ "matcher": "", "hooks": [{ "type": "command", "command": observe }] }));
     }
     add("PermissionRequest", decide(""));
     add("PreToolUse", decide("AskUserQuestion|ExitPlanMode"));
@@ -737,6 +758,23 @@ mod hook_tests {
         add_hooks(&mut only, "\"mirad\" hook");
         strip_hooks(&mut only);
         assert_eq!(only, json!({}));
+    }
+
+    #[test]
+    fn old_curl_observer_is_replaced() {
+        let curl = "curl -s -m 2 -X POST http://127.0.0.1:7700/api/claude-hook -H 'content-type: application/json' --data-binary @- >/dev/null 2>&1 || true";
+        let mut v = json!({ "hooks": {} });
+        for ev in HOOK_EVENTS {
+            v["hooks"][ev] = json!([{ "matcher": "", "hooks": [{ "type": "command", "command": curl }] }]);
+        }
+        v["hooks"]["PermissionRequest"] = json!([{ "matcher": "", "hooks": [{ "type": "command", "command": "\"/usr/bin/mirad\" hook", "timeout": 120 }] }]);
+        assert!(hooks_installed(&v) && hooks_outdated(&v));
+        add_hooks(&mut v, "\"/usr/bin/mirad\" hook");
+        assert!(hooks_installed(&v) && !hooks_outdated(&v));
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "\"/usr/bin/mirad\" hook --observe || true");
+        strip_hooks(&mut v);
+        assert_eq!(v, json!({}));
     }
 
     #[test]

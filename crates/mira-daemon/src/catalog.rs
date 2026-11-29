@@ -4,6 +4,7 @@
 
 use crate::config::{Action, DiscordAct, MeetingCmd, TileCfg};
 use mira_proto::{CatalogEntry, MediaCmd, TileKind};
+use std::sync::{Arc, Mutex};
 
 pub struct Item {
     pub id: String,
@@ -876,7 +877,7 @@ pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]
 pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
     let s = hub.sensors.borrow().clone();
     let mut out = Vec::new();
-    for i in all(hub) {
+    for i in &built(hub).items {
         let ok = match &i.tile.kind {
             TileKind::Stat { metric } => match metric.as_str() {
                 "cpu_temp" => s.temps.iter().any(|t| t.group == "cpu" || t.group == "core"),
@@ -893,25 +894,106 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
             _ => true,
         };
         if !ok {
-            out.push(i.id);
+            out.push(i.id.clone());
         }
     }
     out
 }
 
-pub fn entries(hub: &crate::hub::Hub) -> Vec<CatalogEntry> {
-    all(hub)
-        .into_iter()
+/// The gallery for the current config, plugins, OBS and Home Assistant
+/// state, built once and shared until one of those changes. Building it
+/// (~100 tiles, then JSON) cost ~0.2 ms per `/api/catalog` call and per
+/// phone on every config change, though it rarely differs.
+pub struct Built {
+    key: u64,
+    pub items: Vec<Item>,
+    /// What phones get. A new `Arc` means a different gallery.
+    pub entries: Arc<Vec<CatalogEntry>>,
+    /// The admin panel's `/api/catalog` answer, encoded once.
+    pub admin_json: bytes::Bytes,
+}
+
+static CACHE: Mutex<Option<Arc<Built>>> = Mutex::new(None);
+
+/// The current gallery (see [`Built`]).
+pub fn built(hub: &crate::hub::Hub) -> Arc<Built> {
+    let key = fingerprint(hub);
+    if let Some(b) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && b.key == key
+    {
+        return b.clone();
+    }
+    let items = all(hub);
+    let entries = items
+        .iter()
         .map(|i| CatalogEntry {
-            id: i.id,
-            name: i.name,
-            category: i.category,
+            id: i.id.clone(),
+            name: i.name.clone(),
+            category: i.category.clone(),
             icon: i.tile.icon.clone(),
             kind: i.tile.kind.clone(),
             w: i.w,
             h: i.h,
         })
-        .collect()
+        .collect();
+    let admin: Vec<_> = items
+        .iter()
+        .map(|i| serde_json::json!({ "id": i.id, "name": i.name, "category": i.category, "w": i.w, "h": i.h, "tile": i.tile }))
+        .collect();
+    let admin_json = serde_json::to_vec(&admin).unwrap_or_default().into();
+    let b = Arc::new(Built { key, items, entries: Arc::new(entries), admin_json });
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(b.clone());
+    b
+}
+
+/// Everything [`all`] reads, hashed: equal fingerprints build the same
+/// gallery. Content rather than versions, so it can't go stale whichever
+/// way the inputs change (and plugin reloads that change nothing keep it).
+fn fingerprint(hub: &crate::hub::Hub) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    {
+        let cfg = hub.config.borrow();
+        for n in &cfg.notes {
+            (&n.id, &n.title).hash(&mut h);
+        }
+        let i = &cfg.integrations;
+        (i.calendars.is_empty(), i.github.is_some(), i.music.is_some(), i.twitch.is_some(), i.youtube.is_some()).hash(&mut h);
+        for st in &i.radio {
+            st.name.hash(&mut h);
+        }
+    }
+    for p in hub.plugins().all() {
+        let m = &p.manifest;
+        (&m.id, &m.name).hash(&mut h);
+        for w in &m.widgets {
+            (&w.id, &w.name, w.w, w.h).hash(&mut h);
+        }
+        for a in &m.actions {
+            (&a.id, &a.name, &a.icon).hash(&mut h);
+        }
+    }
+    {
+        let obs = hub.obs.state.borrow();
+        obs.connected.hash(&mut h);
+        if obs.connected {
+            for (src, ..) in &obs.sources {
+                src.hash(&mut h);
+            }
+            obs.scenes.hash(&mut h);
+            for i in obs.inputs.keys() {
+                i.hash(&mut h);
+            }
+        }
+    }
+    for (id, e) in hub.ha.entities.borrow().iter() {
+        (id, &e.name).hash(&mut h);
+    }
+    h.finish()
+}
+
+pub fn entries(hub: &crate::hub::Hub) -> Arc<Vec<CatalogEntry>> {
+    built(hub).entries.clone()
 }
 
 #[cfg(test)]
