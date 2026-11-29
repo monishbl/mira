@@ -1,22 +1,22 @@
 mod adb;
-#[cfg(not(windows))]
-mod aoa;
 mod admin;
 mod ai;
+#[cfg(not(windows))]
+mod aoa;
 mod asks;
 mod autostart;
 mod catalog;
 mod config;
 mod discord;
+mod extras;
 mod feeds;
 mod hook;
 mod hub;
 mod integrations;
-mod extras;
 mod lyrics;
 mod media;
-mod net;
 mod meetings;
+mod net;
 mod plugins;
 mod radio;
 mod rules;
@@ -107,7 +107,11 @@ fn main() -> anyhow::Result<()> {
     }
     let args = Args::parse();
     if let Some(Cmd::Hook { observe }) = &args.cmd {
-        let mode = if *observe { hook::Mode::Observe } else { hook::Mode::Ask };
+        let mode = if *observe {
+            hook::Mode::Observe
+        } else {
+            hook::Mode::Ask
+        };
         hook::run(args.admin, mode);
         return Ok(());
     }
@@ -283,18 +287,49 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         .with_context(|| format!("binding admin {}", args.admin))?;
     info!("admin panel at http://{}", args.admin);
 
-    tokio::try_join!(
-        async {
-            // Connect info tells loopback (USB/adb) from network peers.
-            axum::serve(
-                device_listener,
-                device_app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-        },
-        async { axum::serve(admin_listener, admin_app).await },
-    )?;
+    let serve = async {
+        tokio::try_join!(
+            async {
+                // Connect info tells loopback (USB/adb) from network peers.
+                axum::serve(
+                    device_listener,
+                    device_app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .await
+            },
+            async { axum::serve(admin_listener, admin_app).await },
+        )
+    };
+    tokio::select! {
+        r = serve => { r?; }
+        // systemd stops us with SIGTERM: save the Claude log offsets first,
+        // so the next start resumes instead of re-reading recent logs.
+        _ = stop_signal() => info!("stopping"),
+    }
+    state.hub.ai.persist();
     Ok(())
+}
+
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn link(

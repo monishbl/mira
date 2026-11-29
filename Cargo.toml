@@ -13,7 +13,7 @@ license = "GPL-3.0-or-later"
 mira-link = { path = "crates/mira-link" }
 mira-proto = { path = "crates/mira-proto" }
 # Everything but `signal` and `parking_lot` ("full" minus what no crate here uses).
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "io-std", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "io-std", "fs", "signal"] }
 futures = "0.3"
 bytes = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
