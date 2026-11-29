@@ -26,7 +26,8 @@ import java.security.MessageDigest
  *   usb → whether the USB accessory link is open
  *   canInstall → may it install updates (else opens that setting)
  *   version → this app's versionName;  apkPath → where to save the download
- *   frameRate {fps} → ask for the display mode nearest fps (saved)
+ *   frameRate {fps, save} → ask for the display mode nearest fps
+ *   brightness {level} → this window's backlight (0..1, negative = system)
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/native")
@@ -36,7 +37,14 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
             when (call.method) {
                 "usb" -> result.success(UsbLink.connected)
                 "frameRate" -> {
-                    (activity as? MainActivity)?.applyFrameRate((call.argument<Number>("fps") ?: 90).toFloat())
+                    (activity as? MainActivity)?.applyFrameRate(
+                        (call.argument<Number>("fps") ?: 120).toFloat(),
+                        call.argument<Boolean>("save") ?: true,
+                    )
+                    result.success(null)
+                }
+                "brightness" -> {
+                    (activity as? MainActivity)?.setBacklight((call.argument<Number>("level") ?: -1).toFloat())
                     result.success(null)
                 }
                 "canInstall" -> result.success(canInstall())

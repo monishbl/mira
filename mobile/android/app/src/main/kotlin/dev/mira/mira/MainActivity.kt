@@ -28,10 +28,10 @@ class MainActivity : FlutterActivity() {
      * apps at 60 Hz unless the window asks for a faster display mode.
      * [fps] null: the saved choice (default 90).
      */
-    fun applyFrameRate(fps: Float? = null) {
+    fun applyFrameRate(fps: Float? = null, save: Boolean = true) {
         val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
-        val want = fps ?: prefs.getFloat("fps", 90f)
-        if (fps != null) prefs.edit().putFloat("fps", fps).apply()
+        val want = fps ?: prefs.getFloat("fps", 120f)
+        if (fps != null && save) prefs.edit().putFloat("fps", fps).apply()
         @Suppress("DEPRECATION")
         val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
         val cur = d.mode
@@ -66,6 +66,14 @@ class MainActivity : FlutterActivity() {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
         }
+    }
+
+    /** Screensaver: dim the backlight (0..1); negative = the system's own. */
+    fun setBacklight(level: Float) {
+        val a = window.attributes
+        if (a.screenBrightness == level) return
+        a.screenBrightness = level
+        window.attributes = a
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

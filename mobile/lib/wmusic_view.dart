@@ -16,6 +16,8 @@ import 'fullscreen.dart' show hhmm, musicStageInsets;
 import 'glance.dart' show CoverFlowStage, coverFlowRecall;
 import 'theme.dart';
 import 'wsheets.dart' show showSoundSheet;
+import 'wweather.dart' show fxAwake;
+import 'expand.dart' show saverOn;
 
 /// Any touch on the open music view (the controls show for 4 s after).
 final musicTouch = ValueNotifier<int>(0);
@@ -609,16 +611,19 @@ class WVinyl extends StatefulWidget {
   State<WVinyl> createState() => _WVinylState();
 }
 
-class _WVinylState extends State<WVinyl> with SingleTickerProviderStateMixin {
+class _WVinylState extends State<WVinyl> {
   // Spin with inertia: speeds up to 33⅓ rpm on play, coasts down on pause.
-  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(seconds: 1))..addListener(_step);
+  // A 30 fps timer, not a per-refresh animation (that redrew the whole
+  // screen 90+ times a second).
+  final _spin = _Spinner();
   double _angle = 0, _speed = 0;
+  final _clock = Stopwatch();
   Duration _last = Duration.zero;
 
   void _step() {
     final playing = widget.state.nowPlaying?.playing ?? false;
-    final target = playing && look.effects ? 2 * math.pi * 33.3 / 60 : 0.0;
-    final now = _spin.lastElapsedDuration ?? Duration.zero;
+    final target = playing && look.effects && fxAwake.value && !saverOn ? 2 * math.pi * 33.3 / 60 : 0.0;
+    final now = _clock.elapsed;
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     _speed += (target - _speed) * math.min(1, dt * 2.2);
@@ -626,6 +631,9 @@ class _WVinylState extends State<WVinyl> with SingleTickerProviderStateMixin {
     if (target == 0 && _speed < 0.01) {
       _speed = 0;
       _spin.stop();
+      _clock
+        ..stop()
+        ..reset();
       _last = Duration.zero;
     }
     setState(() {});
@@ -633,20 +641,25 @@ class _WVinylState extends State<WVinyl> with SingleTickerProviderStateMixin {
 
   void _sync() {
     final playing = widget.state.nowPlaying?.playing ?? false;
-    if (playing && look.effects && !_spin.isAnimating) _spin.repeat();
+    if (playing && look.effects && fxAwake.value && !saverOn && !_spin.isAnimating) {
+      _clock.start();
+      _spin.start(_step);
+    }
   }
 
   @override
   void initState() {
     super.initState();
     widget.state.addListener(_sync);
+    fxAwake.addListener(_sync);
     _sync();
   }
 
   @override
   void dispose() {
     widget.state.removeListener(_sync);
-    _spin.dispose();
+    fxAwake.removeListener(_sync);
+    _spin.stop();
     super.dispose();
   }
 
@@ -1190,5 +1203,17 @@ class _MusicCapsuleState extends State<MusicCapsule> {
         bar,
       ],
     );
+  }
+}
+
+
+/// A 30 fps repeating callback (for spins that needn't follow every refresh).
+class _Spinner {
+  Timer? _t;
+  bool get isAnimating => _t != null;
+  void start(VoidCallback tick) => _t ??= Timer.periodic(const Duration(microseconds: 33333), (_) => tick());
+  void stop() {
+    _t?.cancel();
+    _t = null;
   }
 }

@@ -29,6 +29,7 @@ import 'expand.dart'
         rectOf,
         saverKind,
         saverOn,
+        saverState,
         saverRequest,
         widgetAnchors;
 import 'home.dart';
@@ -37,7 +38,7 @@ import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder, PebbleTile, m
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
-import 'wweather.dart' show fxClock, fxUsers;
+import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 
@@ -358,7 +359,42 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   Widget? _frozen; // the deck as last built (kept while hidden)
   Timer? _idle;
 
+  // Power: the display runs fast (your frame rate) only while you touch it
+  // and for a moment after; effects run for 15 s after the last touch.
+  Timer? _slowDown, _fxSleep;
+  bool _fast = true;
+
+  void _awake() {
+    if (!_fast) {
+      _fast = true;
+      state.applyFrameRate(state.frameRate);
+    }
+    _slowDown?.cancel();
+    _slowDown = Timer(const Duration(seconds: 3), () {
+      if (_fingers > 0) return _awake();
+      _fast = false;
+      state.applyFrameRate(60);
+    });
+    if (!fxAwake.value) fxAwake.value = true;
+    _fxSleep?.cancel();
+    _fxSleep = Timer(const Duration(seconds: 15), () {
+      if (_fingers > 0) return _awake();
+      fxAwake.value = false;
+    });
+  }
+
+  // Screensaver: backlight down, display at its slowest.
+  void _onSaver() {
+    state.saverBacklight(saverState.value);
+    if (saverState.value) {
+      _slowDown?.cancel();
+      _fast = false;
+      state.applyFrameRate(60);
+    }
+  }
+
   void _touched() {
+    _awake();
     _idle?.cancel();
     final secs = state.dimAfter;
     if (secs <= 0) return;
@@ -417,6 +453,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       _touched();
     } else if (e is PointerUpEvent || e is PointerCancelEvent) {
       _fingers = math.max(0, _fingers - 1);
+      _awake(); // fast for a moment after the finger lifts (flings, springs)
     }
   }
 
@@ -430,33 +467,47 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
         p,
   ];
 
-  // "Gentle living" motion: one clock for every ambient animation, ~20 fps,
+  // Ambient clocks are plain timers, not Tickers: a running Ticker makes
+  // Flutter build and draw a whole frame on every display refresh (90-120
+  // a second) even when nothing changed, which kept the phone hot. A timer
+  // only marks what listens to it, at its own rate.
+
+  // "Gentle living" motion: one clock for every ambient animation, 20 fps,
   // only while it's on and the screensaver isn't.
-  late final Ticker _ambient = createTicker((e) {
-    final t = e.inMilliseconds / 1000;
-    if (!saverOn && t - ambient.value >= 0.05) ambient.value = t;
-  });
+  Timer? _ambient;
   String _style = look.style;
 
-  // Widget effects (sky, vinyl, visualizer): one ~30 fps clock, running only
-  // while effects are on and an effect widget is on screen.
-  late final Ticker _fx = createTicker((e) {
-    final t = e.inMilliseconds / 1000;
-    if (!saverOn && t - fxClock.value >= 0.033) fxClock.value = t;
-  });
+  // Widget effects (sky, vinyl, visualizer): one 15 fps clock, running only
+  // while effects are on, an effect widget is on screen and the phone was
+  // touched in the last 15 s.
+  Timer? _fx;
 
   void _syncFx() {
-    final on = look.effects && look.gradient != 'off' && !look.pebble && fxUsers.value > 0;
-    if (on && !_fx.isActive) _fx.start();
-    if (!on && _fx.isActive) _fx.stop();
+    final on = look.effects && look.gradient != 'off' && !look.pebble && fxUsers.value > 0 && fxAwake.value;
+    if (on && _fx == null) {
+      _fx = Timer.periodic(const Duration(microseconds: 66667), (_) {
+        if (!saverOn) fxClock.value += 1 / 15;
+      });
+    }
+    if (!on && _fx != null) {
+      _fx!.cancel();
+      _fx = null;
+    }
   }
 
   void _syncAmbient() {
     _syncFx();
     // Flat widgets have no glows to move: the clock stays off.
-    final on = look.living && look.gradient != 'off';
-    if (on && !_ambient.isActive) _ambient.start();
-    if (!on && _ambient.isActive) _ambient.stop();
+    final on = look.living && look.gradient != 'off' && fxAwake.value;
+    if (on && _ambient == null) {
+      _ambient = Timer.periodic(const Duration(microseconds: 66667), (_) {
+        if (!saverOn) ambient.value += 1 / 15;
+      });
+    }
+    if (!on && _ambient != null) {
+      _ambient!.cancel();
+      _ambient = null;
+    }
   }
 
   late final AppLifecycleListener _life;
@@ -471,6 +522,9 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     state.addListener(_onState);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncAmbient());
     fxUsers.addListener(_syncFx);
+    fxAwake.addListener(_syncAmbient);
+    saverState.addListener(_onSaver);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -491,9 +545,13 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void dispose() {
     _idle?.cancel();
     _life.dispose();
-    _ambient.dispose();
+    _ambient?.cancel();
     fxUsers.removeListener(_syncFx);
-    _fx.dispose();
+    fxAwake.removeListener(_syncAmbient);
+    saverState.removeListener(_onSaver);
+    _slowDown?.cancel();
+    _fxSleep?.cancel();
+    _fx?.cancel();
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_anyPointer);
     _menu.dispose();
     state.removeListener(_onState);
@@ -1768,8 +1826,12 @@ class _DeckGridState extends State<DeckGrid>
             : null,
         onHold: (r) => _menu(t, r),
         // Clock and weather are their own morph (drawn by Expandable); music
-        // keeps its widget, whose art the morph moves.
-        child: open == 'music'
+        // keeps its widget, whose art the morph moves. Other looks (sky,
+        // vinyl, lyrics…) show themselves and hand over to the view.
+        pictureOnly: const {'WeatherView', 'MusicView'}.contains(t.kind),
+        child: const {'WeatherView', 'MusicView'}.contains(t.kind)
+            ? child
+            : open == 'music'
             ? WMusic(
                 state: widget.state,
                 onSound: () => showSoundSheet(context, widget.state),

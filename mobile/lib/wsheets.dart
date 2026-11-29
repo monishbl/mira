@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'debug_borders.dart';
+import 'power.dart';
 import 'theme.dart';
 import 'pebble.dart';
 import 'tiles.dart' show kindIcon, buildTile;
@@ -1285,11 +1286,12 @@ class _SettingsState extends State<_Settings> {
                 icon: Icons.speed_rounded,
                 iconColor: W.blue,
                 title: 'Frame rate',
-                sub: 'Higher is smoother; lower saves power',
+                sub: 'While you use it; idle drops to 60 Hz and effects sleep after 15 s',
                 value: s.frameRate,
                 options: const {60: '60', 90: '90', 120: '120'},
                 onChanged: s.setFrameRate,
               ),
+              WRow(icon: Icons.bolt_rounded, iconColor: W.green, title: 'Right now', trailing: PowerLine(state: s)),
               WRow(
                 icon: Icons.fullscreen_rounded,
                 iconColor: W.teal,

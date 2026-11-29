@@ -43,7 +43,11 @@ import 'wtiles.dart' show AudioOverlay, WMusic;
 
 /// How many expanded views are open, and whether one is the screensaver.
 final fullOpen = ValueNotifier<int>(0);
-bool saverOn = false;
+bool get saverOn => saverState.value;
+set saverOn(bool v) => saverState.value = v;
+
+/// The screensaver is up (the phone dims its backlight meanwhile).
+final saverState = ValueNotifier<bool>(false);
 
 /// Idle while a view is expanded: bump this and the view on top becomes
 /// the screensaver in place (an event counter, so it can't get stuck).
@@ -67,6 +71,9 @@ String? openKind(String tileKind) => switch (tileKind) {
   'NowPlaying' => 'music',
   'Clock' => 'clock',
   'Weather' => 'weather',
+  // Other looks of weather and music open the same full views.
+  'WeatherView' => 'weather',
+  'MusicView' => 'music',
   'AiSessions' => 'ai',
   'Notifications' => 'notifs',
   _ => null,
@@ -171,6 +178,7 @@ Future<void> expand(
   GlobalKey? content,
   bool contentIsMorph = true,
   Widget? card,
+  bool fullCard = false,
 }) {
   if (!saver) HapticFeedback.mediumImpact();
   AudioOverlay.dismiss();
@@ -190,6 +198,7 @@ Future<void> expand(
       content: content,
       contentIsMorph: contentIsMorph,
       card: card,
+      fullCard: fullCard,
     ),
   );
 }
@@ -209,9 +218,11 @@ class _ExpandRoute extends PageRoute<void> {
     this.content,
     this.contentIsMorph = true,
     this.card,
+    this.fullCard = false,
     this.pShape,
     this.pTile,
   });
+  final bool fullCard;
   final String? pShape, pTile;
   final DeckState state;
   final String kind;
@@ -256,6 +267,7 @@ class _ExpandRoute extends PageRoute<void> {
       content: content,
       contentIsMorph: contentIsMorph,
       card: card,
+      fullCard: fullCard,
     );
     return pShape == null && pTile == null ? view : PebbleScope(shape: pShape, tileId: pTile, child: view);
   }
@@ -274,6 +286,7 @@ class _Expanded extends StatefulWidget {
     this.content,
     this.contentIsMorph = true,
     this.card,
+    this.fullCard = false,
   });
   final DeckState state;
   final String kind;
@@ -282,6 +295,9 @@ class _Expanded extends StatefulWidget {
   final Object? source;
   final bool saver;
   final Widget? side;
+
+  /// [card] fills the screen: the widget's own look, full screen.
+  final bool fullCard;
 
   /// A block with its own look (a pill, a chip): it grows as itself and
   /// dissolves into the view, instead of borrowing another block's picture.
@@ -358,7 +374,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     });
     saverRequest.addListener(_onSaverRequest);
     // A card leaves Home visible behind it, dimmed.
-    _p.addListener(() => homeOut.value = _out(_p.value) * (_card ? 0.6 : 1));
+    _p.addListener(() => homeOut.value = _out(_p.value) * (_card && !widget.fullCard ? 0.6 : 1));
     _p.addStatusListener((st) {
       // Fully open: Home is hidden, it can stop rebuilding.
       if (st == AnimationStatus.completed &&
@@ -507,7 +523,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     final size = MediaQuery.sizeOf(context);
     final pad = MediaQuery.paddingOf(context);
     // A card: centred, big enough to read a list, Home showing around it.
-    final full = _card
+    final full = _card && !widget.fullCard
         ? Rect.fromCenter(
             center: Offset(
               size.width / 2,
@@ -670,7 +686,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                           tween: Tween(
                             end: _saver ? _shifts[_shift] : Offset.zero,
                           ),
-                          duration: const Duration(seconds: 3),
+                          // Jumps (no glide): the saver draws nothing between ticks.
+                          duration: Duration.zero,
                           builder: (context, o, child) =>
                               Transform.translate(offset: o, child: child),
                           child: AnimatedSwitcher(
@@ -752,11 +769,13 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   }
 
   /// Pebble opens by zooming: the view is never re-laid out while it moves.
-  bool get _zoom => _pebbleOn && !_saver && _kind == widget.kind;
+  bool get _zoom => (_pebbleOn || widget.fullCard) && !_saver && _kind == widget.kind;
 
   /// The widget as it rests on Home (its own element, carried here), laid
   /// out once at its Home size.
   Widget _restPicture(Size fromSize) {
+    // A widget with its own look (sky, vinyl…): its picture.
+    if (widget.preview != null) return widget.preview!;
     if (widget.contentIsMorph)
       return KeyedSubtree(
         key: widget.content,
@@ -831,18 +850,12 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     builder: (context, _) {
       final p = _p.value;
       final g = p.clamp(0.0, 1.0);
-      // The widget scales uniformly (never changes shape) from its spot
-      // until it covers the view; the view's edges trim it as it passes.
-      final k = math.max(full.width / from.width, full.height / from.height);
-      final box = Rect.fromCenter(
-        center: Offset.lerp(from.center, full.center, g)!,
-        width: from.width * lerpDouble(1, k, p)!,
-        height: from.height * lerpDouble(1, k, p)!,
-      );
-      final vis = box.intersect(full);
-      // The open view fills the same visible box (so nothing ghosts beside
-      // the widget); past 1 on the spring it swells a touch and settles.
-      final view = p > 1 ? Rect.fromCenter(center: full.center, width: full.width * p, height: full.height * p) : vis;
+      // One box grows straight from the widget to the view (a touch past it
+      // on the spring). Both pictures sit in it, scaled uniformly to cover
+      // it: they move and grow exactly with it, never re-laid out.
+      final box = Rect.lerp(from, full, p)!;
+      final vis = box;
+      final view = box;
       final settled = p > 0.995 && !_closing;
       _gesturesOff = _wMusic && settled;
       final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
@@ -859,7 +872,12 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       );
       final body = Stack(
         children: [
-          if (_card)
+          if (_card && widget.preview != null) ...[
+            // The widget's look, full screen: its Home picture hands over to
+            // the same look laid out once at the full size.
+            scaled(box, from.size, IgnorePointer(child: Opacity(opacity: fout, child: widget.preview!))),
+            scaled(view, full.size, Opacity(opacity: fin, child: IgnorePointer(ignoring: !settled, child: widget.card!))),
+          ] else if (_card)
             scaled(view, full.size, KeyedSubtree(key: widget.content, child: widget.card!))
           else ...[
             // Stays mounted (invisible once open) so the widget's own
@@ -875,10 +893,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           size,
           _clip(
             true,
-            0,
-            open: _card ? g : _smooth(0.35, 1, g),
-            card: _card,
-            child: ColoredBox(color: _card ? P.surface : Colors.black.withValues(alpha: _smooth(0, 0.4, g)), child: body),
+            lerpDouble(_radiusOf(widget.look, from.size), widget.fullCard ? 0 : 34, g)!,
+            open: _card && !widget.fullCard ? g : _smooth(0.35, 1, g),
+            card: _card && !widget.fullCard,
+            child: ColoredBox(color: _card && !widget.fullCard ? P.surface : Colors.black.withValues(alpha: _smooth(0, 0.4, g)), child: body),
           ),
         ),
       );
@@ -935,11 +953,12 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   Widget _withPreview(Size fromSize, double g, Widget morph) {
     final pic = widget.preview;
     if (pic == null || _kind != widget.kind) return morph;
-    final out = 1 - _smooth(0, 0.5, g);
+    // A quick hand-off (a long overlap shows both pictures at once).
+    final out = 1 - _smooth(0.04, 0.3, g);
     return Stack(
       fit: StackFit.expand,
       children: [
-        Opacity(opacity: _smooth(0.15, 0.65, g), child: morph),
+        Opacity(opacity: _smooth(0.12, 0.36, g), child: morph),
         IgnorePointer(
           child: Opacity(
             opacity: out,
@@ -3212,7 +3231,12 @@ class Expandable extends StatefulWidget {
     this.anchor,
     this.onHold,
     this.card = false,
+    this.pictureOnly = false,
   });
+
+  /// [child] is a picture that hands over to the view (it doesn't move
+  /// into it as the view's own element).
+  final bool pictureOnly;
   final String kind;
   final DeckState state;
   final Look look;
@@ -3261,6 +3285,9 @@ class _ExpandableState extends State<Expandable> {
     setState(() => _down = false);
     // It leaves its slot in the same frame the open view takes it.
     if (_moves) expandedSource.value = _token;
+    // A look of its own (sky, vinyl, lyrics…) isn't the view's morph: its
+    // picture hands over to the view (cross-fades as it grows).
+    final picture = widget.child != null && widget.pictureOnly;
     expand(
       context,
       widget.state,
@@ -3270,10 +3297,12 @@ class _ExpandableState extends State<Expandable> {
       source: _token,
       saver: saver,
       side: widget.side,
-      preview: _moves ? null : widget.child,
-      content: _moves ? _content : null,
+      preview: _moves && !picture ? null : widget.child,
+      content: _moves && !picture ? _content : null,
       contentIsMorph: widget.child == null,
-      card: widget.card ? widget.child : null,
+      // Its own look opens as that look, full screen.
+      card: widget.card || picture ? widget.child : null,
+      fullCard: picture,
     );
   }
 

@@ -350,17 +350,30 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Display refresh rate asked of the phone (some phones hold apps at 60).
-  int frameRate = 90;
+  /// Display refresh rate while you use the phone (it drops to 60 Hz, the
+  /// panel's lowest, when idle). Some phones hold apps at 60 unless asked.
+  int frameRate = 120;
+
+  /// The rate asked of the display right now.
+  final displayRate = ValueNotifier<int>(120);
 
   Future<void> setFrameRate(int fps) async {
     frameRate = fps;
     notifyListeners();
     await _prefs?.setInt('frame_rate', fps);
-    _applyFrameRate();
+    displayRate.value = fps;
+    _native.invokeMethod('frameRate', {'fps': fps, 'save': true}).catchError((_) => null);
   }
 
-  void _applyFrameRate() => _native.invokeMethod('frameRate', {'fps': frameRate}).catchError((_) => null);
+  void applyFrameRate(int fps) {
+    if (displayRate.value == fps) return;
+    displayRate.value = fps;
+    _native.invokeMethod('frameRate', {'fps': fps, 'save': false}).catchError((_) => null);
+  }
+
+  /// Screensaver: the backlight dims (null = back to the system's).
+  void saverBacklight(bool on) =>
+      _native.invokeMethod('brightness', {'level': on ? 0.12 : -1.0}).catchError((_) => null);
 
   Future<void> setFpsMeter(bool on) async {
     fpsMeter.value = on;
@@ -673,7 +686,7 @@ class DeckState extends ChangeNotifier {
     gradientMode = _prefs!.getString('gradient_mode') ?? 'dynamic';
     effects = _prefs!.getBool('effects') ?? true;
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
-    frameRate = _prefs!.getInt('frame_rate') ?? 90;
+    frameRate = _prefs!.getInt('frame_rate') ?? 120;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     look
       ..pebbleShape = _prefs!.getString('pebble_shape') ?? 'auto'

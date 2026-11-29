@@ -21,6 +21,10 @@ final fxClock = ValueNotifier<double>(0);
 /// How many effect widgets are on screen (the clock runs only when > 0).
 final fxUsers = ValueNotifier<int>(0);
 
+/// False after 15 s without a touch: animated effects (sky, vinyl,
+/// visualizer, gentle living) freeze until the next touch.
+final fxAwake = ValueNotifier<bool>(true);
+
 /// Registers an effect widget while it's mounted.
 mixin FxUser<T extends StatefulWidget> on State<T> {
   // Counted only while its animations may run (not when hidden in a
