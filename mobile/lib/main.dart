@@ -560,6 +560,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       _fingers++;
       _touches++;
       _touched();
+      state.phoneTouched();
     } else if (e is PointerUpEvent || e is PointerCancelEvent) {
       _fingers = math.max(0, _fingers - 1);
       _awake(); // fast for a moment after the finger lifts (flings, springs)

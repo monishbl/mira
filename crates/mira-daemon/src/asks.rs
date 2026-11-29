@@ -7,16 +7,26 @@
 //! phone and waits for one of them to answer. With no phone, no answer in
 //! time, or "Open on PC", it replies `{}` and Claude Code asks in the
 //! terminal as usual: nothing is ever allowed without the user saying so.
+//!
+//! Claude Code runs these hooks *before* it shows its own dialog (the
+//! permission prompt as much as the question or plan), so while one waits
+//! the terminal only says "running … hook" and can't be answered. Hence the
+//! short first wait ([`GLANCE`]): only when someone touches the phone does
+//! the PC wait the full [`WAIT`]. A phone left face-down, in another room,
+//! or showing asks only in the AI widget costs the terminal a few seconds.
 
 use mira_proto::{AgentAnswer, AgentAsk, AgentOption, AgentQuestion};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 
-/// How long the PC waits for the phone before the terminal asks instead.
+/// How long an ask waits for someone to pick up the phone (any touch on it)
+/// before the terminal gets it back.
+pub const GLANCE: Duration = Duration::from_secs(20);
+/// How long the PC waits once someone is at the phone (from the start).
 pub const WAIT: Duration = Duration::from_secs(110);
 /// The hook's own timeout in Claude Code's settings (a bit longer than
 /// `WAIT`, so we always answer first).
@@ -27,6 +37,9 @@ struct Pending {
     input: Value,
     pid: Option<u32>,
     tx: Option<oneshot::Sender<AgentAnswer>>,
+    /// Someone is at the phone: wait the full time.
+    seen: Arc<Notify>,
+    extended: bool,
 }
 
 pub struct Asks {
@@ -81,23 +94,56 @@ impl Asks {
                 input,
                 pid,
                 tx: Some(tx),
+                seen: Arc::new(Notify::new()),
+                extended: false,
             },
         );
         self.publish();
         (Ticket { asks: self, id }, rx)
     }
 
-    /// Shows `ask` and waits up to `wait` for the phone. None: no answer
-    /// (timed out, cleared, or the caller went away and dropped this).
+    /// Shows `ask` and waits `glance` for the phone, or `full` (from the
+    /// start) once [`Asks::seen`]. None: no answer (timed out, cleared, or
+    /// the caller went away and dropped this).
     pub async fn wait(
         &self,
         ask: AgentAsk,
         input: Value,
         pid: Option<u32>,
-        wait: Duration,
+        glance: Duration,
+        full: Duration,
     ) -> Option<AgentAnswer> {
-        let (_ticket, rx) = self.open(ask, input, pid);
-        tokio::time::timeout(wait, rx).await.ok()?.ok()
+        let start = tokio::time::Instant::now();
+        let (ticket, mut rx) = self.open(ask, input, pid);
+        let seen = self.pending.lock().unwrap().get(&ticket.id)?.seen.clone();
+        let mut until = start + glance;
+        loop {
+            tokio::select! {
+                r = &mut rx => return r.ok(),
+                () = tokio::time::sleep_until(until) => return None,
+                () = seen.notified(), if until < start + full => until = start + full,
+            }
+        }
+    }
+
+    /// Someone touched the phone while it shows ask `id`: keep waiting for
+    /// them (the phone's countdown follows the new `until`).
+    pub fn seen(&self, id: &str) {
+        let changed = {
+            let mut m = self.pending.lock().unwrap();
+            match m.get_mut(id) {
+                Some(p) if !p.extended => {
+                    p.extended = true;
+                    p.ask.until = p.ask.since + WAIT.as_secs();
+                    p.seen.notify_one();
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.publish();
+        }
     }
 
     /// The phone's answer. False when that ask is gone already.
@@ -271,7 +317,7 @@ pub fn ask_of(v: &Value, now: u64) -> Option<AgentAsk> {
         project: file_name(v["cwd"].as_str().unwrap_or_default().trim_end_matches(['/', '\\'])).into(),
         tool: tool.into(),
         since: now,
-        until: now + WAIT.as_secs(),
+        until: now + GLANCE.as_secs(),
         ..Default::default()
     };
     match (v["hook_event_name"].as_str()?, tool) {
@@ -444,7 +490,7 @@ mod tests {
     async fn unanswered_asks_time_out() {
         let asks = Asks::default();
         let got = asks
-            .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_millis(30))
+            .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_millis(30), Duration::from_secs(5))
             .await;
         assert_eq!(got, None);
         assert!(asks.list.borrow().is_empty());
@@ -458,10 +504,32 @@ mod tests {
             a2.answer(&id, AgentAnswer::Allow)
         });
         let got = asks
-            .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_secs(5))
+            .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_secs(5), Duration::from_secs(5))
             .await;
         assert!(answer.await.unwrap());
         assert_eq!(got, Some(AgentAnswer::Allow));
+    }
+
+    #[tokio::test]
+    async fn a_touch_on_the_phone_waits_longer() {
+        let asks = std::sync::Arc::new(Asks::default());
+        let a2 = asks.clone();
+        let mut rx = asks.list.subscribe();
+        let toucher = tokio::spawn(async move {
+            rx.wait_for(|l| !l.is_empty()).await.unwrap();
+            let (id, until) = (rx.borrow()[0].id.clone(), rx.borrow()[0].until);
+            assert_eq!(until, 1 + GLANCE.as_secs());
+            a2.seen(&id);
+            assert_eq!(a2.list.borrow()[0].until, 1 + WAIT.as_secs());
+            // Past the glance: still waiting, so the answer gets through.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            a2.answer(&id, AgentAnswer::Approve)
+        });
+        let got = asks
+            .wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Duration::from_millis(60), Duration::from_secs(5))
+            .await;
+        assert!(toucher.await.unwrap());
+        assert_eq!(got, Some(AgentAnswer::Approve));
     }
 
     #[test]

@@ -375,7 +375,10 @@
 	<p class="muted">
 		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
 		Connect Claude Code to answer its permission prompts, questions and plans on the phone; it also makes
-		"needs your permission" instant and exact. Unanswered for 2 minutes, or with no phone, the terminal asks as usual.
+		"needs your permission" instant and exact. While the phone shows an ask, the terminal can't: Claude Code
+		waits for Mira first ("running … hook"). So the PC waits 20 seconds for someone to touch the phone and then hands
+		the ask back to the terminal; once the phone is touched it waits up to 2 minutes (tap Open on PC to answer at the
+		desk sooner). With no phone connected, the terminal asks right away.
 	</p>
 	<label class="inline quota">
 		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />

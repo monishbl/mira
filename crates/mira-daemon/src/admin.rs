@@ -506,7 +506,7 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         "session_id": ask.session, "hook_event_name": "Notification", "message": ask.title,
     }));
     let input = v["tool_input"].clone();
-    match asks.wait(ask, input, pid, crate::asks::WAIT).await {
+    match asks.wait(ask, input, pid, crate::asks::GLANCE, crate::asks::WAIT).await {
         Some(a) => Json(crate::asks::reply(&v, &a)),
         None => Json(json!({})),
     }

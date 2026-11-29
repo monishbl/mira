@@ -26,6 +26,20 @@ Future<DeckState> _show(WidgetTester tester, Map<String, dynamic> ask) async {
 List<Object?> _answers(DeckState s, List<String> sent) => [for (final m in sent) (jsonDecode(m.substring(4)) as Map)['AgentAnswer']];
 
 void main() {
+  test('a touch tells the PC someone is at the phone, once per ask', () {
+    final sent = <String>[];
+    final s = DeckState()..pressSink = sent.add;
+    s.applyMessage({'AgentAsks': [_ask('permission')]});
+    expect(sent, isEmpty, reason: 'nobody touched it yet: the PC only waits a glance');
+    s.phoneTouched();
+    s.phoneTouched();
+    expect([for (final m in sent) jsonDecode(m.substring(4))], [{'AgentSeen': {'id': 'a1'}}]);
+    // An ask arriving while the phone is in use counts as seen.
+    sent.clear();
+    s.applyMessage({'AgentAsks': [_ask('permission'), {..._ask('plan'), 'id': 'a2'}]});
+    expect([for (final m in sent) jsonDecode(m.substring(4))], [{'AgentSeen': {'id': 'a2'}}]);
+  });
+
   testWidgets('permission buttons', (tester) async {
     for (final (key, answer) in [('ask-allow', 'Allow'), ('ask-deny', 'Deny'), ('ask-always', 'AlwaysAllow'), ('ask-pc', 'OpenOnPc')]) {
       final sent = <String>[];

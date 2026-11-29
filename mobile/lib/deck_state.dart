@@ -184,6 +184,26 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Asks the PC was told someone is here for, and when the phone was last
+  /// touched. The PC hands an ask back to the terminal after a short glance
+  /// (its hook blocks the terminal's own dialog meanwhile) unless the phone
+  /// is touched; then it waits the full time.
+  final Set<String> _asksSeen = {};
+  int _touchedAt = 0;
+
+  /// A finger on the screen anywhere (pop-up, AI widget, screensaver…).
+  void phoneTouched() {
+    _touchedAt = DateTime.now().millisecondsSinceEpoch;
+    _seeAsks();
+  }
+
+  void _seeAsks() {
+    for (final a in agentAsks) {
+      final id = a['id'] as String;
+      if (_asksSeen.add(id)) _sendMsg({'AgentSeen': {'id': id}});
+    }
+  }
+
   /// Puts the pop-up away (the AI widget still has it).
   void hideAsk(String id) {
     asksHidden.add(id);
@@ -1050,7 +1070,10 @@ class DeckState extends ChangeNotifier {
         final ids = {for (final a in list) a['id']};
         askGot.removeWhere((id, _) => !ids.contains(id));
         asksHidden.removeWhere((id) => !ids.contains(id));
+        _asksSeen.removeWhere((id) => !ids.contains(id));
         agentAsks = list;
+        // In use right now: no need to wait for a touch.
+        if (fresh.isNotEmpty && now - _touchedAt < 10000) _seeAsks();
         if (fresh.isNotEmpty) {
           askSeq++;
           if (asksPopUp) Fb.chime(sound: askSound);

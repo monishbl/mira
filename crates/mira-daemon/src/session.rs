@@ -506,6 +506,7 @@ async fn handle<F, Fut>(
             }
             hub.asks.answer(&id, answer);
         }
+        ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
         ClientMsg::WatchQuota { on } => {
             if on != media.quota.is_some() {
                 media.quota = on.then(|| StatsWatch::new(&hub.quota_watchers));

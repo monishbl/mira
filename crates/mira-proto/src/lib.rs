@@ -129,6 +129,12 @@ pub enum ClientMsg {
         id: String,
         answer: AgentAnswer,
     },
+    /// Someone touched the phone while it showed [`AgentAsk`] `id`: the PC
+    /// waits the full time for the answer instead of handing the ask back
+    /// to the terminal after a short glance.
+    AgentSeen {
+        id: String,
+    },
 }
 
 /// How the phone answered an AI agent's question.
@@ -1023,7 +1029,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
-                "WatchQuota", "AgentAnswer",
+                "WatchQuota", "AgentAnswer", "AgentSeen",
             ]
         );
     }
