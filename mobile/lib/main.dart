@@ -9,7 +9,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-import 'agent_ask.dart';
+import 'ask_layer.dart';
 import 'context_menu.dart';
 import 'controls.dart' show kRoundControl, showToggleChooser;
 import 'deck_state.dart';
@@ -79,7 +79,13 @@ class MiraApp extends StatelessWidget {
     home: const DeckScreen(),
     builder: (context, child) => Stack(
       children: [
-        if (child != null) _StableInsets(child: child),
+        // Home recedes a little behind an AI agent's card.
+        if (child != null)
+          ValueListenableBuilder<double>(
+            valueListenable: askRecede,
+            builder: (context, v, child) => Transform.scale(scale: 1 - 0.035 * v, child: child),
+            child: _StableInsets(child: child),
+          ),
         // AI agents' questions pop up over everything, the screensaver too.
         const Positioned.fill(child: AgentAskLayer()),
         ValueListenableBuilder<bool>(
@@ -563,6 +569,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       _touches++;
       _touched();
       state.phoneTouched();
+      if (_saverBack?.isActive ?? false) _onAskShowing();
     } else if (e is PointerUpEvent || e is PointerCancelEvent) {
       _fingers = math.max(0, _fingers - 1);
       _awake(); // fast for a moment after the finger lifts (flings, springs)
@@ -634,6 +641,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     fxUsers.addListener(_syncFx);
     fxAwake.addListener(_syncAmbient);
     saverState.addListener(_onSaver);
+    askShowing.addListener(_onAskShowing);
     WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     carry.edgeOf = _edgeOf;
@@ -666,6 +674,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     fxUsers.removeListener(_syncFx);
     fxAwake.removeListener(_syncAmbient);
     saverState.removeListener(_onSaver);
+    askShowing.removeListener(_onAskShowing);
+    _saverBack?.cancel();
     _slowDown?.cancel();
     _fxSleep?.cancel();
     _fx?.cancel();
@@ -692,15 +702,27 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (_precached.length > 400) _precached.clear();
   }
 
-  // An ask pops up over the screensaver: light the screen while it shows.
-  bool _askLit = false;
+  // An ask's card over the screensaver: the screen lights to the card's
+  // dim (the layer draws it) at the fast rate; 4 s after it goes with no
+  // touch, the saver dims again.
+  Timer? _saverBack;
+
+  void _onAskShowing() {
+    if (!saverState.value) return;
+    _saverBack?.cancel();
+    if (askShowing.value) {
+      state.saverBacklight(false);
+      state.applyFrameRate(state.frameRate);
+      return;
+    }
+    _saverBack = Timer(const Duration(seconds: 4), () {
+      if (!saverState.value || askShowing.value) return;
+      state.saverBacklight(true);
+      state.applyFrameRate(60);
+    });
+  }
 
   void _onState() {
-    final asking = state.asksPopUp && state.agentAsks.any((a) => !state.asksHidden.contains(a['id']));
-    if (asking != _askLit) {
-      _askLit = asking;
-      if (saverState.value) state.saverBacklight(!asking);
-    }
     _syncAmbient();
     if (mounted) _precacheQueue();
     if (state.errorSeq != _errorSeen && mounted) {

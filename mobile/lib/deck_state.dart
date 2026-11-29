@@ -176,12 +176,44 @@ class DeckState extends ChangeNotifier {
   bool get asksPopUp => askMode == 'popup' || !hasAiWidget;
 
   /// Answers ask [id]: 'Allow', 'Deny', 'AlwaysAllow', 'Approve',
-  /// 'KeepPlanning', 'OpenOnPc', or {'Answers': [[question, answer], …]}.
+  /// 'ApproveAcceptEdits', 'KeepPlanning', 'OpenOnPc', {'DenyWith': text},
+  /// {'AlwaysAllowAt': index}, {'KeepPlanningWith': text} or
+  /// {'Answers': [[question, answer], …]}.
   void answerAsk(String id, Object answer) {
     _sendMsg({'AgentAnswer': {'id': id, 'answer': answer}});
+    answeredHere.add(id);
     // Gone here at once; the PC's next list agrees.
     agentAsks = [for (final a in agentAsks) if (a['id'] != id) a];
     notifyListeners();
+  }
+
+  /// "Open on PC": the PC brings that terminal to the front; the ask keeps
+  /// waiting until [answerAsk] 'OpenOnPc' hands it over.
+  void focusAsk(String id) => _sendMsg({'AgentFocus': {'id': id}});
+
+  /// Asks this phone answered (their end needs no telling), and how others
+  /// ended, by id: {how: answered|terminal|timeout|handoff|gone, result}.
+  final Set<String> answeredHere = {};
+  final Map<String, Map<String, dynamic>> askEnds = {};
+  bool _richAsks = false;
+
+  void _takeAsks(List<Map<String, dynamic>> list) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final fresh = list.where((a) => !askGot.containsKey(a['id'])).toList();
+    for (final a in fresh) {
+      askGot[a['id'] as String] = now;
+    }
+    final ids = {for (final a in list) a['id']};
+    askGot.removeWhere((id, _) => !ids.contains(id));
+    asksHidden.removeWhere((id) => !ids.contains(id));
+    _asksSeen.removeWhere((id) => !ids.contains(id));
+    // Kept a little: a card that was showing says how its ask ended.
+    if (askEnds.length > 32) askEnds.remove(askEnds.keys.first);
+    if (answeredHere.length > 32) answeredHere.remove(answeredHere.first);
+    agentAsks = list;
+    // In use right now: no need to wait for a touch.
+    if (fresh.isNotEmpty && now - _touchedAt < 10000) _seeAsks();
+    if (fresh.isNotEmpty) askSeq++;
   }
 
   /// Asks the PC was told someone is here for, and when the phone was last
@@ -1061,23 +1093,18 @@ class DeckState extends ChangeNotifier {
         levels.value = [for (final b in body['bands'] as List) (b as num) / 255];
         return false;
       case 'AgentAsks':
-        final list = [for (final a in body as List) Map<String, dynamic>.from(a)];
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final fresh = list.where((a) => !askGot.containsKey(a['id'])).toList();
-        for (final a in fresh) {
-          askGot[a['id'] as String] = now;
+        // Newer PCs follow it with AgentQueue, which says more.
+        if (!_richAsks) _takeAsks([for (final a in body as List) Map<String, dynamic>.from(a)]);
+      case 'AgentQueue':
+        _richAsks = true;
+        for (final e in body['ended'] as List? ?? const []) {
+          askEnds[e['id'] as String] = Map<String, dynamic>.from(e);
         }
-        final ids = {for (final a in list) a['id']};
-        askGot.removeWhere((id, _) => !ids.contains(id));
-        asksHidden.removeWhere((id) => !ids.contains(id));
-        _asksSeen.removeWhere((id) => !ids.contains(id));
-        agentAsks = list;
-        // In use right now: no need to wait for a touch.
-        if (fresh.isNotEmpty && now - _touchedAt < 10000) _seeAsks();
-        if (fresh.isNotEmpty) {
-          askSeq++;
-          if (asksPopUp) Fb.chime(sound: askSound);
-        }
+        // Each card reads flat: the ask's fields next to the extras.
+        _takeAsks([
+          for (final x in body['asks'] as List)
+            {...Map<String, dynamic>.from(x['ask'] as Map), ...Map<String, dynamic>.from(x as Map)..remove('ask')},
+        ]);
       case 'PageParents':
         pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
       case 'Forecast':

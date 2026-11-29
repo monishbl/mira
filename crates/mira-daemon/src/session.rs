@@ -105,7 +105,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let ai = ai_rx.borrow_and_update().clone();
     send(ServerMsg::Ai(ai)).await;
     let asks = asks_rx.borrow_and_update().clone();
-    send(ServerMsg::AgentAsks(asks)).await;
+    send_asks(&send, asks).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
@@ -248,7 +248,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = asks_rx.changed() => {
                 let asks = asks_rx.borrow_and_update().clone();
-                send(ServerMsg::AgentAsks(asks)).await;
+                send_asks(&send, asks).await;
             }
             Ok(()) = hooks_rx.changed() => {
                 hooks_rx.borrow_and_update();
@@ -497,14 +497,19 @@ async fn handle<F, Fut>(
         }
         // Only reaches us over a paired (or USB) phone link.
         ClientMsg::AgentAnswer { id, answer } => {
-            if answer == mira_proto::AgentAnswer::OpenOnPc {
-                let pid = hub.asks.pid(&id);
-                let focused = pid.is_some_and(mira_platform::focus::focus_process);
-                if !focused {
-                    send(ServerMsg::Toast { text: "Answer it in the terminal on the PC".into() }).await;
-                }
+            // Older phones send this without AgentFocus first.
+            if answer == mira_proto::AgentAnswer::OpenOnPc
+                && let Some(pid) = hub.asks.pid(&id)
+            {
+                mira_platform::focus::focus_process(pid);
             }
             hub.asks.answer(&id, answer);
+        }
+        ClientMsg::AgentFocus { id } => {
+            let focused = hub.asks.pid(&id).is_some_and(mira_platform::focus::focus_process);
+            if !focused {
+                send(ServerMsg::Toast { text: "Answer it in the terminal on the PC".into() }).await;
+            }
         }
         ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
         ClientMsg::WatchQuota { on } => {
@@ -767,4 +772,15 @@ mod np_tests {
         assert!(s.worth_sending(&None)); // stopped
         assert!(!s.worth_sending(&None));
     }
+}
+
+/// The asks for phones of every version: the plain list for older ones,
+/// then the full queue (newer phones then ignore the plain one).
+async fn send_asks<F, Fut>(send: &F, q: crate::asks::Queue)
+where
+    F: Fn(ServerMsg) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    send(ServerMsg::AgentAsks(q.asks.iter().map(|a| a.ask.clone()).collect())).await;
+    send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
 }

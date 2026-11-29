@@ -1,281 +1,1152 @@
-// AI agents asking something (a permission prompt, a question, a plan to
-// approve), answered from the phone. The PC waits about two minutes; after
-// that, or with "Open on PC", the terminal asks as usual.
+// An AI agent asks something (a tool permission, one to four questions, a
+// text answer, a plan to approve) and the phone answers it: the card
+// (docs/design/ai-questions.html, scenes 3–7). The layer that brings it on
+// screen, stacks several and says how they ended is ask_layer.dart.
+//
+// The PC waits 20 s for a touch on the phone, then up to two minutes; after
+// that, or with "Open on PC", the terminal asks as usual. Nothing is ever
+// decided without a tap here.
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'feedback.dart';
 import 'theme.dart';
-import 'wsheets.dart' show showBigCard;
 
-/// The deck the pop-up layer follows (it sits above every route, the
-/// screensaver too, so it can't find the deck through the tree).
-final askHost = ValueNotifier<DeckState?>(null);
+/// The design's palette for the card (a touch warmer than the widgets').
+abstract final class A {
+  static const card = Color(0xFF1C1C1F);
+  static const raised = Color(0xFF2A2A2E);
+  static const control = Color(0xFF323236);
+  static const well = Color(0xFF0F0F11);
+  static const hair = Color(0x14FFFFFF);
+  static const edge = Color(0x1AFFFFFF);
+  static const ink2 = Color(0xB8FFFFFF);
+  static const ink3 = Color(0x7AFFFFFF);
+  static const amber = Color(0xFFFFB340);
+  static const green = Color(0xFF32D74B);
+  static const red = Color(0xFFFF6961);
+  static const blue = Color(0xFF64A8FF);
+  static const danger = Color(0xFFFF8A80);
+  static const sel = Color(0xFF333338);
+
+  // Shell colours of the command preview.
+  static const word = Color(0xFFFF9F6B);
+  static const str = Color(0xFFA5D6A7);
+  static const path = Color(0xFF8AB4FF);
+
+  static const radius = 30.0;
+  static const width = 600.0, wide = 680.0, plan = 728.0;
+
+  static TextStyle mono(double size, {Color color = const Color(0xFFE8E8EA), double height = 1.55}) =>
+      TextStyle(fontFamily: W.mono, fontSize: size, height: height, color: color);
+
+  static final decoration = BoxDecoration(
+    color: card,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: edge),
+    boxShadow: const [BoxShadow(color: Color(0x8C000000), blurRadius: 60, offset: Offset(0, 24))],
+  );
+}
+
+String agentName(Map a) => switch ('${a['agent'] ?? 'claude'}') {
+  'codex' => 'Codex',
+  'opencode' => 'OpenCode',
+  _ => 'Claude Code',
+};
+
+String _mmss(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
+
+/// The order cards stack in: oldest first, except that a plan or a
+/// question never waits behind more than one permission prompt.
+List<Map<String, dynamic>> askOrder(List<Map<String, dynamic>> asks) {
+  final l = [...asks]..sort((a, b) => ((a['since'] as num? ?? 0).compareTo(b['since'] as num? ?? 0)));
+  final i = l.indexWhere((a) => a['kind'] != 'permission');
+  if (i >= 2) l.insert(1, l.removeAt(i));
+  return l;
+}
+
+/// The clock the cards count with (tests set it).
+int Function() askNow = () => DateTime.now().millisecondsSinceEpoch;
+
+/// Seconds an ask has waited on this phone, and seconds left until the PC
+/// hands it back to the terminal (from when it got here, so the two
+/// clocks needn't agree).
+(int waited, int left, int total) askClock(DeckState s, Map a) {
+  final total = ((a['until'] as num? ?? 0) - (a['since'] as num? ?? 0)).toInt().clamp(1, 1 << 30);
+  final now = askNow();
+  final got = s.askGot[a['id']] ?? now;
+  final waited = ((now - got) ~/ 1000).clamp(0, 1 << 30);
+  return (waited, (total - waited).clamp(0, total), total);
+}
+
+/// The agent's mark: Claude Code's spark, Codex's prompt.
+class AgentGlyph extends StatelessWidget {
+  const AgentGlyph({super.key, required this.agent, this.size = 30, this.round = false});
+  final String agent;
+  final double size;
+  final bool round;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = switch (agent) {
+      'codex' => const [Color(0xFF6AA9FF), Color(0xFF3C6FD1)],
+      'opencode' => const [Color(0xFF9A9AA2), Color(0xFF55555C)],
+      _ => const [Color(0xFFE48B5C), Color(0xFFC0653D)],
+    };
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(round ? size / 2 : size / 3),
+        gradient: LinearGradient(begin: const Alignment(-0.35, -1), end: const Alignment(0.35, 1), colors: colors),
+      ),
+      child: CustomPaint(painter: _GlyphPainter(agent)),
+    );
+  }
+}
+
+class _GlyphPainter extends CustomPainter {
+  _GlyphPainter(this.agent);
+  final String agent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // The design's 24-unit icons, drawn at 17/30 of the badge.
+    final k = size.width * 17 / 30 / 24;
+    canvas.translate((size.width - 24 * k) / 2, (size.height - 24 * k) / 2);
+    canvas.scale(k);
+    final p = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final path = Path();
+    if (agent == 'codex' || agent == 'opencode') {
+      path
+        ..moveTo(4, 17)
+        ..lineTo(10, 11)
+        ..lineTo(4, 5)
+        ..moveTo(12, 19)
+        ..lineTo(20, 19);
+    } else {
+      for (final (a, b) in const [((12.0, 3.0), (12.0, 21.0)), ((3.0, 12.0), (21.0, 12.0)), ((5.6, 5.6), (18.4, 18.4)), ((18.4, 5.6), (5.6, 18.4))]) {
+        path
+          ..moveTo(a.$1, a.$2)
+          ..lineTo(b.$1, b.$2);
+      }
+    }
+    canvas.drawPath(path, p);
+  }
+
+  @override
+  bool shouldRepaint(_GlyphPainter old) => old.agent != agent;
+}
+
+/// Dictation with Android's own speech recognizer (Speech.kt). Hidden
+/// where the phone has none.
+class Dictation {
+  static const _ch = MethodChannel('mira/speech');
+  static Future<bool>? _available;
+  static void Function(String text, bool done)? _onWords;
+  static VoidCallback? _onEnd;
+
+  static Future<bool> get available => _available ??= _ch
+      .invokeMethod<bool>('available')
+      .then((v) => v ?? false)
+      .catchError((_) => false);
+
+  static Future<void> start({required void Function(String text, bool done) onWords, required VoidCallback onEnd}) async {
+    _onWords = onWords;
+    _onEnd = onEnd;
+    _ch.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'words':
+          final m = Map<String, dynamic>.from(call.arguments as Map);
+          _onWords?.call('${m['text']}', m['final'] == true);
+        case 'end':
+          _onEnd?.call();
+          _onWords = null;
+          _onEnd = null;
+      }
+    });
+    await _ch.invokeMethod('start').catchError((_) => onEnd());
+  }
+
+  static void stop() => _ch.invokeMethod('stop').catchError((_) => null);
+}
+
+/// A text entry the card shows: what it's for, its field, what Send does.
+class _Entry {
+  _Entry({required this.purpose, required this.prompt, required this.hint, required this.onSend, this.lines = 1, this.sendLabel = 'Send'});
+  final String purpose, prompt, hint, sendLabel;
+  final int lines;
+  final void Function(String text) onSend;
+  final controller = TextEditingController();
+}
 
 /// The answer card for one ask.
 class AgentAskCard extends StatefulWidget {
-  const AgentAskCard({super.key, required this.state, required this.ask, this.onHide, this.more = 0});
+  const AgentAskCard({
+    super.key,
+    required this.state,
+    required this.ask,
+    this.pos = 0,
+    this.total = 1,
+    this.onLater,
+    this.onOpenOnPc,
+    this.framed = false,
+    this.docked = false,
+    this.typing,
+    this.onExpand,
+    this.expanded = false,
+  });
   final DeckState state;
   final Map<String, dynamic> ask;
 
-  /// Put it away (pop-up only).
-  final VoidCallback? onHide;
+  /// Its place in the stack ("1 of 3").
+  final int pos, total;
 
-  /// How many more are waiting behind this one.
-  final int more;
+  /// ✕: put it away (it keeps waiting).
+  final VoidCallback? onLater;
+
+  /// "Open on PC" (the layer shows where it went); null: hand it over now.
+  final VoidCallback? onOpenOnPc;
+
+  /// The layer draws the frame (while it morphs): no background here.
+  final bool framed;
+
+  /// Typing in landscape: one compact row above the keyboard.
+  final bool docked;
+
+  /// Set while one of its fields has the keyboard.
+  final ValueNotifier<bool>? typing;
+
+  /// Show a long preview on the whole screen (or back).
+  final ValueChanged<bool>? onExpand;
+  final bool expanded;
 
   @override
   State<AgentAskCard> createState() => _AgentAskCardState();
 }
 
 class _AgentAskCardState extends State<AgentAskCard> {
-  /// Picked labels per question; typed answers per question.
-  final Map<String, Set<String>> _picked = {};
-  final Map<String, TextEditingController> _typed = {};
   Timer? _tick;
+  final _focus = FocusNode();
+  final _fieldKey = GlobalKey();
+  bool _mic = false, _listening = false;
+
+  // Permission.
+  _Entry? _deny;
+  bool _scopesOpen = false;
+  int _scope = 0;
+
+  // Questions: the step shown (== count: the review), picks and own
+  // answers per question, and which way the last step went.
+  int _step = 0, _dir = 1;
+  late final List<Set<String>> _picks;
+  late final List<_Entry?> _other;
+  Timer? _advance;
+
+  // Plan.
+  _Entry? _feedback;
 
   Map<String, dynamic> get a => widget.ask;
   String get id => a['id'] as String;
-  List<Map<String, dynamic>> get _questions => [for (final q in (a['questions'] as List? ?? const [])) Map<String, dynamic>.from(q)];
+  String get kind => a['kind'] as String? ?? 'permission';
+  List<Map<String, dynamic>> get _qs => [for (final q in (a['questions'] as List? ?? const [])) Map<String, dynamic>.from(q)];
+  List<Map<String, dynamic>> get _scopes => [for (final s in (a['scopes'] as List? ?? const [])) Map<String, dynamic>.from(s)];
 
   @override
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => mounted ? setState(() {}) : null);
+    _picks = [for (final _ in _qs) <String>{}];
+    _other = List.filled(_qs.length, null, growable: false);
+    // A question with nothing to pick is a text answer.
+    for (final (i, q) in _qs.indexed) {
+      if ((q['options'] as List? ?? const []).isEmpty || q['text'] == true) _other[i] = _textEntry(i, q, text: true);
+    }
+    _focus.addListener(() {
+      widget.typing?.value = _focus.hasFocus;
+      if (mounted) setState(() {});
+    });
+    Dictation.available.then((v) {
+      if (mounted && v) setState(() => _mic = true);
+    });
   }
 
   @override
   void dispose() {
     _tick?.cancel();
-    for (final c in _typed.values) {
-      c.dispose();
+    _advance?.cancel();
+    if (_listening) Dictation.stop();
+    widget.typing?.value = false;
+    for (final e in [..._other, _deny, _feedback]) {
+      e?.controller.dispose();
     }
+    _focus.dispose();
     super.dispose();
   }
 
   void _send(Object answer) {
     Fb.click();
+    _focus.unfocus();
     widget.state.answerAsk(id, answer);
   }
 
-  /// Seconds until the terminal takes over (from when it reached the phone,
-  /// so the two clocks needn't agree).
-  int get _left {
-    final total = ((a['until'] as num? ?? 0) - (a['since'] as num? ?? 0)).toInt();
-    final got = widget.state.askGot[id] ?? DateTime.now().millisecondsSinceEpoch;
-    return (total - (DateTime.now().millisecondsSinceEpoch - got) ~/ 1000).clamp(0, total);
+  void _openOnPc() {
+    Fb.click();
+    _focus.unfocus();
+    if (widget.onOpenOnPc != null) return widget.onOpenOnPc!();
+    widget.state.focusAsk(id);
+    widget.state.answerAsk(id, 'OpenOnPc');
   }
 
-  String? _answerOf(Map<String, dynamic> q) {
-    final text = _typed[q['question']]?.text.trim() ?? '';
-    if (text.isNotEmpty) return text;
-    final p = _picked[q['question']];
-    return p == null || p.isEmpty ? null : p.join(', ');
+  /// The field being typed in now, if any.
+  _Entry? get _entry => switch (kind) {
+    'permission' => _deny,
+    'plan' => _feedback,
+    _ => _step < _qs.length ? _other[_step] : null,
+  };
+
+  // ---------------------------------------------------------------- layout
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = _entry;
+    final Widget body;
+    if (widget.docked && entry != null) {
+      body = _compact(entry);
+    } else {
+      body = switch (kind) {
+        'plan' => _plan(),
+        'question' => _question(),
+        _ => _permission(),
+      };
+    }
+    return Container(
+      key: const ValueKey('ask-card'),
+      clipBehavior: Clip.antiAlias,
+      decoration: widget.framed ? BoxDecoration(borderRadius: BorderRadius.circular(A.radius)) : A.decoration,
+      child: Material(type: MaterialType.transparency, child: body),
+    );
+  }
+
+  Widget _head({String? who, String? sub, bool timer = true}) {
+    final (waited, left, total) = askClock(widget.state, a);
+    final project = '${a['project'] ?? ''}';
+    final title = '${a['session_title'] ?? ''}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      child: Row(
+        children: [
+          AgentGlyph(agent: '${a['agent'] ?? 'claude'}'),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  who ?? [agentName(a), if (project.isNotEmpty) project].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: W.title(13, weight: FontWeight.w600),
+                ),
+                Text(
+                  sub ?? [if (title.isNotEmpty) '“$title”', 'waiting ${_mmss(waited)}'].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: W.body(11.5, color: A.ink3),
+                ),
+              ],
+            ),
+          ),
+          if (widget.total > 1) ...[const SizedBox(width: 8), _Chip('${widget.pos + 1} of ${widget.total}', key: const ValueKey('ask-pos'))],
+          if (timer) ...[const SizedBox(width: 8), _Ring(left: left, total: total)],
+          if (widget.onLater != null) ...[
+            const SizedBox(width: 8),
+            _Round(
+              key: const ValueKey('ask-later'),
+              onTap: () {
+                Fb.tick();
+                _focus.unfocus();
+                widget.onLater!();
+              },
+              child: const Icon(Icons.close_rounded, size: 16, color: A.ink2),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _actions(List<Widget> children) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+    child: Row(children: [for (final (i, w) in children.indexed) ...[if (i > 0 && w is! Spacer) const SizedBox(width: 8), w]]),
+  );
+
+  Widget _pcButton() => _Btn(
+    key: const ValueKey('ask-pc'),
+    label: 'Open on PC',
+    icon: Icons.desktop_windows_outlined,
+    style: _B.ghost,
+    onTap: _openOnPc,
+  );
+
+  /// The text field of [e], with the mic when the phone can dictate.
+  Widget _field(_Entry e, {bool autofocus = false, bool mic = true}) {
+    final field = TextField(
+      key: _fieldKey,
+      controller: e.controller,
+      focusNode: _focus,
+      autofocus: autofocus,
+      minLines: e.lines,
+      maxLines: e.lines == 1 ? 1 : e.lines + 2,
+      style: W.body(14, color: W.ink),
+      cursorColor: Colors.white,
+      textInputAction: e.lines == 1 ? TextInputAction.send : TextInputAction.newline,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (t) => t.trim().isEmpty ? null : e.onSend(t.trim()),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: e.hint,
+        hintStyle: W.body(14, color: A.ink3),
+        filled: true,
+        fillColor: A.well,
+        contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: e.lines == 1 ? 13 : 10),
+        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: A.hair)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: const BorderSide(color: Color(0x33FFFFFF))),
+      ),
+    );
+    if (!mic || !_mic) return field;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [Expanded(child: field), const SizedBox(width: 8), _micButton(e)],
+    );
+  }
+
+  Widget _micButton(_Entry e) => _Round(
+    key: const ValueKey('ask-mic'),
+    size: 44,
+    color: _listening ? Colors.white : A.raised,
+    onTap: () {
+      Fb.tick();
+      if (_listening) return Dictation.stop();
+      final before = e.controller.text.trim();
+      setState(() => _listening = true);
+      Dictation.start(
+        // Words stream in live after what was typed.
+        onWords: (t, _) {
+          if (!mounted) return;
+          e.controller.text = [if (before.isNotEmpty) before, t].join(' ');
+          setState(() {});
+        },
+        onEnd: () {
+          if (mounted) setState(() => _listening = false);
+        },
+      );
+    },
+    child: Icon(Icons.mic_none_rounded, size: 19, color: _listening ? Colors.black : W.ink),
+  );
+
+  /// Scene 6: question + field + Send in one row, docked above the keyboard.
+  Widget _compact(_Entry e) => Column(
+    key: const ValueKey('ask-compact'),
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _head(
+        who: e.prompt,
+        sub: [agentName(a), if ('${a['project'] ?? ''}'.isNotEmpty) a['project'], e.purpose].join(' · '),
+        timer: false,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        child: Row(
+          children: [
+            Expanded(child: _field(e, mic: false)),
+            const SizedBox(width: 8),
+            _sendButton(e),
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget _sendButton(_Entry e, {_B style = _B.primary}) {
+    final text = e.controller.text.trim();
+    return _Btn(
+      key: const ValueKey('ask-send'),
+      label: e.sendLabel,
+      style: style,
+      onTap: text.isEmpty ? null : () => e.onSend(text),
+    );
+  }
+
+  Widget _scroll(Widget child) => Flexible(
+    child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(18, 2, 18, 0), child: child),
+  );
+
+  // ------------------------------------------------------------ permission
+
+  /// "Run this command?", "Edit main.dart?"…
+  Widget _permTitle() {
+    final tool = '${a['tool']}';
+    final file = '${a['file'] ?? ''}'.split('/').last;
+    final style = W.title(19);
+    final m = A.mono(16, color: W.ink, height: 1.2);
+    InlineSpan f(String pre, String name) => TextSpan(children: [TextSpan(text: pre), TextSpan(text: name, style: m), const TextSpan(text: '?')]);
+    final span = switch (tool) {
+      'Bash' || 'PowerShell' => const TextSpan(text: 'Run this command?'),
+      'Edit' || 'MultiEdit' || 'NotebookEdit' when file.isNotEmpty => f('Edit ', file),
+      'Write' when file.isNotEmpty => f('Write to ', file),
+      'WebFetch' => const TextSpan(text: 'Fetch this page?'),
+      'WebSearch' => const TextSpan(text: 'Search the web?'),
+      _ => TextSpan(text: '${a['title']}?'),
+    };
+    return Padding(padding: const EdgeInsets.only(top: 2, bottom: 8), child: Text.rich(span, style: style, maxLines: 2, overflow: TextOverflow.ellipsis));
+  }
+
+  Widget _permission() {
+    final tool = '${a['tool']}';
+    final why = '${a['why'] ?? ''}';
+    final said = '${a['title'] ?? ''}';
+    final shell = tool == 'Bash' || tool == 'PowerShell';
+    final risky = a['risk'] == 'danger';
+    final preview = '${a['preview'] ?? ''}';
+    final isDiff = const {'Edit', 'MultiEdit', 'Write'}.contains(tool);
+    final scopes = _scopes;
+    final deny = _deny;
+    final cwd = '${a['cwd'] ?? ''}';
+    return Stack(
+      children: [
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _head(),
+            _scroll(
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _permTitle(),
+                  if (why.isNotEmpty)
+                    Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(why, key: const ValueKey('ask-why'), style: W.body(13, color: A.ink2)))
+                  else if (shell && said.isNotEmpty && said != 'Run a command')
+                    Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(said, style: W.body(13, color: A.ink3))),
+                  if (preview.isNotEmpty)
+                    GestureDetector(
+                      onTap: widget.onExpand == null ? null : () => widget.onExpand!(!widget.expanded),
+                      child: isDiff
+                          ? AskDiff(text: preview, file: '${a['file'] ?? ''}', adds: (a['adds'] as num? ?? 0).toInt(), dels: (a['dels'] as num? ?? 0).toInt(), full: widget.expanded)
+                          : _CmdBlock(text: preview, shell: shell, full: widget.expanded),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 2),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _Chip(tool),
+                        if (risky) _Chip('${a['risk_label']}', tone: _Tone.risk, key: const ValueKey('ask-risk')),
+                        if (cwd.isNotEmpty) _Chip(cwd),
+                        if (a['risk'] == 'safe') _Chip('${a['risk_label']}', tone: _Tone.ok, key: const ValueKey('ask-risk')),
+                        if (a['risk'] == '' && '${a['risk_label'] ?? ''}'.isNotEmpty) _Chip('${a['risk_label']}'),
+                      ],
+                    ),
+                  ),
+                  if (deny != null) Padding(padding: const EdgeInsets.only(top: 8), child: _field(deny, autofocus: true)),
+                ],
+              ),
+            ),
+            if (deny != null)
+              _actions([
+                _pcButton(),
+                const Spacer(),
+                _Btn(key: const ValueKey('ask-deny-back'), label: 'Back', onTap: () => setState(() => _deny = null)),
+                _Btn(
+                  key: const ValueKey('ask-deny-send'),
+                  label: 'Deny',
+                  style: _B.danger,
+                  onTap: () {
+                    final t = deny.controller.text.trim();
+                    _send(t.isEmpty ? 'Deny' : {'DenyWith': t});
+                  },
+                ),
+              ])
+            else
+              _actions([
+                _pcButton(),
+                const Spacer(),
+                _Btn(
+                  key: const ValueKey('ask-deny'),
+                  label: 'Deny…',
+                  style: _B.danger,
+                  onTap: () {
+                    Fb.tick();
+                    setState(() {
+                      _scopesOpen = false;
+                      _deny = _Entry(
+                        purpose: 'Deny',
+                        prompt: 'Tell ${agentName(a).split(' ').first} what to do instead',
+                        hint: 'Tell ${agentName(a).split(' ').first} what to do instead (optional)',
+                        sendLabel: 'Deny',
+                        onSend: (t) => _send({'DenyWith': t}),
+                      );
+                    });
+                  },
+                ),
+                if (scopes.isNotEmpty || a['can_always'] == true) _always(scopes),
+                _Btn(key: const ValueKey('ask-allow'), label: risky ? 'Allow once' : 'Allow', style: _B.primary, onTap: () => _send('Allow')),
+              ]),
+          ],
+        ),
+        if (_scopesOpen)
+          Positioned(right: 16, bottom: 64, child: _scopeMenu(scopes)),
+      ],
+    );
+  }
+
+  /// "Always allow ▾": the narrowest of the agent's suggestions, the
+  /// arrow for the others.
+  Widget _always(List<Map<String, dynamic>> scopes) {
+    if (scopes.isEmpty) return _Btn(key: const ValueKey('ask-always'), label: 'Always allow', onTap: () => _send('AlwaysAllow'));
+    final s = scopes[_scope.clamp(0, scopes.length - 1)];
+    final label = scopes.first['label'] == 'Allow all edits' && scopes.length == 1 ? 'Allow all edits' : 'Always allow';
+    final main = _Btn(
+      key: const ValueKey('ask-always'),
+      label: label,
+      split: scopes.length > 1 ? _Split.left : null,
+      onTap: () => _send({'AlwaysAllowAt': s['index']}),
+    );
+    if (scopes.length == 1) return main;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        main,
+        const SizedBox(width: 1),
+        _Btn(
+          key: const ValueKey('ask-scopes'),
+          label: '',
+          icon: Icons.keyboard_arrow_down_rounded,
+          split: _Split.right,
+          onTap: () {
+            Fb.tick();
+            setState(() => _scopesOpen = !_scopesOpen);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _scopeMenu(List<Map<String, dynamic>> scopes) => Container(
+    key: const ValueKey('ask-scope-menu'),
+    width: 290,
+    padding: const EdgeInsets.all(6),
+    decoration: BoxDecoration(
+      color: const Color(0xFF2C2C30),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: A.hair),
+      boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 34, offset: Offset(0, 14))],
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, s) in scopes.indexed)
+          _Option(
+            key: ValueKey('ask-scope-$i'),
+            label: '${s['label']}',
+            sub: '${s['detail']}',
+            on: i == _scope,
+            flat: true,
+            onTap: () {
+              setState(() {
+                _scope = i;
+                _scopesOpen = false;
+              });
+              _send({'AlwaysAllowAt': s['index']});
+            },
+          ),
+      ],
+    ),
+  );
+
+  // ------------------------------------------------------------- questions
+
+  _Entry _textEntry(int i, Map<String, dynamic> q, {bool text = false}) => _Entry(
+    purpose: text ? 'Answer' : 'Other answer',
+    prompt: '${q['question']}',
+    hint: text ? 'Type or dictate your answer…' : 'Your own answer…',
+    lines: text ? 3 : 1,
+    onSend: (_) => _next(),
+  );
+
+  /// An open question: nothing to pick, or the agent marks it as asking
+  /// for words (then its options are quick replies).
+  bool _isText(int i) => (_qs[i]['options'] as List? ?? const []).isEmpty || _qs[i]['text'] == true;
+
+  /// Question [i]'s answer as Claude Code takes it (labels joined by
+  /// commas), or null while it has none.
+  String? _answer(int i) {
+    final q = _qs[i];
+    final typed = _other[i]?.controller.text.trim() ?? '';
+    final labels = [
+      for (final o in (q['options'] as List? ?? const []))
+        if (_picks[i].contains(o['label'])) '${o['label']}',
+    ];
+    if (typed.isNotEmpty) return q['multi'] == true ? [...labels, typed].join(', ') : typed;
+    return labels.isEmpty ? null : labels.join(', ');
+  }
+
+  void _go(int step) {
+    _advance?.cancel();
+    _focus.unfocus();
+    setState(() {
+      _dir = step >= _step ? 1 : -1;
+      _step = step;
+    });
+  }
+
+  /// After question [_step]: the next one, the review, or (one question)
+  /// the answer itself.
+  void _next() {
+    if (_answer(_step) == null) return;
+    if (_qs.length == 1) return _sendAnswers();
+    Fb.tick();
+    _go(_step + 1);
   }
 
   void _sendAnswers() {
-    final qs = _questions;
-    final answers = [for (final q in qs) [q['question'] as String, _answerOf(q) ?? '']];
-    _send({'Answers': answers});
+    if (!_qs.indexed.every((e) => _answer(e.$1) != null)) return;
+    _send({
+      'Answers': [for (final (i, q) in _qs.indexed) [q['question'] as String, _answer(i)!]],
+    });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final kind = a['kind'] as String? ?? 'permission';
-    final (icon, color) = switch (kind) {
-      'question' => (Icons.help_outline_rounded, W.blue),
-      'plan' => (Icons.checklist_rounded, W.purple),
-      _ => (Icons.shield_outlined, W.orange),
-    };
-    final project = '${a['project'] ?? ''}';
-    final left = _left;
-    final preview = '${a['preview'] ?? ''}';
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: ShapeDecoration(
-        color: const Color(0xFF1C1C1F),
-        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(26), side: BorderSide(color: color.withValues(alpha: 0.45))),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: ShapeDecoration(color: color, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(8))),
-                child: Icon(icon, size: 18, color: Colors.white),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  [if (project.isNotEmpty) project, 'Claude Code', if (widget.more > 0) '+${widget.more} more'].join(' · ').toUpperCase(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: W.eyebrow(11),
-                ),
-              ),
-              Text(left >= 60 ? '${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')}' : '${left}s', style: W.body(12, color: W.ink3)),
-              if (widget.onHide != null)
-                IconButton(
-                  key: const ValueKey('ask-hide'),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    Fb.tick();
-                    widget.onHide!();
-                  },
-                  icon: const Icon(Icons.close_rounded, color: W.ink3, size: 20),
-                ),
-            ],
+  Widget _question() {
+    final n = _qs.length;
+    final review = _step >= n;
+    final (waited, _, _) = askClock(widget.state, a);
+    final content = review ? _review() : _ask(_step);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _head(sub: '${n > 1 ? 'asks $n questions' : 'asks you'} · waiting ${_mmss(waited)}'),
+        if (n > 1) _steps(),
+        Flexible(
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 420),
+            curve: const Cubic(0.2, 0.9, 0.25, 1.12),
+            alignment: Alignment.topCenter,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              switchInCurve: W.ease,
+              switchOutCurve: W.ease,
+              layoutBuilder: (cur, prev) => Stack(alignment: Alignment.topCenter, children: [...prev, ?cur]),
+              transitionBuilder: (child, t) {
+                // In from the side it's going, out the other way.
+                final incoming = child.key == ValueKey('ask-step-$_step');
+                final dx = (incoming ? 24.0 : -24.0) * _dir;
+                return FadeTransition(
+                  opacity: t,
+                  child: AnimatedBuilder(
+                    animation: t,
+                    builder: (context, c) => Transform.translate(offset: Offset(dx * (1 - t.value), 0), child: c),
+                    child: child,
+                  ),
+                );
+              },
+              child: KeyedSubtree(key: ValueKey('ask-step-$_step'), child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(18, 2, 18, 0), child: content)),
+            ),
           ),
-          const SizedBox(height: 10),
-          Text('${a['title'] ?? ''}', maxLines: 2, overflow: TextOverflow.ellipsis, style: W.title(18)),
-          if (kind == 'permission' && '${a['tool']}'.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(top: 2), child: Text('${a['tool']}', style: W.body(13, color: W.ink3))),
-          if (preview.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            _Preview(text: preview, diff: kind == 'permission'),
+        ),
+        review ? _reviewActions() : _stepActions(_step),
+      ],
+    );
+  }
+
+  Widget _steps() => Padding(
+    padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final (i, q) in [..._qs, {'header': 'Review'}].indexed) ...[
+            if (i > 0) const SizedBox(width: 6),
+            GestureDetector(
+              key: ValueKey('ask-stepchip-$i'),
+              onTap: i < _step || (i < _qs.length && _answer(i) != null) ? () => _go(i) : null,
+              child: _StepChip(
+                label: '${q['header'] ?? ''}'.isEmpty ? 'Question ${i + 1}' : '${q['header']}',
+                on: i == _step,
+                done: i < _qs.length && i != _step && _answer(i) != null,
+              ),
+            ),
           ],
-          if (kind == 'question') ...[for (final q in _questions) _question(q)],
-          const SizedBox(height: 14),
-          ..._buttons(kind),
         ],
       ),
+    ),
+  );
+
+  static final _rec = RegExp(r'\s*\(recommended\)\s*', caseSensitive: false);
+
+  Widget _ask(int i) {
+    final q = _qs[i];
+    final multi = q['multi'] == true;
+    final opts = [for (final o in (q['options'] as List? ?? const [])) Map<String, dynamic>.from(o)];
+    final other = _other[i];
+    final text = _isText(i);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(padding: const EdgeInsets.only(top: 2, bottom: 8), child: Text('${q['question']}', style: W.title(19))),
+        if (!text)
+          LayoutBuilder(
+            builder: (context, c) {
+              final w = (c.maxWidth - 8) / 2;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final o in opts)
+                    SizedBox(
+                      width: w,
+                      child: _Option(
+                        key: ValueKey('ask-opt-${o['label']}'),
+                        label: '${o['label']}'.replaceAll(_rec, ' ').trim(),
+                        sub: '${o['description'] ?? ''}',
+                        recommended: _rec.hasMatch('${o['label']}'),
+                        multi: multi,
+                        on: _picks[i].contains(o['label']),
+                        onTap: () => _pick(i, '${o['label']}'),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        if (other != null) Padding(padding: EdgeInsets.only(top: text ? 0 : 8), child: _field(other, autofocus: !text)),
+        if (text && opts.isNotEmpty) _quick(i, opts),
+      ],
     );
   }
 
-  Widget _question(Map<String, dynamic> q) {
-    final text = q['question'] as String;
-    final multi = q['multi'] == true;
-    // One single-choice question: a tap is the answer.
-    final instant = !multi && _questions.length == 1;
-    final picked = _picked.putIfAbsent(text, () => {});
-    final typed = _typed.putIfAbsent(text, () => TextEditingController());
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if ('${q['header']}'.isNotEmpty) Text('${q['header']}'.toUpperCase(), style: W.eyebrow(10.5)),
-          Text(text, style: W.body(15, color: W.ink, weight: FontWeight.w500)),
-          const SizedBox(height: 8),
-          for (final o in (q['options'] as List? ?? const []))
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: _Choice(
-                key: ValueKey('ask-opt-${o['label']}'),
-                label: '${o['label']}',
-                sub: '${o['description'] ?? ''}',
-                on: picked.contains(o['label']),
-                onTap: () {
-                  final l = '${o['label']}';
-                  if (instant) return _send({'Answers': [[text, l]]});
-                  Fb.tick();
-                  setState(() {
-                    if (multi) {
-                      picked.contains(l) ? picked.remove(l) : picked.add(l);
-                    } else {
-                      picked
-                        ..clear()
-                        ..add(l);
-                    }
-                    typed.clear();
-                  });
-                },
-              ),
-            ),
-          // Claude Code always lets you type your own answer.
-          TextField(
-            key: ValueKey('ask-text-$text'),
-            controller: typed,
-            style: W.body(15, color: W.ink),
-            textInputAction: TextInputAction.send,
-            onChanged: (_) => setState(() {}),
-            onSubmitted: (_) => _answerOf(q) != null && _questions.every((x) => _answerOf(x) != null) ? _sendAnswers() : null,
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: 'Or type an answer',
-              hintStyle: W.body(15, color: W.ink4),
-              filled: true,
-              fillColor: W.row,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+  /// Scene 5's quick replies: one tap answers.
+  Widget _quick(int i, List<Map<String, dynamic>> opts) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final o in opts)
+          GestureDetector(
+            key: ValueKey('ask-quick-${o['label']}'),
+            onTap: () {
+              _other[i]!.controller.text = '${o['label']}';
+              _next();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(color: A.raised, borderRadius: BorderRadius.circular(999)),
+              child: Text('${o['label']}', style: W.body(12.5, color: A.ink2)),
             ),
           ),
-        ],
-      ),
-    );
+      ],
+    ),
+  );
+
+  void _pick(int i, String label) {
+    Fb.tick();
+    final multi = _qs[i]['multi'] == true;
+    setState(() {
+      if (multi) {
+        _picks[i].contains(label) ? _picks[i].remove(label) : _picks[i].add(label);
+      } else {
+        _picks[i]
+          ..clear()
+          ..add(label);
+        // A pick replaces a typed answer.
+        if (_other[i] != null && !_isText(i)) {
+          _other[i] = null;
+          _focus.unfocus();
+        }
+      }
+    });
+    if (!multi) {
+      // Single choice: on to the next step a beat later (you see the tick).
+      _advance?.cancel();
+      _advance = Timer(const Duration(milliseconds: 250), () {
+        if (mounted && _step == i) _next();
+      });
+    }
   }
 
-  List<Widget> _buttons(String kind) {
-    final pc = _Button(key: const ValueKey('ask-pc'), label: 'Open on PC', icon: Icons.desktop_windows_rounded, onTap: () => _send('OpenOnPc'));
-    Widget row(List<Widget> c) => Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(children: [for (final (i, w) in c.indexed) ...[if (i > 0) const SizedBox(width: 8), Expanded(child: w)]]),
+  Widget _stepActions(int i) {
+    final multi = _qs[i]['multi'] == true;
+    final ready = _answer(i) != null;
+    final text = _isText(i);
+    final last = _qs.length == 1;
+    final hasOther = _other[i] != null;
+    return _actions([
+      if (text) ...[if (_mic) _micButton(_other[i]!), _pcButton()]
+      else
+        _Btn(
+          key: const ValueKey('ask-other'),
+          label: 'Other…',
+          style: _B.ghost,
+          onTap: () {
+            Fb.tick();
+            setState(() {
+              if (hasOther) {
+                _other[i] = null;
+                _focus.unfocus();
+              } else {
+                _other[i] = _textEntry(i, _qs[i]);
+                if (!multi) _picks[i].clear();
+              }
+            });
+          },
+        ),
+      const Spacer(),
+      if (i > 0) _Btn(key: const ValueKey('ask-back'), label: 'Back', onTap: () => _go(i - 1)),
+      if (multi || hasOther || text)
+        _Btn(
+          key: const ValueKey('ask-next'),
+          label: last ? 'Send' : 'Next',
+          style: _B.primary,
+          onTap: ready ? _next : null,
+        ),
+    ]);
+  }
+
+  Widget _review() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(padding: const EdgeInsets.only(top: 2, bottom: 8), child: Text('Send these answers?', style: W.title(19))),
+      for (final (i, q) in _qs.indexed)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(color: A.raised, borderRadius: BorderRadius.circular(14)),
+            child: Row(
+              children: [
+                Text('${q['header'] ?? ''}'.isEmpty ? 'Question ${i + 1}' : '${q['header']}', style: W.body(13.5, color: A.ink3)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(_answer(i) ?? '—', maxLines: 2, overflow: TextOverflow.ellipsis, style: W.body(13.5, color: W.ink, weight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 12),
+                GestureDetector(
+                  key: ValueKey('ask-change-$i'),
+                  onTap: () => _go(i),
+                  child: Text('Change', style: W.body(12.5, color: A.blue)),
+                ),
+              ],
+            ),
+          ),
+        ),
+    ],
+  );
+
+  Widget _reviewActions() => _actions([
+    _pcButton(),
+    const Spacer(),
+    _Btn(key: const ValueKey('ask-back'), label: 'Back', onTap: () => _go(_qs.length - 1)),
+    _Btn(key: const ValueKey('ask-send-all'), label: 'Send answers', style: _B.primary, onTap: _sendAnswers),
+  ]);
+
+  // ------------------------------------------------------------------ plan
+
+  Widget _plan() {
+    final plan = '${a['preview'] ?? ''}';
+    final steps = RegExp(r'^\s*\d+[.)]\s', multiLine: true).allMatches(plan).length;
+    final (waited, _, _) = askClock(widget.state, a);
+    final title = '${a['session_title'] ?? ''}';
+    final project = '${a['project'] ?? ''}';
+    final fb = _feedback;
+    return LayoutBuilder(
+      builder: (context, c) => SizedBox(
+        height: c.maxHeight.isFinite ? c.maxHeight.clamp(0, 330).toDouble() : 330,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _head(
+              who: '${[agentName(a), if (project.isNotEmpty) project].join(' · ')} — plan ready',
+              sub: [if (title.isNotEmpty) '“$title”', if (steps > 0) '$steps steps', 'waiting ${_mmss(waited)}'].join(' · '),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      flex: 14,
+                      child: Container(
+                        decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(18), border: Border.all(color: A.hair)),
+                        clipBehavior: Clip.antiAlias,
+                        child: SelectionArea(
+                          child: SingleChildScrollView(
+                            key: const ValueKey('ask-plan-body'),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            child: PlanMarkdown(plan),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      flex: 10,
+                      child: fb != null
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text('What should change?', style: W.body(13, color: A.ink2)),
+                                const SizedBox(height: 8),
+                                Flexible(child: _field(fb, autofocus: true, mic: false)),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    if (_mic) ...[_micButton(fb), const SizedBox(width: 8)],
+                                    Expanded(child: _Btn(key: const ValueKey('ask-keep-back'), label: 'Back', grow: true, onTap: () => setState(() => _feedback = null))),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: _Btn(
+                                        key: const ValueKey('ask-keep-send'),
+                                        label: 'Send',
+                                        style: _B.primary,
+                                        grow: true,
+                                        onTap: () {
+                                          final t = fb.controller.text.trim();
+                                          _send(t.isEmpty ? 'KeepPlanning' : {'KeepPlanningWith': t});
+                                        },
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _Btn(key: const ValueKey('ask-approve-auto'), label: 'Approve · auto-accept edits', style: _B.primary, grow: true, onTap: () => _send('ApproveAcceptEdits')),
+                                const SizedBox(height: 8),
+                                _Btn(key: const ValueKey('ask-approve'), label: 'Approve · ask before edits', grow: true, onTap: () => _send('Approve')),
+                                const SizedBox(height: 8),
+                                _Btn(
+                                  key: const ValueKey('ask-keep'),
+                                  label: 'Keep planning…',
+                                  grow: true,
+                                  onTap: () {
+                                    Fb.tick();
+                                    setState(() {
+                                      _feedback = _Entry(
+                                        purpose: 'Keep planning',
+                                        prompt: 'What should change in the plan?',
+                                        hint: 'What to change (optional)',
+                                        lines: 3,
+                                        onSend: (t) => _send({'KeepPlanningWith': t}),
+                                      );
+                                    });
+                                  },
+                                ),
+                                const Spacer(),
+                                _Btn(key: const ValueKey('ask-pc'), label: 'Open on PC', icon: Icons.desktop_windows_outlined, style: _B.ghost, grow: true, onTap: _openOnPc),
+                              ],
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
-    switch (kind) {
-      case 'question':
-        final ready = _questions.every((q) => _answerOf(q) != null);
-        final instant = _questions.length == 1 && _questions.first['multi'] != true;
-        return [
-          if (!instant || (_typed.values.any((c) => c.text.trim().isNotEmpty)))
-            row([_Button(key: const ValueKey('ask-send'), label: 'Send', primary: true, onTap: ready ? _sendAnswers : null)]),
-          row([_Button(key: const ValueKey('ask-skip'), label: 'Skip', onTap: () => _send('Deny')), pc]),
-        ];
-      case 'plan':
-        return [
-          row([
-            _Button(key: const ValueKey('ask-keep'), label: 'Keep planning', onTap: () => _send('KeepPlanning')),
-            _Button(key: const ValueKey('ask-approve'), label: 'Approve', primary: true, onTap: () => _send('Approve')),
-          ]),
-          row([pc]),
-        ];
-      default:
-        return [
-          row([
-            _Button(key: const ValueKey('ask-deny'), label: 'Deny', danger: true, onTap: () => _send('Deny')),
-            _Button(key: const ValueKey('ask-allow'), label: 'Allow', primary: true, onTap: () => _send('Allow')),
-          ]),
-          row([
-            if (a['can_always'] == true) _Button(key: const ValueKey('ask-always'), label: 'Always allow', onTap: () => _send('AlwaysAllow')),
-            pc,
-          ]),
-        ];
-    }
   }
 }
 
-/// The command / diff / plan, monospace, scrolling when long.
-class _Preview extends StatelessWidget {
-  const _Preview({required this.text, required this.diff});
-  final String text;
-  final bool diff;
+// ------------------------------------------------------------------ parts
+
+enum _B { plain, primary, danger, ghost }
+
+enum _Split { left, right }
+
+/// A 44 dp pill button.
+class _Btn extends StatefulWidget {
+  const _Btn({super.key, required this.label, this.icon, required this.onTap, this.style = _B.plain, this.grow = false, this.split});
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onTap;
+  final _B style;
+  final bool grow;
+  final _Split? split;
+
+  @override
+  State<_Btn> createState() => _BtnState();
+}
+
+class _BtnState extends State<_Btn> {
+  bool _down = false;
 
   @override
   Widget build(BuildContext context) {
-    final mono = TextStyle(fontFamily: W.mono, fontSize: 12.5, height: 1.35, color: W.ink2);
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 220),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.35), borderRadius: BorderRadius.circular(14)),
-        child: SingleChildScrollView(
-          child: Text.rich(
-            TextSpan(children: [
-              for (final l in text.split('\n'))
-                TextSpan(
-                  text: '$l\n',
-                  style: diff && l.startsWith('+ ')
-                      ? mono.copyWith(color: W.green)
-                      : diff && l.startsWith('- ')
-                      ? mono.copyWith(color: W.red)
-                      : mono,
+    final (bg, fg) = switch (widget.style) {
+      _B.primary => (Colors.white, Colors.black),
+      _B.danger => (A.raised, A.danger),
+      _B.ghost => (Colors.transparent, A.ink2),
+      _B.plain => (A.raised, W.ink),
+    };
+    final r = const Radius.circular(999);
+    final radius = switch (widget.split) {
+      _Split.left => BorderRadius.horizontal(left: r),
+      _Split.right => BorderRadius.horizontal(right: r),
+      null => BorderRadius.all(r),
+    };
+    final pad = switch ((widget.style, widget.split)) {
+      (_, _Split.right) => 12.0,
+      (_B.ghost, _) => 10.0,
+      _ => 18.0,
+    };
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: widget.onTap == null ? null : (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.97 : 1,
+        duration: W.quick,
+        child: AnimatedOpacity(
+          duration: W.quick,
+          opacity: widget.onTap == null ? 0.4 : 1,
+          child: Container(
+            height: 44,
+            padding: EdgeInsets.only(left: widget.split == _Split.left ? 18 : pad, right: widget.split == _Split.left ? 14 : pad),
+            decoration: BoxDecoration(color: bg, borderRadius: radius),
+            child: Row(
+              mainAxisSize: widget.grow ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (widget.icon != null) ...[Icon(widget.icon, size: widget.label.isEmpty ? 20 : 16, color: fg), if (widget.label.isNotEmpty) const SizedBox(width: 6)],
+                if (widget.label.isNotEmpty)
+                Flexible(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontFamily: W.sans, fontSize: 14.5, fontWeight: FontWeight.w600, color: fg),
+                  ),
                 ),
-            ]),
+              ],
+            ),
           ),
         ),
       ),
@@ -283,11 +1154,12 @@ class _Preview extends StatelessWidget {
   }
 }
 
-class _Choice extends StatelessWidget {
-  const _Choice({super.key, required this.label, required this.sub, required this.on, required this.onTap});
-  final String label, sub;
-  final bool on;
+class _Round extends StatelessWidget {
+  const _Round({super.key, required this.child, required this.onTap, this.size = 30, this.color = A.raised});
+  final Widget child;
   final VoidCallback onTap;
+  final double size;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -295,180 +1167,400 @@ class _Choice extends StatelessWidget {
     onTap: onTap,
     child: AnimatedContainer(
       duration: W.quick,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: on ? W.blue.withValues(alpha: 0.22) : W.row,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: on ? W.blue : Colors.transparent),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: W.body(15, color: W.ink, weight: FontWeight.w600)),
-          if (sub.isNotEmpty) Text(sub, style: W.body(12.5, color: W.ink3)),
-        ],
-      ),
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      child: child,
     ),
   );
 }
 
-class _Button extends StatelessWidget {
-  const _Button({super.key, required this.label, this.icon, required this.onTap, this.primary = false, this.danger = false});
-  final String label;
-  final IconData? icon;
-  final VoidCallback? onTap;
-  final bool primary, danger;
+enum _Tone { plain, risk, ok }
 
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onTap: onTap,
-    child: AnimatedOpacity(
-      duration: W.quick,
-      opacity: onTap == null ? 0.4 : 1,
-      child: Container(
-        height: 46,
-        alignment: Alignment.center,
-        decoration: ShapeDecoration(
-          color: primary ? Colors.white : W.raised,
-          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[Icon(icon, size: 17, color: primary ? Colors.black : W.ink2), const SizedBox(width: 6)],
-            Text(
-              label,
-              style: W.body(15, color: primary ? Colors.black : (danger ? W.red : W.ink), weight: FontWeight.w600),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-/// Opens the oldest ask (or the one with [id]) as a big card; used by the
-/// AI widget's "needs an answer" strip.
-Future<void> showAsk(BuildContext context, DeckState state, [String? id]) => showBigCard<void>(
-  context,
-  builder: (context) => ListenableBuilder(
-    listenable: state,
-    builder: (context, _) {
-      final asks = state.agentAsks;
-      final a = asks.where((x) => x['id'] == id).firstOrNull ?? asks.firstOrNull;
-      if (a == null) {
-        // Answered (here or anywhere): close.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (context.mounted) Navigator.of(context).maybePop();
-        });
-        return const SizedBox.shrink();
-      }
-      return SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: AgentAskCard(key: ValueKey(a['id']), state: state, ask: a, more: asks.length - 1),
-      );
-    },
-  ),
-);
-
-/// The AI widget's attention strip: "Claude needs an answer".
-class AskStrip extends StatelessWidget {
-  const AskStrip({super.key, required this.state});
-  final DeckState state;
+class _Chip extends StatelessWidget {
+  const _Chip(this.text, {super.key, this.tone = _Tone.plain});
+  final String text;
+  final _Tone tone;
 
   @override
   Widget build(BuildContext context) {
-    final asks = state.agentAsks;
-    if (asks.isEmpty) return const SizedBox.shrink();
-    final first = asks.first;
+    final (bg, fg) = switch (tone) {
+      _Tone.risk => (const Color(0x29FF6961), const Color(0xFFFFB0AB)),
+      _Tone.ok => (const Color(0x2432D74B), const Color(0xFF9BE8A8)),
+      _Tone.plain => (A.raised, A.ink2),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+      child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(11, color: fg)),
+    );
+  }
+}
+
+class _StepChip extends StatelessWidget {
+  const _StepChip({required this.label, required this.on, required this.done});
+  final String label;
+  final bool on, done;
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+    duration: W.quick,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    decoration: BoxDecoration(color: on ? Colors.white : A.raised, borderRadius: BorderRadius.circular(999)),
+    child: Text.rich(
+      TextSpan(children: [
+        if (done) const TextSpan(text: '✓ ', style: TextStyle(color: A.green)),
+        TextSpan(text: label),
+      ]),
+      style: W.body(11.5, color: on ? Colors.black : (done ? W.ink : A.ink3), weight: on ? FontWeight.w600 : FontWeight.w400),
+    ),
+  );
+}
+
+/// The hand-off countdown: a ring that empties until the terminal asks.
+class _Ring extends StatelessWidget {
+  const _Ring({required this.left, required this.total});
+  final int left, total;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    key: const ValueKey('ask-timer'),
+    width: 30,
+    height: 30,
+    child: CustomPaint(
+      painter: _RingPainter(left / total),
+      child: Center(child: Text(left >= 60 ? _mmss(left) : '$left', style: A.mono(8, color: A.ink3, height: 1).copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.6))),
+    ),
+  );
+}
+
+class _RingPainter extends CustomPainter {
+  _RingPainter(this.f);
+  final double f;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Rect.fromCircle(center: size.center(Offset.zero), radius: 12);
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5;
+    canvas.drawArc(r, 0, 6.2832, false, p..color = const Color(0xFF333333));
+    canvas.drawArc(r, -1.5708, 6.2832 * f.clamp(0, 1), false, p..color = A.amber);
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter old) => old.f != f;
+}
+
+/// An answer to pick: tick (or checkbox), label, description.
+class _Option extends StatefulWidget {
+  const _Option({super.key, required this.label, required this.sub, required this.on, required this.onTap, this.multi = false, this.recommended = false, this.flat = false});
+  final String label, sub;
+  final bool on, multi, recommended, flat;
+  final VoidCallback onTap;
+
+  @override
+  State<_Option> createState() => _OptionState();
+}
+
+class _OptionState extends State<_Option> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.on;
     return GestureDetector(
-      key: const ValueKey('ask-strip'),
       behavior: HitTestBehavior.opaque,
-      onTap: () => showAsk(context, state),
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: BoxDecoration(color: W.orange.withValues(alpha: 0.2), borderRadius: BorderRadius.circular(14), border: Border.all(color: W.orange.withValues(alpha: 0.6))),
-        child: Row(
-          children: [
-            const Icon(Icons.notifications_active_rounded, color: W.orange, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                asks.length == 1 ? '${first['title']} · ${first['project']}' : '${asks.length} answers needed',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: W.body(13.5, color: W.ink, weight: FontWeight.w600),
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.98 : 1,
+        duration: const Duration(milliseconds: 150),
+        curve: const Cubic(0.2, 0.9, 0.25, 1.12),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: widget.flat ? Colors.transparent : (on ? A.sel : A.raised),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: on && !widget.flat ? Colors.white : Colors.transparent, width: 1.5),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: 20,
+                height: 20,
+                margin: const EdgeInsets.only(top: 1),
+                decoration: BoxDecoration(
+                  color: on ? Colors.white : Colors.transparent,
+                  borderRadius: BorderRadius.circular(widget.multi ? 6 : 10),
+                  border: Border.all(color: on ? Colors.white : A.ink3, width: 1.5),
+                ),
+                child: on ? const Icon(Icons.check_rounded, size: 14, color: Colors.black) : null,
               ),
-            ),
-            Text('Answer', style: W.body(13.5, color: W.orange, weight: FontWeight.w700)),
-          ],
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text.rich(
+                      TextSpan(children: [
+                        TextSpan(text: widget.label),
+                        if (widget.recommended)
+                          const TextSpan(
+                            text: '  RECOMMENDED',
+                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, letterSpacing: 0.4, color: A.amber),
+                          ),
+                      ]),
+                      style: W.body(14, color: W.ink, weight: FontWeight.w600),
+                    ),
+                    if (widget.sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 1), child: Text(widget.sub, style: W.body(12, color: A.ink3))),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// The pop-up: the oldest unanswered ask, over whatever is showing.
-class AgentAskLayer extends StatelessWidget {
-  const AgentAskLayer({super.key});
+/// A shell command, coloured like a terminal: commands, strings, paths.
+List<TextSpan> shellSpans(String text) {
+  final base = A.mono(12.5);
+  final out = <TextSpan>[];
+  final re = RegExp(r'''(\s+)|(#[^\n]*)|('[^']*'?|"(?:\\.|[^"\\])*"?)|(&&|\|\||[|;&()]|[<>]+)|([^\s'"|;&()<>]+)''');
+  var start = true;
+  for (final m in re.allMatches(text)) {
+    final t = m[0]!;
+    Color? c;
+    if (m[1] != null) {
+      if (t.contains('\n')) start = true;
+    } else if (m[2] != null) {
+      c = A.ink3;
+    } else if (m[3] != null) {
+      c = A.str;
+      start = false;
+    } else if (m[4] != null) {
+      c = A.ink3;
+      start = !t.startsWith('<') && !t.startsWith('>');
+    } else if (start) {
+      c = A.word;
+      // sudo / env / X=1 lead to the command itself.
+      start = t == 'sudo' || t == 'env' || (t.contains('=') && !t.startsWith('-'));
+    } else if (t == '--') {
+      c = A.str;
+    } else if (t.contains('/') || t.startsWith('~') || t.startsWith('.')) {
+      c = A.path;
+    }
+    out.add(TextSpan(text: t, style: c == null ? base : base.copyWith(color: c)));
+  }
+  return out;
+}
+
+class _CmdBlock extends StatelessWidget {
+  const _CmdBlock({required this.text, required this.shell, required this.full});
+  final String text;
+  final bool shell, full;
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<DeckState?>(
-    valueListenable: askHost,
-    builder: (context, state, _) => state == null
-        ? const SizedBox.shrink()
-        : ListenableBuilder(
-            listenable: state,
-            builder: (context, _) {
-              final shown = state.asksPopUp ? state.agentAsks.where((a) => !state.asksHidden.contains(a['id'])).toList() : const <Map<String, dynamic>>[];
-              final a = shown.firstOrNull;
-              final mq = MediaQuery.of(context);
-              return AnimatedSwitcher(
-                duration: W.medium,
-                switchInCurve: W.ease,
-                transitionBuilder: (child, t) => FadeTransition(
-                  opacity: t,
-                  child: SlideTransition(position: Tween(begin: const Offset(0, -0.08), end: Offset.zero).animate(t), child: child),
+  Widget build(BuildContext context) {
+    final spans = shell ? shellSpans(text) : [TextSpan(text: text, style: A.mono(12.5))];
+    final body = Text.rich(TextSpan(children: spans), key: const ValueKey('ask-cmd'));
+    // Over six lines it scrolls, fading at the bottom; tap for all of it.
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(16), border: Border.all(color: A.hair)),
+      child: full
+          ? body
+          : ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 6 * 12.5 * 1.55),
+              child: ShaderMask(
+                shaderCallback: (r) => const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.white, Colors.white, Colors.transparent],
+                  stops: [0, 0.8, 1],
+                ).createShader(r),
+                blendMode: BlendMode.dstIn,
+                child: SingleChildScrollView(child: body),
+              ),
+            ),
+    );
+  }
+}
+
+/// An edit as a coloured diff with line numbers and +/− counts (the PC
+/// sends "- ", "+ ", "  " lines and "@@ old new" where a part starts).
+class AskDiff extends StatelessWidget {
+  const AskDiff({super.key, required this.text, required this.file, required this.adds, required this.dels, this.full = false});
+  final String text, file;
+  final int adds, dels;
+  final bool full;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[];
+    var (o, n) = (0, 0);
+    for (final l in text.split('\n')) {
+      if (l.isEmpty) continue;
+      if (l.startsWith('@@ ')) {
+        final p = l.substring(3).split(' ');
+        o = (int.tryParse(p.first) ?? 1) - 1;
+        n = (int.tryParse(p.length > 1 ? p[1] : p.first) ?? 1) - 1;
+        if (rows.isNotEmpty) rows.add(Padding(padding: const EdgeInsets.symmetric(horizontal: 12), child: Text('⋯', style: A.mono(12, color: A.ink3, height: 1.6))));
+        continue;
+      }
+      final k = l[0];
+      final t = l.length > 2 ? l.substring(2) : '';
+      final num = switch (k) {
+        '-' => ++o,
+        '+' => ++n,
+        _ => (++o, ++n).$2,
+      };
+      final (bg, fg) = switch (k) {
+        '+' => (const Color(0x1F32D74B), const Color(0xFFB7F0C1)),
+        '-' => (const Color(0x1FFF6961), const Color(0xFFFFC2BD)),
+        _ => (Colors.transparent, const Color(0xFFE8E8EA)),
+      };
+      rows.add(Container(
+        color: bg,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            SizedBox(width: 30, child: Text('$num', style: A.mono(12, color: A.ink3, height: 1.6))),
+            Expanded(child: Text('${k == ' ' ? ' ' : k} $t', maxLines: 1, softWrap: false, overflow: TextOverflow.clip, style: A.mono(12, color: fg, height: 1.6))),
+          ],
+        ),
+      ));
+    }
+    return Container(
+      key: const ValueKey('ask-diff'),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(16), border: Border.all(color: A.hair)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: A.hair))),
+            child: Row(
+              children: [
+                Expanded(child: Text(file, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12, color: A.ink2))),
+                Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: '+$adds', style: const TextStyle(color: A.green, fontWeight: FontWeight.w700)),
+                    const TextSpan(text: ' '),
+                    TextSpan(text: '−$dels', style: const TextStyle(color: A.red, fontWeight: FontWeight.w700)),
+                    TextSpan(text: full ? ' · tap to shrink' : ' · tap to see all'),
+                  ]),
+                  style: W.body(12, color: A.ink2),
                 ),
-                child: a == null
-                    ? const SizedBox.shrink(key: ValueKey('none'))
-                    // Its own Overlay and Material: this sits above the
-                    // Navigator, and the text field needs both.
-                    : Overlay.wrap(
-                        key: const ValueKey('ask-layer'),
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: Stack(
-                        children: [
-                          const Positioned.fill(child: ModalBarrier(color: Color(0x99000000), dismissible: false)),
-                          Positioned.fill(
-                            child: Padding(
-                              padding: EdgeInsets.fromLTRB(12 + mq.padding.left, 10 + mq.padding.top, 12 + mq.padding.right, 10 + mq.viewInsets.bottom),
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 620),
-                                  child: SingleChildScrollView(
-                                    child: AgentAskCard(
-                                      key: ValueKey(a['id']),
-                                      state: state,
-                                      ask: a,
-                                      more: shown.length - 1,
-                                      onHide: () => state.hideAsk(a['id'] as String),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                        ),
-                      ),
-              );
-            },
+              ],
+            ),
           ),
-  );
+          if (full)
+            Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows))
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 4 * 12 * 1.6 + 8),
+              child: ClipRect(
+                child: SingleChildScrollView(
+                  physics: const NeverScrollableScrollPhysics(),
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A plan's markdown: headings, lists, code, bold. Small on purpose
+/// (plans are short documents; no package for this).
+class PlanMarkdown extends StatelessWidget {
+  const PlanMarkdown(this.text, {super.key});
+  final String text;
+
+  static final _inline = RegExp(r'`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__');
+
+  TextSpan _spans(String s, TextStyle base) {
+    final out = <InlineSpan>[];
+    var at = 0;
+    for (final m in _inline.allMatches(s)) {
+      if (m.start > at) out.add(TextSpan(text: s.substring(at, m.start)));
+      if (m[1] != null) {
+        out.add(TextSpan(text: m[1], style: A.mono(11.5, color: A.amber, height: 1.4)));
+      } else {
+        out.add(TextSpan(text: m[2] ?? m[3], style: const TextStyle(color: W.ink, fontWeight: FontWeight.w600)));
+      }
+      at = m.end;
+    }
+    if (at < s.length) out.add(TextSpan(text: s.substring(at)));
+    return TextSpan(style: base, children: out);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = W.body(13, color: A.ink2).copyWith(height: 1.45);
+    final out = <Widget>[];
+    final code = <String>[];
+    var inCode = false;
+    for (final raw in text.split('\n')) {
+      if (raw.trimLeft().startsWith('```')) {
+        if (inCode) {
+          out.add(Container(
+            margin: const EdgeInsets.symmetric(vertical: 4),
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(color: A.raised, borderRadius: BorderRadius.circular(10)),
+            child: Text(code.join('\n'), style: A.mono(11.5, color: const Color(0xFFE8E8EA), height: 1.45)),
+          ));
+          code.clear();
+        }
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) {
+        code.add(raw);
+        continue;
+      }
+      final l = raw.trimRight();
+      final h = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(l);
+      final bullet = RegExp(r'^(\s*)[-*+]\s+(.*)$').firstMatch(l);
+      final num = RegExp(r'^(\s*)(\d+)[.)]\s+(.*)$').firstMatch(l);
+      if (l.isEmpty) {
+        out.add(const SizedBox(height: 6));
+      } else if (h != null) {
+        out.add(Padding(
+          padding: EdgeInsets.only(top: out.isEmpty ? 0 : 6, bottom: 4),
+          child: Text.rich(_spans(h[2]!, W.title(h[1]!.length <= 1 ? 15 : 14))),
+        ));
+      } else if (bullet != null || num != null) {
+        final indent = ((bullet ?? num)![1]!.length / 2).floor() * 14.0;
+        final mark = bullet != null ? '•' : '${num![2]}.';
+        out.add(Padding(
+          padding: EdgeInsets.only(left: indent, top: 2, bottom: 2),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: 20, child: Text(mark, style: base.copyWith(color: A.ink3))),
+              Expanded(child: Text.rich(_spans(bullet != null ? bullet[2]! : num![3]!, base))),
+            ],
+          ),
+        ));
+      } else {
+        out.add(Text.rich(_spans(l, base)));
+      }
+    }
+    if (code.isNotEmpty) out.add(Text(code.join('\n'), style: A.mono(11.5)));
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
+  }
 }

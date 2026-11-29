@@ -135,6 +135,13 @@ pub enum ClientMsg {
     AgentSeen {
         id: String,
     },
+    /// "Open on PC" on the phone: bring ask `id`'s terminal to the front.
+    /// The ask keeps waiting (the phone hands it back with
+    /// [`AgentAnswer::OpenOnPc`] a moment later, unless the card is
+    /// brought back).
+    AgentFocus {
+        id: String,
+    },
 }
 
 /// How the phone answered an AI agent's question.
@@ -152,6 +159,15 @@ pub enum AgentAnswer {
     KeepPlanning,
     /// Show the question in the terminal instead (and focus it if we can).
     OpenOnPc,
+    /// Deny, telling the agent what to do instead.
+    DenyWith(String),
+    /// Allow and add the agent's suggestion at this index (an
+    /// [`AgentScope::index`]).
+    AlwaysAllowAt(u32),
+    /// Plan approval, then accept file edits without asking.
+    ApproveAcceptEdits,
+    /// Keep planning, with what to change.
+    KeepPlanningWith(String),
 }
 
 /// Datagram stream ids.
@@ -469,6 +485,12 @@ pub enum ServerMsg {
     /// AI agents waiting for an answer right now (the whole list: an ask
     /// answered anywhere, or given up on, just drops out of it).
     AgentAsks(Vec<AgentAsk>),
+    /// The same asks with what the card shows besides (phones that know it
+    /// ignore [`ServerMsg::AgentAsks`]), and how recent ones ended.
+    AgentQueue {
+        asks: Vec<AgentAskMore>,
+        ended: Vec<AgentEnd>,
+    },
 }
 
 /// An AI coding agent (Claude Code…) asks something and waits.
@@ -495,6 +517,54 @@ pub struct AgentAsk {
     pub since: u64,
     /// Unix seconds when the PC stops waiting (then the terminal asks).
     pub until: u64,
+}
+
+/// An [`AgentAsk`] with the details its card shows.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentAskMore {
+    pub ask: AgentAsk,
+    /// The session's title ("feedback sliders"), if Claude Code named it.
+    pub session_title: String,
+    /// Working directory, `~` for home.
+    pub cwd: String,
+    /// "Always allow" choices, narrowest first.
+    pub scopes: Vec<AgentScope>,
+    /// "danger" | "safe" (read-only) | "" (can't tell).
+    pub risk: String,
+    /// The risk chip: "Deletes files", "Read-only"…
+    pub risk_label: String,
+    /// What a destructive command does, in plain words.
+    pub why: String,
+    /// The edited file (Edit / Write).
+    pub file: String,
+    /// Lines added / removed (Edit / Write).
+    pub adds: u32,
+    pub dels: u32,
+}
+
+/// One way to "always allow": one of the agent's permission suggestions.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentScope {
+    /// Its place in the agent's own list (what the answer names).
+    pub index: u32,
+    /// "This exact command", "cargo build:*", "Allow all edits"…
+    pub label: String,
+    /// "Any cargo build in this project"…
+    pub detail: String,
+}
+
+/// How an ask stopped waiting.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentEnd {
+    pub id: String,
+    /// "answered" (a phone), "terminal" (answered there), "timeout",
+    /// "handoff" (a phone sent it to the terminal), "gone" (the agent
+    /// stopped asking).
+    pub how: String,
+    /// "Allowed", "Denied", "Answered"… (empty when nothing was decided).
+    pub result: String,
+    /// Unix seconds.
+    pub at: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -1034,7 +1104,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
-                "WatchQuota", "AgentAnswer", "AgentSeen",
+                "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus",
             ]
         );
     }
@@ -1048,7 +1118,18 @@ mod wire_order {
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
-                "AgentAsks",
+                "AgentAsks", "AgentQueue",
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_answers_keep_their_places() {
+        assert_eq!(
+            names::<AgentAnswer>(),
+            [
+                "Allow", "Deny", "AlwaysAllow", "Answers", "Approve", "KeepPlanning", "OpenOnPc",
+                "DenyWith", "AlwaysAllowAt", "ApproveAcceptEdits", "KeepPlanningWith",
             ]
         );
     }

@@ -5,7 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'agent_ask.dart';
+import 'ask_layer.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'glance.dart';
@@ -625,7 +625,11 @@ class AiSessionsTile extends StatelessWidget {
   Widget _build(BuildContext context) {
     final ai = state.ai;
     final sessions = ((ai?['sessions'] as List?) ?? const []).cast<Map>();
-    return Module(
+    // Asks waiting: amber ring, and a tap opens the card out of it.
+    return AskAttention(
+      state: state,
+      anchor: !embedded,
+      child: Module(
       circle: false,
       padding: 14,
       child: Column(
@@ -661,6 +665,7 @@ class AiSessionsTile extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }

@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private var media: MediaPlugin? = null
     private var updater: Updater? = null
     private var feedback: Feedback? = null
+    private var speech: Speech? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,6 +83,7 @@ class MainActivity : FlutterActivity() {
         media = MediaPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         updater = Updater(this, flutterEngine.dartExecutor.binaryMessenger)
         feedback = Feedback(this, flutterEngine.dartExecutor.binaryMessenger)
+        speech = Speech(this, flutterEngine.dartExecutor.binaryMessenger)
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -108,11 +110,13 @@ class MainActivity : FlutterActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         media?.onPermissionResult(requestCode, grantResults)
+        speech?.onPermissionResult(requestCode, grantResults)
     }
 
     override fun onDestroy() {
         media?.stopAll()
         feedback?.release()
+        speech?.release()
         super.onDestroy()
     }
 }

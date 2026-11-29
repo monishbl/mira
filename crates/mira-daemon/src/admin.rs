@@ -498,16 +498,38 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let asks = st.hub.asks.clone();
-    let Some(ask) = crate::asks::ask_of(&v, now).filter(|_| asks.has_phone()) else {
+    // The plan prompt after "Approve · auto-accept edits" on the phone.
+    if asks.take_plan_accept(v["session_id"].as_str().unwrap_or_default())
+        && let Some(r) = crate::asks::plan_accept_reply(&v)
+    {
+        return Json(r);
+    }
+    let Some(mut ask) = crate::asks::ask_of(&v, now).filter(|_| asks.has_phone()) else {
         return Json(json!({}));
     };
+    ask.session_title = st
+        .hub
+        .ai
+        .overview
+        .borrow()
+        .sessions
+        .iter()
+        .find(|s| s.id == ask.ask.session)
+        .map(|s| s.title.clone())
+        .unwrap_or_default();
     // The AI widget shows the session as waiting meanwhile.
     st.hub.ai.hook(&json!({
-        "session_id": ask.session, "hook_event_name": "Notification", "message": ask.title,
+        "session_id": ask.ask.session, "hook_event_name": "Notification", "message": ask.ask.title,
     }));
     let input = v["tool_input"].clone();
+    let session = ask.ask.session.clone();
     match asks.wait(ask, input, pid, crate::asks::GLANCE, crate::asks::WAIT).await {
-        Some(a) => Json(crate::asks::reply(&v, &a)),
+        Some(a) => {
+            if a == mira_proto::AgentAnswer::ApproveAcceptEdits {
+                asks.accept_plan(&session);
+            }
+            Json(crate::asks::reply(&v, &a))
+        }
         None => Json(json!({})),
     }
 }
