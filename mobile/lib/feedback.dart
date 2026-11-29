@@ -32,6 +32,15 @@ abstract final class Fb {
     step == 0 || step == 20 ? bump() : tick();
   }
 
+  /// The feedback settings sliders: the normal tap feel at each step, so
+  /// you feel the strength you're choosing (no end-of-range bump).
+  static void preview(double v) {
+    final step = (v.clamp(0.0, 1.0) * 20).round();
+    if (step == _step) return;
+    _step = step;
+    click();
+  }
+
   /// A slider was let go (the next drag starts fresh).
   static void slideEnd() => _step = null;
 }

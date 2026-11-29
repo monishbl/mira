@@ -1321,7 +1321,7 @@ class _FeedbackSlider extends StatelessWidget {
             divisions: 20,
             onChanged: (v) {
               onChanged(v);
-              Fb.slide(v); // feel it at the new strength as you drag
+              Fb.preview(v); // feel it at the new strength as you drag
             },
             onChangeEnd: (_) => Fb.slideEnd(),
           ),

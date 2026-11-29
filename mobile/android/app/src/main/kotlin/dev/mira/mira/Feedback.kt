@@ -59,12 +59,14 @@ class Feedback(context: Context, messenger: BinaryMessenger) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
         val (ms, base) = when (kind) {
-            "tick" -> 8L to 110
-            "bump" -> 26L to 255
-            else -> 14L to 180
+            "tick" -> 10L to 0.75f
+            "bump" -> 22L to 1f
+            else -> 14L to 0.9f
         }
         if (Build.VERSION.SDK_INT >= 26 && v.hasAmplitudeControl()) {
-            val amp = (base * (0.25f + 0.75f * level)).toInt().coerceIn(1, 255)
+            // Motors barely move below ~40/255: start there so the slider's
+            // range feels even from the first step to Max.
+            val amp = (40 + 215 * level * base).toInt().coerceIn(1, 255)
             v.vibrate(VibrationEffect.createOneShot(ms, amp))
         } else if (Build.VERSION.SDK_INT >= 29) {
             v.vibrate(VibrationEffect.createPredefined(when (kind) {
