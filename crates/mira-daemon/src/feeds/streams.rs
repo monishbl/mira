@@ -166,6 +166,12 @@ fn spawn_chat(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             }
+            // Chat is a raw TCP link to Twitch, outside the HTTP guard.
+            if hub.offline() {
+                hub.set_feed_offline("twitch:chat", &format!("#{ch} chat"), false);
+                let _ = cfg_rx.changed().await;
+                continue;
+            }
             let mut log = VecDeque::new();
             hub.set_feed(
                 "twitch:chat",
@@ -418,7 +424,9 @@ pub fn spawn(hub: Arc<Hub>) {
                     c.integrations.youtube.clone(),
                 )
             };
+            let offline = hub.offline();
             match tw.filter(|t| !t.channels.is_empty()) {
+                Some(_) if offline => hub.set_feed_offline("twitch", "Twitch", false),
                 Some(t) if !t.client_id.is_empty() && !t.client_secret.is_empty() => {
                     let res: Result<Value> = async {
                         let tok = twitch_token(&hub, &t, &mut token).await?;
@@ -489,6 +497,10 @@ pub fn spawn(hub: Arc<Hub>) {
                 }
             }
             match yt.filter(|y| !y.channels.is_empty()) {
+                Some(_) if offline => {
+                    hub.set_feed_offline("youtube", "YouTube", false);
+                    yt_at = None;
+                }
                 Some(y) => {
                     // RSS every 5 min; the API key's quota allows that comfortably.
                     if yt_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {

@@ -1,0 +1,21 @@
+# Shape of Cider 2's spa-config.yml (~/.config/sh.cider.genten), trimmed.
+general:
+  language: en
+  closeButtonMinimize: false
+connectivity:
+  discordRPC:
+    enabled: true
+    clientId: "1020414178047041627"
+  apiTokens:
+    - name: Stream Deck
+      token: sd-0001
+      scopes:
+        - playback
+        - lyrics
+      createdAt: 1730000000
+    - name: Mira
+      token: mira-abcdef123 # added by hand
+  apiTokensRequired: true
+  enableWebSocket: true
+audio:
+  volume: 0.6

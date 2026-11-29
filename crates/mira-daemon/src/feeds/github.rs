@@ -45,7 +45,7 @@ async fn token(cfg: &GithubCfg) -> Result<String> {
     Ok(t)
 }
 
-pub async fn fetch(http: &reqwest::Client, cfg: &GithubCfg) -> Result<Value> {
+pub async fn fetch(http: &crate::net::Net, cfg: &GithubCfg) -> Result<Value> {
     let v: Value = http
         .post("https://api.github.com/graphql")
         .bearer_auth(token(cfg).await?)
@@ -160,6 +160,12 @@ pub fn spawn(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             };
+            if hub.offline() {
+                hub.set_feed_offline("github", "GitHub", false);
+                last_ci = None;
+                let _ = cfg_rx.changed().await;
+                continue;
+            }
             match fetch(&hub.http, &cfg).await {
                 Ok(data) => {
                     let (feed, ci) = to_feed(&data);

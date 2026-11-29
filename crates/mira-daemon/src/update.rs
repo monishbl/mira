@@ -55,7 +55,7 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     parse(candidate) > parse(current)
 }
 
-async fn fetch(http: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
+async fn fetch(http: &crate::net::Net, url: &str) -> Result<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).with_context(|| format!("reading {path}"));
     }
@@ -82,7 +82,7 @@ fn resolve(base: &str, rel: &str) -> String {
     }
 }
 
-pub async fn check(http: &reqwest::Client, manifest_url: &str) -> Result<Manifest> {
+pub async fn check(http: &crate::net::Net, manifest_url: &str) -> Result<Manifest> {
     let bytes = fetch(http, manifest_url).await?;
     let mut m: Manifest = serde_json::from_slice(&bytes).context("parsing latest.json")?;
     for a in m.assets.values_mut().chain(m.android.iter_mut()) {
@@ -91,7 +91,7 @@ pub async fn check(http: &reqwest::Client, manifest_url: &str) -> Result<Manifes
     Ok(m)
 }
 
-async fn download_verified(http: &reqwest::Client, a: &Asset) -> Result<Vec<u8>> {
+async fn download_verified(http: &crate::net::Net, a: &Asset) -> Result<Vec<u8>> {
     let bytes = fetch(http, &a.url).await?;
     let got = hex(&Sha256::digest(&bytes));
     if !got.eq_ignore_ascii_case(a.sha256.trim()) {
@@ -106,7 +106,7 @@ fn hex(b: &[u8]) -> String {
 
 /// Replaces the running binary with the verified download. Returns the
 /// path of the new binary.
-pub async fn apply_self(http: &reqwest::Client, m: &Manifest) -> Result<PathBuf> {
+pub async fn apply_self(http: &crate::net::Net, m: &Manifest) -> Result<PathBuf> {
     let a = m
         .assets
         .get(&platform())
@@ -260,7 +260,7 @@ mod tests {
             platform()
         );
         std::fs::write(dir.join("latest.json"), manifest).unwrap();
-        let http = reqwest::Client::new();
+        let http = crate::net::Net::new(reqwest::Client::builder()).unwrap();
         let m = check(
             &http,
             &format!("file://{}", dir.join("latest.json").display()),

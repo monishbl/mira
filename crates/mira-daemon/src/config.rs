@@ -32,6 +32,10 @@ pub struct Config {
     /// Per-plugin settings (plugin id -> key -> value).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
+    /// "Offline (no internet)": mirad makes no internet requests at all
+    /// (enforced in net.rs); LAN and local apps keep working.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 /// A landscape grid that fills the screen (portrait shows it transposed).
@@ -461,6 +465,7 @@ impl Config {
                         notes: default_notes(),
                         rules: vec![],
                         update_url: None,
+                        offline: false,
                     };
                     cfg.save(path)?;
                     cfg

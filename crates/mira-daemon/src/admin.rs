@@ -63,6 +63,9 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/rules", get(get_rules).put(put_rules))
         .route("/api/update", get(update_status).put(set_update_url))
         .route("/api/feeds", get(feeds_status))
+        .route("/api/offline", get(get_offline).put(put_offline))
+        .route("/api/music/services", get(music_services))
+        .route("/api/music/connect", post(music_connect))
         .route("/api/spotify/login", get(spotify_login))
         .route("/api/spotify/callback", get(spotify_callback))
         .route("/api/update/check", post(update_check))
@@ -1116,5 +1119,39 @@ async fn ai_detail(
     match tokio::task::spawn_blocking(move || ai.detail(&id)).await {
         Ok(Some(d)) => Json(d).into_response(),
         _ => err(StatusCode::NOT_FOUND, "no such session"),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct OfflineBody {
+    on: bool,
+}
+
+async fn get_offline(State(st): St) -> Json<serde_json::Value> {
+    Json(json!({ "on": st.hub.offline() }))
+}
+
+async fn put_offline(State(st): St, Json(b): Json<OfflineBody>) -> Response {
+    match st.hub.set_offline(b.on) {
+        Ok(()) => Json(json!({ "on": st.hub.offline() })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// Probed now, not the poller's copy: the panel asks every few seconds and
+/// should see Cider the moment it starts.
+async fn music_services(State(st): St) -> Json<Vec<mira_proto::MusicService>> {
+    Json(crate::feeds::services::status(&st.hub).await)
+}
+
+#[derive(serde::Deserialize)]
+struct ConnectBody {
+    id: String,
+}
+
+async fn music_connect(State(st): St, Json(b): Json<ConnectBody>) -> Response {
+    match crate::feeds::services::connect(&st.hub, &b.id).await {
+        Ok(message) => Json(json!({ "ok": true, "message": message })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }

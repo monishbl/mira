@@ -257,7 +257,7 @@ class QueuePage extends StatelessWidget {
               const SizedBox(height: 12),
               Expanded(
                 child: next.isEmpty
-                    ? Center(child: Text('Nothing queued', style: W.body(14, color: W.ink3)))
+                    ? Center(child: Text(state.feeds['queue']?['status'] == 'Offline' ? 'Offline' : 'Nothing queued', style: W.body(14, color: W.ink3)))
                     : GridView.extent(
                         maxCrossAxisExtent: 420,
                         childAspectRatio: 5,
@@ -696,7 +696,7 @@ class WUpNext extends StatelessWidget {
               SizedBox(height: pad * 0.6),
               Expanded(
                 child: next.isEmpty
-                    ? Center(child: Text('Nothing queued', style: W.body(13, color: W.ink3)))
+                    ? Center(child: Text(state.feeds['queue']?['status'] == 'Offline' ? 'Offline' : 'Nothing queued', style: W.body(13, color: W.ink3)))
                     : wide
                     ? LayoutBuilder(
                         // As many covers as truly fit.

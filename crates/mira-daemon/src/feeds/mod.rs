@@ -6,3 +6,4 @@ pub mod github;
 pub mod mqtt;
 pub mod music;
 pub mod streams;
+pub mod services;

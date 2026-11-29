@@ -142,6 +142,16 @@ pub enum ClientMsg {
     AgentFocus {
         id: String,
     },
+    /// The "Offline (no internet)" switch: the PC stops every internet
+    /// request (saved in its config, echoed back as [`ServerMsg::Offline`]).
+    SetOffline {
+        on: bool,
+    },
+    /// Settings → Music services → Connect (`id` of a [`MusicService`]).
+    /// Cider: reads its API token from Cider's own settings and saves it.
+    MusicConnect {
+        id: String,
+    },
 }
 
 /// How the phone answered an AI agent's question.
@@ -491,6 +501,33 @@ pub enum ServerMsg {
         asks: Vec<AgentAskMore>,
         ended: Vec<AgentEnd>,
     },
+    /// The PC's offline switch (on connect and on change). While on, the
+    /// PC makes no internet requests: weather is the last known reading,
+    /// internet feeds and AI usage say "Offline".
+    Offline {
+        on: bool,
+    },
+    /// Music services the PC can use for the queue and lyrics (on connect
+    /// and on change).
+    MusicServices(Vec<MusicService>),
+}
+
+/// A music service as Settings → Widgets → Music services shows it.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct MusicService {
+    /// "cider" | "spotify" | "ytmusic" | "mpd"
+    pub id: String,
+    pub name: String,
+    /// "connected" | "found" (running, not connected yet) | "setup"
+    /// (running, needs a step in the app first: see `guide`) | "absent"
+    /// (not running / not set up) | "offline" (needs the internet).
+    pub state: String,
+    /// One short line, e.g. "Token read from Cider's settings".
+    pub detail: String,
+    /// A Connect button makes sense ([`ClientMsg::MusicConnect`]).
+    pub can_connect: bool,
+    /// Steps to show when Connect can't work yet (one per line).
+    pub guide: String,
 }
 
 /// An AI coding agent (Claude Code…) asks something and waits.
@@ -1104,7 +1141,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
-                "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus",
+                "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect",
             ]
         );
     }
@@ -1118,7 +1155,7 @@ mod wire_order {
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
-                "AgentAsks", "AgentQueue",
+                "AgentAsks", "AgentQueue", "Offline", "MusicServices",
             ]
         );
     }

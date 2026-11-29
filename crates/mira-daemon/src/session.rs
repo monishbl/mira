@@ -32,6 +32,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut sensors_rx = hub.sensors.clone();
     let mut extras_rx = hub.extras.subscribe();
     let mut lyrics_rx = hub.lyrics.subscribe();
+    let mut services_rx = hub.music_services.subscribe();
     let mut levels_rx = hub.levels.subscribe();
     let mut focus_rx = hub.focus.clone();
     let mut cards_rx = hub.plugin_cards.subscribe();
@@ -102,6 +103,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Notes(notes)).await;
     let cities = hub.config.borrow().integrations.world_cities.clone();
     send(ServerMsg::WorldCities { cities }).await;
+    let mut sent_offline = hub.offline();
+    send(ServerMsg::Offline { on: sent_offline }).await;
+    let services = services_rx.borrow_and_update().clone();
+    send(ServerMsg::MusicServices(services)).await;
     let recent: Vec<_> = hub.notifications.lock().unwrap().iter().cloned().collect();
     send(ServerMsg::Notifications(recent)).await;
     let ai = ai_rx.borrow_and_update().clone();
@@ -163,6 +168,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 send(ServerMsg::Notes(notes)).await;
                 let cities = cfg_rx.borrow().integrations.world_cities.clone();
                 send(ServerMsg::WorldCities { cities }).await;
+                let offline = cfg_rx.borrow().offline;
+                if offline != sent_offline {
+                    sent_offline = offline;
+                    send(ServerMsg::Offline { on: offline }).await;
+                }
                 let layout = form.as_deref().map(|f| cfg_rx.borrow_and_update().layout(f));
                 if let Some(layout) = layout {
                     send(ServerMsg::Layout(layout)).await;
@@ -309,6 +319,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             Ok(()) = extras_rx.changed() => {
                 let (shuffle, repeat, liked) = *extras_rx.borrow_and_update();
                 send(ServerMsg::MediaExtras { shuffle, repeat, liked }).await;
+            }
+            Ok(()) = services_rx.changed() => {
+                let services = services_rx.borrow_and_update().clone();
+                send(ServerMsg::MusicServices(services)).await;
             }
             Ok(()) = lyrics_rx.changed() => {
                 let ly = lyrics_rx.borrow_and_update().clone();
@@ -522,6 +536,18 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
+        ClientMsg::SetOffline { on } => {
+            if let Err(e) = hub.set_offline(on) {
+                send(ServerMsg::Toast { text: format!("{e:#}") }).await;
+            }
+        }
+        ClientMsg::MusicConnect { id } => {
+            let text = match crate::feeds::services::connect(hub, &id).await {
+                Ok(m) => m,
+                Err(e) => format!("{e:#}"),
+            };
+            send(ServerMsg::Toast { text }).await;
+        }
         ClientMsg::WatchQuota { on } => {
             if on != media.quota.is_some() {
                 media.quota = on.then(|| StatsWatch::new(&hub.quota_watchers));

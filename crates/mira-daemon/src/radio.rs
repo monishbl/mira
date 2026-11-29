@@ -8,8 +8,18 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tracing::info;
 
+/// A station on the LAN (still playable with the offline switch on).
+pub fn is_local(st: &Station) -> bool {
+    is_local_url(&st.url)
+}
+
+pub fn is_local_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| crate::net::is_local(&u))
+}
+
 pub struct Radio {
     child: Mutex<Option<Child>>,
+    url: Mutex<Option<String>>,
     /// Name of the station playing, if any.
     pub playing: watch::Sender<Option<String>>,
 }
@@ -18,8 +28,14 @@ impl Radio {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
+            url: Mutex::new(None),
             playing: watch::Sender::new(None),
         }
+    }
+
+    /// The stream URL of the station playing, if any.
+    pub fn playing_url(&self) -> Option<String> {
+        self.url.lock().unwrap().clone()
     }
 
     /// Plays `station`, or stops if it's the one already playing.
@@ -30,6 +46,7 @@ impl Radio {
             let _ = old.start_kill();
         }
         self.playing.send_replace(None);
+        *self.url.lock().unwrap() = None;
         let Some(st) = station else { return Ok(()) };
         if current.as_deref() == Some(&st.name) {
             return Ok(()); // second tap stops
@@ -54,6 +71,7 @@ impl Radio {
             .context("starting mpv (install it to play radio)")?;
         info!(station = %st.name, "radio playing");
         *c = Some(child);
+        *self.url.lock().unwrap() = Some(st.url.clone());
         self.playing.send_replace(Some(st.name.clone()));
         Ok(())
     }
@@ -71,7 +89,7 @@ impl Radio {
 }
 
 /// radio-browser.info search (free, no key): (name, stream url, country, tags).
-pub async fn search(http: &reqwest::Client, q: &str) -> Result<Vec<serde_json::Value>> {
+pub async fn search(http: &crate::net::Net, q: &str) -> Result<Vec<serde_json::Value>> {
     let v: Vec<serde_json::Value> = http
         .get("https://all.api.radio-browser.info/json/stations/search")
         .header("User-Agent", "Mira/0.1")

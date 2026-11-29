@@ -397,7 +397,11 @@ pub fn spawn(hub: Arc<Hub>) {
                 fetched_at = None;
                 continue;
             }
-            if fetched_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
+            let offline = hub.offline();
+            if offline {
+                // The events already fetched stay true: keep showing them.
+                fetched_at = None;
+            } else if fetched_at.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
                 (events, errors) = fetch_all(&hub, &cals).await;
                 fetched_at = Some(std::time::Instant::now());
             }
@@ -411,7 +415,9 @@ pub fn spawn(hub: Arc<Hub>) {
                     hub.toast(format!("{} in {} min", e.title, mins + 1));
                 }
             }
-            let status = if errors.is_empty() {
+            let status = if offline {
+                crate::hub::OFFLINE.to_string()
+            } else if errors.is_empty() {
                 let today = events
                     .iter()
                     .filter(|e| {

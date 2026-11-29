@@ -938,6 +938,11 @@ pub fn spawn_quota(hub: std::sync::Arc<crate::hub::Hub>) {
             let due = last.is_none_or(|t| t.elapsed() >= EVERY) && wait_until.is_none_or(|t| Instant::now() >= t);
             if !on {
                 *hub.ai.quota.lock().unwrap() = (vec![], vec![], "off".into());
+            } else if hub.offline() {
+                // Limits only come from Anthropic: a calm note, fetched again
+                // the moment the switch goes off.
+                *hub.ai.quota.lock().unwrap() = (vec![], vec![], crate::hub::OFFLINE.into());
+                last = None;
             } else if watching && due {
                 last = Some(Instant::now());
                 let mut all = Vec::new();
@@ -994,7 +999,7 @@ impl std::fmt::Display for RateLimited {
 }
 impl std::error::Error for RateLimited {}
 
-async fn fetch_quota(http: &reqwest::Client, dir: &Path) -> anyhow::Result<Value> {
+async fn fetch_quota(http: &crate::net::Net, dir: &Path) -> anyhow::Result<Value> {
     let creds: Value = serde_json::from_slice(&std::fs::read(dir.join(".credentials.json"))?)?;
     let o = &creds["claudeAiOauth"];
     let token = o["accessToken"]

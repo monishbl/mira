@@ -133,7 +133,9 @@ impl PluginHost {
             .unwrap_or_else(|| PathBuf::from("plugins"))
     }
 
-    pub fn load(dir: &Path, cards: watch::Sender<HashMap<(String, String), Card>>) -> Self {
+    /// `offline`: plugins may only reach LAN hosts (their own HTTP client
+    /// bypasses [`crate::net::Net`], so the guard is their host allowlist).
+    pub fn load(dir: &Path, cards: watch::Sender<HashMap<(String, String), Card>>, offline: bool) -> Self {
         let mut plugins = BTreeMap::new();
         let mut failed = Vec::new();
         let _ = std::fs::create_dir_all(dir);
@@ -148,7 +150,7 @@ impl PluginHost {
             if !path.join("mira-plugin.json").exists() {
                 continue;
             }
-            match load_one(&path) {
+            match load_one(&path, offline) {
                 Ok(l) => {
                     info!(plugin = %l.manifest.id, version = %l.manifest.version, "plugin loaded");
                     plugins.insert(l.manifest.id.clone(), Arc::new(l));
@@ -219,7 +221,7 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
     serde_json::from_str(&text).context("parsing mira-plugin.json")
 }
 
-fn load_one(dir: &Path) -> Result<Loaded> {
+fn load_one(dir: &Path, offline: bool) -> Result<Loaded> {
     let manifest = read_manifest(dir)?;
     if manifest.id.is_empty()
         || !manifest
@@ -235,13 +237,13 @@ fn load_one(dir: &Path) -> Result<Loaded> {
     }
     #[cfg(not(feature = "plugins"))]
     {
-        let _ = manifest;
+        let _ = (manifest, offline);
         Err(anyhow!("this build of mirad has no plugin support"))
     }
     #[cfg(feature = "plugins")]
     {
         let m = extism::Manifest::new([extism::Wasm::file(wasm)])
-            .with_allowed_hosts(manifest.hosts.clone().into_iter())
+            .with_allowed_hosts(manifest.hosts.clone().into_iter().filter(|h| !offline || crate::net::local_name(h)))
             .with_memory_max(1024) // 64 KiB pages -> 64 MiB
             .with_timeout(std::time::Duration::from_secs(10));
         let plugin = extism::Plugin::new(&m, [], true).context("instantiating plugin")?;
