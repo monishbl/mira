@@ -65,7 +65,7 @@ export const api = {
 };
 
 /** "found": running, not connected yet; "setup": running, needs a step in the app (see guide). */
-export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'offline';
+export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'offline' | 'closed';
 export type MusicService = {
 	id: 'cider' | 'spotify' | 'ytmusic' | 'mpd';
 	name: string;

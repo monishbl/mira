@@ -292,7 +292,7 @@
 	let services = $state<MusicService[] | null>(null);
 	let connecting = $state('');
 	const svc = (id: string) => services?.find((s) => s.id === id);
-	const stateLabel: Record<MusicState, string> = { connected: 'connected', found: 'found', setup: 'needs setup', absent: 'not running', offline: 'Offline' };
+	const stateLabel: Record<MusicState, string> = { connected: 'connected', found: 'found', setup: 'needs setup', absent: 'not running', offline: 'Offline', closed: 'closed · token saved' };
 	onMount(() => {
 		const tick = async () => {
 			services = await api.musicServices().catch(() => services);
@@ -397,7 +397,7 @@
 		<div class="svc">
 			<div class="row">
 				<b>{s?.name ?? musicNames[id]}</b>
-				{#if s}<span class="badge {s.state}" class:off={s.state === 'absent' || s.state === 'offline'}>{stateLabel[s.state] ?? s.state}</span>{/if}
+				{#if s}<span class="badge {s.state}" class:off={s.state === 'absent' || s.state === 'offline' || s.state === 'closed'}>{stateLabel[s.state] ?? s.state}</span>{/if}
 				<span class="muted small grow">{s?.detail ?? ''}</span>
 				{#if id === 'spotify'}
 					<!-- Spotify signs in through the browser (OAuth), not /api/music/connect. -->
@@ -414,7 +414,7 @@
 				<ol class="small steps">{#each s.guide.split('\n').map((l) => l.trim()).filter(Boolean) as step, i (i)}<li>{step}</li>{/each}</ol>
 			{/if}
 			{#if id === 'spotify'}
-				<label>App client id: developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:7700/api/spotify/callback</code>, Web API. Works with free accounts. Save, then Connect.
+				<label>App client id: developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:{location.port || '7700'}/api/spotify/callback</code>, Web API. Works with free accounts. Save, then Connect.
 					<input type="text" bind:value={music.spotify_client_id} placeholder="client id" /></label>
 				{@render paused()}
 			{:else if id === 'cider'}
