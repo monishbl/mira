@@ -122,6 +122,14 @@ impl Mpris {
         (shuffle, repeat)
     }
 
+    pub async fn track_url(&self) -> Option<String> {
+        let bus = self.current.lock().unwrap().clone()?;
+        let p = player(&self.conn, &bus).await.ok()?;
+        let meta: HashMap<String, OwnedValue> = p.get_property("Metadata").await.ok()?;
+        let url = String::try_from(meta.get("xesam:url")?.try_clone().ok()?).ok()?;
+        (!url.is_empty()).then_some(url)
+    }
+
     pub async fn control(&self, cmd: MediaCmd) -> Result<()> {
         let Some(bus) = self.current.lock().unwrap().clone() else {
             return Err(PlatformError::Other("no media player running".into()));

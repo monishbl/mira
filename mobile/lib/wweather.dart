@@ -65,20 +65,61 @@ _Sky _skyOf(int code) => switch (code) {
   _ => _Sky.cloudy,
 };
 
-Widget _noWeather() => Surface(
-  glow: W.teal,
-  padding: const EdgeInsets.all(16),
-  child: Center(child: Text('Add your city in the admin panel', textAlign: TextAlign.center, style: W.body(13))),
-);
+// Offline there's no reading to wait for: a calm empty card, not the
+// set-up prompt.
+Widget _noWeather(DeckState s) => s.offline
+    ? const Surface()
+    : Surface(
+        glow: W.teal,
+        padding: const EdgeInsets.all(16),
+        child: Center(child: Text('Add your city in the admin panel', textAlign: TextAlign.center, style: W.body(13))),
+      );
 
 /// The widget for a WeatherView tile.
-Widget weatherView(String view, DeckState s) => switch (view) {
-  'sun' => WSunArc(state: s),
-  'hourly' => WHourly(state: s),
-  'week' => WWeek(state: s),
-  'text' => WWords(state: s),
-  _ => WSky(state: s),
-};
+Widget weatherView(String view, DeckState s) => offlineWeather(
+  s,
+  switch (view) {
+    'sun' => WSunArc(state: s),
+    'hourly' => WHourly(state: s),
+    'week' => WWeek(state: s),
+    'text' => WWords(state: s),
+    _ => WSky(state: s),
+  },
+);
+
+/// Offline (the PC's switch): the last reading greyed with a small
+/// "Offline" note, so it doesn't pass for live; with no reading, [empty].
+Widget offlineWeather(DeckState s, Widget child, {Widget empty = const Surface()}) {
+  if (!s.offline) return child;
+  if (s.weather == null) return empty;
+  return Stack(
+    fit: StackFit.expand,
+    children: [
+      ColorFiltered(colorFilter: _greyed, child: child),
+      Positioned(
+        top: 10,
+        right: 10,
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: ShapeDecoration(color: Colors.black.withValues(alpha: 0.55), shape: const StadiumBorder()),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              child: Text('Offline', style: W.body(11, color: W.ink2, weight: FontWeight.w600)),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+// Greyscale at 60 % brightness, in one layer (cheaper than an Opacity on top).
+const _greyed = ColorFilter.matrix([
+  0.1276, 0.4291, 0.0433, 0, 0,
+  0.1276, 0.4291, 0.0433, 0, 0,
+  0.1276, 0.4291, 0.0433, 0, 0,
+  0, 0, 0, 1, 0,
+]);
 
 // ---- animated sky ----------------------------------------------------------------------------
 
@@ -108,7 +149,7 @@ class _WSkyState extends State<WSky> with FxUser {
   @override
   Widget build(BuildContext context) {
     final w = widget.state.weather;
-    if (w == null) return _noWeather();
+    if (w == null) return _noWeather(widget.state);
     final code = (w['code'] as num).toInt();
     final day = w['is_day'] == true;
     final (_, desc) = wmo(code, day);
@@ -401,7 +442,7 @@ class WWords extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final w = state.weather;
-    if (w == null) return _noWeather();
+    if (w == null) return _noWeather(state);
     final code = (w['code'] as num).toInt();
     final (icon, desc) = wmo(code, w['is_day'] == true);
     final hours = ((state.forecast?['hourly'] as List?) ?? const []).cast<Map>();
@@ -465,7 +506,7 @@ class WSunArc extends StatelessWidget {
   Widget build(BuildContext context) {
     final w = state.weather;
     final rise = _mins(w?['sunrise'] as String?), set = _mins(w?['sunset'] as String?);
-    if (w == null || rise == null || set == null) return _noWeather();
+    if (w == null || rise == null || set == null) return _noWeather(state);
     final now = clockNow();
     final m = now.hour * 60 + now.minute;
     final up = m >= rise && m <= set;
@@ -576,7 +617,7 @@ class WHourly extends StatelessWidget {
   Widget build(BuildContext context) {
     final w = state.weather;
     final hours = ((state.forecast?['hourly'] as List?) ?? const []).cast<Map>();
-    if (w == null || hours.isEmpty) return _noWeather();
+    if (w == null || hours.isEmpty) return _noWeather(state);
     return LayoutBuilder(
       builder: (context, c) {
         final pad = c.biggest.shortestSide * 0.1;
@@ -681,7 +722,7 @@ class WWeek extends StatelessWidget {
   Widget build(BuildContext context) {
     final w = state.weather;
     final days = ((state.forecast?['daily'] as List?) ?? const []).cast<Map>();
-    if (w == null || days.isEmpty) return _noWeather();
+    if (w == null || days.isEmpty) return _noWeather(state);
     final lo = days.map((d) => (d['low'] as num).toDouble()).reduce(math.min);
     final hi = days.map((d) => (d['high'] as num).toDouble()).reduce(math.max);
     return LayoutBuilder(

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, type PluginEntry, type Status } from '#lib/api.js';
+	import { api, type MusicService, type MusicState, type PluginEntry, type Status } from '#lib/api.js';
 	import { onMount } from 'svelte';
 
 	let status = $state<Status | null>(null);
@@ -272,9 +272,64 @@
 		if (music.mpd.trim()) v.mpd = music.mpd.trim();
 		return saveInt('music', v);
 	}
+
+	// Offline: mirad makes no internet requests; local things keep working.
+	let offline = $state<boolean | null>(null);
+	let offlineErr = $state(false);
+	async function setOffline(on: boolean) {
+		try {
+			offline = (await api.setOffline(on)).on;
+			msg = offline ? 'Offline: Mira makes no internet requests.' : 'Back online.';
+		} catch (e) {
+			msg = (e as Error).message;
+		}
+	}
+
+	// Polled so "Cider found" shows up as soon as Cider starts. A fixed order
+	// (and a fallback when the daemon predates this) keeps the settings rows put.
+	const musicIds = ['spotify', 'cider', 'ytmusic', 'mpd'] as const;
+	const musicNames: Record<string, string> = { spotify: 'Spotify', cider: 'Cider (Apple Music)', ytmusic: 'YouTube Music desktop', mpd: 'MPD' };
+	let services = $state<MusicService[] | null>(null);
+	let connecting = $state('');
+	const svc = (id: string) => services?.find((s) => s.id === id);
+	const stateLabel: Record<MusicState, string> = { connected: 'connected', found: 'found', setup: 'needs setup', absent: 'not running', offline: 'Offline' };
+	onMount(() => {
+		const tick = async () => {
+			services = await api.musicServices().catch(() => services);
+			await api.offline().then((r) => { offline = r.on; offlineErr = false; }).catch(() => (offlineErr = offline === null));
+		};
+		tick();
+		const t = setInterval(tick, 3000);
+		return () => clearInterval(t);
+	});
+	async function connectMusic(id: string) {
+		connecting = id;
+		try {
+			msg = (await api.musicConnect(id)).message || 'Connected.';
+			setTimeout(loadFeeds, 600);
+		} catch (e) {
+			msg = (e as Error).message;
+		}
+		connecting = '';
+		services = await api.musicServices().catch(() => services);
+	}
 </script>
 
+{#snippet paused()}
+	{#if offline}<p class="paused small">Paused while Mira is offline.</p>{/if}
+{/snippet}
+
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>Offline (no internet)</h2><span class="grow"></span>
+		{#if offline !== null}
+			<label class="inline switch"><input type="checkbox" checked={offline} onchange={(e) => setOffline((e.currentTarget as HTMLInputElement).checked)} /> {offline ? 'On' : 'Off'}</label>
+		{/if}
+	</div>
+	<p class="muted">When on, Mira makes no internet requests: weather keeps its last reading; calendars, GitHub, Twitch, YouTube, Claude usage, the Spotify queue, lyrics and update checks pause. Media, audio, controls, stats, notifications, OBS, MQTT, Discord, local music players and phone updates from this PC keep working.</p>
+	{#if offlineErr}<p class="muted small">This daemon doesn't support offline mode.</p>{/if}
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
 		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
@@ -311,6 +366,7 @@
 <section class="card plugins">
 	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
 	<p class="muted">Paste a private iCal link. Google: calendar settings → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish → ICS. iCloud: share calendar → Public calendar. Phones get a reminder 5 minutes before events.</p>
+	{@render paused()}
 	{#each ints.calendars ?? [] as c, i (c.url)}
 		<div class="row st"><b class="grow">{c.name}</b><span class="muted small">{c.url.slice(0, 48)}…</span>
 			<button onclick={() => saveInt('calendars', (ints.calendars as Int[]).filter((_, j) => j !== i))}>Remove</button></div>
@@ -325,6 +381,7 @@
 <section class="card plugins">
 	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
 	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read).</p>
+	{@render paused()}
 	<div class="row">
 		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
 		<button class="primary" onclick={() => saveInt('github', ghToken.trim() ? { token: ghToken.trim() } : {})}>{ints.github ? 'Save' : 'Turn on'}</button>
@@ -334,27 +391,51 @@
 
 <section class="card plugins">
 	<div class="row"><h2>Music services · play queue</h2><span class="grow"></span><span class="badge" class:off={!ints.music}>{ints.music ? fstat('queue') || 'on' : 'off'}</span></div>
-	<p class="muted">Shows “Up next” for whatever is playing; tap a track to jump to it. Play/pause/skip already work for every player through the system media controls.</p>
-	<label>Spotify app client id — developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:7700/api/spotify/callback</code>, Web API. Works with free accounts.
-		<input type="text" bind:value={music.spotify_client_id} placeholder="client id" /></label>
-	<div class="row">
-		{#if ints.music?.spotify_client_id}
-			<a class="btn" href="/api/spotify/login">{ints.music?.spotify_refresh_token ? 'Reconnect Spotify' : 'Connect Spotify'}</a>
-			{#if ints.music?.spotify_refresh_token}<span class="ok small">Spotify connected</span>{/if}
-		{/if}
-	</div>
-	<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.cider} /> Cider (Apple Music)</label>
-		{#if music.cider}<input class="txt sm" type="password" bind:value={music.cider_token} placeholder="API token (if enabled)" />{/if}</div>
-	<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.ytmusic} /> YouTube Music desktop (API server plugin)</label>
-		{#if music.ytmusic}<input class="txt sm" type="password" bind:value={music.ytmusic_token} placeholder="token (if auth is on)" />{/if}</div>
-	<div class="row"><input class="txt sm" bind:value={music.mpd} placeholder="MPD 127.0.0.1:6600 (optional)" />
-		<button class="primary" onclick={saveMusic}>Save</button>
+	<p class="muted">Shows “Up next” and lyrics for whatever is playing; tap a track to jump to it. Play/pause/skip already work for every player through the system media controls. Running players are found automatically.</p>
+	{#each musicIds as id (id)}
+		{@const s = svc(id)}
+		<div class="svc">
+			<div class="row">
+				<b>{s?.name ?? musicNames[id]}</b>
+				{#if s}<span class="badge {s.state}" class:off={s.state === 'absent' || s.state === 'offline'}>{stateLabel[s.state] ?? s.state}</span>{/if}
+				<span class="muted small grow">{s?.detail ?? ''}</span>
+				{#if id === 'spotify'}
+					<!-- Spotify signs in through the browser (OAuth), not /api/music/connect. -->
+					{#if s?.can_connect || (!s && ints.music?.spotify_client_id)}
+						<a class="btn" href="/api/spotify/login">{ints.music?.spotify_refresh_token ? 'Reconnect' : 'Connect'}</a>
+					{:else if s?.state === 'connected'}
+						<a class="link small" href="/api/spotify/login">Reconnect</a>
+					{/if}
+				{:else if s?.can_connect}
+					<button class="primary" disabled={connecting === id} onclick={() => connectMusic(id)}>{connecting === id ? 'Connecting…' : 'Connect'}</button>
+				{/if}
+			</div>
+			{#if s?.state === 'setup' && s.guide.trim()}
+				<ol class="small steps">{#each s.guide.split('\n').map((l) => l.trim()).filter(Boolean) as step, i (i)}<li>{step}</li>{/each}</ol>
+			{/if}
+			{#if id === 'spotify'}
+				<label>App client id: developer.spotify.com → Create app, redirect URI <code>http://127.0.0.1:7700/api/spotify/callback</code>, Web API. Works with free accounts. Save, then Connect.
+					<input type="text" bind:value={music.spotify_client_id} placeholder="client id" /></label>
+				{@render paused()}
+			{:else if id === 'cider'}
+				<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.cider} /> Use Cider</label>
+					{#if music.cider || s?.state === 'setup'}<input class="txt sm" type="password" bind:value={music.cider_token} oninput={() => (music.cider = true)} placeholder="API token (if Mira can't read it)" />{/if}</div>
+			{:else if id === 'ytmusic'}
+				<div class="row"><label class="inline"><input type="checkbox" bind:checked={music.ytmusic} /> Use the API server plugin</label>
+					{#if music.ytmusic}<input class="txt sm" type="password" bind:value={music.ytmusic_token} placeholder="token (if auth is on)" />{/if}</div>
+			{:else}
+				<div class="row"><input class="txt sm" bind:value={music.mpd} placeholder="127.0.0.1:6600 (optional)" /></div>
+			{/if}
+		</div>
+	{/each}
+	<div class="row"><button class="primary" onclick={saveMusic}>Save</button>
 		{#if ints.music}<button onclick={() => saveInt('music', null)}>Turn off</button>{/if}</div>
 </section>
 
 <section class="card plugins">
 	<div class="row"><h2>Twitch</h2><span class="grow"></span><span class="badge" class:off={!ints.twitch}>{ints.twitch ? fstat('twitch') || 'on' : 'off'}</span></div>
 	<p class="muted">Chat needs no account. Live status and viewers need a free app from dev.twitch.tv/console (client id + secret). A toast when a channel goes live.</p>
+	{@render paused()}
 	<div class="row"><input class="txt" bind:value={tw.channels} placeholder="channels, comma separated" />
 		<input class="txt sm" bind:value={tw.chat} placeholder="chat channel (default: first)" /></div>
 	<div class="row"><input class="txt sm" bind:value={tw.client_id} placeholder="client id (optional)" />
@@ -366,6 +447,7 @@
 <section class="card plugins">
 	<div class="row"><h2>YouTube</h2><span class="grow"></span><span class="badge" class:off={!ints.youtube}>{ints.youtube ? fstat('youtube') || 'on' : 'off'}</span></div>
 	<p class="muted">Latest uploads from channels' public feeds (no key). Add a free YouTube Data API key for live status and viewer counts. Channel ids start with UC (channel page → Share → Copy channel ID).</p>
+	{@render paused()}
 	<div class="row"><textarea class="txt" rows="2" bind:value={yt.channels} placeholder="UC… one per line"></textarea>
 		<input class="txt sm" type="password" bind:value={yt.api_key} placeholder="API key (optional)" />
 		<button class="primary" disabled={!yt.channels.trim()} onclick={() => saveInt('youtube', { channels: lines(yt.channels), api_key: yt.api_key.trim() })}>Save</button>
@@ -484,6 +566,7 @@
 		<code>/usage</code> makes. It never refreshes or stores the token. Without it, the AI screen shows estimates from local logs.
 		{#if feedStatus && ints.claude_quota}<br />{/if}
 	</p>
+	{#if ints.claude_quota}{@render paused()}{/if}
 	{#if hooksInstalled}
 		<div class="row"><p class="ok">Claude Code connected.</p><button onclick={() => connectClaude(false)}>Disconnect</button></div>
 	{:else if hooksInstalled === false}
@@ -501,6 +584,7 @@
 <section class="card plugins">
 	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
 	<p class="muted">Open-Meteo, free and keyless. Only the place you set is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>
+	{#if offline && weatherNow}<p class="paused small">Paused while Mira is offline; phones keep the last reading.</p>{/if}
 	<div class="row">
 		<input class="txt" type="text" placeholder="City, e.g. Bengaluru" bind:value={weatherPlace} />
 		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
@@ -601,6 +685,11 @@
 	.small { font-size: 12px; }
 	.ok { color: var(--ok); }
 	.err { color: var(--danger, #ff453a); }
+	.paused { margin: 4px 0; color: var(--muted); padding: 4px 8px; border-left: 2px solid var(--line); }
+	.switch { color: var(--text); font-weight: 600; }
+	.svc { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 6px; }
+	.badge.found, .badge.setup { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
+	.link { color: var(--accent); }
 	.steps { margin: 4px 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
 	.row:has(.xs) { flex-wrap: wrap; }
 	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); max-width: 420px; }

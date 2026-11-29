@@ -878,6 +878,57 @@ void showScreensCard(BuildContext context, DeckState state) => showCard<void>(
   ),
 );
 
+/// One music service: what the PC sees, a Connect button when that can
+/// work, else the steps to take in the app first.
+class _MusicService extends StatelessWidget {
+  const _MusicService({required this.m, required this.onConnect});
+  final Map<String, dynamic> m;
+  final VoidCallback onConnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = m['state'] as String? ?? '';
+    final name = m['name'] as String? ?? '';
+    final guide = (m['guide'] as String? ?? '').split('\n').where((l) => l.trim().isNotEmpty).toList();
+    final live = state == 'connected' || state == 'found' || state == 'setup';
+    final row = WRow(
+      icon: Icons.music_note_rounded,
+      iconColor: live
+          ? switch (m['id']) {
+              'spotify' => W.green,
+              'mpd' => W.indigo,
+              _ => W.red,
+            }
+          : W.raised,
+      title: state == 'found' ? '$name found' : name,
+      sub: m['detail'] as String?,
+      value: switch (state) {
+        'connected' => 'Connected',
+        'offline' => 'Offline',
+        _ => null,
+      },
+      trailing: m['can_connect'] == true
+          ? FilledButton(
+              onPressed: onConnect,
+              style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
+              child: const Text('Connect'),
+            )
+          : (state == 'connected' ? const Icon(Icons.check_rounded, color: W.green) : null),
+    );
+    if (state != 'setup' || guide.isEmpty) return row;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        row,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(56, 0, 14, 10),
+          child: Text(guide.join('\n'), style: W.body(12.5, color: W.ink3).copyWith(height: 1.4)),
+        ),
+      ],
+    );
+  }
+}
+
 class _Mini extends StatelessWidget {
   const _Mini({required this.icon, this.onTap, this.color});
   final IconData icon;
@@ -1098,6 +1149,13 @@ class _SettingsState extends State<_Settings> {
               WRow(icon: Icons.add_rounded, iconColor: W.blue, title: 'Add a city', chevron: true, onTap: () => pickWorldCity(context, s)),
             ],
           ),
+          // Hidden until the PC lists them (not connected, or older than 1.11).
+          if (s.musicServices.isNotEmpty)
+            WGroup(
+              title: 'Music services',
+              footer: 'For the queue and lyrics.',
+              children: [for (final m in s.musicServices) _MusicService(m: m, onConnect: () => s.musicConnect(m['id'] as String))],
+            ),
       ],
       'connection' => [
           if (u != null)
@@ -1138,6 +1196,18 @@ class _SettingsState extends State<_Settings> {
                   trailing: pc.key == s.activePc ? const Icon(Icons.check_rounded, color: W.blue) : _Mini(icon: Icons.close_rounded, onTap: () => s.forgetPc(pc.key)),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
                 ),
+            ],
+          ),
+          WGroup(
+            title: 'Internet',
+            children: [
+              WRow(
+                icon: Icons.cloud_off_rounded,
+                iconColor: s.offline ? W.orange : W.raised,
+                title: 'Offline (no internet)',
+                sub: 'The PC makes no internet requests. Media, controls and stats keep working.',
+                trailing: wSwitch(s.offline, s.setOffline),
+              ),
             ],
           ),
           WGroup(

@@ -364,7 +364,7 @@ pub trait Store: Send + Sync {
 }
 
 struct HttpOAuth {
-    http: reqwest::Client,
+    http: crate::net::Net,
     client_id: String,
     secret: String,
     redirect: String,

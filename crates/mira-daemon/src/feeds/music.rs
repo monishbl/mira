@@ -196,7 +196,7 @@ impl Spotify {
     /// Exchanges the callback code; returns the refresh token.
     pub async fn finish_login(
         &self,
-        http: &reqwest::Client,
+        http: &crate::net::Net,
         client_id: &str,
         code: &str,
     ) -> Result<String> {
@@ -386,7 +386,7 @@ pub fn parse_spotify(v: &Value) -> (Option<Track>, Vec<Track>) {
 const CIDER: &str = "http://127.0.0.1:10767/api/v1/playback";
 
 fn cider_req(
-    http: &reqwest::Client,
+    http: &crate::net::Net,
     method: reqwest::Method,
     path: &str,
     token: &str,
@@ -552,7 +552,7 @@ pub fn parse_ytm(v: &Value) -> Queue {
 }
 
 fn ytm_req(
-    http: &reqwest::Client,
+    http: &crate::net::Net,
     method: reqwest::Method,
     path: &str,
     token: &str,
@@ -691,11 +691,9 @@ async fn read(hub: &Hub, spotify: &Spotify, cfg: &MusicCfg, src: Source) -> Resu
     }
 }
 
+/// Local apps first, the Spotify Web API last (local-first, even online).
 fn configured(cfg: &MusicCfg) -> Vec<Source> {
     let mut v = Vec::new();
-    if !cfg.spotify_refresh_token.is_empty() {
-        v.push(Source::Spotify);
-    }
     if cfg.cider.is_some() {
         v.push(Source::Cider);
     }
@@ -704,6 +702,9 @@ fn configured(cfg: &MusicCfg) -> Vec<Source> {
     }
     if cfg.mpd.is_some() {
         v.push(Source::Mpd);
+    }
+    if !cfg.spotify_refresh_token.is_empty() {
+        v.push(Source::Spotify);
     }
     v
 }
@@ -818,14 +819,20 @@ pub fn spawn(hub: Arc<Hub>) {
                 .as_ref()
                 .and_then(|m| m.now_playing().borrow().clone())
                 .map(|n| n.player);
+            let offline = hub.offline();
+            let playing = player.as_deref().and_then(Source::for_player);
             let mut order = sources.clone();
-            if let Some(p) = player.as_deref().and_then(Source::for_player)
+            if offline {
+                order.retain(|s| *s != Source::Spotify);
+            }
+            if let Some(p) = playing
                 && let Some(i) = order.iter().position(|s| *s == p)
             {
-                order.swap(0, i);
+                let s = order.remove(i);
+                order.insert(0, s);
             }
             let mut shown = false;
-            for src in order {
+            for &src in &order {
                 match read(&hub, &hub.spotify, &cfg, src).await {
                     Ok((now, up, past)) if now.is_some() || !up.is_empty() => {
                         if src == Source::Spotify {
@@ -845,7 +852,9 @@ pub fn spawn(hub: Arc<Hub>) {
                     }
                 }
             }
-            if !shown {
+            if !shown && offline && sources.contains(&Source::Spotify) && (order.is_empty() || playing == Some(Source::Spotify)) {
+                hub.set_feed_offline("queue", "Up next · Spotify", false);
+            } else if !shown {
                 let status = if failures.is_empty() {
                     "nothing playing".to_string()
                 } else {

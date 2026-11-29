@@ -12,7 +12,9 @@ mod feeds;
 mod hub;
 mod integrations;
 mod extras;
+mod lyrics;
 mod media;
+mod net;
 mod meetings;
 mod plugins;
 mod radio;
@@ -140,6 +142,7 @@ async fn main() -> anyhow::Result<()> {
     feeds::calendar::spawn(hub.clone());
     feeds::github::spawn(hub.clone());
     feeds::music::spawn(hub.clone());
+    feeds::services::spawn(hub.clone());
     feeds::mqtt::spawn(hub.clone());
     feeds::streams::spawn(hub.clone());
     {

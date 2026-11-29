@@ -49,6 +49,16 @@ impl Media {
         (None, None)
     }
 
+    /// The playing track's location (MPRIS `xesam:url`, e.g. a `file://`
+    /// URI for local players), for lyrics beside the file. None on Windows:
+    /// GSMTC doesn't say.
+    pub async fn track_url(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        return self.imp.track_url().await;
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// Open players, and the id of the one being controlled.
     pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
         #[cfg(any(target_os = "linux", windows))]
@@ -86,7 +96,8 @@ fn local_art(key: &str) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-fn percent_decode(s: &str) -> String {
+/// `%20` → " " (file:// URIs from players).
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

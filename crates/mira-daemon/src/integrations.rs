@@ -435,6 +435,10 @@ impl Obs {
         cfg_rx: &mut watch::Receiver<Arc<crate::config::Config>>,
     ) -> Result<()> {
         let url = format!("ws://{}:{}", cfg.host, cfg.port);
+        // A websocket, outside the HTTP guard: offline, only a LAN OBS.
+        if cfg_rx.borrow().offline && !crate::net::local_name(&cfg.host) {
+            anyhow::bail!("Offline: OBS at {} is on the internet", cfg.host);
+        }
         let (ws, _) = tokio_tungstenite::connect_async(&url)
             .await
             .context("connecting")?;
@@ -573,7 +577,7 @@ impl HomeAssistant {
 
     pub async fn call(
         &self,
-        http: &reqwest::Client,
+        http: &crate::net::Net,
         cfg: &HaCfg,
         service: &str,
         entity: Option<&str>,
@@ -633,7 +637,7 @@ impl HomeAssistant {
     }
 }
 
-async fn fetch_states(http: &reqwest::Client, cfg: &HaCfg) -> Result<BTreeMap<String, HaEntity>> {
+async fn fetch_states(http: &crate::net::Net, cfg: &HaCfg) -> Result<BTreeMap<String, HaEntity>> {
     let url = format!("{}/api/states", cfg.url.trim_end_matches('/'));
     let v: Vec<Value> = http
         .get(url)

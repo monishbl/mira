@@ -13,7 +13,7 @@ use tracing::warn;
 const REFRESH: Duration = Duration::from_secs(15 * 60);
 
 /// City name -> (display name, lat, lon).
-pub async fn geocode(http: &reqwest::Client, name: &str) -> Result<(String, f64, f64)> {
+pub async fn geocode(http: &crate::net::Net, name: &str) -> Result<(String, f64, f64)> {
     let v: Value = http
         .get("https://geocoding-api.open-meteo.com/v1/search")
         .query(&[("name", name), ("count", "1"), ("language", "en")])
@@ -41,7 +41,7 @@ pub async fn geocode(http: &reqwest::Client, name: &str) -> Result<(String, f64,
     ))
 }
 
-pub async fn fetch(http: &reqwest::Client, cfg: &WeatherCfg) -> Result<(WeatherInfo, mira_proto::Forecast)> {
+pub async fn fetch(http: &crate::net::Net, cfg: &WeatherCfg) -> Result<(WeatherInfo, mira_proto::Forecast)> {
     let unit = if cfg.fahrenheit {
         "fahrenheit"
     } else {
@@ -164,17 +164,32 @@ fn clock(v: &Value) -> String {
 }
 
 /// Keeps `hub.weather` fresh; refetches right away when the place changes.
+/// Offline it fetches nothing: the last reading stays (phones grey it),
+/// after a restart the one saved beside the config.
 pub fn spawn(hub: Arc<Hub>) {
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
+        let cache = hub.config_path.with_file_name("weather-cache.json");
         loop {
-            let cfg = cfg_rx.borrow_and_update().integrations.weather.clone();
+            let (cfg, offline) = {
+                let c = cfg_rx.borrow_and_update();
+                (c.integrations.weather.clone(), c.offline)
+            };
             match &cfg {
                 None => {
                     hub.weather.send_replace(None);
                 }
+                Some(w) if offline => {
+                    if hub.weather.borrow().is_none()
+                        && let Some((info, forecast)) = load_cache(&cache, w)
+                    {
+                        hub.forecast.send_replace(Some(forecast));
+                        hub.weather.send_replace(Some(info));
+                    }
+                }
                 Some(w) => match fetch(&hub.http, w).await {
                     Ok((info, forecast)) => {
+                        save_cache(&cache, w, &info, &forecast);
                         hub.forecast.send_replace(Some(forecast));
                         hub.weather.send_replace(Some(info));
                     }
@@ -189,10 +204,27 @@ pub fn spawn(hub: Arc<Hub>) {
                     _ = &mut deadline => break,
                     r = cfg_rx.changed() => {
                         if r.is_err() { return; }
-                        if cfg_rx.borrow().integrations.weather != cfg { break; }
+                        let c = cfg_rx.borrow();
+                        if c.integrations.weather != cfg || c.offline != offline { break; }
                     }
                 }
             }
         }
     });
+}
+
+fn load_cache(path: &std::path::Path, w: &WeatherCfg) -> Option<(WeatherInfo, mira_proto::Forecast)> {
+    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    // Only a reading for this place.
+    if v["place"].as_str()? != w.place || v["fahrenheit"].as_bool() != Some(w.fahrenheit) {
+        return None;
+    }
+    Some((serde_json::from_value(v["info"].clone()).ok()?, serde_json::from_value(v["forecast"].clone()).ok()?))
+}
+
+fn save_cache(path: &std::path::Path, w: &WeatherCfg, info: &WeatherInfo, forecast: &mira_proto::Forecast) {
+    let v = serde_json::json!({ "place": w.place, "fahrenheit": w.fahrenheit, "info": info, "forecast": forecast });
+    if let Err(e) = std::fs::write(path, v.to_string()) {
+        warn!("weather cache: {e}");
+    }
 }

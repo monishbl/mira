@@ -1,0 +1,6 @@
+connectivity:
+  apiTokens: []
+  apiTokensRequired: true
+lastfm:
+  enabled: false
+  token: ""

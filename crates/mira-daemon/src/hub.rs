@@ -16,6 +16,10 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+/// What feeds, AI usage and the music services say while the offline
+/// switch is on.
+pub const OFFLINE: &str = "Offline";
+
 pub type FeedTapFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
 pub struct Hub {
@@ -37,7 +41,7 @@ pub struct Hub {
     held: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     /// Ordered queue to the input thread (owns the virtual devices).
     input: std::sync::mpsc::Sender<InputJob>,
-    pub http: reqwest::Client,
+    pub http: crate::net::Net,
     /// Device-link URLs reachable over the network (empty without --lan).
     pub lan_urls: Vec<String>,
     /// The app focused on the PC (for screens that follow it).
@@ -70,6 +74,8 @@ pub struct Hub {
     /// Feed tap handlers by feed id prefix ("queue", "twitch"…).
     pub feed_taps: std::sync::Mutex<Vec<(String, FeedTapFn)>>,
     pub spotify: crate::feeds::music::Spotify,
+    /// Music services for Settings (kept fresh by feeds::services).
+    pub music_services: watch::Sender<Vec<mira_proto::MusicService>>,
     pub mqtt: crate::feeds::mqtt::Mqtt,
     /// The last removed tile (layout key, page id, tile), for undo.
     last_removed: std::sync::Mutex<Option<(String, String, crate::config::TileCfg)>>,
@@ -181,7 +187,8 @@ impl Hub {
 
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
-        Ok(Arc::new(Self {
+        let offline = cfg.offline;
+        let hub = Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
             config_path,
             audio,
@@ -193,14 +200,13 @@ impl Hub {
             toggles: watch::Sender::new(HashMap::new()),
             held: std::sync::Mutex::new(HashMap::new()),
             input: spawn_input_thread(),
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(5))
-                .build()?,
+            http: crate::net::Net::new(reqwest::Client::builder().timeout(Duration::from_secs(5)))?,
             lan_urls,
             focus: mira_platform::focus::watch(),
             plugins: std::sync::RwLock::new(Arc::new(crate::plugins::PluginHost::load(
                 &crate::plugins::PluginHost::default_dir(),
                 plugin_cards.clone(),
+                offline,
             ))),
             plugin_cards,
             toasts: tokio::sync::broadcast::channel(16).0,
@@ -218,6 +224,7 @@ impl Hub {
             feeds: watch::Sender::new(Default::default()),
             feed_taps: Default::default(),
             spotify: crate::feeds::music::Spotify::new(),
+            music_services: watch::Sender::new(Vec::new()),
             mqtt: Default::default(),
             last_removed: Default::default(),
             history: Default::default(),
@@ -234,7 +241,52 @@ impl Hub {
             update: watch::Sender::new(None),
             dnd: crate::system::watch_dnd(),
             apk: watch::Sender::new(None),
-        }))
+        });
+        hub.http.set_offline(offline);
+        hub.spawn_offline_sync();
+        Ok(hub)
+    }
+
+    /// Whether the "Offline (no internet)" switch is on.
+    pub fn offline(&self) -> bool {
+        self.http.offline()
+    }
+
+    /// Keeps the network guard (and the plugins' host allowlists) in step
+    /// with the config's offline switch, however the config changed.
+    fn spawn_offline_sync(self: &Arc<Self>) {
+        let hub = Arc::downgrade(self);
+        let mut rx = self.config.subscribe();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let on = rx.borrow_and_update().offline;
+                let Some(hub) = hub.upgrade() else { return };
+                if hub.http.offline() != on {
+                    hub.http.set_offline(on);
+                    info!(on, "offline switch");
+                    // mpv streams on its own: stop an internet station.
+                    if on && hub.radio.playing_url().is_some_and(|u| !crate::radio::is_local_url(&u)) {
+                        let _ = hub.radio.toggle(None);
+                    }
+                    hub.reload_plugins();
+                }
+            }
+        });
+    }
+
+    /// Flips the offline switch (saved in the config).
+    pub fn set_offline(&self, on: bool) -> anyhow::Result<()> {
+        let mut cfg = (**self.config.borrow()).clone();
+        if cfg.offline == on {
+            return Ok(());
+        }
+        cfg.offline = on;
+        // Set the guard before anyone sees the new config, so no request
+        // slips out in between.
+        if on {
+            self.http.set_offline(true);
+        }
+        self.replace_config(cfg)
     }
 
     pub fn plugins(&self) -> Arc<crate::plugins::PluginHost> {
@@ -243,7 +295,7 @@ impl Hub {
 
     /// Re-scans the plugins folder (new or updated plugins).
     pub fn reload_plugins(&self) {
-        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone());
+        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone(), self.http.offline());
         *self.plugins.write().unwrap() = Arc::new(host);
         self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
     }
@@ -272,6 +324,10 @@ impl Hub {
     /// Checks the update manifest (if configured). Returns an error message.
     pub async fn check_update(&self) -> Option<String> {
         let url = self.config.borrow().update_url.clone()?;
+        // Offline, an update over the internet waits (file:// and LAN still work).
+        if self.offline() && reqwest::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::net::is_local(&u)) {
+            return None;
+        }
         match crate::update::check(&self.http, &url).await {
             Ok(m) => {
                 let newer = crate::update::newer(&m.version, crate::update::VERSION);
@@ -294,6 +350,15 @@ impl Hub {
             m.insert(id.to_string(), feed);
             true
         });
+    }
+
+    /// Marks feed `id` calmly "Offline" (the phone shows the status line).
+    /// `keep`: keep the last items, when they're still true while offline
+    /// (calendar events), rather than stale (live streams, PRs).
+    pub fn set_feed_offline(&self, id: &str, title: &str, keep: bool) {
+        let items = if keep { self.feeds.borrow().get(id).map(|f| f.items.clone()).unwrap_or_default() } else { vec![] };
+        let title = self.feeds.borrow().get(id).map(|f| f.title.clone()).unwrap_or_else(|| title.to_string());
+        self.set_feed(id, mira_proto::Feed { title, status: OFFLINE.into(), items });
     }
 
     pub fn on_feed_tap(&self, prefix: &str, f: FeedTapFn) {
@@ -609,6 +674,9 @@ impl Hub {
                         ),
                         None => None,
                     };
+                    if hub.offline() && st.as_ref().is_some_and(|s| !crate::radio::is_local(s)) {
+                        anyhow::bail!("Offline: internet radio waits until you're back online");
+                    }
                     hub.radio.toggle(st.as_ref())?;
                 }
                 Action::Obs { request, data } => {

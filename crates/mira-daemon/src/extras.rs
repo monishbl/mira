@@ -1,5 +1,5 @@
 //! Music extras for the phone's player: shuffle/repeat/liked state, lyrics
-//! (LRCLIB, looked up when the song changes) and live audio levels of what
+//! (local first, see lyrics.rs; looked up when the song changes) and live audio levels of what
 //! the PC plays (for visualizers; only while a phone watches).
 
 use crate::hub::Hub;
@@ -32,7 +32,7 @@ pub fn spawn(hub: Arc<Hub>) {
                 let n = np.clone().unwrap();
                 let hh = h.clone();
                 tokio::spawn(async move {
-                    let (synced, lines) = fetch_lyrics(&hh.http, &n.title, &n.artist, &n.album, n.length_ms).await.unwrap_or((false, vec![]));
+                    let (synced, lines) = find_lyrics(&hh, &n).await;
                     hh.lyrics.send_replace(Some((key, synced, lines)));
                 });
             }
@@ -62,7 +62,7 @@ pub async fn refresh_extras(hub: &Hub) {
     let Some(media) = hub.media.as_ref() else { return };
     let (shuffle, repeat) = media.extras().await;
     let spotify = media.now_playing().borrow().as_ref().is_some_and(|n| n.player.to_lowercase().contains("spotify"));
-    let liked = if spotify { hub.spotify.liked(hub).await } else { None };
+    let liked = if spotify && !hub.offline() { hub.spotify.liked(hub).await } else { None };
     hub.extras.send_if_modified(|old| {
         let new = (shuffle, repeat, liked);
         let changed = *old != new;
@@ -73,7 +73,37 @@ pub async fn refresh_extras(hub: &Hub) {
 
 // ---- lyrics -------------------------------------------------------------------------------
 
-async fn fetch_lyrics(http: &reqwest::Client, title: &str, artist: &str, album: &str, length_ms: Option<u64>) -> anyhow::Result<(bool, Vec<LyricLine>)> {
+/// Local first (see crate::lyrics): Cider's own, a file beside the song,
+/// then LRCLIB unless offline.
+async fn find_lyrics(hub: &Hub, n: &mira_proto::NowPlaying) -> (bool, Vec<LyricLine>) {
+    use crate::lyrics::Source;
+    use futures::FutureExt;
+    let cider = n.player.to_ascii_lowercase().contains("cider");
+    let file = match hub.media.as_ref() {
+        Some(m) => m.track_url().await.and_then(|u| crate::lyrics::file_of(&u)).filter(|p| p.is_file()),
+        None => None,
+    };
+    let order = crate::lyrics::order(cider, file.is_some(), hub.offline());
+    let token = hub.config.borrow().integrations.music.as_ref().and_then(|m| m.cider.clone()).unwrap_or_default();
+    let found = crate::lyrics::first(&order, |s| match s {
+        Source::Cider => crate::feeds::services::cider_lyrics(hub, &token).boxed(),
+        Source::Local => {
+            let f = file.clone();
+            async move { tokio::task::spawn_blocking(move || f.and_then(|f| crate::lyrics::local(&f))).await.ok().flatten() }.boxed()
+        }
+        Source::Lrclib => async { fetch_lyrics(&hub.http, &n.title, &n.artist, &n.album, n.length_ms).await.ok() }.boxed(),
+    })
+    .await;
+    match found {
+        Some((src, synced, lines)) => {
+            debug!(?src, "lyrics");
+            (synced, lines)
+        }
+        None => (false, vec![]),
+    }
+}
+
+async fn fetch_lyrics(http: &crate::net::Net, title: &str, artist: &str, album: &str, length_ms: Option<u64>) -> anyhow::Result<(bool, Vec<LyricLine>)> {
     let mut q = vec![("track_name", title.to_string()), ("artist_name", artist.to_string())];
     if !album.is_empty() {
         q.push(("album_name", album.to_string()));
@@ -99,24 +129,10 @@ async fn fetch_lyrics(http: &reqwest::Client, title: &str, artist: &str, album: 
 
 fn parse(v: &serde_json::Value) -> (bool, Vec<LyricLine>) {
     if let Some(s) = v["syncedLyrics"].as_str().filter(|s| !s.trim().is_empty()) {
-        return (true, parse_lrc(s));
+        return (true, crate::lyrics::parse_lrc(s));
     }
     let plain = v["plainLyrics"].as_str().unwrap_or_default();
     (false, plain.lines().map(|l| LyricLine { ms: 0, text: l.trim().to_string() }).collect())
-}
-
-/// "[01:23.45] text" → (83450 ms, "text").
-pub fn parse_lrc(s: &str) -> Vec<LyricLine> {
-    let mut out = Vec::new();
-    for line in s.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix('[') else { continue };
-        let Some((stamp, text)) = rest.split_once(']') else { continue };
-        let Some((m, sec)) = stamp.split_once(':') else { continue };
-        let (Ok(m), Ok(sec)) = (m.parse::<u64>(), sec.parse::<f64>()) else { continue };
-        out.push(LyricLine { ms: m * 60_000 + (sec * 1000.0) as u64, text: text.trim().to_string() });
-    }
-    out
 }
 
 // ---- levels -------------------------------------------------------------------------------
@@ -171,14 +187,6 @@ fn goertzel(x: &[f32], f: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn lrc() {
-        let l = super::parse_lrc("[00:12.30] Hello\n[01:02.00]World\nnot a line");
-        assert_eq!(l.len(), 2);
-        assert_eq!((l[0].ms, l[0].text.as_str()), (12_300, "Hello"));
-        assert_eq!(l[1].ms, 62_000);
-    }
-
     #[test]
     fn goertzel_finds_the_tone() {
         let x: Vec<f32> = (0..735).map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 22050.0).sin()).collect();

@@ -146,6 +146,14 @@ class DeckState extends ChangeNotifier {
   final List<NowPlaying> history = [];
   Map<String, dynamic>? weather;
 
+  /// The PC's "Offline (no internet)" switch (last value kept here, so the
+  /// widgets look right before the PC says).
+  bool offline = false;
+
+  /// Settings → Widgets → Music services: {id, name, state, detail,
+  /// can_connect, guide} each; empty from a PC older than 1.11.
+  List<Map<String, dynamic>> musicServices = [];
+
   /// Session details by id (AI screen; requested while a detail page is open).
   Map<String, Map<String, dynamic>> aiDetails = {};
 
@@ -510,6 +518,17 @@ class DeckState extends ChangeNotifier {
     _prefs?.setInt('clock_face', i);
   }
 
+  /// Optimistic: the PC echoes Offline back.
+  void setOffline(bool on) {
+    offline = on;
+    _sendMsg({'SetOffline': {'on': on}});
+    _prefs?.setBool('offline', on);
+    notifyListeners();
+  }
+
+  /// The PC answers with fresh MusicServices (and maybe a Toast).
+  void musicConnect(String id) => _sendMsg({'MusicConnect': {'id': id}});
+
   /// Saved on the PC (the admin panel edits them too) and kept here for offline.
   Future<void> setWorldCities(List<String> ids, {bool fromPc = false}) async {
     worldCities = ids;
@@ -735,6 +754,7 @@ class DeckState extends ChangeNotifier {
     clockFace = _prefs!.getInt('clock_face') ?? 0;
     askMode = _prefs!.getString('ask_mode') ?? 'popup';
     askSound = _prefs!.getBool('ask_sound') ?? true;
+    offline = _prefs!.getBool('offline') ?? false;
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -1010,6 +1030,11 @@ class DeckState extends ChangeNotifier {
           setWorldCities(pc, fromPc: true);
         }
         _prefs?.setBool('world_cities_on_pc', true);
+      case 'Offline':
+        offline = body['on'] as bool;
+        _prefs?.setBool('offline', offline);
+      case 'MusicServices':
+        musicServices = [for (final m in body as List) Map<String, dynamic>.from(m as Map)];
       case 'Dnd':
         pcDnd = body['on'] as bool?;
       case 'Players':

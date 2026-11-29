@@ -57,7 +57,23 @@ export const api = {
 	plugins: () => req<{ dir: string; plugins: PluginEntry[] }>('GET', '/api/plugins'),
 	reloadPlugins: () => req<{ ok: true; loaded: number }>('POST', '/api/plugins/reload'),
 	pluginSettings: (id: string, values: Record<string, string>) =>
-		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values)
+		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values),
+	offline: () => req<{ on: boolean }>('GET', '/api/offline'),
+	setOffline: (on: boolean) => req<{ on: boolean }>('PUT', '/api/offline', { on }),
+	musicServices: () => req<MusicService[]>('GET', '/api/music/services'),
+	musicConnect: (id: string) => req<{ ok: true; message: string }>('POST', '/api/music/connect', { id })
+};
+
+/** "found": running, not connected yet; "setup": running, needs a step in the app (see guide). */
+export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'offline';
+export type MusicService = {
+	id: 'cider' | 'spotify' | 'ytmusic' | 'mpd';
+	name: string;
+	state: MusicState;
+	detail: string;
+	can_connect: boolean;
+	/** Newline-separated steps. */
+	guide: string;
 };
 
 export type PluginManifest = {

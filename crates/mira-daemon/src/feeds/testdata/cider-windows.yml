@@ -1,0 +1,9 @@
+visual:
+  theme: dark
+connectivity:
+  apiTokens:
+  - name: "Phone"
+    token: 'win-token-42'
+  apiTokensRequired: false
+lastfm:
+  token: not-this-one

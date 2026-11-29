@@ -545,12 +545,15 @@ class WeatherTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final w = state.weather;
     if (w == null) {
-      return const Module(
+      return Module(
         circle: false,
-        child: Center(
-          child: Text('Set a city in the admin panel\n(Integrations → Weather)',
-              textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
-        ),
+        // Offline there's no reading coming: no set-up prompt either.
+        child: state.offline
+            ? const SizedBox()
+            : const Center(
+                child: Text('Set a city in the admin panel\n(Integrations → Weather)',
+                    textAlign: TextAlign.center, style: TextStyle(color: kMuted)),
+              ),
       );
     }
     final day = w['is_day'] == true;
@@ -559,7 +562,7 @@ class WeatherTile extends StatelessWidget {
     final unit = (w['unit'] as String).replaceAll('C', '').replaceAll('F', '');
     String t(num v) => '${v.round()}$unit';
     final hourly = (w['hourly'] as List).cast<List>();
-    return Module(
+    return offlineWeather(state, Module(
       circle: false,
       child: LayoutBuilder(
         builder: (context, c) {
@@ -614,7 +617,7 @@ class WeatherTile extends StatelessWidget {
           );
         },
       ),
-    );
+    ));
   }
 }
 
@@ -1009,7 +1012,8 @@ class FeedTile extends StatelessWidget {
               child: f == null
                   ? const Center(child: Text('Not set up — see Integrations', style: TextStyle(color: kMuted)))
                   : items.isEmpty
-                      ? const Center(child: Text('Nothing here', style: TextStyle(color: kMuted)))
+                      // The PC sends internet feeds empty with status "Offline".
+                      ? Center(child: Text(f['status'] == 'Offline' ? 'Back when the PC is online' : 'Nothing here', style: const TextStyle(color: kMuted)))
                       : ListView.separated(
                           physics: embedded ? const NeverScrollableScrollPhysics() : null,
                           primary: embedded ? false : null,
