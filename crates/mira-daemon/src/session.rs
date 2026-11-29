@@ -77,7 +77,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     // on whether it's a phone or a tablet).
     let mut form: Option<String> = None;
     let mut media = Media {
-        stats: Some(StatsWatch::new(&hub.stats_watchers)),
+        stats: Some(StatsWatch::new(&hub.stats_watchers, &hub.watch_wake)),
         levels: None,
         quota: None,
         sinks: Default::default(),
@@ -353,8 +353,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
 struct StatsWatch(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl StatsWatch {
-    fn new(n: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+    /// Counts one watcher and wakes the samplers, which sleep (no polling)
+    /// while their count is 0.
+    fn new(n: &std::sync::Arc<std::sync::atomic::AtomicUsize>, wake: &crate::hub::WatchWake) -> Self {
         n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        wake.wake();
         Self(n.clone())
     }
 }
@@ -456,7 +459,7 @@ async fn handle<F, Fut>(
         ClientMsg::System { cmd } => crate::system::run(cmd),
         ClientMsg::WatchStats { on } => {
             if on != media.stats.is_some() {
-                media.stats = on.then(|| StatsWatch::new(&hub.stats_watchers));
+                media.stats = on.then(|| StatsWatch::new(&hub.stats_watchers, &hub.watch_wake));
             }
         }
         ClientMsg::Vitals { battery, charging, rss_mb, path } => {
@@ -516,7 +519,7 @@ async fn handle<F, Fut>(
         }
         ClientMsg::WatchLevels { on } => {
             if on != media.levels.is_some() {
-                media.levels = on.then(|| StatsWatch::new(&hub.levels_watchers));
+                media.levels = on.then(|| StatsWatch::new(&hub.levels_watchers, &hub.watch_wake));
             }
         }
         // Only reaches us over a paired (or USB) phone link.
@@ -555,7 +558,7 @@ async fn handle<F, Fut>(
         }
         ClientMsg::WatchQuota { on } => {
             if on != media.quota.is_some() {
-                media.quota = on.then(|| StatsWatch::new(&hub.quota_watchers));
+                media.quota = on.then(|| StatsWatch::new(&hub.quota_watchers, &hub.watch_wake));
                 if on {
                     hub.quota_wake.notify_one();
                 }

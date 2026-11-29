@@ -54,6 +54,39 @@ impl Mpris {
                 r.notify_one();
             }
         });
+        // Players opening and closing, and seeks (a jump, which the
+        // position poll would only catch later): wake for those too, so
+        // the poll can stay slow while nothing plays.
+        let mut extra = Vec::new();
+        let owners = MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.DBus")
+            .and_then(|b| b.interface("org.freedesktop.DBus"))
+            .and_then(|b| b.member("NameOwnerChanged"))
+            .and_then(|b| b.arg0ns("org.mpris.MediaPlayer2"))
+            .map(|b| b.build());
+        let seeked = MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface(PLAYER)
+            .and_then(|b| b.member("Seeked"))
+            .and_then(|b| b.path(PATH))
+            .map(|b| b.build());
+        for rule in [owners, seeked].into_iter().flatten() {
+            match MessageStream::for_match_rule(rule, &conn, Some(16)).await {
+                Ok(s) => extra.push(s),
+                Err(e) => debug!(%e, "mpris: a signal subscription failed"),
+            }
+        }
+        // Without them, keep the old 5 s look for new players.
+        let full_signals = extra.len() == 2;
+        for mut s in extra {
+            let r = refresh.clone();
+            tokio::spawn(async move {
+                while s.next().await.is_some() {
+                    r.notify_one();
+                }
+            });
+        }
 
         let (c, cur, r) = (conn.clone(), current.clone(), refresh.clone());
         let (pin, sn) = (pinned.clone(), seen.clone());
@@ -72,10 +105,13 @@ impl Mpris {
                 if tx.is_closed() {
                     return;
                 }
-                // Poll for position (2 s playing, 5 s otherwise); players
-                // announce track and play/pause changes, which wake this early.
+                // Poll for position while playing (2 s). Players announce
+                // track, play/pause, seeks, opening and closing, which wake
+                // this early; while nothing plays the poll is a backstop
+                // for players that announce less.
                 let playing = tx.borrow().as_ref().is_some_and(|n| n.playing);
-                let every = Duration::from_secs(if playing { 2 } else { 5 });
+                let idle = if full_signals { 30 } else { 5 };
+                let every = Duration::from_secs(if playing { 2 } else { idle });
                 let _ = tokio::time::timeout(every, r.notified()).await;
                 tokio::time::sleep(Duration::from_millis(30)).await; // coalesce bursts
             }

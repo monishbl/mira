@@ -55,6 +55,16 @@ pub fn windows() -> Vec<Window> {
     Vec::new()
 }
 
+/// Bumped when [`windows`] may have changed (a window opened, closed or
+/// was retitled). None where the window list has no events (Windows,
+/// Linux without Hyprland): poll there.
+pub fn window_changes() -> Option<watch::Receiver<u64>> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::window_changes();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// The focused window's [`Window::id`].
 pub fn active_window() -> Option<String> {
     #[cfg(target_os = "linux")]

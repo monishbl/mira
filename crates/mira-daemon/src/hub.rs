@@ -20,6 +20,26 @@ use tracing::{info, warn};
 /// switch is on.
 pub const OFFLINE: &str = "Offline";
 
+/// Wakes the samplers that sleep while nobody watches (the stats thread,
+/// audio levels), so they need no polling of the watcher counts.
+#[derive(Default)]
+pub struct WatchWake {
+    /// Bumped on every wake; the stats thread checks its counts under it,
+    /// so a wake between that check and its wait can't be missed.
+    turn: std::sync::Mutex<u64>,
+    cv: std::sync::Condvar,
+    /// The async side (levels).
+    pub notify: tokio::sync::Notify,
+}
+
+impl WatchWake {
+    pub fn wake(&self) {
+        *self.turn.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.cv.notify_all();
+        self.notify.notify_waiters();
+    }
+}
+
 pub type FeedTapFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 
 pub struct Hub {
@@ -37,6 +57,8 @@ pub struct Hub {
     pub stats_watchers: Arc<std::sync::atomic::AtomicUsize>,
     /// The admin panel looked at stats (unix secs): sample until a bit after.
     pub stats_admin: Arc<std::sync::atomic::AtomicU64>,
+    /// Rung when a phone or the panel starts watching stats or levels.
+    pub watch_wake: Arc<WatchWake>,
     /// Internal on/off for toggles without a `bind`. Bumped on change.
     pub toggles: watch::Sender<HashMap<String, bool>>,
     /// When each bound mute toggle was pressed: a long hold flips it back on
@@ -150,8 +172,12 @@ impl Hub {
         sensors_tx.send_replace(sensors_once);
         let stats_watchers: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let stats_admin: Arc<std::sync::atomic::AtomicU64> = Arc::default();
-        let (w, a) = (stats_watchers.clone(), stats_admin.clone());
-        tokio::task::spawn_blocking(move || {
+        let watch_wake: Arc<WatchWake> = Arc::default();
+        let (w, a, wake) = (stats_watchers.clone(), stats_admin.clone(), watch_wake.clone());
+        // Its own thread, not the blocking pool: it lives as long as the
+        // daemon and sleeps on a condvar while nobody watches, so an idle
+        // daemon has no once-a-second wakeup here.
+        let spawned = std::thread::Builder::new().name("mira-stats".into()).spawn(move || {
             let mut sampler = match mira_platform::stats::Sampler::new() {
                 Ok(s) => s,
                 Err(e) => {
@@ -159,21 +185,25 @@ impl Hub {
                     return;
                 }
             };
+            use std::sync::atomic::Ordering::Relaxed;
+            let watched = || w.load(Relaxed) > 0 || a.load(Relaxed) + 10 > crate::unix_now();
             let mut idle = true;
             let mut n = 0u32;
             while !stats_tx.is_closed() {
-                std::thread::sleep(Duration::from_secs(1));
-                use std::sync::atomic::Ordering::Relaxed;
-                let admin = a.load(Relaxed) + 10 > crate::unix_now();
-                if w.load(Relaxed) == 0 && !admin {
+                if !watched() {
                     idle = true; // nobody's looking: don't sample
+                    let turn = wake.turn.lock().unwrap_or_else(|e| e.into_inner());
+                    if !watched() {
+                        // The timeout only re-checks is_closed now and then.
+                        let _ = wake.cv.wait_timeout(turn, Duration::from_secs(60));
+                    }
                     continue;
                 }
                 if idle {
                     sampler.sample(); // CPU/network figures need a baseline
                     idle = false;
-                    continue;
                 }
+                std::thread::sleep(Duration::from_secs(1));
                 let _ = stats_tx.send(sampler.sample());
                 // Sensors change slowly: every other second.
                 n = n.wrapping_add(1);
@@ -187,6 +217,9 @@ impl Hub {
                 }
             }
         });
+        if let Err(e) = spawned {
+            warn!(%e, "system stats thread didn't start");
+        }
 
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
@@ -201,6 +234,7 @@ impl Hub {
             sensors: sensors_rx,
             stats_watchers,
             stats_admin,
+            watch_wake,
             toggles: watch::Sender::new(HashMap::new()),
             held: std::sync::Mutex::new(HashMap::new()),
             input: spawn_input_thread(),
@@ -400,8 +434,18 @@ impl Hub {
         let hub = self.clone();
         tokio::spawn(async move {
             let mut last: HashMap<(String, String), std::time::Instant> = HashMap::new();
+            let mut cfg_rx = hub.config.subscribe();
+            let mut busy = true;
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if busy {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else {
+                    // No placed widget of a loaded plugin: nothing to tick
+                    // for until the layout or the plugins change (a reload
+                    // nudges the config). The timeout is a backstop.
+                    let _ = tokio::time::timeout(Duration::from_secs(30), cfg_rx.changed()).await;
+                }
+                cfg_rx.borrow_and_update();
                 let cfg = hub.config.borrow().clone();
                 let host = hub.plugins();
                 let mut used: Vec<(String, String)> = cfg
@@ -415,6 +459,7 @@ impl Hub {
                     .collect();
                 used.sort();
                 used.dedup();
+                busy = used.iter().any(|k| host.get(&k.0).is_some());
                 for key in used {
                     let Some(p) = host.get(&key.0) else { continue };
                     let Some(def) = p.manifest.widgets.iter().find(|w| w.id == key.1).cloned()

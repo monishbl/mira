@@ -57,8 +57,13 @@ pub fn spawn(hub: Arc<Hub>) {
     let h = hub.clone();
     tokio::spawn(async move {
         loop {
+            // Armed before the count is read, so a watcher arriving in
+            // between still wakes this (no 300 ms polling while idle).
+            let woken = h.watch_wake.notify.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
             if h.levels_watchers.load(Relaxed) == 0 {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                woken.await;
                 continue;
             }
             if let Err(e) = run_levels(&h).await {

@@ -85,14 +85,35 @@ fn dnd_now() -> Option<bool> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim() == "true")
 }
 
-/// Keeps do-not-disturb fresh (toggled from the PC too), every 2 s.
+/// Re-check do-not-disturb now (after Mira changed it).
+fn dnd_kick() -> &'static tokio::sync::Notify {
+    static N: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Keeps do-not-disturb fresh (toggled from the PC too). Tessera's focus
+/// file is watched (inotify: nothing runs until it changes); dunst has no
+/// events, so `dunstctl` is asked every 30 s, and right after Mira itself
+/// switches it.
 pub fn watch_dnd() -> tokio::sync::watch::Sender<Option<bool>> {
     let tx = tokio::sync::watch::Sender::new(if cfg!(windows) { None } else { dnd_now() });
     if !cfg!(windows) {
         let t = tx.clone();
         tokio::spawn(async move {
+            let dir = tessera_focus().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let mut file_rx = dir.and_then(|d| mira_platform::fswatch::watch_dir(&d, &["focus.json"]));
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                // With the watch, the timer is only a backstop.
+                let every = std::time::Duration::from_secs(if file_rx.is_some() { 300 } else { 30 });
+                tokio::select! {
+                    r = async { file_rx.as_mut().unwrap().recv().await }, if file_rx.is_some() => {
+                        if r.is_none() {
+                            file_rx = None; // the watch thread ended: poll
+                        }
+                    }
+                    _ = tokio::time::sleep(every) => {}
+                    _ = dnd_kick().notified() => {}
+                }
                 let now = tokio::task::spawn_blocking(dnd_now).await.ok().flatten();
                 t.send_if_modified(|v| std::mem::replace(v, now) != now);
             }
@@ -109,7 +130,7 @@ pub fn run(cmd: SystemCmd) {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let ok = tokio::task::spawn_blocking(move || tessera_call(&args.iter().map(String::as_str).collect::<Vec<_>>())).await.unwrap_or(false);
             if ok {
-                return;
+                return; // the focus file changes: the watch sees it
             }
             warn!(?cmd, "tessera didn't answer");
         }
@@ -119,7 +140,12 @@ pub fn run(cmd: SystemCmd) {
                 .status()
                 .await
             {
-                Ok(s) if s.success() => return,
+                Ok(s) if s.success() => {
+                    if matches!(cmd, SystemCmd::DndOn | SystemCmd::DndOff) {
+                        dnd_kick().notify_one();
+                    }
+                    return;
+                }
                 Ok(s) => warn!(?cmd, ?argv, %s, "system action failed"),
                 Err(_) => continue, // not installed: try the next
             }

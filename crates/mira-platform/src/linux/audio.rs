@@ -1,6 +1,7 @@
-//! PipeWire / PulseAudio through `pactl` (works with pipewire-pulse).
-//! `pactl subscribe` pushes change events; on each burst we re-read the
-//! state as JSON. No native libraries to link, nothing to break on upgrades.
+//! PipeWire / PulseAudio: a native libpulse connection (see [super::pulse];
+//! works with pipewire-pulse), with `pactl` as the fallback whenever that
+//! connection isn't up. Change events say which object type changed; each
+//! burst re-reads only those types.
 
 use crate::{PlatformError, Result};
 use mira_proto::{AudioState, AudioStream};
@@ -19,15 +20,27 @@ pub struct Pactl {
     state: watch::Receiver<AudioState>,
 }
 
+/// The native connection, if it came up (once, at the first start).
+static PULSE: std::sync::OnceLock<Option<super::pulse::Pulse>> = std::sync::OnceLock::new();
+
+/// The native connection while it's up; None means "use pactl".
+fn pulse() -> Option<&'static super::pulse::Pulse> {
+    PULSE.get().and_then(Option::as_ref).filter(|p| p.connected())
+}
+
 impl Pactl {
     pub async fn start() -> Result<Self> {
+        if PULSE.get().is_none() {
+            let p = tokio::task::spawn_blocking(super::pulse::Pulse::start).await.ok().flatten();
+            let _ = PULSE.set(p);
+        }
         // PipeWire may be restarting right now (e.g. a Bluetooth device just
         // connected): retry for a few seconds rather than give up on audio.
         let mut initial = None;
         for attempt in 0..10 {
-            match read_state().await {
-                Ok(st) => {
-                    initial = Some(st);
+            match read_all().await {
+                Ok(raw) => {
+                    initial = Some(raw);
                     break;
                 }
                 // No pactl at all: audio control really isn't available.
@@ -43,8 +56,9 @@ impl Pactl {
         if initial.is_none() {
             warn!("audio server not reachable yet; will keep trying");
         }
-        let (tx, rx) = watch::channel(initial.unwrap_or_default());
-        tokio::spawn(watch_loop(tx));
+        let raw = initial.unwrap_or_default();
+        let (tx, rx) = watch::channel(build(&raw));
+        tokio::spawn(watch_loop(tx, raw));
         Ok(Self { state: rx })
     }
 
@@ -61,7 +75,14 @@ impl Pactl {
         if LATEST.lock().unwrap().get(target) != Some(&seq) {
             return Ok(());
         }
+        let n = (volume * 100.0).round() as i32;
         for (kind, obj) in self.resolve(target).await? {
+            if let Some(p) = pulse() {
+                match p.set_volume(kind, &obj, n).await {
+                    Ok(()) => continue,
+                    Err(e) => debug!(%e, "native volume failed; trying pactl"),
+                }
+            }
             pactl(&[&format!("set-{kind}-volume"), &obj, &pct]).await?;
         }
         Ok(())
@@ -69,11 +90,19 @@ impl Pactl {
 
     /// Make `out:<sink>` / `in:<source>` the default device.
     pub async fn set_default(&self, target: &str) -> Result<()> {
-        match target.split_once(':') {
-            Some(("out", name)) => pactl(&["set-default-sink", name]).await.map(|_| ()),
-            Some(("in", name)) => pactl(&["set-default-source", name]).await.map(|_| ()),
-            _ => Err(PlatformError::Other(format!("not a device: `{target}`"))),
+        let (sink, name) = match target.split_once(':') {
+            Some(("out", name)) => (true, name),
+            Some(("in", name)) => (false, name),
+            _ => return Err(PlatformError::Other(format!("not a device: `{target}`"))),
+        };
+        if let Some(p) = pulse() {
+            match p.set_default(sink, name).await {
+                Ok(()) => return Ok(()),
+                Err(e) => debug!(%e, "native default device failed; trying pactl"),
+            }
         }
+        let cmd = if sink { "set-default-sink" } else { "set-default-source" };
+        pactl(&[cmd, name]).await.map(|_| ())
     }
 
     pub async fn set_mute(&self, target: &str, mute: Option<bool>) -> Result<()> {
@@ -90,6 +119,14 @@ impl Pactl {
             }
         };
         for (kind, obj) in self.resolve(target).await? {
+            if let Some(p) = pulse()
+                && arg != "toggle"
+            {
+                match p.set_mute(kind, &obj, arg == "1").await {
+                    Ok(()) => continue,
+                    Err(e) => debug!(%e, "native mute failed; trying pactl"),
+                }
+            }
             pactl(&[&format!("set-{kind}-mute"), &obj, &arg]).await?;
         }
         Ok(())
@@ -127,7 +164,91 @@ impl Pactl {
     }
 }
 
-async fn watch_loop(tx: watch::Sender<AudioState>) {
+/// Bumped on microphone recording changes (source-output events), for
+/// [crate::audio::mic_changes].
+pub(crate) static MIC: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+fn mic_changed() {
+    MIC.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// What `pactl list` / `info` said last, per object type, so an event
+/// re-reads only its own type.
+#[derive(Default)]
+struct Raw {
+    sinks: Vec<Value>,
+    sources: Vec<Value>,
+    inputs: Vec<Value>,
+    def_sink: String,
+    def_source: String,
+}
+
+/// Object types to re-read after a burst of events.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+struct Dirty {
+    sinks: bool,
+    sources: bool,
+    inputs: bool,
+    server: bool,
+    mic: bool,
+}
+
+impl Dirty {
+    /// One `pactl subscribe` line: "Event 'change' on sink-input #42".
+    fn add(&mut self, line: &str) {
+        let Some((head, rest)) = line.split_once(" on ") else { return };
+        let what = rest.split(" #").next().unwrap_or(rest).trim();
+        let added_or_removed = head.contains("'new'") || head.contains("'remove'");
+        match what {
+            "sink" => self.sinks = true,
+            "source" => self.sources = true,
+            "sink-input" => self.inputs = true,
+            "server" => self.server = true,
+            "source-output" => self.mic = true,
+            _ => {}
+        }
+        // A device coming or going can move the default with it.
+        if added_or_removed && matches!(what, "sink" | "source") {
+            self.server = true;
+        }
+    }
+
+    fn state(&self) -> bool {
+        self.sinks || self.sources || self.inputs || self.server
+    }
+}
+
+async fn watch_loop(tx: watch::Sender<AudioState>, mut raw: Raw) {
+    if let Some(p) = PULSE.get().and_then(Option::as_ref) {
+        // Native events: no `pactl subscribe` process at all. (The
+        // connection reports ALL right away; start() just read it all.)
+        p.take_changes();
+        mic_changed();
+        loop {
+            let mut bits = p.changes().await;
+            // Coalesce: one change usually comes as a burst of events.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            bits |= p.take_changes();
+            use super::pulse as b;
+            if bits & b::SOURCE_OUTPUTS != 0 {
+                mic_changed();
+            }
+            let dirty = Dirty {
+                sinks: bits & b::SINKS != 0,
+                sources: bits & b::SOURCES != 0,
+                inputs: bits & b::SINK_INPUTS != 0,
+                server: bits & b::SERVER != 0,
+                mic: false,
+            };
+            if dirty.state() {
+                refresh(&tx, &mut raw, dirty).await;
+            }
+            if tx.is_closed() {
+                return;
+            }
+        }
+    }
+    let mut first = true;
     loop {
         let mut cmd = Command::new("pactl");
         cmd.arg("subscribe")
@@ -153,18 +274,33 @@ async fn watch_loop(tx: watch::Sender<AudioState>) {
             }
         };
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        // (Re)connected: read everything now, without waiting for an event.
-        refresh(&tx).await;
+        // (Re)connected: read everything now, without waiting for an event
+        // (start() just read it all for the first connection).
+        let all = Dirty { sinks: true, sources: true, inputs: true, server: true, mic: true };
+        if !first {
+            refresh(&tx, &mut raw, all).await;
+        }
+        first = false;
+        mic_changed();
         while let Ok(Some(line)) = lines.next_line().await {
-            if !(line.contains("sink") || line.contains("source") || line.contains("server")) {
+            let mut dirty = Dirty::default();
+            dirty.add(&line);
+            if dirty == Dirty::default() {
                 continue;
             }
-            // Debounce: one change usually comes as a burst of events.
-            let _ = tokio::time::timeout(Duration::from_millis(40), async {
-                while let Ok(Some(_)) = lines.next_line().await {}
+            // Coalesce: one change usually comes as a burst of events.
+            let _ = tokio::time::timeout(Duration::from_millis(50), async {
+                while let Ok(Some(l)) = lines.next_line().await {
+                    dirty.add(&l);
+                }
             })
             .await;
-            refresh(&tx).await;
+            if dirty.mic {
+                mic_changed();
+            }
+            if dirty.state() {
+                refresh(&tx, &mut raw, dirty).await;
+            }
         }
         // pactl exited (e.g. PipeWire restarted): resubscribe.
         if tx.is_closed() {
@@ -174,29 +310,70 @@ async fn watch_loop(tx: watch::Sender<AudioState>) {
     }
 }
 
-async fn refresh(tx: &watch::Sender<AudioState>) {
-    match read_state().await {
-        Ok(st) => {
-            tx.send_if_modified(|cur| {
-                let changed = *cur != st;
-                *cur = st;
-                changed
-            });
-        }
-        Err(e) => debug!(%e, "audio refresh failed"),
-    }
-}
-
-async fn read_state() -> Result<AudioState> {
+/// Re-reads only the types in `dirty` (one pactl call each, instead of all
+/// five on every event), then rebuilds the state.
+async fn refresh(tx: &watch::Sender<AudioState>, raw: &mut Raw, dirty: Dirty) {
     // One at a time: with some setups (e.g. Bluetooth audio connected)
     // pipewire-pulse drops parallel client connections.
+    let res: Result<()> = async {
+        if dirty.sinks {
+            raw.sinks = list("sinks").await?;
+        }
+        if dirty.sources {
+            raw.sources = list("sources").await?;
+        }
+        if dirty.inputs {
+            raw.inputs = list("sink-inputs").await?;
+        }
+        if dirty.server {
+            (raw.def_sink, raw.def_source) = defaults().await?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = res {
+        debug!(%e, "audio refresh failed");
+        return;
+    }
+    let st = build(raw);
+    tx.send_if_modified(|cur| {
+        let changed = *cur != st;
+        *cur = st;
+        changed
+    });
+}
+
+async fn read_all() -> Result<Raw> {
+    // One at a time (see refresh).
     let sinks = list("sinks").await?;
     let sources = list("sources").await?;
     let inputs = list("sink-inputs").await?;
+    let (def_sink, def_source) = defaults().await?;
+    Ok(Raw { sinks, sources, inputs, def_sink, def_source })
+}
+
+/// The default sink and source: one `pactl info` (pactl ≥ 16 speaks JSON
+/// there), else the two older get-default-* calls.
+async fn defaults() -> Result<(String, String)> {
+    if let Some(p) = pulse() {
+        match p.defaults().await {
+            Ok(d) => return Ok(d),
+            Err(e) => debug!(%e, "native server info failed; trying pactl"),
+        }
+    }
+    if let Ok(out) = pactl(&["-f", "json", "info"]).await
+        && let Ok(v) = serde_json::from_str::<Value>(&out)
+        && let (Some(sink), Some(source)) = (v["default_sink_name"].as_str(), v["default_source_name"].as_str())
+    {
+        return Ok((sink.to_string(), source.to_string()));
+    }
     let def_sink = pactl(&["get-default-sink"]).await?;
     let def_source = pactl(&["get-default-source"]).await?;
-    let (def_sink, def_source) = (def_sink.trim().to_string(), def_source.trim().to_string());
+    Ok((def_sink.trim().to_string(), def_source.trim().to_string()))
+}
 
+fn build(raw: &Raw) -> AudioState {
+    let (def_sink, def_source) = (raw.def_sink.as_str(), raw.def_source.as_str());
     let device = |prefix: &str, v: &Value, default: &str| {
         let name = v["name"].as_str().unwrap_or_default();
         AudioStream {
@@ -207,16 +384,17 @@ async fn read_state() -> Result<AudioState> {
             is_default: name == default,
         }
     };
-    let outputs = sinks.iter().map(|v| device("out", v, &def_sink)).collect();
-    let inputs_dev = sources
+    let outputs = raw.sinks.iter().map(|v| device("out", v, def_sink)).collect();
+    let inputs_dev = raw
+        .sources
         .iter()
         .filter(|v| !v["name"].as_str().unwrap_or_default().ends_with(".monitor"))
-        .map(|v| device("in", v, &def_source))
+        .map(|v| device("in", v, def_source))
         .collect();
 
     // One row per application, even if it has several streams.
     let mut apps: Vec<AudioStream> = Vec::new();
-    for s in &inputs {
+    for s in &raw.inputs {
         let name = app_name(s);
         if name.is_empty() {
             continue;
@@ -232,11 +410,11 @@ async fn read_state() -> Result<AudioState> {
             is_default: false,
         });
     }
-    Ok(AudioState {
+    AudioState {
         outputs,
         inputs: inputs_dev,
         apps,
-    })
+    }
 }
 
 fn app_name(v: &Value) -> &str {
@@ -259,7 +437,14 @@ fn volume(v: &Value) -> f32 {
     (vals.iter().sum::<f64>() / vals.len() as f64 / 65536.0) as f32
 }
 
-async fn list(what: &str) -> Result<Vec<Value>> {
+/// `pactl -f json list <what>`'s objects, natively while connected.
+pub(crate) async fn list(what: &str) -> Result<Vec<Value>> {
+    if let Some(p) = pulse() {
+        match p.list(what).await {
+            Ok(v) => return Ok(v),
+            Err(e) => debug!(%e, what, "native list failed; trying pactl"),
+        }
+    }
     let out = pactl(&["-f", "json", "list", what]).await?;
     match serde_json::from_str(&out)? {
         Value::Array(a) => Ok(a),
@@ -312,7 +497,87 @@ async fn pactl_once(args: &[&str]) -> Result<String> {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::Dirty;
+
+    #[test]
+    fn events_pick_what_to_reread() {
+        let d = |lines: &[&str]| {
+            let mut d = Dirty::default();
+            for l in lines {
+                d.add(l);
+            }
+            d
+        };
+        assert_eq!(d(&["Event 'change' on sink-input #42"]), Dirty { inputs: true, ..Default::default() });
+        assert_eq!(d(&["Event 'change' on sink #45"]), Dirty { sinks: true, ..Default::default() });
+        assert_eq!(d(&["Event 'new' on source #3"]), Dirty { sources: true, server: true, ..Default::default() });
+        assert_eq!(d(&["Event 'remove' on source-output #9"]), Dirty { mic: true, ..Default::default() });
+        assert_eq!(d(&["Event 'change' on server"]), Dirty { server: true, ..Default::default() });
+        assert_eq!(d(&["Event 'change' on card #1", "Event 'new' on client #7"]), Dirty::default());
+        assert!(!d(&["Event 'new' on source-output #1"]).state());
+    }
+}
+
+#[cfg(test)]
 mod live {
+    /// How soon a native event arrives: a monitor recording (harmless,
+    /// silent) starts and stops.
+    /// `cargo test -p mira-platform native_event_latency -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn native_event_latency() {
+        use super::super::pulse as b;
+        let p = tokio::task::spawn_blocking(b::Pulse::start).await.unwrap().expect("native connection");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        p.take_changes();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let mut child = tokio::process::Command::new("parec")
+                .args(["-d", "@DEFAULT_MONITOR@", "--raw"])
+                .stdout(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            loop {
+                if p.changes().await & b::SOURCE_OUTPUTS != 0 {
+                    break;
+                }
+            }
+            println!("source-output event {:?} after spawning parec", t.elapsed());
+            let _ = child.kill().await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            p.take_changes();
+        }
+    }
+
+    /// Native and pactl read the same state.
+    /// `cargo test -p mira-platform native_matches_pactl -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn native_matches_pactl() {
+        let p = tokio::task::spawn_blocking(super::super::pulse::Pulse::start).await.unwrap().expect("native connection");
+        let mut native = super::Raw::default();
+        let t = std::time::Instant::now();
+        native.sinks = p.list("sinks").await.unwrap();
+        native.sources = p.list("sources").await.unwrap();
+        native.inputs = p.list("sink-inputs").await.unwrap();
+        (native.def_sink, native.def_source) = p.defaults().await.unwrap();
+        let outs = p.list("source-outputs").await.unwrap();
+        println!("native: {:?} ({} source-outputs)", t.elapsed(), outs.len());
+        let t = std::time::Instant::now();
+        let mut cli = super::Raw::default();
+        for (what, dst) in [("sinks", &mut cli.sinks), ("sources", &mut cli.sources), ("sink-inputs", &mut cli.inputs)] {
+            let out = super::pactl(&["-f", "json", "list", what]).await.unwrap();
+            *dst = serde_json::from_str(&out).unwrap();
+        }
+        cli.def_sink = super::pactl(&["get-default-sink"]).await.unwrap().trim().into();
+        cli.def_source = super::pactl(&["get-default-source"]).await.unwrap().trim().into();
+        println!("pactl: {:?}", t.elapsed());
+        assert_eq!(super::build(&native), super::build(&cli));
+        println!("{:#?}", super::build(&native));
+    }
+
     /// `cargo test -p mira-platform live_audio -- --ignored --nocapture`
     #[tokio::test]
     #[ignore]
@@ -327,7 +592,7 @@ mod live {
         }
         println!(
             "state: {:?}",
-            super::read_state().await.map(|s| s.outputs.len())
+            super::read_all().await.map(|r| super::build(&r).outputs.len())
         );
     }
 }

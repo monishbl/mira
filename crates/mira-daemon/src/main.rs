@@ -181,8 +181,12 @@ async fn main() -> anyhow::Result<()> {
     let phones = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     {
         let (st, phones) = (state.clone(), phones.clone());
+        // Recounted when a session comes, goes or changes path, not every
+        // second (that asked every session's actor for stats, phone or not).
+        let mut changes = st.server.changes();
         tokio::spawn(async move {
             loop {
+                changes.borrow_and_update();
                 let mut n = 0;
                 for s in st.server.sessions() {
                     if s.stats().await.is_ok_and(|x| x.active.is_some()) {
@@ -190,7 +194,9 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
                 phones.store(n, std::sync::atomic::Ordering::Relaxed);
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if changes.changed().await.is_err() {
+                    return;
+                }
             }
         });
     }

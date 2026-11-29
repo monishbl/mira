@@ -199,7 +199,11 @@ async fn live_state(State(st): St) -> Json<serde_json::Value> {
         .map(|(k, v)| (k, serde_json::to_value(v).unwrap_or_default()))
         .collect();
     // Looking at stats here keeps them sampled for a while.
-    st.hub.stats_admin.store(crate::unix_now(), std::sync::atomic::Ordering::Relaxed);
+    let now = crate::unix_now();
+    let before = st.hub.stats_admin.swap(now, std::sync::atomic::Ordering::Relaxed);
+    if before + 10 <= now {
+        st.hub.watch_wake.wake(); // the sampler sleeps while nobody looks
+    }
     let stats = st.hub.stats.borrow().clone();
     Json(json!({
         "audio": st.hub.audio_state(),
@@ -872,7 +876,7 @@ async fn discord_signout(State(st): St) -> Json<serde_json::Value> {
 }
 
 async fn meeting_status(State(st): St) -> Json<serde_json::Value> {
-    let m = st.hub.meeting.borrow().clone();
+    let m = crate::meetings::current(&st.hub).await;
     Json(json!({
         "app": m.app.map(|a| a.name()),
         "mic": m.mic,
@@ -1141,7 +1145,7 @@ async fn put_offline(State(st): St, Json(b): Json<OfflineBody>) -> Response {
 /// Probed now, not the poller's copy: the panel asks every few seconds and
 /// should see Cider the moment it starts.
 async fn music_services(State(st): St) -> Json<Vec<mira_proto::MusicService>> {
-    Json(crate::feeds::services::status(&st.hub).await)
+    Json(crate::feeds::services::status_now(&st.hub).await)
 }
 
 #[derive(serde::Deserialize)]

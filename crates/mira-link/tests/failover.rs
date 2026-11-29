@@ -203,3 +203,54 @@ async fn datagrams_flow_and_are_not_retransmitted() {
     let st = r.server_sess.stats().await.unwrap();
     assert_eq!(st.unacked_frames, 0);
 }
+
+/// A consumer that stops reading can't make the session queue without end
+/// or stall: past EVENTS_CAP queued messages it closes, and what was
+/// delivered before is still whole and in order.
+#[tokio::test]
+async fn stuck_consumer_closes_instead_of_growing() {
+    let (mut r, _cut) = rig(PathKind::Usb).await;
+    let n = EVENTS_CAP as u64 + 64;
+    let client = r.client.clone();
+    tokio::spawn(async move {
+        for i in 0..n {
+            if client.send(msg(i)).await.is_err() {
+                return;
+            }
+        }
+    });
+    // The server side doesn't read: wait for its session to give up.
+    timeout(Duration::from_secs(10), async {
+        while !r.server_sess.is_closed() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("session should close when its consumer is stuck");
+    let mut expect = 0u64;
+    while let Some(ev) = r.server_ev.recv().await {
+        if let Event::Message(b) = ev {
+            assert_eq!(u64::from_le_bytes(b[..8].try_into().unwrap()), expect);
+            expect += 1;
+        }
+    }
+    assert!(expect <= EVENTS_CAP as u64);
+}
+
+/// The server says when sessions come and go (the tray's phone count).
+#[tokio::test]
+async fn server_reports_session_changes() {
+    let cfg = LinkConfig::fast();
+    let (server, mut incoming) = Server::new(cfg.clone());
+    let mut changes = server.changes();
+    changes.borrow_and_update();
+    let (c_end, s_end, _cut) = memory_pair(cfg.path_queue);
+    let srv = server.clone();
+    tokio::spawn(async move { srv.accept(s_end, mira_link::secure::Peer::Local).await });
+    let (client, _client_ev, _w) = connect(c_end, PathKind::Usb, cfg.clone()).await.unwrap();
+    let _acc = incoming.recv().await.unwrap();
+    timeout(Duration::from_secs(2), changes.changed()).await.unwrap().unwrap();
+    changes.borrow_and_update();
+    client.close().await;
+    timeout(Duration::from_secs(5), changes.changed()).await.expect("a close is reported").unwrap();
+}
