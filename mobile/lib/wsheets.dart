@@ -52,9 +52,8 @@ class _BigCardRoute<T> extends PopupRoute<T> {
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
     final mq = MediaQuery.of(context);
     return Padding(
-      // Even margins all round (the cutout inset only matters for content at
-      // the very edge; the card's own padding clears it).
-      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10 + mq.padding.vertical / 2),
+      // Clear of the camera cutout (unless edge to edge is on), even margins.
+      padding: EdgeInsets.fromLTRB(12 + mq.padding.left, 10 + mq.padding.top, 12 + mq.padding.right, 10 + mq.padding.bottom),
       child: _Draggable(
         route: this,
         child: Glass(

@@ -96,7 +96,7 @@ class _PickerRoute extends PopupRoute<void> {
         child: AnimatedOpacity(opacity: h ? 0 : 1, duration: W.quick, child: child),
       ),
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10 + mq.padding.vertical / 2),
+        padding: EdgeInsets.fromLTRB(12 + mq.padding.left, 10 + mq.padding.top, 12 + mq.padding.right, 10 + mq.padding.bottom),
         child: _SwipeAway(
           child: Glass(
             tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),

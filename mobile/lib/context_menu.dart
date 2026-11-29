@@ -42,16 +42,18 @@ class _MenuRoute extends PopupRoute<void> {
   @override
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
     final size = MediaQuery.sizeOf(context);
+    // Kept inside the safe area (clear of the camera cutout).
+    final pad = MediaQuery.paddingOf(context);
     const w = 236.0;
     // Never taller than the screen (long menus scroll).
-    final maxH = math.max(60.0, size.height - 16);
+    final maxH = math.max(60.0, size.height - pad.vertical - 16);
     final h = math.min(items.length * 46.0 + 12, maxH);
     // Beside the widget, on the side with room; vertically aligned with it.
     // (Clamps whose bounds could cross threw — a grey screen — so they're safe.)
     double fit(double v, double lo, double hi) => hi < lo ? lo : v.clamp(lo, hi);
-    final right = anchor.right + 12 + w <= size.width - 8;
-    final left = right ? anchor.right + 12 : fit(anchor.left - 12 - w, 8, size.width - w - 8);
-    final top = fit(anchor.top, 8, size.height - h - 8);
+    final right = anchor.right + 12 + w <= size.width - pad.right - 8;
+    final left = right ? anchor.right + 12 : fit(anchor.left - 12 - w, pad.left + 8, size.width - pad.right - w - 8);
+    final top = fit(anchor.top, pad.top + 8, size.height - pad.bottom - h - 8);
     final origin = right ? Alignment.topLeft : Alignment.topRight;
     return Stack(
       children: [

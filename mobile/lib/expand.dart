@@ -483,11 +483,12 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     // A card: centred, big enough to read a list, Home showing around it.
     final full = _card && !widget.fullCard
         ? Rect.fromCenter(
+            // Centred in the safe area (clear of the camera cutout).
             center: Offset(
-              size.width / 2,
+              (pad.left + size.width - pad.right) / 2,
               (pad.top + size.height - pad.bottom) / 2,
             ),
-            width: math.min(size.width * 0.62, 760),
+            width: math.min((size.width - pad.horizontal) * 0.62, 760),
             height: (size.height - pad.vertical) * 0.88,
           )
         : Offset.zero & size;
@@ -748,7 +749,11 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
               full.size,
               Opacity(
                 opacity: fin,
-                child: IgnorePointer(ignoring: !settled, child: widget.card!),
+                // Full screen, but its content stays clear of the cutout.
+                child: IgnorePointer(
+                  ignoring: !settled,
+                  child: Padding(padding: MediaQuery.paddingOf(context), child: widget.card!),
+                ),
               ),
             ),
           ] else if (_card)
