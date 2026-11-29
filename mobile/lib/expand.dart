@@ -887,6 +887,14 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
               }
               if (_p.value >= 0.999) homeFrozen.value = true;
             },
+      // Another gesture (a scroller inside the view) took the finger
+      // mid-drag: settle instead of hanging half open.
+      onVerticalDragCancel: _saver || !on
+          ? null
+          : () {
+              if (_closing || _p.isAnimating) return;
+              _p.value < 0.75 ? _close() : _run(1);
+            },
       child: child,
     ),
   );

@@ -26,6 +26,7 @@ import java.security.MessageDigest
  *   usb → whether the USB accessory link is open
  *   canInstall → may it install updates (else opens that setting)
  *   version → this app's versionName;  apkPath → where to save the download
+ *   frameRate {fps} → ask for the display mode nearest fps (saved)
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/native")
@@ -34,6 +35,10 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "usb" -> result.success(UsbLink.connected)
+                "frameRate" -> {
+                    (activity as? MainActivity)?.applyFrameRate((call.argument<Number>("fps") ?: 90).toFloat())
+                    result.success(null)
+                }
                 "canInstall" -> result.success(canInstall())
                 "battery" -> {
                     val bm = activity.getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager

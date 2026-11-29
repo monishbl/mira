@@ -350,6 +350,18 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Display refresh rate asked of the phone (some phones hold apps at 60).
+  int frameRate = 90;
+
+  Future<void> setFrameRate(int fps) async {
+    frameRate = fps;
+    notifyListeners();
+    await _prefs?.setInt('frame_rate', fps);
+    _applyFrameRate();
+  }
+
+  void _applyFrameRate() => _native.invokeMethod('frameRate', {'fps': frameRate}).catchError((_) => null);
+
   Future<void> setFpsMeter(bool on) async {
     fpsMeter.value = on;
     await _prefs?.setBool('fps_meter', on);
@@ -645,6 +657,7 @@ class DeckState extends ChangeNotifier {
     gradientMode = _prefs!.getString('gradient_mode') ?? 'dynamic';
     effects = _prefs!.getBool('effects') ?? true;
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
+    frameRate = _prefs!.getInt('frame_rate') ?? 90;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     look
       ..pebbleShape = _prefs!.getString('pebble_shape') ?? 'auto'

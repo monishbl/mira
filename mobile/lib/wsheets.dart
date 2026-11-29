@@ -1280,6 +1280,15 @@ class _SettingsState extends State<_Settings> {
                 onChanged: s.setDimAfter,
                 swatch: 'saver',
               ),
+              WChoiceRow<int>(
+                icon: Icons.speed_rounded,
+                iconColor: W.blue,
+                title: 'Frame rate',
+                sub: 'Higher is smoother; lower saves power',
+                value: s.frameRate,
+                options: const {60: '60', 90: '90', 120: '120'},
+                onChanged: s.setFrameRate,
+              ),
               WRow(
                 icon: Icons.screen_rotation_rounded,
                 iconColor: W.raised,

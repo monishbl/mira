@@ -19,7 +19,30 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         stayAwake()
+        applyFrameRate()
         askToRunFreely()
+    }
+
+    /**
+     * Ask for the panel's fast refresh rate. Some phones (ColorOS) hold
+     * apps at 60 Hz unless the window asks for a faster display mode.
+     * [fps] null: the saved choice (default 90).
+     */
+    fun applyFrameRate(fps: Float? = null) {
+        val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
+        val want = fps ?: prefs.getFloat("fps", 90f)
+        if (fps != null) prefs.edit().putFloat("fps", fps).apply()
+        @Suppress("DEPRECATION")
+        val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
+        val cur = d.mode
+        val pick = d.supportedModes
+            .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            .minByOrNull { kotlin.math.abs(it.refreshRate - want) } ?: return
+        val a = window.attributes
+        if (a.preferredDisplayModeId == pick.modeId) return
+        a.preferredDisplayModeId = pick.modeId
+        a.preferredRefreshRate = pick.refreshRate
+        window.attributes = a
     }
 
     /** A desk panel: the screen stays on while Mira is in front. */
@@ -61,6 +84,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         stayAwake()
+        applyFrameRate()
         UsbLink.start(this)
         media?.onResume() // after a call: mic and camera come back
     }
