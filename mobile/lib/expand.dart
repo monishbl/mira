@@ -860,8 +860,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       _gesturesOff = _wMusic && settled;
       final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
       // A quick hand-off: the widget's picture goes as the view arrives.
-      final fin = _smooth(0.24, 0.5, g);
-      final fout = 1 - _smooth(0.04, 0.26, g);
+      // One hand-off, exactly complementary (never a dark dip between).
+      final fin = _smooth(0.06, 0.3, g);
+      final fout = 1 - fin;
       Widget scaled(Rect at, Size laid, Widget child) => Positioned.fromRect(
         rect: at.shift(-vis.topLeft),
         child: FittedBox(
@@ -896,7 +897,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
             lerpDouble(_radiusOf(widget.look, from.size), widget.fullCard ? 0 : 34, g)!,
             open: _card && !widget.fullCard ? g : _smooth(0.35, 1, g),
             card: _card && !widget.fullCard,
-            child: ColoredBox(color: _card && !widget.fullCard ? P.surface : Colors.black.withValues(alpha: _smooth(0, 0.4, g)), child: body),
+            // Solid under both pictures: the widget's own surface, going to
+            // the view's black as it opens.
+            child: ColoredBox(color: _card && !widget.fullCard ? P.surface : Color.lerp(P.surface, Colors.black, _smooth(0.3, 0.9, g))!, child: body),
           ),
         ),
       );
