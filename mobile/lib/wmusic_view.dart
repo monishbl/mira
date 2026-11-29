@@ -936,9 +936,11 @@ class WUpNext extends StatelessWidget {
                 child: next.isEmpty
                     ? Center(child: Text('Nothing queued', style: W.body(13, color: W.ink3)))
                     : wide
-                    ? Row(
+                    ? LayoutBuilder(
+                        // As many covers as truly fit (a pebble insets its content).
+                        builder: (context, cc) => Row(
                         children: [
-                          for (final q in next.take(((c.maxWidth - pad * 2) / (c.maxHeight * 0.62)).floor().clamp(1, 6)))
+                          for (final q in next.take((cc.maxWidth / (c.maxHeight * 0.48 + pad * 0.6)).floor().clamp(1, 6)))
                             Padding(
                               padding: EdgeInsets.only(right: pad * 0.6),
                               child: GestureDetector(
@@ -954,6 +956,7 @@ class WUpNext extends StatelessWidget {
                               ),
                             ),
                         ],
+                      ),
                       )
                     : ListView(
                         padding: EdgeInsets.zero,

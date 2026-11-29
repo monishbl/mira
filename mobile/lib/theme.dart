@@ -55,6 +55,10 @@ extension SafeClamp<T extends num> on T {
   T within(T lo, T hi) => (hi < lo ? lo : clamp(lo, hi)) as T;
 }
 
+/// Settings → Screen → "Use the area by the camera": true lets the deck run
+/// edge to edge, past the camera cutout (per style).
+final cutoutArea = ValueNotifier<bool>(false);
+
 /// Settings → About → Frame meter.
 final fpsMeter = ValueNotifier<bool>(false);
 

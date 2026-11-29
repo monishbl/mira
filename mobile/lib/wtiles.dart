@@ -196,36 +196,47 @@ class _WMusicState extends State<WMusic> {
       );
       switch (lookId) {
         case 'round':
-          // Round art on the left of a dark pill; names, a thin accent
-          // progress line, and the transport.
-          final h = size.height - 2 * math.max(10.0, size.shortestSide * 0.09);
+          // Now-playing pill: round art on the left of a dark pill, the
+          // names, and small accent level bars (a play button when paused).
+          // Proportions of the reference: art about 3/4 of the pill's height.
+          final h = size.height * 0.74;
           final pad = (size.height - h) / 2;
-          final wide = size.width - h > 340;
           return Surface(
             child: Padding(
               padding: EdgeInsets.all(pad),
               child: Row(
                 children: [
                   SizedBox.square(dimension: h, child: art()),
-                  SizedBox(width: pad * 1.2),
+                  SizedBox(width: pad),
                   Expanded(
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        names,
-                        if (np != null && widget.controls) ...[const SizedBox(height: 10), _Progress(state: s, times: false, color: accent)],
+                        Text(title, maxLines: 1, softWrap: false, overflow: TextOverflow.ellipsis, style: W.title(math.min(19, h * 0.15), weight: FontWeight.w700)),
+                        const SizedBox(height: 3),
+                        Text(artist.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(math.min(13, h * 0.11), color: W.ink2).copyWith(letterSpacing: 0.6)),
                       ],
                     ),
                   ),
                   SizedBox(width: pad),
-                  if (widget.controls && wide) ...[
-                    _btn(Icons.skip_previous_rounded, () => s.media('Previous'), 40),
-                    const SizedBox(width: 6),
-                  ],
-                  playBtn,
-                  if (widget.controls && wide) ...[const SizedBox(width: 6), _btn(Icons.skip_next_rounded, () => s.media('Next'), 40)],
-                  SizedBox(width: pad * 0.4),
+                  if (widget.controls)
+                    _Press(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        s.media('PlayPause');
+                      },
+                      child: SizedBox(
+                        width: h * 0.42,
+                        height: h,
+                        child: Center(
+                          child: playing
+                              ? _LevelBars(color: accent, height: h * 0.24)
+                              : Icon(Icons.play_arrow_rounded, color: accent, size: h * 0.3),
+                        ),
+                      ),
+                    ),
+                  SizedBox(width: pad * 0.8),
                 ],
               ),
             ),
@@ -311,10 +322,22 @@ class _WMusicState extends State<WMusic> {
                         names,
                       ],
                     )
+                  : tall
+                  ? Column(
+                      // Tall art pill: just the art and the title, big, at its foot.
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Spacer(),
+                        if (img == null && !bare) Center(child: Icon(Icons.music_note_rounded, color: W.ink3, size: size.shortestSide * 0.3)),
+                        if (img == null && !bare) const Spacer(),
+                        Text(title, maxLines: 3, overflow: TextOverflow.ellipsis, style: W.title(math.min(26, size.width * 0.15), weight: FontWeight.w700).copyWith(height: 1.15)),
+                        if (np != null) Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(math.min(14, size.width * 0.08), color: W.ink2)),
+                      ],
+                    )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (tall) Center(child: playBtn) else Align(alignment: Alignment.centerRight, child: playBtn),
+                        Align(alignment: Alignment.centerRight, child: playBtn),
                         const Spacer(),
                         if (img == null && !bare) Center(child: Icon(Icons.music_note_rounded, color: W.ink3, size: size.shortestSide * 0.3)),
                         if (img == null && !bare) const Spacer(),
@@ -1657,7 +1680,9 @@ class _WAudioControlState extends State<WAudioControl> {
     ),
   );
 
-  Widget _button(double d, bool muted) {
+  /// [bare]: just the icon (Pebble's tall slider pill, where the icon sits
+  /// on the fill itself); [ink] its colour then.
+  Widget _button(double d, bool muted, {bool bare = false, Color? ink}) {
     final icon = _input ? (muted ? Icons.mic_off_rounded : Icons.mic_rounded) : (muted ? Icons.volume_off_rounded : Icons.volume_up_rounded);
     final on = muted || _holding;
     return Listener(
@@ -1675,7 +1700,9 @@ class _WAudioControlState extends State<WAudioControl> {
           height: d,
           // Pebble (Android 16 quick settings): a dark circle that fills pale
           // and morphs into a rounded square when on; flat, no glow.
-          decoration: look.pebble
+          decoration: bare
+              ? null
+              : look.pebble
               ? ShapeDecoration(
                   color: on ? P.on : P.surfaceHi,
                   shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(on ? d * 0.3 : d / 2)),
@@ -1685,7 +1712,11 @@ class _WAudioControlState extends State<WAudioControl> {
                   color: on ? Colors.white : const Color(0xFF2C2C30),
                   boxShadow: on ? [BoxShadow(color: Colors.white.withValues(alpha: 0.18), blurRadius: 16)] : const [],
                 ),
-          child: Icon(icon, size: d * 0.44, color: on ? (muted ? (_input ? W.orange : W.red) : Colors.black) : Colors.white),
+          child: Icon(
+            icon,
+            size: d * 0.44,
+            color: bare ? (muted ? (_input ? W.orange : W.red) : ink) : (on ? (muted ? (_input ? W.orange : W.red) : Colors.black) : Colors.white),
+          ),
         ),
       ),
     );
@@ -1734,12 +1765,20 @@ class _WAudioControlState extends State<WAudioControl> {
                             alignment: Alignment.bottomCenter,
                             child: FractionallySizedBox(heightFactor: vol, widthFactor: 1, child: ColoredBox(color: fill)),
                           ),
-                          Positioned(top: 10, left: 0, right: 0, child: Center(child: DefaultTextStyle.merge(style: TextStyle(color: vol > 0.92 ? Colors.black54 : W.ink2), child: pct))),
+                          if (!look.pebble)
+                            Positioned(top: 10, left: 0, right: 0, child: Center(child: DefaultTextStyle.merge(style: TextStyle(color: vol > 0.92 ? Colors.black54 : W.ink2), child: pct))),
                         ],
                       ),
                     ),
                   ),
-                  Positioned(left: (w - d) / 2, bottom: (w - d) / 2, child: _button(d, muted)),
+                  // Pebble (control centre): the icon sits on the fill at the foot.
+                  Positioned(
+                    left: (w - d) / 2,
+                    bottom: (w - d) / 2,
+                    child: look.pebble
+                        ? _button(d, muted, bare: true, ink: !muted && vol * h > (w - d) / 2 + d * 0.6 ? Colors.black : Colors.white)
+                        : _button(d, muted),
+                  ),
                 ],
               ),
             ), w / 2);
@@ -1758,7 +1797,7 @@ class _WAudioControlState extends State<WAudioControl> {
                   width: d + (h - d) / 2 + (w - d - (h - d)) * vol,
                   child: ColoredBox(color: fill.withValues(alpha: muted ? 0.2 : 0.9)),
                 ),
-                Positioned(left: h, right: 0, top: 0, bottom: 0, child: _rail(vertical: false, child: Align(alignment: const Alignment(0.85, 0), child: pct))),
+                Positioned(left: h, right: 0, top: 0, bottom: 0, child: _rail(vertical: false, child: look.pebble ? const SizedBox.expand() : Align(alignment: const Alignment(0.85, 0), child: pct))),
                 Positioned(left: (h - d) / 2, top: (h - d) / 2, child: _button(d, muted)),
               ],
             ),
@@ -2007,6 +2046,33 @@ class _AppVolumeState extends State<_AppVolume> {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+/// Small static level bars (the now-playing pill's "playing" sign).
+class _LevelBars extends StatelessWidget {
+  const _LevelBars({required this.color, required this.height});
+  final Color color;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    const k = [0.35, 0.7, 1.0, 0.55, 0.8, 0.4];
+    final w = math.max(1.5, height * 0.07);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (final f in k)
+          Container(
+            width: w,
+            height: height * f,
+            margin: EdgeInsets.symmetric(horizontal: w * 0.55),
+            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(w)),
+          ),
+      ],
     );
   }
 }

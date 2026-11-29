@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'glance.dart';
+import 'home.dart' show ControlsGroup;
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -109,6 +110,7 @@ Widget _tileOf(TileDef t, DeckState s) => look.widget && t.kind == 'Slider' && a
         'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
         'WeatherView' => weatherView(t.metric ?? 'sky', s),
         'MusicView' => musicView(t.metric ?? 'vinyl', s),
+        'Controls' => ControlsGroup(state: s),
         _ => _classic(t, s),
       }
     : _classic(t, s);
@@ -118,6 +120,7 @@ Widget _classic(TileDef t, DeckState s) => switch (t.kind) {
   'Toggle' => PressTile(tile: t, state: s, toggle: true),
   'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),
   'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
+  'Controls' => ControlsGroup(state: s),
   'Slider' => SliderTile(tile: t, state: s),
   'NowPlaying' => NowPlayingTile(state: s),
   'Mixer' => MixerTile(state: s),

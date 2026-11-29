@@ -11,7 +11,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import 'theme.dart' show SafeClamp;
+import 'theme.dart' show SafeClamp, look;
+import 'pebble.dart' show P;
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -996,10 +997,13 @@ class ControlsBlock extends StatelessWidget {
 
 /// One round control (mic, speaker, push-to-talk, PC audio, …).
 class RoundControl extends StatefulWidget {
-  const RoundControl({super.key, required this.state, required this.id, this.iconSize});
+  const RoundControl({super.key, required this.state, required this.id, this.iconSize, this.offColor, this.onColor});
   final DeckState state;
   final String id;
   final double? iconSize;
+
+  /// Fill when off / on (default: near-black / white).
+  final Color? offColor, onColor;
   @override
   State<RoundControl> createState() => _RoundControlState();
 }
@@ -1087,7 +1091,7 @@ class _RoundControlState extends State<RoundControl> {
             duration: const Duration(milliseconds: 120),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
-              decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? Colors.white : const Color(0xFF1E1E21)),
+              decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? (widget.onColor ?? Colors.white) : (widget.offColor ?? const Color(0xFF1E1E21))),
               child: Icon(
                 icon,
                 color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText,
@@ -1099,6 +1103,57 @@ class _RoundControlState extends State<RoundControl> {
       ),
     );
   }
+}
+
+/// Quick toggles widget: round toggles (the Home controls) in a rounded
+/// square, like a control centre group; in one row when the widget is wide.
+class ControlsGroup extends StatelessWidget {
+  const ControlsGroup({super.key, required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) => MetaData(
+    metaData: kTileTag,
+    behavior: HitTestBehavior.translucent,
+    child: LayoutBuilder(
+      builder: (context, c) {
+        final ids = state.homeControls.take(4).toList();
+        final n = ids.length;
+        final wide = c.maxWidth > c.maxHeight * 1.6, tall = c.maxHeight > c.maxWidth * 1.6;
+        final cols = wide ? n : (tall ? 1 : 2);
+        final rows = (n / cols).ceil();
+        final pad = c.biggest.shortestSide * 0.08;
+        final gap = pad * 0.8;
+        final d = math.min((c.maxWidth - 2 * pad - gap * (cols - 1)) / cols, (c.maxHeight - 2 * pad - gap * (rows - 1)) / rows);
+        final pebble = look.pebble;
+        return Container(
+          padding: EdgeInsets.all(pad),
+          decoration: ShapeDecoration(
+            color: pebble ? P.surfaceHi : const Color(0xFF1C1C1F),
+            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(math.min(c.maxWidth, c.maxHeight) * 0.3)),
+          ),
+          child: Center(
+            child: Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final id in ids)
+                  SizedBox.square(
+                    dimension: d,
+                    child: RoundControl(
+                      state: state,
+                      id: id,
+                      offColor: pebble ? P.canvas : const Color(0xFF2C2C30),
+                      onColor: pebble ? P.on : Colors.white,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 // ---- Edit Home -------------------------------------------------------------------------------

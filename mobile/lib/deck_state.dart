@@ -396,7 +396,23 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _syncLook() => look
+  /// Per style: run edge to edge past the camera cutout (Pebble does by
+  /// default, Widget keeps clear of it).
+  Map<String, bool> edgeToEdge = {'widget': false, 'pebble': true};
+
+  Future<void> setEdgeToEdge(bool on) async {
+    edgeToEdge[style] = on;
+    cutoutArea.value = on;
+    notifyListeners();
+    await _prefs?.setString('edge_to_edge', jsonEncode(edgeToEdge));
+  }
+
+  void _syncLook() {
+    cutoutArea.value = edgeToEdge[style] ?? false;
+    _syncLookPrefs();
+  }
+
+  void _syncLookPrefs() => look
     ..gradient = gradient
     ..gradientMode = gradientMode
     ..effects = effects
@@ -663,6 +679,9 @@ class DeckState extends ChangeNotifier {
       ..pebbleShape = _prefs!.getString('pebble_shape') ?? 'auto'
       ..roundness = _prefs!.getDouble('pebble_roundness') ?? 1
       ..morphPress = _prefs!.getBool('pebble_morph') ?? true;
+    try {
+      edgeToEdge = {...edgeToEdge, ...Map<String, bool>.from(jsonDecode(_prefs!.getString('edge_to_edge') ?? '{}') as Map)};
+    } catch (_) {}
     try {
       tileShapes = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_shapes') ?? '{}') as Map);
     } catch (_) {}

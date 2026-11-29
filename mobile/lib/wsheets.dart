@@ -1239,7 +1239,7 @@ class _SettingsState extends State<_Settings> {
                   icon: Icons.interests_rounded,
                   iconColor: W.orange,
                   title: 'Shape',
-                  sub: 'Square widgets are circles, long ones pills. A widget can pick its own (hold it)',
+                  sub: '1×1 and 2×2 widgets are circles, long ones pills, big ones rounded squares. A widget can pick its own (hold it)',
                   value: look.pebbleShape,
                   options: pebbleStyles,
                   onChanged: (v) => s.setPebble(shape: v),
@@ -1248,7 +1248,8 @@ class _SettingsState extends State<_Settings> {
                 WRow(
                   icon: Icons.rounded_corner_rounded,
                   iconColor: W.indigo,
-                  title: 'Roundness',
+                  title: 'Corner roundness',
+                  sub: 'Rounded squares only; circles and pills stay round',
                   value: '${(look.roundness * 100).round()}%',
                 ),
                 Padding(
@@ -1288,6 +1289,13 @@ class _SettingsState extends State<_Settings> {
                 value: s.frameRate,
                 options: const {60: '60', 90: '90', 120: '120'},
                 onChanged: s.setFrameRate,
+              ),
+              WRow(
+                icon: Icons.fullscreen_rounded,
+                iconColor: W.teal,
+                title: 'Use the area by the camera',
+                sub: 'Widgets run edge to edge, past the camera cutout (${s.pebbleStyle ? 'Pebble' : 'Widget'} style)',
+                trailing: wSwitch(s.edgeToEdge[s.style] ?? false, s.setEdgeToEdge),
               ),
               WRow(
                 icon: Icons.screen_rotation_rounded,

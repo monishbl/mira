@@ -33,7 +33,7 @@ import 'expand.dart'
         widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
-import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder, PebbleTile, mixShape;
+import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder, PebbleTile, mixShape, pebbleUnit;
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
@@ -123,8 +123,12 @@ class _StableInsetsState extends State<_StableInsets> {
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
     final pad = _min[mq.orientation] = _least(_min[mq.orientation], mq.padding);
-    return MediaQuery(
-      data: mq.copyWith(padding: pad, viewPadding: pad),
+    return ValueListenableBuilder<bool>(
+      valueListenable: cutoutArea,
+      builder: (context, full, child) => MediaQuery(
+        data: mq.copyWith(padding: full ? EdgeInsets.zero : pad, viewPadding: full ? EdgeInsets.zero : pad),
+        child: child!,
+      ),
       child: widget.child,
     );
   }
@@ -1615,6 +1619,7 @@ class _DeckGridState extends State<DeckGrid>
     'PhoneMic',
     'PhoneCamera',
     'PcAudioHere',
+    'Controls',
   };
 
   /// Widget style: the long-press menu of a widget.
@@ -1817,13 +1822,24 @@ class _DeckGridState extends State<DeckGrid>
           rows = portrait ? l.cols : l.rows;
       final cw = (c.maxWidth - gap * (cols - 1)) / cols;
       final ch = (c.maxHeight - gap * (rows - 1)) / rows;
+      // Pebble: shapes are built from square modules (the smaller cell
+      // side), centred in their cells, so every circle and pill shares one
+      // thickness.
+      final unit = math.min(cw, ch);
+      if (look.pebble) pebbleUnit = unit;
       Rect rectOf(int x, int y, int w, int h) {
         final (rx, ry, rw, rh) = portrait ? (y, x, h, w) : (x, y, w, h);
-        return Rect.fromLTWH(
+        final r = Rect.fromLTWH(
           rx * (cw + gap),
           ry * (ch + gap),
           rw * cw + (rw - 1) * gap,
           rh * ch + (rh - 1) * gap,
+        );
+        if (!look.pebble) return r;
+        return Rect.fromCenter(
+          center: r.center,
+          width: math.min(r.width, rw * unit + (rw - 1) * gap),
+          height: math.min(r.height, rh * unit + (rh - 1) * gap),
         );
       }
 

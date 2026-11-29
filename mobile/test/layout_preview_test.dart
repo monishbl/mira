@@ -855,7 +855,7 @@ void main() {
       {...pt('vol', 4, 0, 1, 4, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
       {...pt('vol2', 5, 0, 3, 1, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
       {...pt('b5', 0, 3, 4, 1, 'Button'), 'label': 'Screenshot', 'icon': 'screenshot'},
-      {...pt('b6', 5, 1, 2, 2, 'Button'), 'label': 'Terminal', 'icon': 'terminal'},
+      pt('qg', 5, 1, 2, 2, 'Controls'),
     ],
     'stats': [
       pt('s1', 0, 0, 2, 2, {'Stat': {'metric': 'cpu'}}), pt('s2', 2, 0, 2, 2, {'Stat': {'metric': 'mem'}}), pt('s3', 4, 0, 4, 2, {'Stat': {'metric': 'cpu'}}),

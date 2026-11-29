@@ -95,6 +95,10 @@ abstract final class P {
 /// Square enough to be a round shape (else it's a pill).
 bool _squarish(Size s, [double k = 1.22]) => s.longestSide <= s.shortestSide * k;
 
+/// The grid's square module (px), set by the grid as it lays out; shapes
+/// with a short side of 3+ modules are rounded squares.
+double pebbleUnit = 0;
+
 /// The shape [key] resolves to for a widget of [size].
 String resolveShape(String key, Size size) {
   final sq = _squarish(size);
@@ -107,7 +111,7 @@ String resolveShape(String key, Size size) {
     // auto
     // Big widgets (lists, the big player) are very round squares: a circle
     // or pill that big would cut off too much of what's inside.
-    _ => size.shortestSide > 230 ? 'soft' : (sq ? 'circle' : 'pill'),
+    _ => size.shortestSide > (pebbleUnit > 0 ? pebbleUnit * 2.6 : 230) ? 'soft' : (sq ? 'circle' : 'pill'),
   };
 }
 
@@ -139,9 +143,11 @@ class PebbleBorder extends OutlinedBorder {
   /// rectangle as a view grows out of it.
   final double open;
 
-  /// The radius factor (of half the short side) for round shapes.
-  double get _k =>
-      (0.42 + 0.58 * roundness.clamp(0.0, 1.0)) * (1 - 0.38 * press.clamp(0.0, 1.0)) * (1 - open.clamp(0.0, 1.0));
+  /// The radius factor (of half the short side): circles and pills stay
+  /// fully round (only a press squares them a little); roundness sets the
+  /// corners of rounded squares.
+  double get _k => (1 - 0.38 * press.clamp(0.0, 1.0)) * (1 - open.clamp(0.0, 1.0));
+  double get _soft => 0.3 + 0.4 * roundness.clamp(0.0, 1.0);
 
   @override
   EdgeInsetsGeometry get dimensions => EdgeInsets.all(side.strokeInset);
@@ -155,7 +161,7 @@ class PebbleBorder extends OutlinedBorder {
       case 'pill':
         return Path()..addRRect(RRect.fromRectAndRadius(r, Radius.circular(half * _k)));
       case 'soft':
-        return Path()..addRRect(RRect.fromRectAndRadius(r, Radius.circular(half * 0.62 * _k)));
+        return Path()..addRRect(RRect.fromRectAndRadius(r, Radius.circular(half * _soft * _k)));
       default:
         // Polar scallops: n lobes of depth a, eased by press/roundness.
         final (n, a) = switch (key) {

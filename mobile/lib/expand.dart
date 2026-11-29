@@ -533,11 +533,13 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         type: MaterialType.transparency,
         child: Stack(
           children: [
+            // Pebble: the whole widget zooms open (no reflow), see [_zoomView].
+            if (_zoom) _zoomView(size, full, from),
             // Media: the other covers fan out behind the tile as it becomes
             // the front cover (and fold back first when it closes).
             // Widget style: one cover-flow from first frame to last, with
             // lyrics and the queue below it.
-            if (_wMusic)
+            if (_wMusic && !_zoom)
               Positioned.fill(
                 child: _tinted(
                   AnimatedBuilder(
@@ -573,7 +575,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                   ),
                 ),
               ),
-            if (!_wMusic)
+            if (!_wMusic && !_zoom)
               AnimatedBuilder(
                 animation: _p,
                 builder: (context, _) {
@@ -602,6 +604,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
               ),
             if (_card)
               Positioned.fill(child: _gestures(size, const SizedBox.expand())),
+            if (!_zoom)
             AnimatedBuilder(
               // Progress and live data (track changes, edits, new rows…).
               animation: Listenable.merge([_p, widget.state, _musicPages]),
@@ -747,6 +750,140 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       ),
     );
   }
+
+  /// Pebble opens by zooming: the view is never re-laid out while it moves.
+  bool get _zoom => _pebbleOn && !_saver && _kind == widget.kind;
+
+  /// The widget as it rests on Home (its own element, carried here), laid
+  /// out once at its Home size.
+  Widget _restPicture(Size fromSize) {
+    if (widget.contentIsMorph)
+      return KeyedSubtree(
+        key: widget.content,
+        child: MorphView.rest(kind: _kind, state: widget.state, look: widget.look, size: fromSize, side: widget.side),
+      );
+    return KeyedSubtree(
+      key: widget.content,
+      child: _kind == 'music' ? WMusic(state: widget.state) : const SizedBox.expand(),
+    );
+  }
+
+  /// The fully open view, laid out once at the full screen size.
+  Widget _openView(Size size, Size fromSize, bool settled, double lift) {
+    void pull(double dy) {
+      _grab();
+      _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
+    }
+
+    void pullEnd(double vy) {
+      final v = -vy / (size.height * 0.9);
+      if (_p.value < 0.75 || v < -1.2) {
+        _close(v);
+      } else {
+        _run(1, v);
+      }
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (_wMusic)
+          Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => musicTouch.value++,
+            child: MusicPages(
+              state: widget.state,
+              controller: _musicPages,
+              p: 1,
+              settled: settled,
+              saver: false,
+              onPull: pull,
+              onPullEnd: pullEnd,
+            ),
+          ),
+        Transform.translate(
+          offset: Offset(0, -lift),
+          child: MorphView(
+            kind: _kind,
+            state: widget.state,
+            look: widget.look,
+            t: 1,
+            extra: 1,
+            fromSize: fromSize,
+            fullSize: size,
+            pad: MediaQuery.paddingOf(context),
+            live: settled,
+            side: widget.side,
+            onPull: pull,
+            onPullEnd: pullEnd,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Pebble (iOS-like): the widget's picture zooms up out of its spot while
+  /// the finished view, scaled to the same box, fades in over it. Both are
+  /// laid out once at their own sizes and only scaled: nothing stretches or
+  /// spills. Closing is the same in reverse.
+  Widget _zoomView(Size size, Rect full, Rect from) => AnimatedBuilder(
+    animation: Listenable.merge([_p, widget.state, _musicPages]),
+    builder: (context, _) {
+      final p = _p.value;
+      final g = p.clamp(0.0, 1.0);
+      // The widget scales uniformly (never changes shape) from its spot
+      // until it covers the view; the view's edges trim it as it passes.
+      final k = math.max(full.width / from.width, full.height / from.height);
+      final box = Rect.fromCenter(
+        center: Offset.lerp(from.center, full.center, g)!,
+        width: from.width * lerpDouble(1, k, p)!,
+        height: from.height * lerpDouble(1, k, p)!,
+      );
+      final vis = box.intersect(full);
+      // The open view fills the same visible box (so nothing ghosts beside
+      // the widget); past 1 on the spring it swells a touch and settles.
+      final view = p > 1 ? Rect.fromCenter(center: full.center, width: full.width * p, height: full.height * p) : vis;
+      final settled = p > 0.995 && !_closing;
+      _gesturesOff = _wMusic && settled;
+      final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
+      // A quick hand-off: the widget's picture goes as the view arrives.
+      final fin = _smooth(0.24, 0.5, g);
+      final fout = 1 - _smooth(0.04, 0.26, g);
+      Widget scaled(Rect at, Size laid, Widget child) => Positioned.fromRect(
+        rect: at.shift(-vis.topLeft),
+        child: FittedBox(
+          fit: BoxFit.cover,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox.fromSize(size: laid, child: child),
+        ),
+      );
+      final body = Stack(
+        children: [
+          if (_card)
+            scaled(view, full.size, KeyedSubtree(key: widget.content, child: widget.card!))
+          else ...[
+            // Stays mounted (invisible once open) so the widget's own
+            // element goes back to Home whole.
+            scaled(box, from.size, IgnorePointer(child: Opacity(opacity: fout, child: _restPicture(from.size)))),
+            scaled(view, full.size, Opacity(opacity: fin, child: IgnorePointer(ignoring: !settled, child: _openView(size, from.size, settled, lift)))),
+          ],
+        ],
+      );
+      return Positioned.fromRect(
+        rect: vis,
+        child: _gestures(
+          size,
+          _clip(
+            true,
+            0,
+            open: _card ? g : _smooth(0.35, 1, g),
+            card: _card,
+            child: ColoredBox(color: _card ? P.surface : Colors.black.withValues(alpha: _smooth(0, 0.4, g)), child: body),
+          ),
+        ),
+      );
+    },
+  );
 
   /// The saver's dim drawn over [child] only (the saver), never over Home.
   Widget _tinted(Widget child) => Stack(

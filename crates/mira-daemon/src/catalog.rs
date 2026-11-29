@@ -483,6 +483,14 @@ pub fn items() -> Vec<Item> {
             1,
             tile("PC audio here", Some("headphones"), TileKind::PcAudioHere),
         ),
+        item(
+            "controls",
+            "Quick toggles",
+            "Phone media",
+            2,
+            2,
+            tile("Quick toggles", Some("toggle_on"), TileKind::Controls),
+        ),
         // Custom
         item(
             "custom",
@@ -801,6 +809,7 @@ mod tests {
             "PhoneMic",
             "PhoneCamera",
             "PcAudioHere",
+            "Controls",
         ] {
             assert!(kinds.contains(k), "gallery has no {k}");
         }

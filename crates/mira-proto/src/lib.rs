@@ -815,6 +815,9 @@ pub enum TileKind {
     MusicView {
         view: String,
     },
+    /// A group of round quick toggles (mic, speaker, display, do not
+    /// disturb…), picked and driven on the phone.
+    Controls,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
