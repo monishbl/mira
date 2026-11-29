@@ -32,7 +32,6 @@ import 'deck_state.dart';
 import 'fullscreen.dart';
 import 'glance.dart';
 import 'home.dart';
-import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wmusic_view.dart';
@@ -102,10 +101,10 @@ enum Look {
   /// A small sky-coloured weather panel.
   sky,
 
-  /// A circle (pebbles).
+  /// A circle (Home's circles layout).
   circle,
 
-  /// A tall pill (pebbles' music).
+  /// A tall pill (Home's circles layout: music).
   pill,
 
   /// A chip or other small trigger: everything grows in from it.
@@ -163,8 +162,6 @@ double _extra(double p) =>
     _ramp(0.5, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
-bool get _pebbleOn => look.pebble;
-
 Future<void> expand(
   BuildContext context,
   DeckState state,
@@ -184,9 +181,6 @@ Future<void> expand(
   AudioOverlay.dismiss();
   return Navigator.of(context).push(
     _ExpandRoute(
-      // Pebble: the view grows out of this widget's own shape and keeps its looks.
-      pShape: _pebbleOn ? PebbleScope.shapeOf(context) : null,
-      pTile: PebbleScope.tileOf(context),
       state: state,
       kind: kind,
       from: from,
@@ -219,11 +213,8 @@ class _ExpandRoute extends PageRoute<void> {
     this.contentIsMorph = true,
     this.card,
     this.fullCard = false,
-    this.pShape,
-    this.pTile,
   });
   final bool fullCard;
-  final String? pShape, pTile;
   final DeckState state;
   final String kind;
   final Rect? from;
@@ -255,7 +246,7 @@ class _ExpandRoute extends PageRoute<void> {
     Animation<double> a,
     Animation<double> s,
   ) {
-    final view = _Expanded(
+    return _Expanded(
       state: state,
       kind: kind,
       from: from,
@@ -269,7 +260,6 @@ class _ExpandRoute extends PageRoute<void> {
       card: card,
       fullCard: fullCard,
     );
-    return pShape == null && pTile == null ? view : PebbleScope(shape: pShape, tileId: pTile, child: view);
   }
 }
 
@@ -321,8 +311,7 @@ class _Expanded extends StatefulWidget {
 }
 
 class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
-  // Pebble opens on a springy spring: room for a few percent of overshoot.
-  late final AnimationController _p = AnimationController(vsync: this, upperBound: _pebbleOn ? 1.06 : 1);
+  late final AnimationController _p = AnimationController(vsync: this);
 
   /// The screensaver's dim (and night warmth): fades in on sleep, out on wake.
   late final AnimationController _dim = AnimationController(
@@ -413,8 +402,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     final spring = SpringDescription.withDampingRatio(
       mass: 1,
       stiffness: k,
-      // Pebble: opening bounces a little past full and settles back.
-      ratio: _pebbleOn && to == 1 ? 0.72 : 1,
+      ratio: 1,
     );
     final sim = SpringSimulation(
       spring,
@@ -549,7 +537,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         type: MaterialType.transparency,
         child: Stack(
           children: [
-            // Pebble: the whole widget zooms open (no reflow), see [_zoomView].
+            // A look of its own (sky, vinyl…): it zooms open full screen (no reflow), see [_zoomView].
             if (_zoom) _zoomView(size, full, from),
             // Media: the other covers fan out behind the tile as it becomes
             // the front cover (and fold back first when it closes).
@@ -653,8 +641,6 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                     child: _clip(
                       true,
                       radius,
-                      open: g,
-                      card: true,
                       // The widget itself, laid out at the card's size as it grows.
                       child: KeyedSubtree(
                         key: widget.content,
@@ -680,7 +666,6 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                     _clip(
                       widget.look == Look.widget,
                       radius,
-                      open: g,
                       child: _tinted(
                         TweenAnimationBuilder<Offset>(
                           tween: Tween(
@@ -709,7 +694,6 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                                     look: _kind == widget.kind
                                         ? widget.look
                                         : Look.chip,
-                                    // The box overshoots on Pebble's spring; what's in it doesn't.
                                     t: g.clamp(0.0, 1.0),
                                     extra: _extra(p.clamp(0.0, 1.0)),
                                     fromSize: from.size,
@@ -768,81 +752,12 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     );
   }
 
-  /// Pebble opens by zooming: the view is never re-laid out while it moves.
-  bool get _zoom => (_pebbleOn || widget.fullCard) && !_saver && _kind == widget.kind;
+  /// A look of its own opens by zooming: the view is never re-laid out
+  /// while it moves.
+  bool get _zoom => widget.fullCard && !_saver && _kind == widget.kind;
 
-  /// The widget as it rests on Home (its own element, carried here), laid
-  /// out once at its Home size.
-  Widget _restPicture(Size fromSize) {
-    // A widget with its own look (sky, vinyl…): its picture.
-    if (widget.preview != null) return widget.preview!;
-    if (widget.contentIsMorph)
-      return KeyedSubtree(
-        key: widget.content,
-        child: MorphView.rest(kind: _kind, state: widget.state, look: widget.look, size: fromSize, side: widget.side),
-      );
-    return KeyedSubtree(
-      key: widget.content,
-      child: _kind == 'music' ? WMusic(state: widget.state) : const SizedBox.expand(),
-    );
-  }
-
-  /// The fully open view, laid out once at the full screen size.
-  Widget _openView(Size size, Size fromSize, bool settled, double lift) {
-    void pull(double dy) {
-      _grab();
-      _p.value = (_p.value - dy / (size.height * 0.9)).clamp(0.0, 1.0);
-    }
-
-    void pullEnd(double vy) {
-      final v = -vy / (size.height * 0.9);
-      if (_p.value < 0.75 || v < -1.2) {
-        _close(v);
-      } else {
-        _run(1, v);
-      }
-    }
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (_wMusic)
-          Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) => musicTouch.value++,
-            child: MusicPages(
-              state: widget.state,
-              controller: _musicPages,
-              p: 1,
-              settled: settled,
-              saver: false,
-              onPull: pull,
-              onPullEnd: pullEnd,
-            ),
-          ),
-        Transform.translate(
-          offset: Offset(0, -lift),
-          child: MorphView(
-            kind: _kind,
-            state: widget.state,
-            look: widget.look,
-            t: 1,
-            extra: 1,
-            fromSize: fromSize,
-            fullSize: size,
-            pad: MediaQuery.paddingOf(context),
-            live: settled,
-            side: widget.side,
-            onPull: pull,
-            onPullEnd: pullEnd,
-          ),
-        ),
-      ],
-    );
-  }
-
-  /// Pebble (iOS-like): the widget's picture zooms up out of its spot while
-  /// the finished view, scaled to the same box, fades in over it. Both are
+  /// iOS-like: the widget's picture zooms up out of its spot while the
+  /// finished view, scaled to the same box, fades in over it. Both are
   /// laid out once at their own sizes and only scaled: nothing stretches or
   /// spills. Closing is the same in reverse.
   Widget _zoomView(Size size, Rect full, Rect from) => AnimatedBuilder(
@@ -850,15 +765,14 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     builder: (context, _) {
       final p = _p.value;
       final g = p.clamp(0.0, 1.0);
-      // One box grows straight from the widget to the view (a touch past it
-      // on the spring). Both pictures sit in it, scaled uniformly to cover
-      // it: they move and grow exactly with it, never re-laid out.
+      // One box grows straight from the widget to the view. Both pictures
+      // sit in it, scaled uniformly to cover it: they move and grow exactly
+      // with it, never re-laid out.
       final box = Rect.lerp(from, full, p)!;
       final vis = box;
       final view = box;
       final settled = p > 0.995 && !_closing;
       _gesturesOff = _wMusic && settled;
-      final lift = _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels ? _musicPages.offset : 0.0;
       // A quick hand-off: the widget's picture goes as the view arrives.
       // One hand-off, exactly complementary (never a dark dip between).
       final fin = _smooth(0.06, 0.3, g);
@@ -879,13 +793,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
             scaled(box, from.size, IgnorePointer(child: Opacity(opacity: fout, child: widget.preview!))),
             scaled(view, full.size, Opacity(opacity: fin, child: IgnorePointer(ignoring: !settled, child: widget.card!))),
           ] else if (_card)
-            scaled(view, full.size, KeyedSubtree(key: widget.content, child: widget.card!))
-          else ...[
-            // Stays mounted (invisible once open) so the widget's own
-            // element goes back to Home whole.
-            scaled(box, from.size, IgnorePointer(child: Opacity(opacity: fout, child: _restPicture(from.size)))),
-            scaled(view, full.size, Opacity(opacity: fin, child: IgnorePointer(ignoring: !settled, child: _openView(size, from.size, settled, lift)))),
-          ],
+            scaled(view, full.size, KeyedSubtree(key: widget.content, child: widget.card!)),
         ],
       );
       return Positioned.fromRect(
@@ -894,12 +802,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           size,
           _clip(
             true,
-            lerpDouble(_radiusOf(widget.look, from.size), widget.fullCard ? 0 : 34, g)!,
-            open: _card && !widget.fullCard ? g : _smooth(0.35, 1, g),
-            card: _card && !widget.fullCard,
-            // Solid under both pictures: the widget's own surface, going to
-            // the view's black as it opens.
-            child: ColoredBox(color: _card && !widget.fullCard ? P.surface : Color.lerp(P.surface, Colors.black, _smooth(0.3, 0.9, g))!, child: body),
+            lerpDouble(_radiusOf(widget.look, from.size), 0, g)!,
+            // Solid under both pictures: a neutral dark, going to the view's
+            // black as it opens.
+            child: ColoredBox(color: Color.lerp(const Color(0xFF1C1C1F), Colors.black, _smooth(0.3, 0.9, g))!, child: body),
           ),
         ),
       );
@@ -930,21 +836,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       ? KeyedSubtree(key: widget.content, child: morph)
       : morph;
 
-  Widget _clip(bool squircle, double radius, {required Widget child, double open = 0, bool card = false}) =>
-      // Pebble: the widget's own shape opening out (a card keeps round
-      // corners, as a soft square).
-      squircle && look.pebble
-      ? ClipPath(
-          clipper: ShapeBorderClipper(
-            shape: PebbleBorder(
-              shape: card && const {'cookie', 'clover', 'flower'}.contains(PebbleScope.shapeOf(context)) ? 'soft' : PebbleScope.shapeOf(context),
-              roundness: look.roundness,
-              open: card ? 0.55 * open : open,
-            ),
-          ),
-          child: child,
-        )
-      : squircle
+  Widget _clip(bool squircle, double radius, {required Widget child}) =>
+      squircle
       ? ClipRSuperellipse(
           borderRadius: BorderRadius.circular(radius),
           child: child,
@@ -1274,10 +1167,8 @@ Widget _wSurface(
   double glowSize = 1,
   double strength = 1,
   bool rich = false,
-  Color? flat,
 }) => Surface(
   rich: rich,
-  flat: flat,
   gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
   glow: glow,
   glowAt: glowAt,
@@ -1674,50 +1565,22 @@ Widget _widgetWeather(
   final leftW = medium ? (F.width - 3 * pad) * 5 / 11 : F.width - 2 * pad;
   // On Home …
   final headY = pad * 0.95;
-  var iconC = Rect.fromLTWH(pad, headY, 17, 17);
-  var descC = Rect.fromLTWH(pad + 23, headY, leftW - 23, 17);
-  var footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
+  final iconC = Rect.fromLTWH(pad, headY, 17, 17);
+  final descC = Rect.fromLTWH(pad + 23, headY, leftW - 23, 17);
+  final footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
   final tempTop = headY + 26, tempBottom = footC.top - 6;
   final th = math.min(tempBottom - tempTop, F.height * 0.42);
-  var tempC = Rect.fromLTWH(
+  final tempC = Rect.fromLTWH(
     pad - 2,
     tempTop + (tempBottom - tempTop - th) / 2,
     leftW,
     th,
   );
-  var hx = pad * 2 + leftW, hw = F.width - hx - pad;
-  // Pebble: the warm circle (dark ink on tan by day), everything centred
-  // inside the round edge; a pill keeps its hours on the right.
+  final hx = pad * 2 + leftW, hw = F.width - hx - pad;
   final day = w['is_day'] == true;
-  var align = Alignment.centerLeft;
-  var ink = Colors.white, ink2 = Colors.white.withValues(alpha: 0.78);
-  Color? flat;
-  if (look.pebble) {
-    flat = day ? P.warm : P.night;
-    if (day) {
-      ink = Color.lerp(P.warmInk, Colors.white, _smooth(0.2, 0.8, t))!;
-      ink2 = ink.withValues(alpha: 0.72);
-    }
-    final shape = resolveShape(PebbleScope.shapeOf(context), F);
-    final r = pebbleInset(shape, F).deflateRect(Offset.zero & F);
-    if (!medium) {
-      // Centred in the circle; left-aligned like the full view as it opens.
-      align = Alignment.lerp(Alignment.center, Alignment.centerLeft, _smooth(0, 0.6, t))!;
-      final cx = r.center.dx;
-      iconC = Rect.fromCenter(center: Offset(cx, r.top + r.height * 0.1), width: 17, height: 17);
-      tempC = Rect.fromLTWH(r.left, r.top + r.height * 0.2, r.width, r.height * 0.46);
-      descC = Rect.fromLTWH(r.left, tempC.bottom + 4, r.width, 15);
-      footC = Rect.fromLTWH(r.left, descC.bottom + 3, r.width, 13);
-    } else {
-      final dx = r.left - pad * 0.6;
-      iconC = iconC.shift(Offset(dx, 0));
-      descC = descC.shift(Offset(dx, 0));
-      footC = footC.shift(Offset(dx, 0));
-      tempC = tempC.shift(Offset(dx, 0));
-      hx += dx;
-      hw = r.right - hx;
-    }
-  }
+  const align = Alignment.centerLeft;
+  const ink = Colors.white;
+  final ink2 = Colors.white.withValues(alpha: 0.78);
   // … and fullscreen.
   final L = A.left + 36;
   final tempF = Rect.fromLTWH(
@@ -1770,7 +1633,6 @@ Widget _widgetWeather(
         glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF),
         glowAt: const Alignment(0.9, -1.2),
         glowSize: 0.9,
-        flat: flat,
       ),
       _at(
         iconC,
@@ -1792,7 +1654,7 @@ Widget _widgetWeather(
         infoF,
         t,
         _fit(
-          look.pebble && !medium ? 'H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}' : '$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}',
+          '$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}',
           W.body(14, color: white70),
           align: align,
         ),
@@ -1915,46 +1777,6 @@ class _ClockMorph extends StatefulWidget {
 }
 
 class _ClockMorphState extends State<_ClockMorph> {
-  /// The Pebble screensaver face (ticks once a second: the blob turns a
-  /// hair each tick, cheap enough to run all night).
-  Widget _pebbleSaver(Rect A) {
-    final blob = A.height * 0.62;
-    final turn = _now.millisecondsSinceEpoch / 1000 / 12;
-    return ColoredBox(
-      color: Colors.black,
-      child: Stack(
-        children: [
-          Positioned(
-            left: A.right - blob - A.width * 0.06,
-            top: A.top + (A.height - blob) / 2,
-            width: blob,
-            height: blob,
-            child: BlobArt(t: turn, shape: 'cookie', accent: P.accent),
-          ),
-          Positioned(
-            left: A.left + A.width * 0.06,
-            top: A.top,
-            height: A.height,
-            width: A.width * 0.58,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(widgetDate(_now), style: W.title(18, color: P.accent, weight: FontWeight.w600).copyWith(letterSpacing: 1.2)),
-                const SizedBox(height: 4),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(hhmm(_now), style: W.display(A.height * 0.5, weight: FontWeight.w200)),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Timer? _tick, _rotate;
   DateTime _now = clockNow();
   int _q = 0;
@@ -2033,18 +1855,7 @@ class _ClockMorphState extends State<_ClockMorph> {
         : lines[(clockNow().millisecondsSinceEpoch ~/ 4000) % lines.length];
     if (m.look == Look.widget)
     {
-      final face = _widget(m, t, F, A, dateF, timeF, dialF, lines);
-      if (!(m.saver && look.pebble)) return face;
-      // Pebble screensaver: the clock grows out and becomes a huge Inter
-      // time, an accent date and a slowly turning blob.
-      final k = _smooth(0.35, 0.95, t);
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          if (k < 1) Opacity(opacity: 1 - k, child: face),
-          if (k > 0) Opacity(opacity: k, child: _pebbleSaver(A)),
-        ],
-      );
+      return _widget(m, t, F, A, dateF, timeF, dialF, lines);
     }
     final children = <Widget>[_bg(_homeFill(m.look), _solid(Colors.black), t)];
     if (analog) {
@@ -2292,70 +2103,34 @@ extension on _ClockMorphState {
     final small = _isSmall(F);
     final big = F.height >= 260;
     var pad = F.height * (big ? 0.12 : 0.14);
-    var left = pad * 1.15;
-    var w = F.width - left - pad;
-    var align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
+    final left = pad * 1.15;
+    final w = F.width - left - pad;
+    final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
     final dateStyle = widgetDateStyle.copyWith(fontSize: 12);
-    var dateC = Rect.fromLTWH(left, pad, w, 14);
+    final dateC = Rect.fromLTWH(left, pad, w, 14);
     final lineH = lines.isEmpty ? 0.0 : 20.0;
-    var timeTop = pad + 20;
-    var timeC = Rect.fromLTWH(
+    final timeTop = pad + 20;
+    final timeC = Rect.fromLTWH(
       left - 3,
       timeTop,
       w,
       F.height - pad * 0.9 - lineH - timeTop,
     );
-    var lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
-    // Pebble: everything centred inside the round edge; a round clock is
-    // the analog pebble (white hour, orange minute) unless picked otherwise.
-    var pebbleAnalog = false;
-    if (look.pebble) {
-      final shape = resolveShape(PebbleScope.shapeOf(context), F);
-      final pick = m.state.tileStyles[PebbleScope.tileOf(context) ?? ''];
-      pebbleAnalog = pebbleLookOf('Clock', pick, shape, F) == 'analog';
-      final r = pebbleInset(shape, F).deflateRect(Offset.zero & F);
-      final round = shape != 'pill' && shape != 'soft';
-      align = Alignment.center;
-      left = r.left;
-      w = r.width;
-      final th = math.min(r.height * (round ? 0.42 : 0.5), w * 0.36);
-      final block = 18 + th + (lines.isEmpty ? 0 : 22);
-      final top = r.top + (r.height - block) / 2;
-      dateC = Rect.fromLTWH(left, top, w, 14);
-      timeTop = top + 18;
-      timeC = Rect.fromLTWH(left, timeTop, w, th);
-      lineC = Rect.fromLTWH(left, timeC.bottom + 4, w, 17);
-    }
+    final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
     Widget quiet() => _at(
       lineC,
       lineC.shift(const Offset(0, 18)),
       t,
       Align(
-        alignment: look.pebble ? Alignment.center : Alignment.centerLeft,
+        alignment: Alignment.centerLeft,
         child: Text(
           lines.first,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, look.pebble ? 0.15 : 0.4, t))),
+          style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t))),
         ),
       ),
     );
-    if (pebbleAnalog && (i == 0 || i == 2)) {
-      // The pebble hands rest in the circle and fade as the view opens
-      // (the full view's face fades in).
-      final d = F.shortestSide * 0.78;
-      final dialC = Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d);
-      final opened = i == 2
-          ? [_at(dialC, dialF, t, CustomPaint(painter: Dial(_now)), opacity: _smooth(0.2, 0.7, t))]
-          : [
-              _at(dateC, dateF, t, _fit(widgetDate(_now), dateStyle, align: Alignment.center), opacity: _smooth(0.3, 0.8, t)),
-              _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: Alignment.center), opacity: _smooth(0.2, 0.7, t)),
-            ];
-      return [
-        ...opened,
-        _at(dialC, dialF, t, CustomPaint(painter: SimpleHands(_now, fade: 1 - _smooth(0, 0.45, t)))),
-      ];
-    }
     switch (i) {
       case 1: // flip
         return [
@@ -3220,7 +2995,7 @@ class _RowTile extends StatelessWidget {
 // ---- Home side: a block that expands -----------------------------------------------------------
 
 /// A Home block: draws [MorphView] at rest, dips under the finger, and
-/// expands on long-press (or tap, for pebbles and chips). While expanded
+/// expands on long-press (or tap, for circles and chips). While expanded
 /// it hides here, since the expansion *is* this block.
 class Expandable extends StatefulWidget {
   const Expandable({

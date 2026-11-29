@@ -1,8 +1,8 @@
 // Home: the one built-in first screen. Three layouts of the same blocks,
 // picked in Menu → Edit Home or Settings:
-//   A · two cards    B · widget grid    D · pebbles (circles and pills)
+//   A · two cards    B · widget grid    D · circles and pills
 // Every block is an [Expandable]: it rests as its own morph and, on
-// long-press (tap for pebbles and chips), grows into its fullscreen view
+// long-press (tap for circles and chips), grows into its fullscreen view
 // (expand.dart). The screensaver is one of those views over Home.
 
 import 'dart:async';
@@ -11,8 +11,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import 'theme.dart' show SafeClamp, look;
-import 'pebble.dart' show P;
+import 'theme.dart' show SafeClamp;
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -20,7 +19,7 @@ import 'expand.dart';
 import 'fullscreen.dart';
 import 'tiles.dart';
 
-const homeLayouts = {'b': 'Widget grid', 'd': 'Pebbles'};
+const homeLayouts = {'b': 'Widget grid', 'd': 'Circles'};
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.state});
@@ -67,7 +66,7 @@ class HomeScreenState extends State<HomeScreen> {
         padding: const EdgeInsets.only(top: 6, bottom: 2),
         child: switch (s.homeLayout) {
           'b' => _gridLayout(),
-          _ => _pebbles(),
+          _ => _circles(),
         },
       ),
     ),
@@ -116,9 +115,9 @@ class HomeScreenState extends State<HomeScreen> {
     ],
   );
 
-  // ---- D · pebbles ----------------------------------------------------------------------------
+  // ---- D · circles ----------------------------------------------------------------------------
 
-  Widget _pebbles() => LayoutBuilder(
+  Widget _circles() => LayoutBuilder(
     builder: (context, c) {
       const g = 14.0;
       final h = c.maxHeight - 30; // under the small date line
@@ -583,7 +582,7 @@ class _SmallClockState extends State<_SmallClock> {
   }
 }
 
-/// Hour (white) and minute (orange) hands only: the analog pebble.
+/// Hour (white) and minute (orange) hands only: the analog circle.
 class SimpleHands extends CustomPainter {
   SimpleHands(this.now, {this.fade = 1});
   final DateTime now;
@@ -1125,11 +1124,10 @@ class ControlsGroup extends StatelessWidget {
         final pad = c.biggest.shortestSide * 0.08;
         final gap = pad * 0.8;
         final d = math.min((c.maxWidth - 2 * pad - gap * (cols - 1)) / cols, (c.maxHeight - 2 * pad - gap * (rows - 1)) / rows);
-        final pebble = look.pebble;
         return Container(
           padding: EdgeInsets.all(pad),
           decoration: ShapeDecoration(
-            color: pebble ? P.surfaceHi : const Color(0xFF1C1C1F),
+            color: const Color(0xFF1C1C1F),
             shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(math.min(c.maxWidth, c.maxHeight) * 0.3)),
           ),
           child: Center(
@@ -1143,8 +1141,8 @@ class ControlsGroup extends StatelessWidget {
                     child: RoundControl(
                       state: state,
                       id: id,
-                      offColor: pebble ? P.canvas : const Color(0xFF2C2C30),
-                      onColor: pebble ? P.on : Colors.white,
+                      offColor: const Color(0xFF2C2C30),
+                      onColor: Colors.white,
                     ),
                   ),
               ],

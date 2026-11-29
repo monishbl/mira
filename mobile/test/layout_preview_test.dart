@@ -9,10 +9,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mira/home.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/expand.dart' show fullOpen, saverOn, expand, Look;
+import 'package:mira/expand.dart' show fullOpen;
 import 'package:mira/glance.dart';
 import 'package:mira/theme.dart';
 import 'package:mira/wweather.dart' show fxUsers;
@@ -333,193 +332,7 @@ void main() {
     });
   }
 
-  // Home: cards left, clock right; long-press morphs fullscreen; idle = saver.
-  testWidgets('home', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
-    tester.view.physicalSize = const Size(915, 412) * 2.5;
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = _sample();
-    await s.setHomeLayout('b');
-    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
-    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
-      {'title': 'Wait', 'sub': 'M83', 'trailing': '', 'accent': 'past', 'tap': 'spotify:0', 'image': null},
-      {'title': 'Midnight City', 'sub': 'Now playing · M83', 'trailing': '', 'accent': 'green', 'tap': null, 'image': null},
-      {'title': 'Starwaves', 'sub': 'M83', 'trailing': '', 'accent': '', 'tap': 'spotify:2', 'image': null},
-    ]}}});
-    final pressed = <String>[];
-    s.pressSink = pressed.add;
-    await tester.pumpWidget(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
-      home: DeckScreen(state: s, autoStart: false),
-    ));
-    Future<void> settle([int n = 16]) async {
-      for (var i = 0; i < n; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-    }
-    await settle();
-    expect(tester.takeException(), isNull);
-    expect(find.text('18:14'), findsOneWidget);
-    expect(find.text('Midnight City'), findsOneWidget);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home.png'));
-    // Every layout renders cleanly.
-    for (final l in ['d', 'b']) { // ends on b, which the rest uses
-      await s.setHomeLayout(l);
-      await settle();
-      expect(tester.takeException(), isNull, reason: 'layout $l');
-      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-$l.png'));
-    }
-    // Long-press the clock: fullscreen clock; swipe down: back.
-    await tester.longPress(find.text('18:14'));
-    await settle(24);
-    expect(fullOpen.value, 1);
-    expect(tester.takeException(), isNull);
-    // Only the live face shows the time: the opening animation's copy is gone
-    // (it used to stay under the faces and show through when swiping them).
-    final inView = find.text('18:14').evaluate().where((e) {
-      var onHome = false;
-      e.visitAncestorElements((a) => !(onHome = a.widget is HomeScreen));
-      return !onHome;
-    });
-    expect(inView.length, 1);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-clock.png'));
-    await tester.flingFrom(const Offset(457, 120), const Offset(0, 300), 1500);
-    await settle(24);
-    expect(fullOpen.value, 0);
-    // Grabbed mid-collapse, then let go open: it must stay usable (and close later).
-    await tester.longPress(find.text('18:14'));
-    await settle(24);
-    expect(fullOpen.value, 1);
-    await tester.flingFrom(const Offset(680, 120), const Offset(0, 90), 1500);
-    await tester.pump(const Duration(milliseconds: 60));
-    expect(fullOpen.value, 1, reason: 'collapsing');
-    final grab = await tester.startGesture(const Offset(680, 200));
-    await tester.pump(const Duration(milliseconds: 16));
-    for (var k = 0; k < 6; k++) {
-      await grab.moveBy(const Offset(0, -40));
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await grab.up();
-    await settle(24);
-    expect(fullOpen.value, 1, reason: 'grabbed back open');
-    // It still updates live: a new song shows up in the open view's data.
-    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Outro', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 0, 'length_ms': 243000, 'can_seek': true, 'art_key': null}});
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.tapAt(const Offset(880, 380));
-    await settle(24);
-    expect(fullOpen.value, 0, reason: 'and still closes');
-    // Next card (weather), then its fullscreen; tap empty space to go back.
-    await tester.flingFrom(const Offset(220, 300), const Offset(0, -200), 1500);
-    await settle();
-    expect(find.text('BENGALURU'), findsWidgets);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-weather.png'));
-    await tester.longPressAt(const Offset(220, 200));
-    // Filmstrip of the expansion (for review), every 60 ms.
-    for (var i = 1; i <= 6; i++) {
-      await tester.pump(const Duration(milliseconds: 120));
-      if (Platform.environment['FILMSTRIP'] == '1') await expectLater(find.byType(MaterialApp), matchesGoldenFile('../build/film/w$i.png'));
-    }
-    await settle(24);
-    expect(fullOpen.value, 1);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-weather-full.png'));
-    // Idle with weather open: it becomes the saver in place (music is
-    // playing, so the cover-flow) without closing; a touch brings weather back.
-    await tester.pump(const Duration(seconds: 31));
-    await settle(20);
-    expect(saverOn, isTrue);
-    expect(fullOpen.value, 1, reason: 'never closed and reopened');
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver-inplace.png'));
-    await tester.tapAt(const Offset(457, 200));
-    await settle(20);
-    expect(saverOn, isFalse);
-    expect(fullOpen.value, 1);
-    expect(find.textContaining('Partly cloudy'), findsWidgets, reason: 'back on weather');
-    await tester.tapAt(const Offset(880, 380));
-    await settle(24);
-    expect(fullOpen.value, 0);
-    // Idle: the saver (music is playing: cover-flow) over Home; a touch wakes it.
-    await tester.pump(const Duration(seconds: 31));
-    await settle(30);
-    expect(saverOn, isTrue);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver.png'));
-    pressed.clear();
-    await tester.tapAt(const Offset(457, 200));
-    await settle(24);
-    expect(saverOn, isFalse);
-    expect(pressed, isEmpty, reason: 'waking presses nothing');
-    // Nothing playing: the saver is the clock, on the face picked last (flip).
-    s.applyMessage({'NowPlaying': null});
-    s.setClockFace(1);
-    await settle();
-    await tester.pump(const Duration(seconds: 31));
-    await settle(30);
-    expect(saverOn, isTrue);
-    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == 'FlipClock'), findsOneWidget, reason: 'saver = picked face');
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-saver-clock.png'));
-    await tester.tapAt(const Offset(457, 200));
-    await settle(24);
-    expect(saverOn, isFalse);
-    s.setClockFace(0);
-    // Swipe right past Home: the menu follows the finger in.
-    final g = await tester.startGesture(const Offset(40, 380));
-    for (var k = 0; k < 12; k++) {
-      await g.moveBy(const Offset(30, 0));
-      await tester.pump(const Duration(milliseconds: 16));
-    }
-    await g.up();
-    await settle();
-    expect(find.text('SCREENS'), findsOneWidget);
-    await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/home-menu.png'));
-    await tester.tapAt(const Offset(800, 200));
-    await settle();
-    expect(tester.takeException(), isNull);
-    await tester.pump(const Duration(seconds: 1));
-  }, skip: true); // the old built-in Pebble Home (replaced: Pebble draws your screens)
-
-  // No queue (browser/YouTube): the cover-flow view shows just the song.
-  testWidgets('home solo', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
-    tester.view.physicalSize = const Size(915, 412) * 2.5;
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = _sample();
-    s.feeds.remove('queue');
-    await s.setHomeLayout('b'); // music card on the left
-    final thumb = await tester.runAsync(() async {
-      final rec = ui.PictureRecorder();
-      Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 160, 90),
-          Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(160, 90), [const Color(0xFF6A4BC4), const Color(0xFFF08A5D)]));
-      final img = await rec.endRecording().toImage(160, 90);
-      return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-    });
-    s.art['yt'] = thumb!;
-    s.applyMessage({'NowPlaying': {'player': 'firefox', 'title': 'Lo-fi beats to relax to', 'artist': 'Lofi Girl', 'album': '', 'playing': true, 'position_ms': 1000, 'length_ms': 0, 'can_seek': false, 'art_key': 'yt'}});
-    await tester.pumpWidget(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),
-      home: DeckScreen(state: s, autoStart: false),
-    ));
-    Future<void> settle([int n = 16]) async {
-      for (var i = 0; i < n; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-    }
-    await settle();
-    await tester.longPressAt(const Offset(120, 200));
-    await settle(30);
-    expect(tester.takeException(), isNull);
-    expect(find.byType(CoverFlowStage), findsOneWidget);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-solo.png'));
-  }, skip: true); // the old built-in Pebble Home (replaced: Pebble draws your screens)
-
   testWidgets('up next filmstrip', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
     if (Platform.environment['FILMSTRIP'] != '1') return;
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
@@ -548,8 +361,6 @@ void main() {
   });
 
   testWidgets('media filmstrip', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
     if (Platform.environment['FILMSTRIP'] != '1') return;
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
@@ -588,8 +399,6 @@ void main() {
   });
 
   testWidgets('glance tile', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -607,8 +416,6 @@ void main() {
 
   // Side-by-side check against the reference: seven coloured covers.
   testWidgets('coverflow reference', (tester) async {
-    look.style = 'pebble';
-    addTearDown(() => look.style = 'widget');
     tester.view.physicalSize = const Size(900, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -808,201 +615,6 @@ void main() {
     await frames(40);
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-gallery.png'));
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  // Pebble: the same screens, drawn as flat pebbles (shapes by size).
-  for (final (page, name) in [(0, 'home'), (2, 'controls'), (3, 'ai'), (4, 'feeds')]) {
-    testWidgets('pebble deck $name', (tester) async {
-      tester.view.physicalSize = const Size(915, 412) * 2.5;
-      tester.view.devicePixelRatio = 2.5;
-      addTearDown(tester.view.reset);
-      final s = _sample(page: page);
-      await s.setLook(style: 'pebble');
-      addTearDown(() => look.style = 'widget');
-      await tester.pumpWidget(MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-        home: DeckScreen(state: s, autoStart: false),
-      ));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(tester.takeException(), isNull);
-      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/pebble-$name.png'));
-      await tester.pumpWidget(const SizedBox());
-    });
-  }
-
-  // Pebble widgets at every size (the shapes their cells give them).
-  Map<String, dynamic> pt(String id, int x, int y, int w, int h, Object kind) =>
-      {'id': id, 'x': x, 'y': y, 'w': w, 'h': h, 'label': '', 'icon': null, 'kind': kind};
-  final pebbleGalleries = <String, List<Map<String, dynamic>>>{
-    'music': [
-      pt('m1', 0, 0, 2, 4, 'NowPlaying'), pt('m2', 2, 0, 4, 2, 'NowPlaying'), pt('m3', 6, 0, 2, 2, 'NowPlaying'),
-      pt('m4', 2, 2, 4, 2, {'MusicView': {'view': 'upnext'}}), pt('m5', 6, 2, 2, 2, {'MusicView': {'view': 'vinyl'}}),
-    ],
-    'music-big': [pt('m1', 0, 0, 4, 4, 'NowPlaying'), pt('c', 4, 0, 4, 2, 'Clock'), pt('w', 4, 2, 2, 2, 'Weather'), pt('c2', 6, 2, 2, 2, 'Clock')],
-    'weather': [
-      pt('a', 0, 0, 4, 2, {'WeatherView': {'view': 'sky'}}), pt('b', 4, 0, 2, 2, {'WeatherView': {'view': 'sun'}}), pt('c', 6, 0, 2, 4, {'WeatherView': {'view': 'hourly'}}),
-      pt('d', 0, 2, 2, 2, {'WeatherView': {'view': 'text'}}), pt('f', 2, 2, 2, 2, 'Weather'), pt('e', 4, 2, 2, 2, {'WeatherView': {'view': 'week'}}),
-    ],
-    'controls': [
-      {...pt('b1', 0, 0, 1, 1, 'Button'), 'label': 'Lock', 'icon': 'lock'},
-      {...pt('b2', 1, 0, 1, 1, 'Toggle'), 'label': 'Focus', 'icon': 'do_not_disturb'},
-      {...pt('b3', 0, 1, 2, 1, 'Toggle'), 'label': 'Night light', 'icon': 'nightlight'},
-      {...pt('b4', 2, 0, 2, 2, 'Touchpad'), 'label': 'Touchpad', 'icon': 'touch_app'},
-      {...pt('mic', 0, 2, 1, 1, 'Toggle'), 'label': 'Mic', 'icon': 'mic_off', 'bind': 'mute:in:default'},
-      {...pt('home-mic', 1, 2, 2, 1, 'Toggle'), 'label': 'Mic', 'icon': 'mic_off', 'bind': 'mute:in:default'},
-      {...pt('vol', 4, 0, 1, 4, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
-      {...pt('vol2', 5, 0, 3, 1, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
-      {...pt('b5', 0, 3, 4, 1, 'Button'), 'label': 'Screenshot', 'icon': 'screenshot'},
-      pt('qg', 5, 1, 2, 2, 'Controls'),
-    ],
-    'stats': [
-      pt('s1', 0, 0, 2, 2, {'Stat': {'metric': 'cpu'}}), pt('s2', 2, 0, 2, 2, {'Stat': {'metric': 'mem'}}), pt('s3', 4, 0, 4, 2, {'Stat': {'metric': 'cpu'}}),
-      pt('s4', 0, 2, 4, 2, {'Stat': {'metric': 'mem'}}), pt('s5', 4, 2, 2, 1, {'Stat': {'metric': 'cpu_temp'}}), pt('s6', 4, 3, 2, 1, {'Stat': {'metric': 'mem'}}),
-      pt('s7', 6, 2, 2, 2, {'Stat': {'metric': 'cpu_temp'}}),
-    ],
-  };
-  for (final e in pebbleGalleries.entries) {
-    testWidgets('pebble widgets ${e.key}', (tester) async {
-      tester.view.physicalSize = const Size(915, 412) * 2.5;
-      tester.view.devicePixelRatio = 2.5;
-      addTearDown(tester.view.reset);
-      final s = _sample();
-      s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [{'id': 'g', 'name': 'G', 'tiles': e.value}]}});
-      final art = await tester.runAsync(() async {
-        final rec = ui.PictureRecorder();
-        Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 120, 120),
-            Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(120, 120), [const Color(0xFFE07A3C), const Color(0xFF3A1E5C)]));
-        final img = await rec.endRecording().toImage(120, 120);
-        return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-      });
-      s.art['a1'] = art!;
-      s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': 'a1'}});
-      if (e.key == 'stats') {
-        for (final (id, st) in [('s2', 'gauge'), ('s4', 'graph'), ('s7', 'gauge'), ('s6', 'number')]) {
-          await s.setTileStyle(id, st);
-        }
-      }
-      await s.setLook(style: 'pebble');
-      addTearDown(() => look.style = 'widget');
-      await tester.pumpWidget(MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-        home: DeckScreen(state: s, autoStart: false),
-      ));
-      for (var i = 0; i < 8; i++) {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(tester.takeException(), isNull);
-      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/pebble-w-${e.key}.png'));
-      await tester.pumpWidget(const SizedBox());
-    });
-  }
-
-  // Pebble: a view grows out of the widget's own shape on a springy spring.
-  testWidgets('pebble morph frames', (tester) async {
-    tester.view.physicalSize = const Size(915, 412) * 2.5;
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = _sample();
-    await s.setLook(style: 'pebble');
-    addTearDown(() => look.style = 'widget');
-    await tester.pumpWidget(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-      home: DeckScreen(state: s, autoStart: false),
-    ));
-    await tester.pump(const Duration(milliseconds: 300));
-    for (final (name, at) in [('weather', const Offset(570, 300)), ('clock', const Offset(680, 100))]) {
-      await tester.tapAt(at);
-      final shots = <String>[];
-      for (final (i, ms) in [60, 60, 80, 120, 200, 400].indexed) {
-        await tester.pump(Duration(milliseconds: ms));
-        shots.add('$ms');
-        if (const {1, 3}.contains(i)) {
-          await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-open-$name-$i.png'));
-        }
-      }
-      expect(tester.takeException(), isNull);
-      expect(fullOpen.value, 1, reason: '$name opened');
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-open-$name.png'));
-      // Close (tap empty space isn't there fullscreen: pull down).
-      await tester.dragFrom(const Offset(450, 120), const Offset(0, 300));
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(tester.takeException(), isNull);
-      expect(fullOpen.value, 0, reason: '$name closed');
-    }
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('pebble screensaver', (tester) async {
-    tester.view.physicalSize = const Size(915, 412) * 2.5;
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = _sample();
-    await s.setLook(style: 'pebble');
-    addTearDown(() => look.style = 'widget');
-    await tester.pumpWidget(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-      home: DeckScreen(state: s, autoStart: false),
-    ));
-    await tester.pump(const Duration(milliseconds: 300));
-    expand(tester.element(find.byType(DeckScreen)), s, 'clock', saver: true, look: Look.widget, from: const Rect.fromLTWH(480, 10, 420, 190));
-    for (var i = 0; i < 40; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(tester.takeException(), isNull);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-saver.png'));
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('pebble menu, settings, edit', (tester) async {
-    tester.view.physicalSize = const Size(915, 412) * 2.5;
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = _sample();
-    await s.setLook(style: 'pebble');
-    addTearDown(() => look.style = 'widget');
-    await tester.pumpWidget(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
-      home: DeckScreen(state: s, autoStart: false),
-    ));
-    Future<void> frames([int n = 30]) async {
-      for (var i = 0; i < n; i++) {
-        await tester.pump(const Duration(milliseconds: 20));
-      }
-    }
-
-    await frames();
-    await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
-    await frames();
-    expect(tester.takeException(), isNull);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-menu.png'));
-    await tester.tap(find.text('Settings'));
-    await frames(40);
-    expect(tester.takeException(), isNull);
-    await tester.dragUntilVisible(find.text('PEBBLE'), find.byType(ListView).last, const Offset(0, -120));
-    await frames(10);
-    expect(tester.takeException(), isNull);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-settings.png'));
-    await tester.tap(find.text('Expressive mix'));
-    await frames(10);
-    expect(look.pebbleShape, 'mix');
-    await s.setPebble(shape: 'auto');
-    Navigator.of(tester.element(find.text('Settings').last)).pop();
-    await frames(30);
-    s.setEditing(true);
-    await frames(30);
-    expect(tester.takeException(), isNull);
-    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-edit.png'));
-    s.setEditing(false);
-    await frames(30);
     await tester.pumpWidget(const SizedBox());
   });
 

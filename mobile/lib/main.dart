@@ -5,7 +5,6 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderMetaData;
-import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -34,7 +33,6 @@ import 'expand.dart'
         widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
-import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder, PebbleTile, mixShape, pebbleUnit;
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
@@ -440,8 +438,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     expand(context, state, kind, saver: true, look: Look.chip);
   }
 
-  /// Screens before your own: the built-in Pebble Home, or none (the
-  /// Widget style's Home is your first screen).
+  /// Screens before your own: none (Home is your first screen).
   int get _lead => look.widget ? 0 : 1;
 
   // Touches anywhere, including fullscreen views above the deck.
@@ -475,7 +472,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   // "Gentle living" motion: one clock for every ambient animation, 20 fps,
   // only while it's on and the screensaver isn't.
   Timer? _ambient;
-  String _style = look.style;
 
   // Widget effects (sky, vinyl, visualizer): one 15 fps clock, running only
   // while effects are on, an effect widget is on screen and the phone was
@@ -483,7 +479,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   Timer? _fx;
 
   void _syncFx() {
-    final on = look.effects && look.gradient != 'off' && !look.pebble && fxUsers.value > 0 && fxAwake.value;
+    final on = look.effects && look.gradient != 'off' && fxUsers.value > 0 && fxAwake.value;
     if (on && _fx == null) {
       _fx = Timer.periodic(const Duration(microseconds: 66667), (_) {
         if (!saverOn) fxClock.value += 1 / 15;
@@ -575,12 +571,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void _onState() {
     _syncAmbient();
     if (mounted) _precacheQueue();
-    // The style switched: Home moves (built-in Pebble Home vs your first screen).
-    if (look.style != _style) {
-      _style = look.style;
-      page = 0;
-      if (pager.hasClients) pager.jumpToPage(0);
-    }
     if (state.errorSeq != _errorSeen && mounted) {
       _errorSeen = state.errorSeq;
       HapticFeedback.heavyImpact();
@@ -638,9 +628,9 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
           m.hideCurrentMaterialBanner();
       });
     }
-    final pages = _lead + _deckPages.length; // (Pebble Home) + yours
+    final pages = _lead + _deckPages.length; // (built-in Home) + yours
     if (pages > 0 && page >= pages) setState(() => page = pages - 1);
-    // Pebble Home isn't editable: editing starts on your first screen.
+    // The built-in Home isn't editable: editing starts on your first screen.
     if (state.editing && page < _lead && pages > 1 && pager.hasClients) {
       pager.animateToPage(
         1,
@@ -1736,32 +1726,6 @@ class _DeckGridState extends State<DeckGrid>
             () => widget.state.setTileView(t.id, id),
             selected: cur == id,
           ),
-      // Pebble: the clock's and music widget's looks.
-      if (look.pebble)
-        for (final (id, name, icon) in pebbleLooks(t.kind))
-          MenuItem(
-            name,
-            icon,
-            () => widget.state.setTileStyle(t.id, id),
-            selected: widget.state.tileStyles[t.id] == id,
-          ),
-      // Pebble: this widget's own shape.
-      if (look.pebble)
-        for (final e in pebbleShapes.entries)
-          MenuItem(
-            e.key == 'auto' ? 'Shape: as all' : e.value,
-            switch (e.key) {
-              'auto' => Icons.auto_awesome_rounded,
-              'circle' => Icons.circle_outlined,
-              'pill' => Icons.rectangle_rounded,
-              'soft' => Icons.square_rounded,
-              'cookie' => Icons.cookie_outlined,
-              'clover' => Icons.filter_vintage_outlined,
-              _ => Icons.local_florist_outlined,
-            },
-            () => widget.state.setTileShape(t.id, e.key),
-            selected: (widget.state.tileShape(t.id) ?? 'auto') == e.key,
-          ),
       MenuItem(
         'Remove',
         Icons.remove_circle_outline_rounded,
@@ -1775,12 +1739,7 @@ class _DeckGridState extends State<DeckGrid>
   /// long press; controls keep their own touches.
   Widget _widgetGestures(TileDef t, Widget child) {
     if (_controlKinds.contains(t.kind)) return child;
-    final opener = _opener(t, child);
-    // Pebble: the opener is the pebble (its shape, looks and press spring
-    // reach the view that grows out of it).
-    if (!look.pebble) return opener;
-    final shape = widget.state.tileShape(t.id) ?? (look.pebbleShape == 'mix' ? mixShape(t.id) : null);
-    return PebbleTile(shape: shape, tileId: t.id, child: opener);
+    return _opener(t, child);
   }
 
   Widget _opener(TileDef t, Widget child) {
@@ -1884,24 +1843,13 @@ class _DeckGridState extends State<DeckGrid>
           rows = portrait ? l.cols : l.rows;
       final cw = (c.maxWidth - gap * (cols - 1)) / cols;
       final ch = (c.maxHeight - gap * (rows - 1)) / rows;
-      // Pebble: shapes are built from square modules (the smaller cell
-      // side), centred in their cells, so every circle and pill shares one
-      // thickness.
-      final unit = math.min(cw, ch);
-      if (look.pebble) pebbleUnit = unit;
       Rect rectOf(int x, int y, int w, int h) {
         final (rx, ry, rw, rh) = portrait ? (y, x, h, w) : (x, y, w, h);
-        final r = Rect.fromLTWH(
+        return Rect.fromLTWH(
           rx * (cw + gap),
           ry * (ch + gap),
           rw * cw + (rw - 1) * gap,
           rh * ch + (rh - 1) * gap,
-        );
-        if (!look.pebble) return r;
-        return Rect.fromCenter(
-          center: r.center,
-          width: math.min(r.width, rw * unit + (rw - 1) * gap),
-          height: math.min(r.height, rh * unit + (rh - 1) * gap),
         );
       }
 
@@ -2077,22 +2025,13 @@ class _DeckGridState extends State<DeckGrid>
           Positioned.fill(
             child: IgnorePointer(
               child: DecoratedBox(
-                decoration: look.pebble
-                    ? ShapeDecoration(
-                        color: kBg,
-                        shape: PebbleBorder(
-                          shape: widget.state.tileShape(t.id) ?? look.pebbleShape,
-                          roundness: look.roundness,
-                          side: BorderSide(color: active ? Colors.white54 : Colors.white24),
-                        ),
-                      )
-                    : BoxDecoration(
-                        color: kBg,
-                        borderRadius: BorderRadius.circular(moduleRadius(rect.size)),
-                        border: Border.all(
-                          color: active ? Colors.white54 : Colors.white24,
-                        ),
-                      ),
+                decoration: BoxDecoration(
+                  color: kBg,
+                  borderRadius: BorderRadius.circular(moduleRadius(rect.size)),
+                  border: Border.all(
+                    color: active ? Colors.white54 : Colors.white24,
+                  ),
+                ),
               ),
             ),
           ),
@@ -3003,13 +2942,6 @@ class _SettingsState extends State<_Settings> {
                 ),
               ),
               const SizedBox(height: 10),
-              _choice(
-                'Style',
-                'Widget: Apple-like widgets. Pebble: Material Expressive.',
-                s.style,
-                const {'widget': 'Widget', 'pebble': 'Pebble'},
-                (v) => s.setLook(style: v),
-              ),
               _choice(
                 'Motion',
                 'Gentle living: glows drift and breathe slowly.',

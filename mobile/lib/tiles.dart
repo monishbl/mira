@@ -12,7 +12,6 @@ import 'home.dart' show ControlsGroup;
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
-import 'pebble.dart';
 import 'wtiles.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
@@ -95,9 +94,7 @@ const kTileTag = 'mira-tile';
 Widget buildTile(TileDef t, DeckState s) => MetaData(
   metaData: kTileTag,
   behavior: HitTestBehavior.translucent,
-  child: look.pebble
-      ? PebbleTile(shape: s.tileShape(t.id) ?? (look.pebbleShape == 'mix' ? mixShape(t.id) : null), tileId: t.id, child: _tileOf(t, s))
-      : _tileOf(t, s),
+  child: _tileOf(t, s),
 );
 
 Widget _tileOf(TileDef t, DeckState s) => look.widget && t.kind == 'Slider' && audioTarget(t.icon, t.label) != null
@@ -159,25 +156,6 @@ class Module extends StatelessWidget {
     builder: (context, c) {
       final size = Size(c.maxWidth, c.maxHeight);
       final round = circle ?? (size.width - size.height).abs() < 2;
-      if (look.pebble) {
-        // Android 16 quick settings: a dark pebble; on, it fills white and
-        // morphs a little squarer. The springy press is the tile's.
-        final inset = pebbleInset(resolveShape(PebbleScope.shapeOf(context), size), size) * 0.6;
-        return TweenAnimationBuilder<double>(
-          tween: Tween(end: on ? 1.0 : 0.0),
-          duration: const Duration(milliseconds: 420),
-          curve: W.spring,
-          builder: (context, v, ch) => Container(
-            padding: EdgeInsets.all(padding).add(inset),
-            decoration: ShapeDecoration(
-              color: Color.lerp(pressed ? P.surfaceHi : P.surface, P.on, v.clamp(0.0, 1.0)),
-              shape: pebbleBorderOf(context, press: 0.65 * v),
-            ),
-            child: ch,
-          ),
-          child: child,
-        );
-      }
       if (look.widget) {
         return AnimatedScale(
           scale: pressed ? 0.94 : 1,
@@ -460,7 +438,7 @@ class SliderTile extends StatefulWidget {
   final double? value;
   final ValueChanged<double>? onSet;
 
-  /// Fully round ends (the pebbles layout).
+  /// Fully round ends (Home's circles layout).
   final bool pill;
   @override
   State<SliderTile> createState() => _SliderTileState();
@@ -1162,10 +1140,10 @@ class _AiCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: rowFill,
-        gradient: look.widget && !look.pebble && status == 'waiting'
+        gradient: look.widget && status == 'waiting'
             ? LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [W.orange.withValues(alpha: 0.22), W.orange.withValues(alpha: 0.06)])
             : null,
-        borderRadius: BorderRadius.circular(look.pebble ? 26 : (look.widget ? 18 : 16)),
+        borderRadius: BorderRadius.circular(look.widget ? 18 : 16),
         border: Border.all(color: status == 'waiting' ? kOrange.withValues(alpha: look.widget ? 0.5 : 1) : Colors.transparent, width: look.widget ? 1 : 1.5),
       ),
       child: Column(
@@ -1517,7 +1495,7 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
 };
 
 /// A list row's fill inside a widget.
-Color get rowFill => look.pebble ? P.surfaceHi : (look.widget ? W.row : kTileHi);
+Color get rowFill => look.widget ? W.row : kTileHi;
 
 Color accentColor(String a) => switch (a) {
   'red' => kRed,
@@ -1600,16 +1578,14 @@ class _FeedRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final sub = item['sub'] as String? ?? '';
     final trailing = item['trailing'] as String? ?? '';
-    // Pebble: stacked pills.
-    final pill = look.pebble;
     return Material(
       color: rowFill,
-      shape: pill ? const StadiumBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(look.widget ? 14 : 12)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(look.widget ? 14 : 12)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: pill ? 16 : 10, vertical: 8),
+          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: Row(children: [
             Container(
               width: 8, height: 8,

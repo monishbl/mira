@@ -61,7 +61,7 @@ Widget chip(String text, Color color) => Container(
 // ---- session detail ------------------------------------------------------------
 
 /// A session's details: a near-fullscreen popup in the Widget style (over
-/// the deck), its own page in Pebble.
+/// the deck).
 Future<void> openAiSession(BuildContext context, DeckState state, String id) =>
     look.widget
     ? showBigCard<void>(

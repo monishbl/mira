@@ -45,7 +45,7 @@ class _PowerLineState extends State<PowerLine> {
   @override
   Widget build(BuildContext context) {
     final hz = widget.state.displayRate.value;
-    final fx = !look.effects || look.pebble || fxUsers.value == 0 ? 'no effects' : (fxAwake.value ? 'effects running' : 'effects asleep');
+    final fx = !look.effects || fxUsers.value == 0 ? 'no effects' : (fxAwake.value ? 'effects running' : 'effects asleep');
     return Text('${_fps <= 2 ? 'Idle' : 'Drawing'} · $_fps fps · $hz Hz · $fx', style: W.body(13, color: W.ink2));
   }
 }

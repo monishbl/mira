@@ -617,24 +617,16 @@ class _WVinylState extends State<WVinyl> {
   // screen 90+ times a second).
   final _spin = _Spinner();
   double _angle = 0, _speed = 0;
-  final _clock = Stopwatch();
-  Duration _last = Duration.zero;
 
   void _step() {
     final playing = widget.state.nowPlaying?.playing ?? false;
     final target = playing && look.effects && fxAwake.value && !saverOn ? 2 * math.pi * 33.3 / 60 : 0.0;
-    final now = _clock.elapsed;
-    final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
-    _last = now;
+    const dt = 1 / 30; // one timer tick (deterministic, and what's drawn)
     _speed += (target - _speed) * math.min(1, dt * 2.2);
     _angle = (_angle + _speed * dt) % (2 * math.pi);
     if (target == 0 && _speed < 0.01) {
       _speed = 0;
       _spin.stop();
-      _clock
-        ..stop()
-        ..reset();
-      _last = Duration.zero;
     }
     setState(() {});
   }
@@ -642,7 +634,6 @@ class _WVinylState extends State<WVinyl> {
   void _sync() {
     final playing = widget.state.nowPlaying?.playing ?? false;
     if (playing && look.effects && fxAwake.value && !saverOn && !_spin.isAnimating) {
-      _clock.start();
       _spin.start(_step);
     }
   }
@@ -928,7 +919,7 @@ class WUpNext extends StatelessWidget {
         final pad = c.biggest.shortestSide * 0.1;
         final wide = c.maxWidth > c.maxHeight * 1.45;
         Widget cover(Map q, double d) => ClipRSuperellipse(
-          borderRadius: BorderRadius.circular(d * (look.pebble ? 0.5 : 0.16)),
+          borderRadius: BorderRadius.circular(d * 0.16),
           child: SizedBox.square(
             dimension: d,
             child: q['image'] == null
@@ -950,7 +941,7 @@ class WUpNext extends StatelessWidget {
                     ? Center(child: Text('Nothing queued', style: W.body(13, color: W.ink3)))
                     : wide
                     ? LayoutBuilder(
-                        // As many covers as truly fit (a pebble insets its content).
+                        // As many covers as truly fit.
                         builder: (context, cc) => Row(
                         children: [
                           for (final q in next.take((cc.maxWidth / (c.maxHeight * 0.48 + pad * 0.6)).floor().clamp(1, 6)))

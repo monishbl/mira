@@ -302,7 +302,7 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Home layout: a two cards · b widget grid · c hub · d pebbles.
+  /// Home layout: b widget grid · d the default grid.
   String homeLayout = 'd';
 
   Future<void> setHomeLayout(String id) async {
@@ -310,10 +310,6 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setString('home_layout', id);
     notifyListeners();
   }
-
-  /// The look of the whole app: 'widget' (Apple-like widgets on one grid,
-  /// Home is the first screen) or 'pebble' (Material Expressive pebbles).
-  String style = 'widget';
 
   /// Ambient motion at rest: 'static' (only when touched) or 'living'.
   String motion = 'static';
@@ -331,19 +327,17 @@ class DeckState extends ChangeNotifier {
   /// Widget effects (animated sky, vinyl, visualizer).
   bool effects = true;
 
-  Future<void> setLook({String? style, String? motion, String? canvas, String? glass, String? gradient, String? gradientMode, bool? effects}) async {
+  Future<void> setLook({String? motion, String? canvas, String? glass, String? gradient, String? gradientMode, bool? effects}) async {
     if (gradient != null) this.gradient = gradient;
     if (gradientMode != null) this.gradientMode = gradientMode;
     if (effects != null) this.effects = effects;
     await _prefs?.setString('gradient', this.gradient);
     await _prefs?.setString('gradient_mode', this.gradientMode);
     await _prefs?.setBool('effects', this.effects);
-    if (style != null) this.style = style;
     if (motion != null) this.motion = motion;
     if (canvas != null) this.canvas = canvas;
     if (glass != null) this.glass = glass;
     _syncLook();
-    await _prefs?.setString('style', this.style);
     await _prefs?.setString('motion', this.motion);
     await _prefs?.setString('canvas', this.canvas);
     await _prefs?.setString('glass', this.glass);
@@ -385,43 +379,19 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setBool('layout_borders', on);
   }
 
-  bool get widgetStyle => true; // both styles are the widget deck now
-  bool get pebbleStyle => style == 'pebble';
-
-  /// Pebble: every widget's shape, roundness and press morph (see pebble.dart).
-  Future<void> setPebble({String? shape, double? roundness, bool? morph}) async {
-    if (shape != null) look.pebbleShape = shape;
-    if (roundness != null) look.roundness = roundness;
-    if (morph != null) look.morphPress = morph;
-    await _prefs?.setString('pebble_shape', look.pebbleShape);
-    await _prefs?.setDouble('pebble_roundness', look.roundness);
-    await _prefs?.setBool('pebble_morph', look.morphPress);
-    notifyListeners();
-  }
-
-  /// Pebble: one widget's own shape (null = the global one).
-  Map<String, String> tileShapes = {};
-  String? tileShape(String tileId) => tileShapes[tileId];
-  Future<void> setTileShape(String tileId, String? shape) async {
-    tileShapes = {...tileShapes}..remove(tileId);
-    if (shape != null && shape != 'auto') tileShapes[tileId] = shape;
-    await _prefs?.setString('tile_shapes', jsonEncode(tileShapes));
-    notifyListeners();
-  }
-
-  /// Per style: run edge to edge past the camera cutout (Pebble does by
-  /// default, Widget keeps clear of it).
-  Map<String, bool> edgeToEdge = {'widget': false, 'pebble': true};
+  bool get widgetStyle => true;
+  /// Run edge to edge past the camera cutout (off: keep clear of it).
+  bool edgeToEdge = false;
 
   Future<void> setEdgeToEdge(bool on) async {
-    edgeToEdge[style] = on;
+    edgeToEdge = on;
     cutoutArea.value = on;
     notifyListeners();
-    await _prefs?.setString('edge_to_edge', jsonEncode(edgeToEdge));
+    await _prefs?.setBool('edge_to_edge_on', on);
   }
 
   void _syncLook() {
-    cutoutArea.value = edgeToEdge[style] ?? false;
+    cutoutArea.value = edgeToEdge;
     _syncLookPrefs();
   }
 
@@ -429,7 +399,6 @@ class DeckState extends ChangeNotifier {
     ..gradient = gradient
     ..gradientMode = gradientMode
     ..effects = effects
-    ..style = style
     ..motion = motion
     ..canvas = canvas
     ..glass = glass;
@@ -676,9 +645,7 @@ class DeckState extends ChangeNotifier {
     homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
     homeLayout = _prefs!.getString('home_layout') ?? 'd';
-    if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → Pebbles
-    style = _prefs!.getString('style') ?? 'widget';
-    if (!const {'widget', 'pebble'}.contains(style)) style = 'widget';
+    if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → the default
     motion = _prefs!.getString('motion') ?? 'static';
     canvas = _prefs!.getString('canvas') ?? 'black';
     glass = _prefs!.getString('glass') ?? 'never';
@@ -688,16 +655,7 @@ class DeckState extends ChangeNotifier {
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
     frameRate = _prefs!.getInt('frame_rate') ?? 120;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
-    look
-      ..pebbleShape = _prefs!.getString('pebble_shape') ?? 'auto'
-      ..roundness = _prefs!.getDouble('pebble_roundness') ?? 1
-      ..morphPress = _prefs!.getBool('pebble_morph') ?? true;
-    try {
-      edgeToEdge = {...edgeToEdge, ...Map<String, bool>.from(jsonDecode(_prefs!.getString('edge_to_edge') ?? '{}') as Map)};
-    } catch (_) {}
-    try {
-      tileShapes = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_shapes') ?? '{}') as Map);
-    } catch (_) {}
+    edgeToEdge = _prefs!.getBool('edge_to_edge_on') ?? false;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {

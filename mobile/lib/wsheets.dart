@@ -13,7 +13,6 @@ import 'deck_state.dart';
 import 'debug_borders.dart';
 import 'power.dart';
 import 'theme.dart';
-import 'pebble.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show looksOf, playerName;
 
@@ -59,9 +58,9 @@ class _BigCardRoute<T> extends PopupRoute<T> {
         child: Glass(
           tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
           overImagery: false,
-          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 40 : 32), side: BorderSide(color: look.pebble ? Colors.transparent : W.hairline)),
+          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(look.pebble ? 40 : 32),
+            borderRadius: BorderRadius.circular(32),
             child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
           ),
         ),
@@ -242,7 +241,7 @@ class WGroup extends StatelessWidget {
       children: [
         if (title != null) Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: Text(title!.toUpperCase(), style: W.eyebrow(11))),
         DecoratedBox(
-          decoration: ShapeDecoration(color: look.pebble ? P.surface : const Color(0xFF222225), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 28 : 18))),
+          decoration: ShapeDecoration(color: const Color(0xFF222225), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18))),
           child: Column(
             children: [
               for (final (i, c) in children.indexed) ...[
@@ -288,7 +287,7 @@ class WRow extends StatelessWidget {
               Container(
                 width: 30,
                 height: 30,
-                decoration: ShapeDecoration(color: iconColor, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 15 : 8))),
+                decoration: ShapeDecoration(color: iconColor, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(8))),
                 child: Icon(icon, size: 18, color: Colors.white),
               ),
               const SizedBox(width: 12),
@@ -314,10 +313,8 @@ class WRow extends StatelessWidget {
 }
 
 /// An Apple-style switch.
-Widget wSwitch(bool value, ValueChanged<bool> onChanged) => look.pebble
-    // Pebble: a Material 3 switch, pale when on.
-    ? Switch(value: value, onChanged: onChanged, activeThumbColor: Colors.black, activeTrackColor: P.on, inactiveThumbColor: W.ink3, inactiveTrackColor: P.surfaceHi, trackOutlineColor: WidgetStateProperty.all(Colors.transparent))
-    : CupertinoSwitch(value: value, onChanged: onChanged, activeTrackColor: W.green);
+Widget wSwitch(bool value, ValueChanged<bool> onChanged) =>
+    CupertinoSwitch(value: value, onChanged: onChanged, activeTrackColor: W.green);
 
 /// A segmented control: a white pill slides to the chosen option.
 class WSegments<T> extends StatelessWidget {
@@ -481,30 +478,6 @@ class _Swatch extends CustomPainter {
     c.drawRect(Offset.zero & s, Paint()..color = const Color(0xFF0A0A0B));
     final a = Rect.fromLTWH(w * 0.08, h * 0.14, w * 0.4, h * 0.72), b = Rect.fromLTWH(w * 0.52, h * 0.14, w * 0.4, h * 0.72);
     switch (kind) {
-      case 'style':
-        if (option == 'widget') {
-          _card(c, a);
-          _glow(c, a, W.indigo, 0.6);
-          _card(c, b, fill: const Color(0xFF3B6FB0));
-        } else {
-          c.drawRect(Offset.zero & s, Paint()..color = Colors.black);
-          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.3, Paint()..color = P.surfaceHi);
-          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), Paint()..color = P.tint(W.orange));
-          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.08, Paint()..color = W.orange);
-        }
-      case 'pshape':
-        c.drawRect(Offset.zero & s, Paint()..color = Colors.black);
-        final fill = Paint()..color = const Color(0xFF3A3A3E);
-        if (option == 'mix') {
-          c.drawPath(PebbleBorder(shape: 'cookie').getOuterPath(Rect.fromCircle(center: Offset(w * 0.26, h * 0.5), radius: h * 0.3)), fill);
-          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), fill);
-        } else if (option == 'auto') {
-          c.drawCircle(Offset(w * 0.26, h * 0.5), h * 0.3, fill);
-          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), fill);
-        } else {
-          final r = option == 'pill' ? Rect.fromCenter(center: Offset(w / 2, h / 2), width: w * 0.7, height: h * 0.5) : Rect.fromCenter(center: Offset(w / 2, h / 2), width: h * 0.72, height: h * 0.72);
-          c.drawPath(PebbleBorder(shape: option).getOuterPath(r), fill);
-        }
       case 'gradient':
         _card(c, a);
         _card(c, b);
@@ -1176,7 +1149,6 @@ class _SettingsState extends State<_Settings> {
           WGroup(
             title: 'Look',
             children: [
-              WChoiceRow(icon: Icons.palette_rounded, iconColor: W.purple, title: 'Style', value: s.style, options: const {'widget': 'Widget', 'pebble': 'Pebble'}, onChanged: (v) => s.setLook(style: v), swatch: 'style'),
               WChoiceRow(
                 icon: Icons.blur_on_rounded,
                 iconColor: W.indigo,
@@ -1187,7 +1159,6 @@ class _SettingsState extends State<_Settings> {
                 onChanged: (v) => s.setLook(motion: v),
                 swatch: 'motion',
               ),
-              if (!s.pebbleStyle) ...[
               WChoiceRow(
                 icon: Icons.gradient_rounded,
                 iconColor: W.orange,
@@ -1229,46 +1200,8 @@ class _SettingsState extends State<_Settings> {
                 onChanged: (v) => s.setLook(glass: v),
                 swatch: 'glass',
               ),
-              ],
             ],
           ),
-          if (s.pebbleStyle)
-            WGroup(
-              title: 'Pebble',
-              children: [
-                WChoiceRow(
-                  icon: Icons.interests_rounded,
-                  iconColor: W.orange,
-                  title: 'Shape',
-                  sub: '1×1 and 2×2 widgets are circles, long ones pills, big ones rounded squares. A widget can pick its own (hold it)',
-                  value: look.pebbleShape,
-                  options: pebbleStyles,
-                  onChanged: (v) => s.setPebble(shape: v),
-                  swatch: 'pshape',
-                ),
-                WRow(
-                  icon: Icons.rounded_corner_rounded,
-                  iconColor: W.indigo,
-                  title: 'Corner roundness',
-                  sub: 'Rounded squares only; circles and pills stay round',
-                  value: '${(look.roundness * 100).round()}%',
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(48, 0, 6, 8),
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(activeTrackColor: Colors.white, thumbColor: Colors.white, inactiveTrackColor: W.control, overlayShape: SliderComponentShape.noOverlay),
-                    child: Slider(value: look.roundness, divisions: 10, onChanged: (v) => s.setPebble(roundness: v)),
-                  ),
-                ),
-                WRow(
-                  icon: Icons.touch_app_rounded,
-                  iconColor: W.green,
-                  title: 'Morph on press',
-                  sub: 'A pressed widget squashes, goes a little squarer and bounces back',
-                  trailing: wSwitch(look.morphPress, (v) => s.setPebble(morph: v)),
-                ),
-              ],
-            ),
           WGroup(
             title: 'Screen',
             children: [
@@ -1296,8 +1229,8 @@ class _SettingsState extends State<_Settings> {
                 icon: Icons.fullscreen_rounded,
                 iconColor: W.teal,
                 title: 'Use the area by the camera',
-                sub: 'Widgets run edge to edge, past the camera cutout (${s.pebbleStyle ? 'Pebble' : 'Widget'} style)',
-                trailing: wSwitch(s.edgeToEdge[s.style] ?? false, s.setEdgeToEdge),
+                sub: 'Widgets run edge to edge, past the camera cutout',
+                trailing: wSwitch(s.edgeToEdge, s.setEdgeToEdge),
               ),
               WRow(
                 icon: Icons.screen_rotation_rounded,

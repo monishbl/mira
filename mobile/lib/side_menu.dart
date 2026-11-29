@@ -10,7 +10,6 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'main.dart' show DeckGrid;
-import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
@@ -32,7 +31,7 @@ class SideMenu extends StatefulWidget {
   final DeckLayout deck;
   final int page; // the pager's index
 
-  /// 1 if the built-in (Pebble) Home comes before your screens, else 0.
+  /// 1 if the built-in Home comes before your screens, else 0.
   final int lead;
   final Size deckSize; // the page area, for true-to-shape previews
   final ValueChanged<int> onPage;
@@ -215,8 +214,7 @@ extension on _SideMenuState {
         },
         child: Container(
           height: 64,
-          // Pebble: pill buttons.
-          decoration: ShapeDecoration(color: look.pebble ? P.surface : W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 32 : 20))),
+          decoration: ShapeDecoration(color: W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20))),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -229,9 +227,9 @@ extension on _SideMenuState {
       ),
     );
     return Glass(
-      tint: look.pebble ? Colors.black : (look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D)),
+      tint: look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D),
       overImagery: false,
-      shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(look.pebble ? 44 : 34))),
+      shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(34))),
       child: Material(
         type: MaterialType.transparency,
         child: SafeArea(
