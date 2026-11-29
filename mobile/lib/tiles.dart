@@ -38,6 +38,7 @@ IconData iconFor(String? name) => switch (name) {
   'play_pause' => Icons.play_arrow_rounded,
   'mic' => Icons.mic_rounded,
   'mic_off' => Icons.mic_off_rounded,
+  'discord_mute' => Icons.mic_off_rounded,
   'volume_off' => Icons.volume_off_rounded,
   'volume_up' => Icons.volume_up_rounded,
   'screenshot' => Icons.screenshot_monitor_rounded,
@@ -253,7 +254,7 @@ class _PressTileState extends State<PressTile> {
     }
     final icon = t.icon ?? '';
     // Colour by meaning: a muted mic is orange, a muted speaker red.
-    final tint = icon.contains('mic') ? W.orange : (icon.contains('volume') ? W.red : Colors.black);
+    final tint = icon.contains('mic') || icon == 'discord_mute' ? W.orange : (icon.contains('volume') ? W.red : Colors.black);
     return Semantics(
       label: label,
       button: true,

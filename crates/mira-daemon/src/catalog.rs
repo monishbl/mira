@@ -506,7 +506,8 @@ pub fn items() -> Vec<Item> {
             TileCfg {
                 bind: Some("discord:mute".into()),
                 on_press: Some(Action::Discord { cmd: DiscordAct::Mute }),
-                ..tile("Mute", Some("mic_off"), TileKind::Toggle)
+                // Not "mic_off": the phone draws mic-icon toggles as the PC microphone.
+                ..tile("Mute", Some("discord_mute"), TileKind::Toggle)
             },
         ),
         item(
