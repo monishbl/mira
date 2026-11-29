@@ -915,7 +915,7 @@ class WUpNext extends StatelessWidget {
         final pad = c.biggest.shortestSide * 0.1;
         final wide = c.maxWidth > c.maxHeight * 1.45;
         Widget cover(Map q, double d) => ClipRSuperellipse(
-          borderRadius: BorderRadius.circular(d * 0.16),
+          borderRadius: BorderRadius.circular(d * (look.pebble ? 0.5 : 0.16)),
           child: SizedBox.square(
             dimension: d,
             child: q['image'] == null

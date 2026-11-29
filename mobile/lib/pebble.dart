@@ -19,7 +19,18 @@ import 'package:flutter/physics.dart';
 
 import 'theme.dart';
 
-/// Shapes a pebble can take ('auto' picks circle / pill / soft by size).
+/// The global shape style (Settings → Pebble).
+const pebbleStyles = {
+  'auto': 'Pills & circles',
+  'mix': 'Expressive mix',
+  'soft': 'Rounded squares',
+};
+
+/// Expressive mix: some round widgets become playful shapes (always the same
+/// one for a widget).
+String mixShape(String tileId) => const ['circle', 'cookie', 'circle', 'clover', 'flower', 'circle'][tileId.hashCode.abs() % 6];
+
+/// Shapes one widget can pick (long-press menu; 'auto' = the global style).
 const pebbleShapes = {
   'auto': 'Auto',
   'circle': 'Circle',
@@ -29,6 +40,31 @@ const pebbleShapes = {
   'clover': 'Clover',
   'flower': 'Flower',
 };
+
+/// Pebble looks a widget can pick (long-press menu), by kind:
+/// (id, name, icon). The first is what it shows by default for its shape.
+List<(String, String, IconData)> pebbleLooks(String kind) => switch (kind) {
+  'Clock' => const [('numerals', 'Numerals', Icons.schedule_rounded), ('analog', 'Analog', Icons.access_time_filled_rounded)],
+  'NowPlaying' => const [
+    ('art', 'Art', Icons.image_rounded),
+    ('round', 'Round art', Icons.album_rounded),
+    ('card', 'Media card', Icons.featured_play_list_rounded),
+  ],
+  _ => const [],
+};
+
+/// A clock's or music widget's look in Pebble: its pick, else the one that
+/// suits its shape.
+String pebbleLookOf(String kind, String? pick, String shape, Size size) {
+  final ids = pebbleLooks(kind).map((e) => e.$1);
+  if (pick != null && ids.contains(pick)) return pick;
+  final round = shape != 'pill' && shape != 'soft';
+  return switch (kind) {
+    'Clock' => round && size.shortestSide < 260 ? 'analog' : 'numerals',
+    'NowPlaying' => shape == 'soft' ? 'card' : (shape == 'pill' && size.width > size.height * 1.3 ? 'round' : 'art'),
+    _ => '',
+  };
+}
 
 /// Pebble tokens (flat, mono).
 abstract final class P {
@@ -40,6 +76,11 @@ abstract final class P {
   static const ink2 = Color(0xB3FFFFFF);
   static const ink3 = Color(0x73FFFFFF);
   static const accent = Color(0xFFFF9F0A);
+
+  /// The warm weather pebble by day (dark ink on it) and its night slate.
+  static const warm = Color(0xFFD3A274);
+  static const warmInk = Color(0xFF2E1F12);
+  static const night = Color(0xFF34404F);
 
   /// A dark, calm version of a content colour, as a flat pebble fill
   /// (white text must still read on it).
@@ -64,7 +105,9 @@ String resolveShape(String key, Size size) {
     'soft' => 'soft',
     'cookie' || 'clover' || 'flower' => playful ? key : 'pill',
     // auto
-    _ => sq ? (size.shortestSide > 230 ? 'soft' : 'circle') : 'pill',
+    // Big widgets (lists, the big player) are very round squares: a circle
+    // or pill that big would cut off too much of what's inside.
+    _ => size.shortestSide > 230 ? 'soft' : (sq ? 'circle' : 'pill'),
   };
 }
 
@@ -87,13 +130,18 @@ EdgeInsets pebbleInset(String shape, Size s) {
 /// A pebble outline: circle, pill, soft square or a playful scalloped one.
 /// [press] (0..1) morphs it a little squarer (Android 16 quick settings).
 class PebbleBorder extends OutlinedBorder {
-  const PebbleBorder({this.shape = 'auto', this.roundness = 1, this.press = 0, super.side});
+  const PebbleBorder({this.shape = 'auto', this.roundness = 1, this.press = 0, this.open = 0, super.side});
 
   final String shape;
   final double roundness, press;
 
+  /// 0 at rest … 1 fully open: the pebble flattens into the full-screen
+  /// rectangle as a view grows out of it.
+  final double open;
+
   /// The radius factor (of half the short side) for round shapes.
-  double get _k => (0.42 + 0.58 * roundness.clamp(0.0, 1.0)) * (1 - 0.38 * press.clamp(0.0, 1.0));
+  double get _k =>
+      (0.42 + 0.58 * roundness.clamp(0.0, 1.0)) * (1 - 0.38 * press.clamp(0.0, 1.0)) * (1 - open.clamp(0.0, 1.0));
 
   @override
   EdgeInsetsGeometry get dimensions => EdgeInsets.all(side.strokeInset);
@@ -115,7 +163,8 @@ class PebbleBorder extends OutlinedBorder {
           'clover' => (4, 0.16),
           _ => (8, 0.1), // flower
         };
-        final depth = a * (1 - 0.7 * press) * (0.6 + 0.4 * roundness);
+        final o = open.clamp(0.0, 1.0);
+        final depth = a * (1 - 0.7 * press) * (0.6 + 0.4 * roundness) * (1 - o);
         final p = Path();
         const steps = 180;
         final c = r.center;
@@ -125,7 +174,13 @@ class PebbleBorder extends OutlinedBorder {
           // A rounded bump (|cos|^0.8 keeps the valleys soft, not pinched).
           final w = math.cos(n * t);
           final m = 1 + depth * (w.sign * math.pow(w.abs(), 0.8));
-          final pt = Offset(c.dx + rx * m * math.cos(t), c.dy + ry * m * math.sin(t));
+          var pt = Offset(c.dx + rx * m * math.cos(t), c.dy + ry * m * math.sin(t));
+          if (o > 0) {
+            // Opening: each point slides out to the rectangle's edge.
+            final ct = math.cos(t), st = math.sin(t);
+            final k = 1 / math.max(ct.abs() / (r.width / 2), st.abs() / (r.height / 2));
+            pt = Offset.lerp(pt, Offset(c.dx + ct * k, c.dy + st * k), o)!;
+          }
           i == 0 ? p.moveTo(pt.dx, pt.dy) : p.lineTo(pt.dx, pt.dy);
         }
         return p..close();
@@ -145,44 +200,55 @@ class PebbleBorder extends OutlinedBorder {
   }
 
   @override
-  ShapeBorder scale(double t) => PebbleBorder(shape: shape, roundness: roundness, press: press, side: side.scale(t));
+  ShapeBorder scale(double t) => PebbleBorder(shape: shape, roundness: roundness, press: press, open: open, side: side.scale(t));
 
   @override
-  PebbleBorder copyWith({BorderSide? side, String? shape, double? roundness, double? press}) =>
-      PebbleBorder(shape: shape ?? this.shape, roundness: roundness ?? this.roundness, press: press ?? this.press, side: side ?? this.side);
+  PebbleBorder copyWith({BorderSide? side, String? shape, double? roundness, double? press, double? open}) => PebbleBorder(
+    shape: shape ?? this.shape,
+    roundness: roundness ?? this.roundness,
+    press: press ?? this.press,
+    open: open ?? this.open,
+    side: side ?? this.side,
+  );
 
   @override
   ShapeBorder? lerpFrom(ShapeBorder? a, double t) =>
-      a is PebbleBorder && a.shape == shape ? copyWith(roundness: lerpDouble(a.roundness, roundness, t), press: lerpDouble(a.press, press, t)) : super.lerpFrom(a, t);
+      a is PebbleBorder && a.shape == shape
+      ? copyWith(roundness: lerpDouble(a.roundness, roundness, t), press: lerpDouble(a.press, press, t), open: lerpDouble(a.open, open, t))
+      : super.lerpFrom(a, t);
 
   @override
   bool operator ==(Object other) =>
-      other is PebbleBorder && other.shape == shape && other.roundness == roundness && other.press == press && other.side == side;
+      other is PebbleBorder && other.shape == shape && other.roundness == roundness && other.press == press && other.open == open && other.side == side;
 
   @override
-  int get hashCode => Object.hash(shape, roundness, press, side);
+  int get hashCode => Object.hash(shape, roundness, press, open, side);
 }
 
 /// Which shape the widgets below draw as (a widget's own pick, or the
 /// global one), and how pressed they are.
 class PebbleScope extends InheritedWidget {
-  const PebbleScope({super.key, required this.shape, this.press, required super.child});
+  const PebbleScope({super.key, required this.shape, this.press, this.tileId, required super.child});
   final String? shape;
   final ValueListenable<double>? press;
+
+  /// The widget on the grid this is (its own look choices are kept by id).
+  final String? tileId;
 
   static PebbleScope? _of(BuildContext c) => c.dependOnInheritedWidgetOfExactType<PebbleScope>();
 
   /// The shape key in effect here ('auto' unless something picked one).
   static String shapeOf(BuildContext c) => _of(c)?.shape ?? look.pebbleShape;
   static ValueListenable<double>? pressOf(BuildContext c) => _of(c)?.press;
+  static String? tileOf(BuildContext c) => _of(c)?.tileId;
 
   @override
-  bool updateShouldNotify(PebbleScope old) => old.shape != shape || old.press != press;
+  bool updateShouldNotify(PebbleScope old) => old.shape != shape || old.press != press || old.tileId != tileId;
 }
 
 /// The pebble outline for a widget here.
-PebbleBorder pebbleBorderOf(BuildContext c, {double press = 0, BorderSide side = BorderSide.none}) =>
-    PebbleBorder(shape: PebbleScope.shapeOf(c), roundness: look.roundness, press: press, side: side);
+PebbleBorder pebbleBorderOf(BuildContext c, {double press = 0, double open = 0, BorderSide side = BorderSide.none}) =>
+    PebbleBorder(shape: PebbleScope.shapeOf(c), roundness: look.roundness, press: press, open: open, side: side);
 
 /// Clips [child] to the pebble shape (with press morph), at its laid-out size.
 class PebbleClip extends StatelessWidget {
@@ -201,8 +267,8 @@ class PebbleClip extends StatelessWidget {
 /// A widget on a Pebble screen: its shape, and the springy press (squash,
 /// morph a little squarer, bounce back). Never takes the touch itself.
 class PebbleTile extends StatefulWidget {
-  const PebbleTile({super.key, required this.shape, required this.child});
-  final String? shape;
+  const PebbleTile({super.key, required this.shape, this.tileId, required this.child});
+  final String? shape, tileId;
   final Widget child;
 
   @override
@@ -242,6 +308,7 @@ class _PebbleTileState extends State<PebbleTile> with SingleTickerProviderStateM
     child: PebbleScope(
       shape: widget.shape,
       press: _press,
+      tileId: widget.tileId,
       child: AnimatedBuilder(
         animation: _c,
         builder: (_, child) => Transform.scale(scale: 1 - 0.07 * _c.value.clamp(-0.4, 1.2), child: child),

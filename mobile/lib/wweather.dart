@@ -8,6 +8,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'deck_state.dart';
+import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart' show wmo;
 
@@ -110,8 +111,17 @@ class _WSkyState extends State<WSky> with FxUser {
     final (_, desc) = wmo(code, day);
     final scene = _Scene(code, day);
     final place = '${w['place']}'.split(',').first;
-    final animate = look.effects && look.gradient != 'off';
-    Widget art(Alignment focus, double scale) => RepaintBoundary(
+    final animate = look.effects && look.gradient != 'off' && !look.pebble;
+    final (wIcon, _) = wmo(code, day);
+    Widget art(Alignment focus, double scale) => look.pebble
+        // Pebble is flat: one big flat icon where the painted sky would be.
+        ? LayoutBuilder(
+            builder: (context, c) => Align(
+              alignment: focus,
+              child: Icon(wIcon, size: c.biggest.shortestSide * scale * 0.75, color: W.ink.withValues(alpha: 0.85)),
+            ),
+          )
+        : RepaintBoundary(
       child: animate
           ? ValueListenableBuilder<double>(valueListenable: fxClock, builder: (context, t, _) => CustomPaint(painter: _ArtPainter(scene, t, focus, scale)))
           : CustomPaint(painter: _ArtPainter(scene, 3.3, focus, scale)),
@@ -138,7 +148,7 @@ class _WSkyState extends State<WSky> with FxUser {
               // the middle when tall.
               Positioned.fill(child: art(tall ? const Alignment(0, 0.05) : (wide ? const Alignment(0.55, 0.05) : const Alignment(0.62, 0.62)), tall || wide ? 0.62 : 0.5)),
               // Rain on the glass, over everything.
-              if (rain)
+              if (rain && !look.pebble)
                 Positioned.fill(
                   child: IgnorePointer(
                     child: RepaintBoundary(
@@ -149,7 +159,7 @@ class _WSkyState extends State<WSky> with FxUser {
                   ),
                 ),
               Padding(
-                padding: EdgeInsets.all(pad),
+                padding: EdgeInsets.all(pad).add(look.pebble ? pebbleInset(resolveShape(PebbleScope.shapeOf(context), c.biggest), c.biggest) * 0.7 : EdgeInsets.zero),
                 child: tall
                     ? Column(
                         crossAxisAlignment: CrossAxisAlignment.start,

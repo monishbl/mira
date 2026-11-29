@@ -33,7 +33,7 @@ import 'expand.dart'
         widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
-import 'pebble.dart' show pebbleShapes, PebbleBorder;
+import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder;
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
@@ -442,7 +442,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   });
 
   void _syncFx() {
-    final on = look.effects && look.gradient != 'off' && fxUsers.value > 0;
+    final on = look.effects && look.gradient != 'off' && !look.pebble && fxUsers.value > 0;
     if (on && !_fx.isActive) _fx.start();
     if (!on && _fx.isActive) _fx.stop();
   }
@@ -1672,6 +1672,15 @@ class _DeckGridState extends State<DeckGrid>
             icon,
             () => widget.state.setTileView(t.id, id),
             selected: cur == id,
+          ),
+      // Pebble: the clock's and music widget's looks.
+      if (look.pebble)
+        for (final (id, name, icon) in pebbleLooks(t.kind))
+          MenuItem(
+            name,
+            icon,
+            () => widget.state.setTileStyle(t.id, id),
+            selected: widget.state.tileStyles[t.id] == id,
           ),
       // Pebble: this widget's own shape.
       if (look.pebble)

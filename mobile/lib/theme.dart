@@ -114,7 +114,7 @@ abstract final class W {
 
   /// Small monospace caps for labels ("TODAY'S SUNSET").
   static TextStyle eyebrow(double size, {Color color = ink3}) =>
-      TextStyle(fontFamily: look.pebble ? sans : mono, fontSize: size, fontWeight: FontWeight.w500, color: color, letterSpacing: size * 0.12, height: 1.2);
+      TextStyle(fontFamily: mono, fontSize: size, fontWeight: FontWeight.w500, color: color, letterSpacing: size * 0.12, height: 1.2);
 
   // Motion.
   static const quick = Duration(milliseconds: 180);
@@ -168,7 +168,11 @@ class Surface extends StatelessWidget {
     this.bare = false,
     this.edge = 1,
     this.rich = false,
+    this.flat,
   });
+
+  /// Pebble: this exact flat fill (else one is derived from the colours).
+  final Color? flat;
 
   /// A content widget (weather, music): with the Dynamic colour mode its
   /// colour is a full mesh, not an edge glow.
@@ -236,17 +240,28 @@ class Surface extends StatelessWidget {
   Widget _pebble(BuildContext context, Size size) {
     final key = PebbleScope.shapeOf(context);
     final shape = resolveShape(key, size);
+    // A morph passes the radius it has shrunk to: the pebble opens as much.
+    final open = radius == null ? 0.0 : (1 - radius! / math.max(1, W.radius(size))).clamp(0.0, 1.0);
+    Color flat(Color c) {
+      // Neutral (the dark base, black as it opens): the pebble grey going to
+      // that; a colour (sky): a dark flat tint of it.
+      if (HSLColor.fromColor(c).saturation < 0.25 || c.computeLuminance() < 0.01) return Color.lerp(P.surface, c, open)!;
+      return P.tint(c);
+    }
+
     final fill = bare || image != null
         ? Colors.transparent
-        : rich && glow != null
-        ? P.tint(glow!)
+        : this.flat != null
+        ? Color.lerp(this.flat, flat(switch (gradient) { LinearGradient g => g.colors.last, _ => W.surface }), open)!
+        : rich && glow != null && glowStrength > 0.001
+        ? Color.lerp(P.tint(glow!), flat(switch (gradient) { LinearGradient g => g.colors.last, _ => W.surface }), open)!
         : switch (gradient) {
-            LinearGradient g => P.tint(Color.lerp(g.colors.first, g.colors.last, 0.5)!),
+            LinearGradient g => flat(Color.lerp(g.colors.first, g.colors.last, 0.5)!),
             _ => P.surface,
           };
     final inset = pebbleInset(shape, size);
     Widget body(double press) {
-      final border = pebbleBorderOf(context, press: press);
+      final border = pebbleBorderOf(context, press: press, open: open);
       // Padded content keeps inside the round edge; full-bleed layers (art,
       // shades) are clipped to it instead.
       final full = padding == EdgeInsets.zero;

@@ -491,7 +491,10 @@ class _Swatch extends CustomPainter {
       case 'pshape':
         c.drawRect(Offset.zero & s, Paint()..color = Colors.black);
         final fill = Paint()..color = const Color(0xFF3A3A3E);
-        if (option == 'auto') {
+        if (option == 'mix') {
+          c.drawPath(PebbleBorder(shape: 'cookie').getOuterPath(Rect.fromCircle(center: Offset(w * 0.26, h * 0.5), radius: h * 0.3)), fill);
+          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), fill);
+        } else if (option == 'auto') {
           c.drawCircle(Offset(w * 0.26, h * 0.5), h * 0.3, fill);
           c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), fill);
         } else {
@@ -1233,9 +1236,9 @@ class _SettingsState extends State<_Settings> {
                   icon: Icons.interests_rounded,
                   iconColor: W.orange,
                   title: 'Shape',
-                  sub: 'Auto: square widgets are circles, long ones pills. A widget can pick its own (hold it)',
+                  sub: 'Square widgets are circles, long ones pills. A widget can pick its own (hold it)',
                   value: look.pebbleShape,
-                  options: pebbleShapes,
+                  options: pebbleStyles,
                   onChanged: (v) => s.setPebble(shape: v),
                   swatch: 'pshape',
                 ),

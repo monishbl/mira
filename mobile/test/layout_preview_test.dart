@@ -832,6 +832,63 @@ void main() {
     });
   }
 
+  // Pebble widgets at every size (the shapes their cells give them).
+  Map<String, dynamic> pt(String id, int x, int y, int w, int h, Object kind) =>
+      {'id': id, 'x': x, 'y': y, 'w': w, 'h': h, 'label': '', 'icon': null, 'kind': kind};
+  final pebbleGalleries = <String, List<Map<String, dynamic>>>{
+    'music': [
+      pt('m1', 0, 0, 2, 4, 'NowPlaying'), pt('m2', 2, 0, 4, 2, 'NowPlaying'), pt('m3', 6, 0, 2, 2, 'NowPlaying'),
+      pt('m4', 2, 2, 4, 2, {'MusicView': {'view': 'upnext'}}), pt('m5', 6, 2, 2, 2, {'MusicView': {'view': 'vinyl'}}),
+    ],
+    'music-big': [pt('m1', 0, 0, 4, 4, 'NowPlaying'), pt('c', 4, 0, 4, 2, 'Clock'), pt('w', 4, 2, 2, 2, 'Weather'), pt('c2', 6, 2, 2, 2, 'Clock')],
+    'weather': [
+      pt('a', 0, 0, 4, 2, {'WeatherView': {'view': 'sky'}}), pt('b', 4, 0, 2, 2, {'WeatherView': {'view': 'sun'}}), pt('c', 6, 0, 2, 4, {'WeatherView': {'view': 'hourly'}}),
+      pt('d', 0, 2, 2, 2, {'WeatherView': {'view': 'text'}}), pt('f', 2, 2, 2, 2, 'Weather'), pt('e', 4, 2, 2, 2, {'WeatherView': {'view': 'week'}}),
+    ],
+    'stats': [
+      pt('s1', 0, 0, 2, 2, {'Stat': {'metric': 'cpu'}}), pt('s2', 2, 0, 2, 2, {'Stat': {'metric': 'mem'}}), pt('s3', 4, 0, 4, 2, {'Stat': {'metric': 'cpu'}}),
+      pt('s4', 0, 2, 4, 2, {'Stat': {'metric': 'mem'}}), pt('s5', 4, 2, 2, 1, {'Stat': {'metric': 'cpu_temp'}}), pt('s6', 4, 3, 2, 1, {'Stat': {'metric': 'mem'}}),
+      pt('s7', 6, 2, 2, 2, {'Stat': {'metric': 'cpu_temp'}}),
+    ],
+  };
+  for (final e in pebbleGalleries.entries) {
+    testWidgets('pebble widgets ${e.key}', (tester) async {
+      tester.view.physicalSize = const Size(915, 412) * 2.5;
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      final s = _sample();
+      s.applyMessage({'Layout': {'form': 'phone', 'cols': 8, 'rows': 4, 'pages': [{'id': 'g', 'name': 'G', 'tiles': e.value}]}});
+      final art = await tester.runAsync(() async {
+        final rec = ui.PictureRecorder();
+        Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 120, 120),
+            Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(120, 120), [const Color(0xFFE07A3C), const Color(0xFF3A1E5C)]));
+        final img = await rec.endRecording().toImage(120, 120);
+        return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+      });
+      s.art['a1'] = art!;
+      s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': 'a1'}});
+      if (e.key == 'stats') {
+        for (final (id, st) in [('s2', 'gauge'), ('s4', 'graph'), ('s7', 'gauge'), ('s6', 'number')]) {
+          await s.setTileStyle(id, st);
+        }
+      }
+      await s.setLook(style: 'pebble');
+      addTearDown(() => look.style = 'widget');
+      await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+        home: DeckScreen(state: s, autoStart: false),
+      ));
+      for (var i = 0; i < 8; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/pebble-w-${e.key}.png'));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('widget style, gradients off (flat)', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;

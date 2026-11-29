@@ -32,6 +32,7 @@ import 'deck_state.dart';
 import 'fullscreen.dart';
 import 'glance.dart';
 import 'home.dart';
+import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wmusic_view.dart';
@@ -1075,8 +1076,10 @@ Widget _wSurface(
   double glowSize = 1,
   double strength = 1,
   bool rich = false,
+  Color? flat,
 }) => Surface(
   rich: rich,
+  flat: flat,
   gradient: Gradient.lerp(fill ?? surfaceFill, to, t),
   glow: glow,
   glowAt: glowAt,
@@ -1115,7 +1118,7 @@ String widgetDate(DateTime n) {
 }
 
 TextStyle get widgetDateStyle => TextStyle(
-  fontFamily: look.pebble ? W.sans : W.mono,
+  fontFamily: W.mono,
   fontWeight: FontWeight.w500,
   color: Color(0xFFFF6B5E),
   letterSpacing: 1.4,
@@ -1205,7 +1208,7 @@ class _WeatherMorph extends StatelessWidget {
         onPull: m.onPull,
         onPullEnd: m.onPullEnd,
         pages: [
-          _widgetWeather(m, w, sky, toFill, deg, icon, desc, hourly, place),
+          _widgetWeather(context, m, w, sky, toFill, deg, icon, desc, hourly, place),
           // Always there (built only when scrolled to), so the structure
           // never changes under a finger.
           ColoredBox(
@@ -1455,6 +1458,7 @@ class _WeatherMorph extends StatelessWidget {
 
 /// The Widget style's weather: sky widget on Home (t = 0), full sky view at 1.
 Widget _widgetWeather(
+  BuildContext context,
   MorphView m,
   Map<String, dynamic> w,
   List<Color> sky,
@@ -1472,18 +1476,49 @@ Widget _widgetWeather(
   final leftW = medium ? (F.width - 3 * pad) * 5 / 11 : F.width - 2 * pad;
   // On Home …
   final headY = pad * 0.95;
-  final iconC = Rect.fromLTWH(pad, headY, 17, 17);
-  final descC = Rect.fromLTWH(pad + 23, headY, leftW - 23, 17);
-  final footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
+  var iconC = Rect.fromLTWH(pad, headY, 17, 17);
+  var descC = Rect.fromLTWH(pad + 23, headY, leftW - 23, 17);
+  var footC = Rect.fromLTWH(pad, F.height - pad * 0.85 - 16, leftW, 16);
   final tempTop = headY + 26, tempBottom = footC.top - 6;
   final th = math.min(tempBottom - tempTop, F.height * 0.42);
-  final tempC = Rect.fromLTWH(
+  var tempC = Rect.fromLTWH(
     pad - 2,
     tempTop + (tempBottom - tempTop - th) / 2,
     leftW,
     th,
   );
-  final hx = pad * 2 + leftW, hw = F.width - hx - pad;
+  var hx = pad * 2 + leftW, hw = F.width - hx - pad;
+  // Pebble: the warm circle (dark ink on tan by day), everything centred
+  // inside the round edge; a pill keeps its hours on the right.
+  final day = w['is_day'] == true;
+  var align = Alignment.centerLeft;
+  var ink = Colors.white, ink2 = Colors.white.withValues(alpha: 0.78);
+  Color? flat;
+  if (look.pebble) {
+    flat = day ? P.warm : P.night;
+    if (day) {
+      ink = Color.lerp(P.warmInk, Colors.white, _smooth(0.2, 0.8, t))!;
+      ink2 = ink.withValues(alpha: 0.72);
+    }
+    final shape = resolveShape(PebbleScope.shapeOf(context), F);
+    final r = pebbleInset(shape, F).deflateRect(Offset.zero & F);
+    if (!medium) {
+      align = Alignment.center;
+      final cx = r.center.dx;
+      iconC = Rect.fromCenter(center: Offset(cx, r.top + r.height * 0.1), width: 17, height: 17);
+      tempC = Rect.fromLTWH(r.left, r.top + r.height * 0.2, r.width, r.height * 0.46);
+      descC = Rect.fromLTWH(r.left, tempC.bottom + 4, r.width, 15);
+      footC = Rect.fromLTWH(r.left, descC.bottom + 3, r.width, 13);
+    } else {
+      final dx = r.left - pad * 0.6;
+      iconC = iconC.shift(Offset(dx, 0));
+      descC = descC.shift(Offset(dx, 0));
+      footC = footC.shift(Offset(dx, 0));
+      tempC = tempC.shift(Offset(dx, 0));
+      hx += dx;
+      hw = r.right - hx;
+    }
+  }
   // … and fullscreen.
   final L = A.left + 36;
   final tempF = Rect.fromLTWH(
@@ -1512,14 +1547,13 @@ Widget _widgetWeather(
   );
   final chips = Rect.fromLTWH(L, A.bottom - 22 - 86, A.width - 72, 86);
   final chipW = chips.width / 12;
-  final white70 = Colors.white.withValues(alpha: 0.78);
+  final white70 = ink2;
   final fill = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: [sky[0], sky[1], sky[2]],
     stops: const [0, 0.55, 1],
   );
-  final day = w['is_day'] == true;
   final more = [
     'Feels ${deg(w['feels'] as num)} · Humidity ${w['humidity']}% · Wind ${(w['wind_kmh'] as num).round()} km/h',
     if ('${w['sunrise'] ?? ''}'.isNotEmpty)
@@ -1537,6 +1571,7 @@ Widget _widgetWeather(
         glow: day ? const Color(0xFFFFE6A8) : const Color(0xFF8FA6FF),
         glowAt: const Alignment(0.9, -1.2),
         glowSize: 0.9,
+        flat: flat,
       ),
       _at(
         iconC,
@@ -1545,21 +1580,22 @@ Widget _widgetWeather(
         LayoutBuilder(
           builder: (context, c) => Icon(
             icon,
-            color: Colors.white,
+            color: ink,
             size: c.biggest.shortestSide.floorToDouble(),
           ),
         ),
       ),
-      _at(descC, descF, t, _fit(desc, W.title(14))),
-      _at(tempC, tempF, t, _fit(deg(w['temp'] as num), W.display(200))),
+      _at(descC, descF, t, _fit(desc, W.title(14, color: ink), align: align)),
+      _at(tempC, tempF, t, _fit(deg(w['temp'] as num), W.display(200, color: ink), align: align)),
       // The footer becomes the first details line; the rest arrive under it.
       _at(
         footC,
         infoF,
         t,
         _fit(
-          '$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}',
+          look.pebble && !medium ? 'H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}' : '$place  ·  H ${deg(w['high'] as num)}  L ${deg(w['low'] as num)}',
           W.body(14, color: white70),
+          align: align,
         ),
       ),
       if (!m.rest)
@@ -2003,27 +2039,47 @@ extension on _ClockMorphState {
   ) {
     final small = _isSmall(F);
     final big = F.height >= 260;
-    final pad = F.height * (big ? 0.12 : 0.14);
-    final left = pad * 1.15;
-    final w = F.width - left - pad;
-    final align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
+    var pad = F.height * (big ? 0.12 : 0.14);
+    var left = pad * 1.15;
+    var w = F.width - left - pad;
+    var align = Alignment.lerp(Alignment.centerLeft, Alignment.center, t)!;
     final dateStyle = widgetDateStyle.copyWith(fontSize: 12);
-    final dateC = Rect.fromLTWH(left, pad, w, 14);
+    var dateC = Rect.fromLTWH(left, pad, w, 14);
     final lineH = lines.isEmpty ? 0.0 : 20.0;
-    final timeTop = pad + 20;
-    final timeC = Rect.fromLTWH(
+    var timeTop = pad + 20;
+    var timeC = Rect.fromLTWH(
       left - 3,
       timeTop,
       w,
       F.height - pad * 0.9 - lineH - timeTop,
     );
-    final lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
+    var lineC = Rect.fromLTWH(left, F.height - pad * 0.9 - 17, w, 17);
+    // Pebble: everything centred inside the round edge; a round clock is
+    // the analog pebble (white hour, orange minute) unless picked otherwise.
+    var pebbleAnalog = false;
+    if (look.pebble) {
+      final shape = resolveShape(PebbleScope.shapeOf(context), F);
+      final pick = m.state.tileStyles[PebbleScope.tileOf(context) ?? ''];
+      pebbleAnalog = pebbleLookOf('Clock', pick, shape, F) == 'analog';
+      final r = pebbleInset(shape, F).deflateRect(Offset.zero & F);
+      final round = shape != 'pill' && shape != 'soft';
+      align = Alignment.center;
+      left = r.left;
+      w = r.width;
+      final th = math.min(r.height * (round ? 0.42 : 0.5), w * 0.36);
+      final block = 18 + th + (lines.isEmpty ? 0 : 22);
+      final top = r.top + (r.height - block) / 2;
+      dateC = Rect.fromLTWH(left, top, w, 14);
+      timeTop = top + 18;
+      timeC = Rect.fromLTWH(left, timeTop, w, th);
+      lineC = Rect.fromLTWH(left, timeC.bottom + 4, w, 17);
+    }
     Widget quiet() => _at(
       lineC,
       lineC.shift(const Offset(0, 18)),
       t,
       Align(
-        alignment: Alignment.centerLeft,
+        alignment: look.pebble ? Alignment.center : Alignment.centerLeft,
         child: Text(
           lines.first,
           maxLines: 1,
@@ -2032,6 +2088,22 @@ extension on _ClockMorphState {
         ),
       ),
     );
+    if (pebbleAnalog && (i == 0 || i == 2)) {
+      // The pebble hands rest in the circle and fade as the view opens
+      // (the full view's face fades in).
+      final d = F.shortestSide * 0.78;
+      final dialC = Rect.fromCenter(center: F.center(Offset.zero), width: d, height: d);
+      final opened = i == 2
+          ? [_at(dialC, dialF, t, CustomPaint(painter: Dial(_now)), opacity: _smooth(0.2, 0.7, t))]
+          : [
+              _at(dateC, dateF, t, _fit(widgetDate(_now), dateStyle, align: Alignment.center), opacity: _smooth(0.3, 0.8, t)),
+              _at(timeC, timeF, t, _fit(hhmm(_now), widgetTimeStyle, align: Alignment.center), opacity: _smooth(0.2, 0.7, t)),
+            ];
+      return [
+        ...opened,
+        _at(dialC, dialF, t, CustomPaint(painter: SimpleHands(_now, fade: 1 - _smooth(0, 0.45, t)))),
+      ];
+    }
     switch (i) {
       case 1: // flip
         return [

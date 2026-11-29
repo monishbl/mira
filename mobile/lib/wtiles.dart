@@ -12,6 +12,7 @@ import 'deck_state.dart';
 import 'expand.dart' show Look, MorphView;
 import 'fullscreen.dart' show skyFor;
 import 'home.dart' show playerKey;
+import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart' show EagerPan;
 
@@ -162,6 +163,171 @@ class _WMusicState extends State<WMusic> {
     ),
   );
 
+  /// Pebble: art filling the pebble · round art in a dark pill · an
+  /// Android 16 media card (picked in the long-press menu; by shape if not).
+  Widget _pebble(BuildContext context, NowPlaying? np, ImageProvider? img, bool bare, bool playing) => LayoutBuilder(
+    builder: (context, c) {
+      final size = c.biggest;
+      final shape = resolveShape(PebbleScope.shapeOf(context), size);
+      final pick = s.tileStyles[PebbleScope.tileOf(context) ?? ''];
+      final lookId = pebbleLookOf('NowPlaying', pick, shape, size);
+      final inset = pebbleInset(shape, size);
+      final accent = _tint == null ? P.accent : HSLColor.fromColor(_tint!).withLightness(0.62).withSaturation(0.75).toColor();
+      final title = np?.title ?? 'Not playing';
+      final artist = np == null ? 'Play something on your PC' : np.artist;
+      final round = shape != 'pill' && shape != 'soft';
+      final playBtn = widget.controls
+          ? _btn(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, () => s.media('PlayPause'), math.min(52, size.shortestSide * 0.26), solid: true)
+          : SizedBox.square(dimension: math.min(52, size.shortestSide * 0.26));
+      Widget art({BoxShape shape = BoxShape.circle}) => bare
+          ? const SizedBox.shrink()
+          : Container(
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(color: P.surfaceHi, shape: shape),
+              child: img == null ? Icon(Icons.music_note_rounded, color: W.ink3, size: size.shortestSide * 0.2) : Image(image: img, fit: BoxFit.cover, gaplessPlayback: true),
+            );
+      final names = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: round ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+        children: [
+          Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(round ? 14 : 16, weight: FontWeight.w700)),
+          Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(round ? 12 : 13, color: W.ink2)),
+        ],
+      );
+      switch (lookId) {
+        case 'round':
+          // Round art on the left of a dark pill; names, a thin accent
+          // progress line, and the transport.
+          final h = size.height - 2 * math.max(10.0, size.shortestSide * 0.09);
+          final pad = (size.height - h) / 2;
+          final wide = size.width - h > 340;
+          return Surface(
+            child: Padding(
+              padding: EdgeInsets.all(pad),
+              child: Row(
+                children: [
+                  SizedBox.square(dimension: h, child: art()),
+                  SizedBox(width: pad * 1.2),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        names,
+                        if (np != null && widget.controls) ...[const SizedBox(height: 10), _Progress(state: s, times: false, color: accent)],
+                      ],
+                    ),
+                  ),
+                  SizedBox(width: pad),
+                  if (widget.controls && wide) ...[
+                    _btn(Icons.skip_previous_rounded, () => s.media('Previous'), 40),
+                    const SizedBox(width: 6),
+                  ],
+                  playBtn,
+                  if (widget.controls && wide) ...[const SizedBox(width: 6), _btn(Icons.skip_next_rounded, () => s.media('Next'), 40)],
+                  SizedBox(width: pad * 0.4),
+                ],
+              ),
+            ),
+          );
+        case 'card':
+          // Android 16 media card: the art behind, names on top, the play
+          // button a white rounded square, progress and skips below.
+          final pad = math.max(18.0, size.shortestSide * 0.09);
+          final d = math.min(64.0, size.shortestSide * 0.2);
+          return Surface(
+            image: bare ? null : img,
+            bare: bare,
+            flat: img == null ? (_tint == null ? P.surface : P.tint(_tint!)) : null,
+            shade: img == null ? 0 : 0.45,
+            child: Padding(
+              padding: EdgeInsets.all(pad).add(inset),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (np != null) Text(playerName(np.player).toUpperCase(), style: W.eyebrow(10.5, color: W.ink2)),
+                            const SizedBox(height: 6),
+                            Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: W.title(22, weight: FontWeight.w700)),
+                            Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(15, color: W.ink2)),
+                          ],
+                        ),
+                      ),
+                      if (widget.controls)
+                        _Press(
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            s.media('PlayPause');
+                          },
+                          child: Container(
+                            width: d,
+                            height: d,
+                            decoration: ShapeDecoration(color: P.on, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(d * 0.32))),
+                            child: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.black, size: d * 0.5),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const Spacer(),
+                  if (widget.controls) ...[
+                    if (np != null) ...[_Progress(state: s, color: accent), const SizedBox(height: 10)],
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _btn(Icons.skip_previous_rounded, () => s.media('Previous'), 44),
+                        if (widget.onSound != null) _btn(Icons.speaker_group_rounded, widget.onSound!, 44, iconScale: 0.44),
+                        _btn(Icons.skip_next_rounded, () => s.media('Next'), 44),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        default:
+          // The art fills the pebble; names at its foot (centred in a
+          // circle), play at the top of a tall pill or in a circle's middle.
+          final tall = size.height > size.width * 1.3;
+          return Surface(
+            image: bare ? null : img,
+            bare: bare,
+            flat: img == null ? (_tint == null ? P.surface : P.tint(_tint!)) : null,
+            shade: img == null ? 0 : 0.3,
+            child: Padding(
+              padding: inset.add(EdgeInsets.all(size.shortestSide * (round ? 0.02 : 0.1))),
+              child: round
+                  ? Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (img == null && !bare) Icon(Icons.music_note_rounded, color: W.ink3, size: size.shortestSide * 0.16),
+                        playBtn,
+                        SizedBox(height: size.shortestSide * 0.05),
+                        names,
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (tall) Center(child: playBtn) else Align(alignment: Alignment.centerRight, child: playBtn),
+                        const Spacer(),
+                        if (img == null && !bare) Center(child: Icon(Icons.music_note_rounded, color: W.ink3, size: size.shortestSide * 0.3)),
+                        if (img == null && !bare) const Spacer(),
+                        names,
+                        if (np != null && widget.controls) ...[const SizedBox(height: 10), _Progress(state: s, times: false, color: accent)],
+                      ],
+                    ),
+            ),
+          );
+      }
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     _sampleArt();
@@ -171,6 +337,7 @@ class _WMusicState extends State<WMusic> {
     // Artless: leave the art's place empty (only when there is art to move).
     final bare = widget.artless && img != null;
     final playing = np?.playing ?? false;
+    if (look.pebble) return _pebble(context, np, img, bare, playing);
     return LayoutBuilder(
       builder: (context, c) {
         final size = sizeOf(c);
@@ -332,9 +499,10 @@ class _WMusicState extends State<WMusic> {
 /// Position and progress, advancing each second while playing (only this
 /// repaints).
 class _Progress extends StatefulWidget {
-  const _Progress({required this.state, this.times = true});
+  const _Progress({required this.state, this.times = true, this.color = Colors.white});
   final DeckState state;
   final bool times;
+  final Color color;
   @override
   State<_Progress> createState() => _ProgressState();
 }
@@ -379,7 +547,7 @@ class _ProgressState extends State<_Progress> {
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 950),
                     width: c.maxWidth * f,
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(2)),
+                    decoration: BoxDecoration(color: widget.color, borderRadius: BorderRadius.circular(2)),
                   ),
                 ],
               ),
@@ -702,6 +870,7 @@ class WStat extends StatelessWidget {
     builder: (context, _) {
       final m = _read();
       final style = state.tileStyle(tileId ?? '', defaultStatStyle(metric));
+      if (look.pebble) return _PebbleStat(m: m, style: style, waiting: state.stats == null && state.sensors == null, host: state.host);
       return LayoutBuilder(
         builder: (context, c) {
           final short = c.maxHeight < 110;
@@ -980,11 +1149,193 @@ class _Bars extends CustomPainter {
   bool shouldRepaint(_Bars old) => true;
 }
 
+/// Pebble: a big number in the middle, its value as a thin accent ring
+/// round a circle (or a bar along a pill); graphs keep a flat sparkline;
+/// lists (temperatures, fans) become stacked pills.
+class _PebbleStat extends StatelessWidget {
+  const _PebbleStat({required this.m, required this.style, required this.waiting, this.host});
+  final _Stat m;
+  final String style;
+  final bool waiting;
+  final String? host;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final size = c.biggest;
+      final shape = resolveShape(PebbleScope.shapeOf(context), size);
+      final round = shape != 'pill' && shape != 'soft';
+      final inset = pebbleInset(shape, size);
+      final short = size.height < 110;
+      final label = Text(
+        m.label.split(' · ').first.toUpperCase(),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: round ? TextAlign.center : TextAlign.start,
+        style: W.eyebrow(short ? 10 : 10.5),
+      );
+      if (m.value == null) {
+        return Surface(
+          child: Padding(
+            padding: inset.add(const EdgeInsets.all(12)),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: round ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+              children: [
+                if (size.shortestSide > 150) ...[
+                  SizedBox.square(dimension: size.shortestSide * 0.22, child: const BlobArt(accent: Color(0x88FFFFFF), shape: 'circle')),
+                  const SizedBox(height: 10),
+                ],
+                label,
+                const SizedBox(height: 6),
+                Text(waiting ? 'Waiting for the PC…' : 'Not on ${host ?? 'this PC'}',
+                    textAlign: round ? TextAlign.center : TextAlign.start, style: W.body(12, color: W.ink3)),
+              ],
+            ),
+          ),
+        );
+      }
+      final frac = (m.frac ?? 0).clamp(0.0, 1.0);
+      final numSize = short ? 30.0 : (size.shortestSide * (round ? 0.3 : 0.34)).clamp(30.0, 76.0);
+      final number = FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: round ? Alignment.center : Alignment.centerLeft,
+        child: Text.rich(
+          TextSpan(children: [
+            TextSpan(text: m.value, style: W.display(numSize)),
+            TextSpan(text: m.unit, style: W.display(numSize * 0.4, color: W.ink3, weight: FontWeight.w400)),
+          ]),
+        ),
+      );
+      final sub = m.sub == null || short
+          ? null
+          : Text(m.sub!, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: round ? TextAlign.center : TextAlign.start, style: W.body(11.5, color: W.ink3));
+      final gauge = style == 'gauge';
+
+      if (round) {
+        return Surface(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(painter: _Ring(frac, m.color, gauge ? 7 : 3.5)),
+              Padding(
+                padding: inset.add(EdgeInsets.all(size.shortestSide * 0.04)),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    label,
+                    SizedBox(height: size.shortestSide * 0.03),
+                    Flexible(child: number),
+                    if (style == 'graph' && m.hist.length > 1)
+                      SizedBox(height: size.shortestSide * 0.12, width: size.shortestSide * 0.5, child: CustomPaint(painter: _Spark(m.hist, m.max, m.color, flat: true)))
+                    else if (sub != null) sub,
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
+      // Pills and big squares: label and number on the left, the value as a
+      // bar (or the graph) underneath; lists as stacked pills when tall.
+      final listed = m.rows.isNotEmpty && size.height > 170;
+      final bar = SizedBox(
+        height: gauge ? 8 : 5,
+        child: LayoutBuilder(
+          builder: (context, b) => Stack(
+            children: [
+              Container(decoration: ShapeDecoration(color: W.control, shape: const StadiumBorder())),
+              Container(width: math.max(b.maxWidth * frac, gauge ? 8 : 5), decoration: ShapeDecoration(color: m.color, shape: const StadiumBorder())),
+            ],
+          ),
+        ),
+      );
+      return Surface(
+        child: Padding(
+          padding: inset.add(EdgeInsets.symmetric(horizontal: size.shortestSide * 0.06, vertical: short ? 8 : size.shortestSide * 0.1)),
+          child: short
+              ? Row(
+                  children: [
+                    Expanded(child: label),
+                    const SizedBox(width: 8),
+                    Flexible(child: number),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(children: [Expanded(child: label), if (sub != null && !listed) Flexible(child: Align(alignment: Alignment.centerRight, child: sub))]),
+                    if (listed) ...[
+                      const SizedBox(height: 10),
+                      Expanded(
+                        child: ClipRect(
+                          child: Column(
+                            children: [
+                              for (final (name, value, _, col) in m.rows.take(((size.height - 70) / 40).floor().clamp(1, 8)))
+                                Container(
+                                  height: 34,
+                                  margin: const EdgeInsets.only(bottom: 6),
+                                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                                  decoration: const ShapeDecoration(color: P.surfaceHi, shape: StadiumBorder()),
+                                  child: Row(
+                                    children: [
+                                      Container(width: 7, height: 7, decoration: BoxDecoration(color: col, shape: BoxShape.circle)),
+                                      const SizedBox(width: 10),
+                                      Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(12.5, color: W.ink))),
+                                      Text(value, style: W.body(12.5, color: W.ink2, weight: FontWeight.w500)),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ] else ...[
+                      Expanded(child: Align(alignment: Alignment.centerLeft, child: number)),
+                      if (style == 'graph' && m.hist.length > 1)
+                        SizedBox(height: size.height * 0.18, child: CustomPaint(painter: _Spark(m.hist, m.max, m.color, flat: true)))
+                      else
+                        bar,
+                    ],
+                  ],
+                ),
+        ),
+      );
+    },
+  );
+}
+
+/// A thin ring just inside a round pebble: the track, then the value from
+/// the top, clockwise, with round ends.
+class _Ring extends CustomPainter {
+  _Ring(this.frac, this.color, this.width);
+  final double frac, width;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Rect.fromCenter(center: size.center(Offset.zero), width: size.width - width * 2 - 6, height: size.height - width * 2 - 6);
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round;
+    canvas.drawOval(r, p..color = W.control);
+    if (frac > 0.001) canvas.drawArc(r, -math.pi / 2, 2 * math.pi * frac, false, p..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_Ring o) => o.frac != frac || o.color != color || o.width != width;
+}
+
 class _Spark extends CustomPainter {
-  _Spark(this.values, this.max, this.color);
+  _Spark(this.values, this.max, this.color, {this.flat = false});
   final List<double> values;
   final double max;
   final Color color;
+
+  /// Pebble: the line only (no fill, no halo).
+  final bool flat;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1001,7 +1352,7 @@ class _Spark extends CustomPainter {
       ..lineTo(size.width, size.height)
       ..lineTo(0, size.height)
       ..close();
-    canvas.drawPath(
+    if (!flat) canvas.drawPath(
       fill,
       Paint()
         ..shader = LinearGradient(
@@ -1020,7 +1371,7 @@ class _Spark extends CustomPainter {
     );
     final end = at(values.length - 1);
     canvas.drawCircle(end, 3.5, Paint()..color = color);
-    canvas.drawCircle(end, 7, Paint()..color = color.withValues(alpha: 0.25));
+    if (!flat) canvas.drawCircle(end, 7, Paint()..color = color.withValues(alpha: 0.25));
   }
 
   @override
