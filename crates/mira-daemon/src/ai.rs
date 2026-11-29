@@ -11,19 +11,47 @@ use mira_proto::{
     AiSessionDetail, AiShare, AiTask, AiTodo, AiUsage, AiWorktree,
 };
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
+/// Without inotify (other systems, or when it fails): stat the logs that
+/// changed lately this often, and walk every folder every `WALK_EVERY` looks.
+/// Only stat calls unless a log grew.
 const SCAN_EVERY: Duration = Duration::from_secs(3);
-/// Look through every folder for new logs this often (in between, only the
-/// logs that changed lately are checked).
 const WALK_EVERY: u32 = 10; // scans
-/// A log changed within this long is "hot" (checked every scan).
+/// A log changed within this long is "hot" (checked on every poll).
 const HOT_FOR: u64 = 15 * 60;
+/// With inotify: walk every folder anyway this often, in case an event was
+/// missed (a watch couldn't be added, a race while a folder was created…).
+const SAFETY_WALK: Duration = Duration::from_secs(300);
+/// Statuses age with time ("working" → idle, "Running Bash for 2m"): the
+/// overview is rebuilt this often even when no log changed.
+const REBUILD_EVERY: Duration = Duration::from_secs(30);
+/// Claude streams a reply line by line: wait this long after the first
+/// write so a burst is read in one go, and leave this gap between scans.
+/// While sessions are busy that is one scan (and totals rebuild) every 2 s
+/// at most: quicker than the old 3 s poll, and no busier.
+const SETTLE: Duration = Duration::from_millis(300);
+const SCAN_GAP: Duration = Duration::from_millis(1700);
+/// How often saved log states are brought up to date (each is rewritten
+/// only when it is `SAVE_AFTER` s or `SAVE_BYTES` behind: a restart then
+/// re-reads at most that much of a log).
+const SAVE_EVERY: Duration = Duration::from_secs(60);
+const SAVE_AFTER: u64 = 300;
+const SAVE_BYTES: u64 = 8 << 20;
+/// Bytes before the resume point kept to check that a log is still the
+/// file we read (not rewritten in place) before reading on.
+const TAIL: usize = 64;
+/// Read size: a first look at a huge log doesn't need it all in memory.
+const CHUNK: usize = 1 << 20;
+/// Saved state format; anything else is ignored (and read again).
+const RECORD_V: u32 = 1;
 /// Sessions untouched for longer than this aren't shown.
 const SHOW_FOR: Duration = Duration::from_secs(12 * 3600);
 /// Logs read for usage statistics.
@@ -80,13 +108,36 @@ fn cost(u: &Use) -> f64 {
         / 1e6
 }
 
-#[derive(Default)]
+/// Everything learnt from one log, saved across restarts so a start reads
+/// only what was appended since (see `Ai::save`).
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct FileState {
+    /// Bytes read, a trailing partial line included. Saved as the resume
+    /// point (`done`) instead.
+    #[serde(skip)]
     offset: u64,
     /// Last modified (unix secs), at the last look.
     mtime: u64,
-    /// Untouched for longer than sessions are shown: only `uses` is kept.
-    cold: bool,
+    /// Device and inode at the last look (0: unknown). Another file under
+    /// the same name is read again from the start.
+    dev: u64,
+    ino: u64,
+    /// The last bytes before the resume point, compared with the file
+    /// before reading on: a log rewritten in place is read from the start.
+    tail: Vec<u8>,
+    /// Only `uses` is known (taken over from the old usage cache): read it
+    /// again from the start once it changes, for the rest.
+    lite: bool,
+    /// Compared with the file since it was loaded from disk.
+    #[serde(skip)]
+    verified: bool,
+    /// Resume point and time (unix secs, 0: never) of the last save.
+    #[serde(skip)]
+    saved_done: u64,
+    #[serde(skip)]
+    saved_at: u64,
+    #[serde(skip)]
     partial: Vec<u8>,
     /// Claude Code profile: "claude", "claude-sol"…
     profile: String,
@@ -112,8 +163,12 @@ struct FileState {
     turn_ended: bool,
     /// "default", "acceptEdits", "plan", "bypassPermissions", "auto".
     permission_mode: String,
+    #[serde(with = "use_rows")]
     uses: Vec<Use>,
-    by_msg: HashMap<String, usize>,
+    /// Message id (hashed: 8 bytes instead of a 30-byte string per reply)
+    /// → its entry in `uses`.
+    #[serde(with = "msg_index")]
+    by_msg: HashMap<u64, usize>,
     recent: VecDeque<AiEvent>,
     files: Vec<String>,
     todos: Vec<AiTodo>,
@@ -124,76 +179,174 @@ struct FileState {
 }
 
 impl FileState {
-    /// Long untouched: keep only its token usage.
-    fn go_cold(&mut self) {
-        *self = FileState {
-            offset: self.offset,
-            mtime: self.mtime,
-            cold: true,
-            profile: std::mem::take(&mut self.profile),
-            sub: self.sub,
-            session_id: std::mem::take(&mut self.session_id),
-            last_ts: self.last_ts,
-            uses: std::mem::take(&mut self.uses),
+    fn new(profile: &str, sub: bool, id: (u64, u64)) -> Self {
+        Self {
+            profile: profile.to_string(),
+            sub,
+            dev: id.0,
+            ino: id.1,
+            verified: true,
             ..Default::default()
-        };
-        self.uses.shrink_to_fit();
+        }
+    }
+
+    /// Where reading resumes after a restart: the end of the last whole line.
+    fn done(&self) -> u64 {
+        self.offset - self.partial.len() as u64
     }
 }
 
-/// Usage generation, minute, tokens today, tokens in 5 h, the breakdown.
-type Totals = (u64, u64, u64, u64, AiUsage);
+/// Uses saved as rows (`[ts, model, input, output, cache read, cache
+/// write]`): half the size of objects, and most of a saved state.
+mod use_rows {
+    use super::Use;
+    use serde::{Deserialize, Deserializer, Serializer};
 
-/// Token usage of cold logs on disk (~/.cache/mira/ai-usage.json), keyed by
-/// path, valid while the log's size and mtime are unchanged.
-#[derive(Default)]
-struct UsageCache {
-    entries: HashMap<PathBuf, CachedLog>,
-    dirty: bool,
+    pub fn serialize<S: Serializer>(v: &[Use], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(
+            v.iter()
+                .map(|u| (u.ts, &u.model, u.input, u.output, u.cache_read, u.cache_write)),
+        )
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Use>, D::Error> {
+        let rows = Vec::<(u64, String, u64, u64, u64, u64)>::deserialize(d)?;
+        Ok(rows
+            .into_iter()
+            .map(|(ts, model, input, output, cache_read, cache_write)| Use {
+                ts,
+                model,
+                input,
+                output,
+                cache_read,
+                cache_write,
+            })
+            .collect())
+    }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct CachedLog {
+/// `by_msg` saved as `[[hash, index], …]` in index order.
+mod msg_index {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::HashMap;
+
+    pub fn serialize<S: Serializer>(m: &HashMap<u64, usize>, s: S) -> Result<S::Ok, S::Error> {
+        let mut v: Vec<(u64, usize)> = m.iter().map(|(k, i)| (*k, *i)).collect();
+        v.sort_unstable_by_key(|x| x.1);
+        s.collect_seq(v)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<u64, usize>, D::Error> {
+        Ok(Vec::<(u64, usize)>::deserialize(d)?.into_iter().collect())
+    }
+}
+
+/// FNV-1a: a stable hash (std's may change between Rust releases, and these
+/// are saved).
+fn fnv(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, x| {
+        (h ^ *x as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// One saved log state, in `<cache>/mira/ai-logs/<hash of path>.json`: one
+/// file per log, so a save rewrites only the logs that moved on.
+#[derive(serde::Serialize)]
+struct RecordOut<'a> {
+    v: u32,
+    path: &'a Path,
+    done: u64,
+    st: &'a FileState,
+}
+
+#[derive(serde::Deserialize)]
+struct RecordIn {
+    v: u32,
+    path: PathBuf,
+    done: u64,
+    st: FileState,
+}
+
+/// The usage cache of earlier versions (`ai-usage.json`): token usage of
+/// logs untouched for a while, valid while size and mtime are unchanged.
+#[derive(serde::Deserialize)]
+struct OldCachedLog {
     len: u64,
     mtime: u64,
     uses: Vec<Use>,
 }
 
-impl UsageCache {
-    fn path() -> Option<PathBuf> {
-        directories::BaseDirs::new().map(|d| d.cache_dir().join("mira/ai-usage.json"))
-    }
+/// Usage generation, minute, tokens today, tokens in 5 h, the breakdown.
+type Totals = (u64, u64, u64, u64, AiUsage);
 
-    fn load() -> Self {
-        let entries = Self::path()
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        Self { entries, dirty: false }
-    }
+/// A log to look at.
+struct Log {
+    path: PathBuf,
+    profile: String,
+    sub: bool,
+}
 
-    fn take(&mut self, p: &Path, len: u64, mtime: u64) -> Option<Vec<Use>> {
-        self.entries.remove(p).filter(|c| c.len == len && c.mtime == mtime).map(|c| c.uses)
-    }
+/// What the scanner should look at next (filled by the inotify thread).
+#[derive(Default)]
+struct Pending {
+    /// Every folder (an event was lost, or watching failed).
+    walk: bool,
+    /// Watching stopped working: poll instead.
+    poll: bool,
+    /// Folders whose logs came or went: (folder, root index).
+    dirs: HashSet<(PathBuf, usize)>,
+    /// Logs that changed: path → (root index, sub-agent log).
+    logs: HashMap<PathBuf, (usize, bool)>,
+}
 
-    /// Writes every cold log's usage (the in-memory state is the truth).
-    fn save(&mut self, files: &HashMap<PathBuf, FileState>) {
-        self.dirty = false;
-        self.entries.clear();
-        let out: HashMap<&PathBuf, CachedLog> = files
-            .iter()
-            .filter(|(_, f)| f.cold)
-            .map(|(p, f)| (p, CachedLog { len: f.offset, mtime: f.mtime, uses: f.uses.clone() }))
-            .collect();
-        let Some(path) = Self::path() else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("tmp");
-        if serde_json::to_vec(&out).is_ok_and(|b| std::fs::write(&tmp, b).is_ok()) {
-            let _ = std::fs::rename(tmp, path);
-        }
+/// One scan's work.
+#[derive(Default)]
+struct Job {
+    walk: bool,
+    /// Logs that changed lately (polling mode).
+    hot: bool,
+    dirs: Vec<(PathBuf, usize)>,
+    logs: Vec<Log>,
+}
+
+/// How to bring a log's state up to date.
+enum Plan {
+    /// Unchanged.
+    Skip,
+    /// Check `tail` ends at `done`, then read on from `offset`.
+    Resume { offset: u64, done: u64, tail: Vec<u8> },
+    /// Read it from the start.
+    Fresh,
+}
+
+/// Size, mtime and (device, inode) of a file.
+struct Stat {
+    len: u64,
+    mtime: u64,
+    id: (u64, u64),
+}
+
+fn stat(meta: &std::fs::Metadata) -> Stat {
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let id = (0, 0);
+    Stat {
+        len: meta.len(),
+        mtime: meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs()),
+        id,
     }
+}
+
+fn is_jsonl(p: &Path) -> bool {
+    p.extension().and_then(|x| x.to_str()) == Some("jsonl")
 }
 
 /// From Claude Code hooks: a session is waiting on you with this message.
@@ -208,12 +361,24 @@ pub struct HookState {
 pub struct Ai {
     /// Every `~/.claude*/projects` (Claude Code can run with other config dirs).
     roots: Vec<PathBuf>,
+    /// Profile of each root: "claude", "claude-sol"…
+    profiles: Vec<String>,
+    /// Where log states are kept across restarts (`~/.cache/mira`), so a
+    /// start reads only what was appended meanwhile, not gigabytes of logs.
+    store: Option<PathBuf>,
     files: Mutex<HashMap<PathBuf, FileState>>,
-    /// Usage of logs not touched for a while, kept across restarts so a
-    /// start doesn't re-read gigabytes of old logs.
-    cache: Mutex<UsageCache>,
+    /// Saved states whose log wasn't under its name at start, by (device,
+    /// inode): taken over if the log turns up elsewhere in the first walk.
+    orphans: Mutex<HashMap<(u64, u64), (PathBuf, FileState)>>,
+    /// The old usage cache was found: removed once its usage is saved anew.
+    old_cache: std::sync::atomic::AtomicBool,
+    /// Logs and folders that changed (inotify), and the scanner's wake-up.
+    pending: Mutex<Pending>,
+    wake: tokio::sync::Notify,
+    /// Bytes read from logs (their tails too, when checking them).
+    bytes_read: AtomicU64,
     /// Bumped whenever token usage changes (the totals are reused otherwise).
-    uses_gen: std::sync::atomic::AtomicU64,
+    uses_gen: AtomicU64,
     totals: Mutex<Option<Totals>>,
     pub hooks: Mutex<HookState>,
     pub overview: watch::Sender<AiOverview>,
@@ -365,6 +530,17 @@ fn local_day(ts: u64) -> (i64, String) {
     )
 }
 
+/// Local day number of a unix time (`local_day` without the name).
+fn local_day_num(ts: u64) -> i64 {
+    use chrono::{Local, TimeZone};
+    Local
+        .timestamp_opt(ts as i64, 0)
+        .single()
+        .unwrap_or_else(Local::now)
+        .date_naive()
+        .to_epoch_days() as i64
+}
+
 /// 5-hour windows the way Claude's limits work: a window starts at the first
 /// message (rounded down to the hour) and lasts 5 hours.
 fn current_block(mut ts: Vec<u64>, now: u64) -> Option<(u64, u64)> {
@@ -437,10 +613,21 @@ impl Ai {
             .filter(|p| p.is_dir())
             .collect();
         roots.sort();
+        let store = directories::BaseDirs::new().map(|d| d.cache_dir().join("mira"));
+        Self::with(roots, store)
+    }
+
+    fn with(roots: Vec<PathBuf>, store: Option<PathBuf>) -> Self {
         Self {
+            profiles: roots.iter().map(|r| profile_of(r)).collect(),
             roots,
+            store,
             files: Mutex::new(HashMap::new()),
-            cache: Mutex::new(UsageCache::load()),
+            orphans: Mutex::new(HashMap::new()),
+            old_cache: Default::default(),
+            pending: Mutex::new(Pending::default()),
+            wake: tokio::sync::Notify::new(),
+            bytes_read: AtomicU64::new(0),
             uses_gen: Default::default(),
             totals: Mutex::new(None),
             hooks: Mutex::new(HookState::default()),
@@ -461,87 +648,390 @@ impl Ai {
             .collect()
     }
 
-    /// Reads new lines from changed session and sub-agent logs: every log
-    /// when `walk`, else only the ones that changed lately. Says whether
-    /// anything was read.
-    fn scan(&self, walk: bool) -> bool {
+    fn records(&self) -> Option<PathBuf> {
+        self.store.as_ref().map(|s| s.join("ai-logs"))
+    }
+
+    fn record_name(log: &Path) -> String {
+        format!("{:016x}.json", fnv(log.as_os_str().as_encoded_bytes()))
+    }
+
+    fn delete_record(&self, log: &Path) {
+        if let Some(dir) = self.records() {
+            let _ = std::fs::remove_file(dir.join(Self::record_name(log)));
+        }
+    }
+
+    /// Saved log states, before the first walk (and, once, the usage cache
+    /// of earlier versions).
+    fn load(&self) {
+        let Some(store) = &self.store else { return };
         let t = now();
-        let cutoff = t.saturating_sub(USAGE_FOR.as_secs());
-        let mut files = self.files.lock().unwrap();
-        let mut cache = self.cache.lock().unwrap();
-        let mut changed = false;
-        let mut visit = |p: PathBuf, profile: &str, sub: bool, files: &mut HashMap<PathBuf, FileState>| {
-            let Ok(meta) = std::fs::metadata(&p) else { return };
-            let mtime = meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-            if mtime < cutoff {
-                return;
+        let mut files = HashMap::new();
+        let mut orphans = HashMap::new();
+        let dir = store.join("ai-logs");
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            let name = e.file_name();
+            let rec = (p.extension().and_then(|x| x.to_str()) == Some("json"))
+                .then(|| std::fs::read(&p).ok())
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<RecordIn>(&b).ok())
+                .filter(|r| r.v == RECORD_V && *Self::record_name(&r.path) == *name);
+            // Unreadable, another format, or a save cut short (.tmp).
+            let Some(rec) = rec else {
+                let _ = std::fs::remove_file(&p);
+                continue;
+            };
+            let mut st = rec.st;
+            st.offset = rec.done;
+            st.saved_done = rec.done;
+            st.saved_at = t;
+            st.verified = false;
+            if rec.path.exists() {
+                files.insert(rec.path, st);
+            } else if st.ino != 0 {
+                orphans.insert((st.dev, st.ino), (rec.path, st));
+            } else {
+                let _ = std::fs::remove_file(&p);
             }
-            let st = files.entry(p.clone()).or_insert_with(|| {
-                // Seen before and unchanged: its usage, without reading it.
-                match cache.take(&p, meta.len(), mtime) {
-                    Some(uses) => FileState { offset: meta.len(), mtime, cold: true, uses, profile: profile.to_string(), sub, ..Default::default() },
-                    None => FileState { profile: profile.to_string(), sub, ..Default::default() },
-                }
-            });
-            if meta.len() < st.offset {
-                *st = FileState { profile: profile.to_string(), sub, ..Default::default() }; // rewritten
+        }
+        let old = store.join("ai-usage.json");
+        if let Some(entries) = std::fs::read(&old)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<HashMap<PathBuf, OldCachedLog>>(&b).ok())
+        {
+            self.old_cache.store(true, Ordering::Relaxed);
+            for (p, c) in entries {
+                files.entry(p).or_insert_with(|| FileState {
+                    offset: c.len,
+                    mtime: c.mtime,
+                    lite: true,
+                    uses: c.uses,
+                    ..Default::default()
+                });
             }
-            if meta.len() > st.offset {
-                if st.cold {
-                    // Woken up: read it again from the start for its state.
-                    *st = FileState { profile: profile.to_string(), sub, ..Default::default() };
-                }
-                read_new(&p, st);
-                changed = true;
-                self.uses_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            st.mtime = mtime;
-            if !st.cold && t.saturating_sub(mtime) > SHOW_FOR.as_secs() {
-                st.go_cold();
-                cache.dirty = true;
-            }
+        } else if old.exists() {
+            let _ = std::fs::remove_file(&old);
+        }
+        *self.files.lock().unwrap() = files;
+        *self.orphans.lock().unwrap() = orphans;
+    }
+
+    /// Writes the log states that moved on (`all`: every one not saved
+    /// yet, for shutdown), each to its own file, atomically (tmp + rename).
+    /// Serialized under the lock, written without it.
+    pub fn save(&self, all: bool) {
+        let Some(dir) = self.records() else { return };
+        let t = now();
+        let out: Vec<(PathBuf, Vec<u8>)> = {
+            let mut files = self.files.lock().unwrap();
+            files
+                .iter_mut()
+                .filter(|(_, f)| {
+                    let behind = f.done().abs_diff(f.saved_done);
+                    f.saved_at == 0
+                        || (behind > 0
+                            && (all
+                                || t.saturating_sub(f.saved_at) >= SAVE_AFTER
+                                || behind >= SAVE_BYTES))
+                })
+                .filter_map(|(p, f)| {
+                    let rec = RecordOut {
+                        v: RECORD_V,
+                        path: p,
+                        done: f.done(),
+                        st: f,
+                    };
+                    let b = serde_json::to_vec(&rec).ok()?;
+                    f.saved_done = f.done();
+                    f.saved_at = t;
+                    Some((p.clone(), b))
+                })
+                .collect()
         };
-        if walk {
-            for root in &self.roots {
-                let profile = profile_of(root);
-                let Ok(projects) = std::fs::read_dir(root) else { continue };
-                for proj in projects.flatten() {
-                    let Ok(entries) = std::fs::read_dir(proj.path()) else { continue };
-                    for e in entries.flatten() {
-                        let p = e.path();
-                        if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
-                            visit(p, &profile, false, &mut files);
-                        } else if p.is_dir() {
-                            // <session>/subagents/agent-*.jsonl
-                            if let Ok(subs) = std::fs::read_dir(p.join("subagents")) {
-                                for s in subs.flatten() {
-                                    let sp = s.path();
-                                    if sp.extension().and_then(|x| x.to_str()) == Some("jsonl") {
-                                        visit(sp, &profile, true, &mut files);
-                                    }
-                                }
-                            }
-                        }
+        if out.is_empty() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        for (p, b) in out {
+            let path = dir.join(Self::record_name(&p));
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+        if self.old_cache.swap(false, Ordering::Relaxed)
+            && let Some(store) = &self.store
+        {
+            // Its usage is in the new records now.
+            let _ = std::fs::remove_file(store.join("ai-usage.json"));
+        }
+    }
+
+    /// Logs in a project folder (and its sessions' `subagents/`), or in one
+    /// `subagents/` folder.
+    fn walk_dir(&self, dir: &Path, root: usize, out: &mut Vec<Log>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let profile = &self.profiles[root];
+        let subs = dir.file_name().is_some_and(|n| n == "subagents");
+        for e in entries.flatten() {
+            let p = e.path();
+            if is_jsonl(&p) {
+                out.push(Log { path: p, profile: profile.clone(), sub: subs });
+            } else if !subs && p.is_dir() {
+                // <session>/subagents/agent-*.jsonl
+                for s in std::fs::read_dir(p.join("subagents")).into_iter().flatten().flatten() {
+                    let sp = s.path();
+                    if is_jsonl(&sp) {
+                        out.push(Log { path: sp, profile: profile.clone(), sub: true });
                     }
                 }
             }
-            let before = files.len();
-            files.retain(|p, f| f.mtime >= cutoff && p.exists());
-            changed |= files.len() != before;
-            if cache.dirty {
-                cache.save(&files);
-            }
-        } else {
-            let hot: Vec<(PathBuf, String, bool)> = files
-                .iter()
-                .filter(|(_, f)| t.saturating_sub(f.mtime) < HOT_FOR)
-                .map(|(p, f)| (p.clone(), f.profile.clone(), f.sub))
-                .collect();
-            for (p, profile, sub) in hot {
-                visit(p, &profile, sub, &mut files);
+        }
+    }
+
+    /// Brings the logs of `job` up to date (and forgets logs that are gone
+    /// or too old). No lock is held while reading or listing folders. Says
+    /// whether anything changed.
+    fn scan(&self, job: Job) -> bool {
+        let started = Instant::now();
+        let t = now();
+        let cutoff = t.saturating_sub(USAGE_FOR.as_secs());
+        let mut logs = job.logs;
+        if job.walk {
+            for (i, root) in self.roots.iter().enumerate() {
+                for proj in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                    self.walk_dir(&proj.path(), i, &mut logs);
+                }
             }
         }
+        for (dir, root) in &job.dirs {
+            self.walk_dir(dir, *root, &mut logs);
+        }
+        if job.hot {
+            let files = self.files.lock().unwrap();
+            logs.extend(
+                files
+                    .iter()
+                    .filter(|(_, f)| t.saturating_sub(f.mtime) < HOT_FOR)
+                    .map(|(p, f)| Log { path: p.clone(), profile: f.profile.clone(), sub: f.sub }),
+            );
+        }
+        logs.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        logs.dedup_by(|a, b| a.path == b.path);
+
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let mut gone: HashSet<PathBuf> = HashSet::new();
+        let mut todo: Vec<(Log, Stat)> = Vec::new();
+        for log in logs {
+            match std::fs::metadata(&log.path) {
+                Ok(m) => {
+                    let s = stat(&m);
+                    seen.insert(log.path.clone());
+                    if s.mtime >= cutoff {
+                        todo.push((log, s));
+                    }
+                }
+                Err(_) => {
+                    gone.insert(log.path);
+                }
+            }
+        }
+        // Most recent first: the sessions on screen are ready first.
+        todo.sort_by_key(|a| std::cmp::Reverse(a.1.mtime));
+        let mut changed = false;
+        let (mut last_pub, mut last_save) = (started, started);
+        let mut on_screen = true;
+        for (log, s) in todo {
+            if on_screen && t.saturating_sub(s.mtime) >= SHOW_FOR.as_secs() {
+                on_screen = false;
+                // A long first read: show the sessions before the old logs.
+                if changed && started.elapsed() > Duration::from_millis(300) {
+                    self.publish();
+                    last_pub = Instant::now();
+                }
+            }
+            changed |= self.visit(&log, &s);
+            if changed && last_pub.elapsed() > Duration::from_secs(2) {
+                self.publish();
+                last_pub = Instant::now();
+            }
+            if last_save.elapsed() > Duration::from_secs(10) {
+                // Keep what a long first read has done so far.
+                self.save(false);
+                last_save = Instant::now();
+            }
+        }
+
+        let mut removed = Vec::new();
+        {
+            let scope: Vec<&PathBuf> = job.dirs.iter().map(|(d, _)| d).collect();
+            let mut files = self.files.lock().unwrap();
+            files.retain(|p, f| {
+                let unseen = !seen.contains(p);
+                let keep = f.mtime >= cutoff
+                    && !gone.contains(p)
+                    && !(unseen && (job.walk || scope.iter().any(|d| p.starts_with(d))));
+                if !keep {
+                    removed.push(p.clone());
+                }
+                keep
+            });
+        }
+        if job.walk {
+            // Saved states whose log never turned up.
+            let orphans = std::mem::take(&mut *self.orphans.lock().unwrap());
+            for (p, _) in orphans.into_values() {
+                self.delete_record(&p);
+            }
+        }
+        for p in &removed {
+            self.delete_record(p);
+        }
+        if !removed.is_empty() {
+            self.uses_gen.fetch_add(1, Ordering::Relaxed);
+            changed = true;
+        }
         changed
+    }
+
+    /// Brings one log's state up to date. Says whether anything was read.
+    fn visit(&self, log: &Log, s: &Stat) -> bool {
+        let mut stale = None;
+        let plan = {
+            let mut files = self.files.lock().unwrap();
+            match files.get_mut(&log.path) {
+                Some(st) => {
+                    if st.profile != log.profile {
+                        st.profile = log.profile.clone();
+                    }
+                    st.sub = log.sub;
+                    plan_for(st, s)
+                }
+                None => {
+                    // Moved here (the folder was renamed)? Carry on with it.
+                    let orphan = (s.id != (0, 0))
+                        .then(|| self.orphans.lock().unwrap().remove(&s.id))
+                        .flatten();
+                    match orphan {
+                        Some((old, mut st)) => {
+                            st.profile = log.profile.clone();
+                            st.sub = log.sub;
+                            st.saved_at = 0; // saved under its new name
+                            let plan = plan_for(&st, s);
+                            files.insert(log.path.clone(), st);
+                            stale = Some(old);
+                            plan
+                        }
+                        None => Plan::Fresh,
+                    }
+                }
+            }
+        };
+        if let Some(old) = stale {
+            self.delete_record(&old);
+        }
+        let touch = |files: &mut HashMap<PathBuf, FileState>| {
+            if let Some(st) = files.get_mut(&log.path) {
+                st.mtime = s.mtime;
+                st.verified = true;
+                (st.dev, st.ino) = s.id;
+            }
+        };
+        match plan {
+            Plan::Skip => {
+                touch(&mut self.files.lock().unwrap());
+                false
+            }
+            Plan::Fresh => self.read_fresh(log, s),
+            Plan::Resume { offset, done, tail } => {
+                let Ok(mut f) = File::open(&log.path) else {
+                    return false;
+                };
+                let same = f.metadata().is_ok_and(|m| stat(&m).id == s.id);
+                if !same || !self.tail_matches(&mut f, done, &tail) {
+                    return self.read_fresh(log, s);
+                }
+                let n = self.read_from(&mut f, offset, s, |chunk| {
+                    if let Some(st) = self.files.lock().unwrap().get_mut(&log.path) {
+                        lines_in(st, chunk);
+                    }
+                });
+                touch(&mut self.files.lock().unwrap());
+                if n > 0 {
+                    self.uses_gen.fetch_add(1, Ordering::Relaxed);
+                }
+                n > 0
+            }
+        }
+    }
+
+    /// Reads a log from the start into a new state (out of the map, so no
+    /// lock is held meanwhile; the old state stays on screen until then).
+    fn read_fresh(&self, log: &Log, s: &Stat) -> bool {
+        let mut st = FileState::new(&log.profile, log.sub, s.id);
+        if let Ok(mut f) = File::open(&log.path) {
+            if let Ok(m) = f.metadata() {
+                (st.dev, st.ino) = stat(&m).id; // what is actually read
+            }
+            self.read_from(&mut f, 0, s, |chunk| lines_in(&mut st, chunk));
+        }
+        st.mtime = s.mtime;
+        self.files.lock().unwrap().insert(log.path.clone(), st);
+        self.uses_gen.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Does the file still hold `tail` just before `done`?
+    fn tail_matches(&self, f: &mut File, done: u64, tail: &[u8]) -> bool {
+        if tail.is_empty() {
+            return true; // nothing read yet
+        }
+        let mut b = vec![0; tail.len()];
+        let ok = f.seek(SeekFrom::Start(done - tail.len() as u64)).is_ok()
+            && f.read_exact(&mut b).is_ok();
+        self.bytes_read.fetch_add(b.len() as u64, Ordering::Relaxed);
+        ok && b == tail
+    }
+
+    /// Reads `f` from `from` to its end, a chunk at a time. Returns the
+    /// bytes read.
+    fn read_from(&self, f: &mut File, from: u64, s: &Stat, mut each: impl FnMut(&[u8])) -> u64 {
+        if f.seek(SeekFrom::Start(from)).is_err() {
+            return 0;
+        }
+        let ahead = s.len.saturating_sub(from);
+        // Small appends get a small buffer (most reads are a few lines).
+        let mut buf = vec![0u8; (ahead as usize).clamp(16 << 10, CHUNK)];
+        let mut total = 0u64;
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    total += n as u64;
+                    each(&buf[..n]);
+                }
+            }
+        }
+        self.bytes_read.fetch_add(total, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        if now().saturating_sub(s.mtime) > SHOW_FOR.as_secs() && total > CHUNK as u64 {
+            // An old log read once (first start): don't let it push the
+            // user's files out of the page cache.
+            use std::os::fd::AsRawFd;
+            unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        }
+        total
+    }
+
+    fn publish(&self) {
+        let ov = self.build();
+        self.overview.send_if_modified(|cur| {
+            let changed = *cur != ov;
+            *cur = ov;
+            changed
+        });
     }
 
     fn session_of(
@@ -682,8 +1172,14 @@ impl Ai {
             .collect();
         let mut profiles: HashMap<&str, AiProfileUse> = HashMap::new();
         let mut stamps: HashMap<&str, Vec<u64>> = HashMap::new();
+        // The local day of each minute, looked up once: replies come many a
+        // minute, and the time zone lookup is most of a rebuild otherwise
+        // (offsets change on whole minutes).
+        let mut minute_day: HashMap<u64, i64> = HashMap::new();
         for (p, x) in all {
-            let (day, _) = local_day(x.ts);
+            let day = *minute_day
+                .entry(x.ts / 60)
+                .or_insert_with(|| local_day_num(x.ts));
             let c = cost(x);
             let back = today - day;
             if (0..7).contains(&back) {
@@ -745,26 +1241,32 @@ impl Ai {
     }
 
     /// Everything about one session: activity, agents, worktrees, tasks.
+    /// The lock is held only to copy state out: meta files and git run
+    /// without it.
     pub fn detail(&self, id: &str) -> Option<AiSessionDetail> {
-        let files = self.files.lock().unwrap();
-        let (path, f) = files.iter().find(|(_, f)| !f.sub && f.session_id == id)?;
         let t = now();
-        let mut d = AiSessionDetail {
-            id: id.to_string(),
-            cwd: f.cwd.clone(),
-            permission_mode: f.permission_mode.clone(),
-            started: f.first_ts,
-            tokens_total: f.uses.iter().map(|u| u.tokens()).sum(),
-            cost_total: f.uses.iter().map(cost).sum(),
-            prompts: f.prompts.iter().cloned().collect(),
-            recent: f.recent.iter().rev().cloned().collect(),
-            files: f.files.iter().rev().cloned().collect(),
-            todos: f.todos.clone(),
-            background: f.background.iter().map(|(_, t)| t.clone()).rev().collect(),
-            ..Default::default()
+        let (path, mut d) = {
+            let files = self.files.lock().unwrap();
+            let (path, f) = files.iter().find(|(_, f)| !f.sub && f.session_id == id)?;
+            let d = AiSessionDetail {
+                id: id.to_string(),
+                cwd: f.cwd.clone(),
+                permission_mode: f.permission_mode.clone(),
+                started: f.first_ts,
+                tokens_total: f.uses.iter().map(|u| u.tokens()).sum(),
+                cost_total: f.uses.iter().map(cost).sum(),
+                prompts: f.prompts.iter().cloned().collect(),
+                recent: f.recent.iter().rev().cloned().collect(),
+                files: f.files.iter().rev().cloned().collect(),
+                todos: f.todos.clone(),
+                background: f.background.iter().map(|(_, t)| t.clone()).rev().collect(),
+                ..Default::default()
+            };
+            (path.clone(), d)
         };
         // Sub-agents: <session>/subagents/agent-<id>.{jsonl,meta.json}
         let dir = path.with_extension("").join("subagents");
+        let mut metas: Vec<(String, Value)> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
                 let p = e.path();
@@ -782,12 +1284,18 @@ impl Ai {
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
+                metas.push((aid.to_string(), meta));
+            }
+        }
+        {
+            let files = self.files.lock().unwrap();
+            for (aid, meta) in metas {
                 let log = files.get(&dir.join(format!("agent-{aid}.jsonl")));
                 let last = log.map(|l| l.last_ts).unwrap_or(0);
                 let finished = meta["finished"].as_bool() == Some(true);
                 let running = !finished && t.saturating_sub(last) < 300;
                 d.agents.push(AiAgent {
-                    id: aid.to_string(),
+                    id: aid,
                     kind: meta["agentType"].as_str().unwrap_or("agent").to_string(),
                     description: meta["description"].as_str().unwrap_or_default().to_string(),
                     model: meta["model"]
@@ -822,9 +1330,9 @@ impl Ai {
                 .then(b.last_activity.cmp(&a.last_activity))
         });
         // Git worktrees of the session's repo.
-        if !f.cwd.is_empty()
+        if !d.cwd.is_empty()
             && let Ok(out) = std::process::Command::new("git")
-                .args(["-C", &f.cwd, "worktree", "list", "--porcelain"])
+                .args(["-C", &d.cwd, "worktree", "list", "--porcelain"])
                 .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -884,31 +1392,114 @@ impl Ai {
         self.overview.send_replace(self.build());
     }
 
+    /// Saves every log state that isn't saved yet (call at shutdown; the
+    /// scanner also saves on its own every `SAVE_EVERY`).
+    pub fn persist(&self) {
+        self.save(true);
+    }
+
+    /// The scanner: inotify wakes it when a log changes (Linux); elsewhere,
+    /// or if watching fails, it polls with stat calls.
     pub fn spawn(self: std::sync::Arc<Self>) {
         if !self.available() {
             return;
         }
         tokio::spawn(async move {
+            // Watch before the first walk, so nothing written meanwhile is
+            // missed.
+            let me = self.clone();
+            let mut watching = tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "linux")]
+                let ok = inotify::start(me.clone());
+                #[cfg(not(target_os = "linux"))]
+                let ok = false;
+                me.load();
+                ok
+            })
+            .await
+            .unwrap_or(false);
+            let mut job = Job {
+                walk: true,
+                ..Default::default()
+            };
             let mut n: u32 = 0;
+            let mut last_walk = Instant::now();
+            let mut last_build = Instant::now();
+            let mut last_save = Instant::now();
+            let mut woke = false;
             loop {
+                let walk = job.walk;
+                let rebuild = walk || last_build.elapsed() >= REBUILD_EVERY;
+                let save = last_save.elapsed() >= SAVE_EVERY;
                 let me = self.clone();
-                let walk = n.is_multiple_of(WALK_EVERY);
-                n = n.wrapping_add(1);
-                let ov = tokio::task::spawn_blocking(move || {
-                    let changed = me.scan(walk);
+                let built = tokio::task::spawn_blocking(move || {
+                    let changed = me.scan(job);
                     // Statuses age with time ("working" → idle): rebuild on
-                    // changes, and every walk anyway.
-                    (changed || walk).then(|| me.build())
+                    // changes, and every so often anyway.
+                    let build = changed || rebuild;
+                    if build {
+                        me.publish();
+                    }
+                    if save {
+                        me.save(false);
+                    }
+                    build
                 })
-                .await;
-                if let Ok(Some(ov)) = ov {
-                    self.overview.send_if_modified(|cur| {
-                        let changed = *cur != ov;
-                        *cur = ov;
-                        changed
-                    });
+                .await
+                .unwrap_or(false);
+                let now = Instant::now();
+                if walk {
+                    last_walk = now;
                 }
-                tokio::time::sleep(SCAN_EVERY).await;
+                if built {
+                    last_build = now;
+                }
+                if save {
+                    last_save = now;
+                }
+                if watching {
+                    if woke {
+                        // The rest of a burst is read together next time.
+                        tokio::time::sleep(SCAN_GAP).await;
+                    }
+                    let next = (last_walk + SAFETY_WALK)
+                        .min(last_build + REBUILD_EVERY)
+                        .min(last_save + SAVE_EVERY);
+                    woke = tokio::select! {
+                        _ = self.wake.notified() => true,
+                        _ = tokio::time::sleep_until(next.into()) => false,
+                    };
+                    if woke {
+                        tokio::time::sleep(SETTLE).await;
+                    }
+                    let p = std::mem::take(&mut *self.pending.lock().unwrap());
+                    if p.poll {
+                        tracing::warn!("Claude Code logs: inotify stopped; polling instead");
+                        watching = false;
+                    }
+                    job = Job {
+                        walk: p.walk || p.poll || last_walk.elapsed() >= SAFETY_WALK,
+                        hot: false,
+                        dirs: p.dirs.into_iter().collect(),
+                        logs: p
+                            .logs
+                            .into_iter()
+                            .map(|(path, (root, sub))| Log {
+                                path,
+                                profile: self.profiles[root].clone(),
+                                sub,
+                            })
+                            .collect(),
+                    };
+                } else {
+                    tokio::time::sleep(SCAN_EVERY).await;
+                    n = n.wrapping_add(1);
+                    job = Job {
+                        walk: n.is_multiple_of(WALK_EVERY),
+                        hot: true,
+                        ..Default::default()
+                    };
+                }
             }
         });
     }
@@ -1113,6 +1704,56 @@ pub fn parse_quota(v: &Value) -> (Vec<AiQuota>, Vec<AiShare>) {
     (out, shares)
 }
 
+/// How to bring a log's state up to date, from its state and a fresh stat.
+fn plan_for(st: &FileState, s: &Stat) -> Plan {
+    let same = st.ino == 0 || s.id == (0, 0) || (st.dev, st.ino) == s.id;
+    if st.lite {
+        // From the old usage cache: valid while size and mtime are as
+        // cached; once it changes, all of it is read for the rest.
+        let unchanged = same && s.len == st.offset && (st.verified || s.mtime == st.mtime);
+        return if unchanged { Plan::Skip } else { Plan::Fresh };
+    }
+    if !same || s.len < st.offset {
+        return Plan::Fresh; // replaced, or truncated
+    }
+    if s.len > st.offset || !st.verified {
+        // Appended to (or just loaded: check it's still the same file).
+        Plan::Resume {
+            offset: st.offset,
+            done: st.done(),
+            tail: st.tail.clone(),
+        }
+    } else {
+        Plan::Skip
+    }
+}
+
+/// The last `TAIL` bytes of `parts` joined.
+fn last_bytes(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(TAIL);
+    for p in parts.iter().rev() {
+        let need = TAIL - out.len();
+        if need == 0 {
+            break;
+        }
+        let take = &p[p.len().saturating_sub(need)..];
+        out.splice(0..0, take.iter().copied());
+    }
+    out
+}
+
+/// Does `hay` contain `"type":"assistant"`, `"type":"user"` or
+/// `"type":"system"`? One SIMD search for `"type":"` (instead of three
+/// byte-by-byte window scans), then a look at what follows.
+fn has_main_type(hay: &[u8]) -> bool {
+    static TYPE: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
+        std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"\"type\":\""));
+    TYPE.find_iter(hay).any(|i| {
+        let rest = &hay[i + 8..];
+        rest.starts_with(b"assistant\"") || rest.starts_with(b"user\"") || rest.starts_with(b"system\"")
+    })
+}
+
 /// Lines worth parsing (big attachment/API blobs are skipped unparsed).
 fn wanted(line: &[u8]) -> bool {
     const KEYS: [&[u8]; 8] = [
@@ -1126,51 +1767,382 @@ fn wanted(line: &[u8]) -> bool {
         b"\"permissionMode\"",
     ];
     let head = &line[..line.len().min(400)];
-    KEYS.iter().any(|k| head.windows(k.len()).any(|w| w == *k)) || {
-        // "type" may come late in long lines.
-        line.len() < 200_000
-            && KEYS[..3]
-                .iter()
-                .any(|k| line.windows(k.len()).any(|w| w == *k))
-    }
+    // Every key starts with a quote: only look at quotes.
+    let in_head = memchr::memchr_iter(b'"', head).any(|i| KEYS.iter().any(|k| head[i..].starts_with(k)));
+    // "type" may come late in long lines.
+    in_head || (line.len() < 200_000 && has_main_type(line))
 }
 
-fn read_new(path: &Path, st: &mut FileState) {
-    let Ok(mut f) = std::fs::File::open(path) else {
+/// Applies the whole lines in `buf` (the next bytes of the log); a line cut
+/// at the end waits in `partial` for the rest. Linear in the bytes, however
+/// long a line is.
+fn lines_in(st: &mut FileState, buf: &[u8]) {
+    st.offset += buf.len() as u64;
+    let Some(last) = memchr::memrchr(b'\n', buf) else {
+        st.partial.extend_from_slice(buf);
         return;
     };
-    if f.seek(SeekFrom::Start(st.offset)).is_err() {
+    let carried = std::mem::take(&mut st.partial);
+    let mut rest = &buf[..=last];
+    // The bytes just before the new resume point (`done`).
+    st.tail = last_bytes(&[&st.tail, &carried, rest]);
+    if !carried.is_empty() {
+        let nl = memchr::memchr(b'\n', rest).unwrap_or(last);
+        let mut line = carried;
+        line.extend_from_slice(&rest[..nl]);
+        one_line(st, &line);
+        rest = &rest[nl + 1..];
+    }
+    let mut start = 0;
+    for nl in memchr::memchr_iter(b'\n', rest) {
+        one_line(st, &rest[start..nl]);
+        start = nl + 1;
+    }
+    st.partial = buf[last + 1..].to_vec();
+}
+
+fn one_line(st: &mut FileState, line: &[u8]) {
+    if line.is_empty() || !wanted(line) {
         return;
     }
-    // 1 MB at a time: a first look at a huge log doesn't need it all in memory.
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = match f.read(&mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
-        };
-        st.offset += n as u64;
-        lines_in(st, &buf[..n]);
+    // A tool result's text matters only for a background command's id.
+    let Some(v) = parse_line(line, !st.bg_pending.is_empty()) else {
+        return;
+    };
+    apply(st, &v);
+}
+
+/// Parses a log line into a `Value` holding only what `apply` reads (tool
+/// results, file contents and thinking are checked, not kept: they are
+/// most of the bytes). Accepts and rejects exactly the lines
+/// `serde_json::from_slice` does: the skipped parts go through the same
+/// parser, only nothing is built from them.
+fn parse_line(line: &[u8], keep_results: bool) -> Option<Value> {
+    use serde::de::DeserializeSeed;
+    let mut de = serde_json::Deserializer::from_slice(line);
+    let v = Prune(Shape::Line, keep_results).deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(v)
+}
+
+/// Where a value sits in a log line.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Line,
+    Attachment,
+    Message,
+    /// `message.content`: a string, or a list of items.
+    Content,
+    /// One item of `message.content`.
+    Item,
+    /// Not read: parsed, dropped.
+    Skip,
+}
+
+enum Keep {
+    All,
+    Part(Shape),
+    No,
+}
+
+/// What `apply` reads under `key` of an object at `shape`.
+fn keep(shape: Shape, key: &str, results: bool) -> Keep {
+    match (shape, key) {
+        (
+            Shape::Line,
+            "permissionMode" | "isSidechain" | "sessionId" | "timestamp" | "type" | "cwd"
+            | "gitBranch" | "aiTitle" | "title" | "lastPrompt" | "prompt" | "subtype" | "isMeta",
+        ) => Keep::All,
+        (Shape::Line, "attachment") => Keep::Part(Shape::Attachment),
+        (Shape::Line, "message") => Keep::Part(Shape::Message),
+        (Shape::Attachment, "prompt") => Keep::All,
+        (Shape::Message, "model" | "stop_reason" | "id" | "usage") => Keep::All,
+        (Shape::Message, "content") => Keep::Part(Shape::Content),
+        (Shape::Item, "type" | "text" | "name" | "id" | "tool_use_id" | "input") => Keep::All,
+        (Shape::Item, "content") if results => Keep::All,
+        _ => Keep::No,
     }
 }
 
-fn lines_in(st: &mut FileState, buf: &[u8]) {
-    let mut data = std::mem::take(&mut st.partial);
-    data.extend_from_slice(buf);
-    let complete = data
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    st.partial = data[complete..].to_vec();
-    for line in data[..complete].split(|b| *b == b'\n') {
-        if line.is_empty() || !wanted(line) {
-            continue;
+/// Builds the pruned `Value` (anything `apply` can't tell from what it
+/// reads, e.g. an object where a string was expected, becomes `null`).
+struct Prune(Shape, bool);
+
+impl<'de> serde::de::DeserializeSeed<'de> for Prune {
+    type Value = Value;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Prune {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+        Ok(if self.0 == Shape::Content {
+            Value::String(s.to_string())
+        } else {
+            Value::Null
+        })
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        if self.0 == Shape::Content {
+            let mut out = Vec::new();
+            while let Some(v) = seq.next_element_seed(Prune(Shape::Item, self.1))? {
+                out.push(v);
+            }
+            return Ok(Value::Array(out));
         }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
+        while seq.next_element_seed(Prune(Shape::Skip, self.1))?.is_some() {}
+        Ok(Value::Null)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        if matches!(self.0, Shape::Content | Shape::Skip) {
+            while map
+                .next_entry_seed(Prune(Shape::Skip, self.1), Prune(Shape::Skip, self.1))?
+                .is_some()
+            {}
+            return Ok(Value::Null);
+        }
+        let mut out = serde_json::Map::new();
+        while let Some(k) = map.next_key::<String>()? {
+            // A repeated key replaces the first, as in a `Value`.
+            match keep(self.0, &k, self.1) {
+                Keep::All => {
+                    out.insert(k, map.next_value::<Value>()?);
+                }
+                Keep::Part(s) => {
+                    out.insert(k, map.next_value_seed(Prune(s, self.1))?);
+                }
+                Keep::No => {
+                    map.next_value_seed(Prune(Shape::Skip, self.1))?;
+                }
+            }
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+/// Watching the logs with inotify (instead of polling): a thread blocks on
+/// the inotify descriptor and tells the scanner which logs changed, so an
+/// idle desktop costs no wake-ups and a busy session is read within a
+/// second.
+///
+/// Watched: each `projects/` root (new project folders), each project
+/// folder (its session logs; new session folders), each session folder
+/// (only for `subagents/` appearing) and each `subagents/` folder.
+#[cfg(target_os = "linux")]
+mod inotify {
+    use super::{Ai, Pending};
+    use std::collections::HashMap;
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Root,
+        Project,
+        Session,
+        Subagents,
+    }
+
+    /// Logs written, created, moved or deleted.
+    const LOGS: u32 = libc::IN_MODIFY
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_CREATE
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM;
+    /// Folders created, moved or deleted.
+    const DIRS: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_MOVED_FROM;
+
+    struct Watcher {
+        fd: i32,
+        wds: HashMap<i32, (Kind, PathBuf, usize)>,
+        /// A watch couldn't be added (e.g. the user's watch limit).
+        failed: bool,
+    }
+
+    /// Starts watching `ai`'s roots. False when inotify can't cover them
+    /// all (the caller polls instead).
+    pub(super) fn start(ai: Arc<Ai>) -> bool {
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return false;
+        }
+        let mut w = Watcher {
+            fd,
+            wds: HashMap::new(),
+            failed: false,
         };
-        apply(st, &v);
+        for (i, r) in ai.roots.iter().enumerate() {
+            w.add_tree(Kind::Root, r, i);
+        }
+        if w.failed {
+            tracing::warn!("Claude Code logs: can't watch every folder (inotify limit?); polling");
+            unsafe { libc::close(fd) };
+            return false;
+        }
+        std::thread::Builder::new()
+            .name("mira-ai-watch".into())
+            .spawn(move || w.run(&ai))
+            .is_ok()
+    }
+
+    impl Watcher {
+        fn add(&mut self, kind: Kind, dir: &Path, root: usize) -> bool {
+            let mask = match kind {
+                Kind::Root | Kind::Session => DIRS,
+                Kind::Project | Kind::Subagents => LOGS,
+            } | libc::IN_ONLYDIR;
+            let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
+                return false;
+            };
+            let wd = unsafe { libc::inotify_add_watch(self.fd, c.as_ptr(), mask) };
+            if wd < 0 {
+                let e = std::io::Error::last_os_error().raw_os_error();
+                // Gone already, or not a folder: nothing to watch.
+                if !matches!(e, Some(libc::ENOENT) | Some(libc::ENOTDIR)) {
+                    self.failed = true;
+                }
+                return false;
+            }
+            self.wds.insert(wd, (kind, dir.to_path_buf(), root));
+            true
+        }
+
+        /// Watches a folder and the ones below it that hold logs.
+        fn add_tree(&mut self, kind: Kind, dir: &Path, root: usize) {
+            if !self.add(kind, dir, root) {
+                return;
+            }
+            let child = match kind {
+                Kind::Root => Kind::Project,
+                Kind::Project => Kind::Session,
+                Kind::Session => Kind::Subagents,
+                Kind::Subagents => return,
+            };
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if kind == Kind::Session && e.file_name() != "subagents" {
+                    continue;
+                }
+                let p = e.path();
+                if p.is_dir() {
+                    self.add_tree(child, &p, root);
+                }
+            }
+        }
+
+        fn run(mut self, ai: &Ai) {
+            // Room for many events per read (each is 16 bytes + a name).
+            let mut buf = vec![0u8; 64 << 10];
+            loop {
+                let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+                if n < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    ai.pending.lock().unwrap().poll = true;
+                    ai.wake.notify_one();
+                    return;
+                }
+                let n = n as usize;
+                let mut p = ai.pending.lock().unwrap();
+                let mut i = 0;
+                while i + 16 <= n {
+                    let word = |at: usize| u32::from_ne_bytes(buf[i + at..i + at + 4].try_into().unwrap());
+                    let (wd, mask, len) = (word(0) as i32, word(4), word(12) as usize);
+                    let end = (i + 16 + len).min(n);
+                    let name = &buf[i + 16..end];
+                    let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(name.len())];
+                    self.event(wd, mask, name, &mut p);
+                    i = end;
+                }
+                if self.failed {
+                    p.poll = true;
+                }
+                drop(p);
+                ai.wake.notify_one();
+                if self.failed {
+                    unsafe { libc::close(self.fd) };
+                    return;
+                }
+            }
+        }
+
+        fn event(&mut self, wd: i32, mask: u32, name: &[u8], p: &mut Pending) {
+            if mask & libc::IN_Q_OVERFLOW != 0 {
+                p.walk = true; // events were lost
+                return;
+            }
+            if mask & libc::IN_IGNORED != 0 {
+                self.wds.remove(&wd);
+                return;
+            }
+            let Some((kind, dir, root)) = self.wds.get(&wd).cloned() else {
+                return;
+            };
+            let path = dir.join(OsStr::from_bytes(name));
+            let created = mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0;
+            if mask & libc::IN_ISDIR != 0 {
+                // Which folder to look through for logs that came or went.
+                let look = match kind {
+                    Kind::Root => {
+                        if created {
+                            self.add_tree(Kind::Project, &path, root);
+                        }
+                        Some(path)
+                    }
+                    Kind::Project => {
+                        if created {
+                            self.add_tree(Kind::Session, &path, root);
+                        }
+                        // A new session folder has no agents yet; one moved
+                        // in or deleted may.
+                        let subs = path.join("subagents");
+                        (!created || subs.is_dir()).then_some(subs)
+                    }
+                    Kind::Session if name == b"subagents" => {
+                        if created {
+                            self.add_tree(Kind::Subagents, &path, root);
+                        }
+                        Some(path)
+                    }
+                    _ => None,
+                };
+                if let Some(d) = look {
+                    p.dirs.insert((d, root));
+                }
+            } else if matches!(kind, Kind::Project | Kind::Subagents) && super::is_jsonl(&path) {
+                p.logs.insert(path, (root, kind == Kind::Subagents));
+            }
+        }
     }
 }
 
@@ -1212,10 +2184,10 @@ fn apply(st: &mut FileState, v: &Value) {
             cache_write: u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
         };
         if x.tokens() + x.cache_read > 0 && !x.model.starts_with('<') {
-            let key = m["id"]
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("{}-{}", x.ts, st.uses.len()));
+            let key = match m["id"].as_str() {
+                Some(id) => fnv(id.as_bytes()),
+                None => fnv(format!("{}-{}", x.ts, st.uses.len()).as_bytes()),
+            };
             match st.by_msg.get(&key) {
                 Some(&i) => st.uses[i] = x,
                 None => {
@@ -1600,4 +2572,524 @@ mod tests {
             ["5-hour", "Week", "Week · opus"]
         );
     }
+
+    // ---- The incremental scanner ----
+
+    /// The scanner before it went incremental: `wanted` and `lines_in` as
+    /// they were (whole `Value` per line), to check the new one against.
+    mod old {
+        use super::super::*;
+
+        pub fn wanted(line: &[u8]) -> bool {
+            const KEYS: [&[u8]; 8] = [
+                b"\"type\":\"assistant\"",
+                b"\"type\":\"user\"",
+                b"\"type\":\"system\"",
+                b"\"type\":\"ai-title\"",
+                b"\"type\":\"last-prompt\"",
+                b"\"type\":\"permission-mode\"",
+                b"\"queued_command\"",
+                b"\"permissionMode\"",
+            ];
+            let head = &line[..line.len().min(400)];
+            KEYS.iter().any(|k| head.windows(k.len()).any(|w| w == *k)) || {
+                line.len() < 200_000
+                    && KEYS[..3]
+                        .iter()
+                        .any(|k| line.windows(k.len()).any(|w| w == *k))
+            }
+        }
+
+        /// The whole log at once, as a first look used to read it.
+        pub fn full_read(data: &[u8], profile: &str, sub: bool) -> FileState {
+            let mut st = FileState {
+                profile: profile.into(),
+                sub,
+                ..Default::default()
+            };
+            let complete = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            for line in data[..complete].split(|b| *b == b'\n') {
+                if line.is_empty() || !wanted(line) {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                    continue;
+                };
+                apply(&mut st, &v);
+            }
+            st.offset = data.len() as u64;
+            st.partial = data[complete..].to_vec();
+            st
+        }
+    }
+
+    /// What a state says (everything `build`/`detail` read), comparable.
+    fn said(st: &FileState) -> Value {
+        let mut v = serde_json::to_value(st).unwrap();
+        for k in ["dev", "ino", "tail", "mtime"] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        v["offset"] = st.offset.into();
+        v["partial"] = String::from_utf8_lossy(&st.partial).into();
+        v
+    }
+
+    /// An overview with costs rounded: sums of floats over a HashMap come
+    /// out in its (random) order, so the last bit differs between instances
+    /// (as it always did between restarts).
+    fn rounded(ov: &AiOverview) -> Value {
+        fn walk(v: &mut Value) {
+            match v {
+                Value::Number(n) if n.is_f64() => {
+                    *v = ((n.as_f64().unwrap() * 1e9).round() / 1e9).into();
+                }
+                Value::Array(a) => a.iter_mut().for_each(walk),
+                Value::Object(o) => o.values_mut().for_each(walk),
+                _ => {}
+            }
+        }
+        let mut v = serde_json::to_value(ov).unwrap();
+        walk(&mut v);
+        v
+    }
+
+    fn iso(ts: u64) -> String {
+        chrono::DateTime::from_timestamp(ts as i64, 0)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    }
+
+    /// A session log: prompts, replies split over several lines (one
+    /// usage each), tools, a background command, sub-agent traffic, an
+    /// interrupted turn, noise lines and a big tool result.
+    fn fixture(session: &str, t0: u64, turns: usize) -> String {
+        let mut out = String::new();
+        let mut l = |s: String| {
+            out.push_str(&s);
+            out.push('\n');
+        };
+        l(format!(r#"{{"type":"permission-mode","permissionMode":"acceptEdits","sessionId":"{session}"}}"#));
+        l(format!(r#"{{"type":"ai-title","sessionId":"{session}","aiTitle":"Speed up the scanner"}}"#));
+        for i in 0..turns {
+            let t = t0 + i as u64 * 60;
+            l(format!(r#"{{"parentUuid":null,"isSidechain":false,"cwd":"/home/u/proj","sessionId":"{session}","gitBranch":"main","message":{{"role":"user","content":"turn {i}: make it fast"}},"type":"user","timestamp":"{}"}}"#, iso(t)));
+            for (k, block) in ["thinking", "text", "tool_use"].iter().enumerate() {
+                l(format!(r#"{{"isSidechain":false,"sessionId":"{session}","message":{{"id":"msg_{session}_{i}","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{{"type":"{block}","thinking":"{}","id":"tu{i}","name":"Bash","input":{{"command":"cargo test","description":"Run tests {i}","run_in_background":{}}}}}],"usage":{{"input_tokens":{},"output_tokens":{},"cache_read_input_tokens":5000,"cache_creation_input_tokens":300}}}},"type":"assistant","timestamp":"{}"}}"#,
+                    "x".repeat(200), i % 3 == 0, 10 + i, 20 * (k + 1), iso(t + 2)));
+            }
+            let big = "y".repeat(if i % 4 == 1 { 300_000 } else { 3_000 });
+            l(format!(r#"{{"isSidechain":false,"sessionId":"{session}","message":{{"role":"user","content":[{{"tool_use_id":"tu{i}","type":"tool_result","content":"Command running in background with ID: bg{i}x. {big}"}}]}},"type":"user","timestamp":"{}"}}"#, iso(t + 5)));
+            l(format!(r#"{{"type":"api-request-blob","blob":"{}"}}"#, "z".repeat(5000)));
+            l(format!(r#"{{"isSidechain":true,"sessionId":"{session}","message":{{"id":"side_{i}","model":"claude-haiku-5-5","content":[{{"type":"tool_use","name":"Grep"}}],"usage":{{"input_tokens":3,"output_tokens":4}}}},"type":"assistant","timestamp":"{}"}}"#, iso(t + 6)));
+            l(format!(r#"{{"type":"assistant","sessionId":"{session}","timestamp":"{}","message":{{"id":"msg_e_{i}","model":"claude-opus-5-5","stop_reason":"tool_use","content":[{{"type":"tool_use","id":"te{i}","name":"Edit","input":{{"file_path":"/home/u/proj/src/f{i}.rs"}}}},{{"type":"tool_use","name":"TodoWrite","input":{{"todos":[{{"content":"step {i}","status":"in_progress"}}]}}}}],"usage":{{"input_tokens":1,"output_tokens":2}}}}}}"#, iso(t + 7)));
+            if i % 5 == 4 {
+                l(format!(r#"{{"type":"user","sessionId":"{session}","timestamp":"{}","message":{{"content":[{{"type":"text","text":"[Request interrupted by user]"}}]}}}}"#, iso(t + 8)));
+            } else {
+                l(format!(r#"{{"type":"system","subtype":"turn_duration","sessionId":"{session}","timestamp":"{}"}}"#, iso(t + 9)));
+            }
+            l(format!(r#"{{"type":"attachment","attachment":{{"type":"queued_command","prompt":"<task-notification><task-id>bg{i}x</task-id>"}}}}"#));
+            l(format!(r#"{{"type":"last-prompt","sessionId":"{session}","lastPrompt":"turn {i}\nmake it fast"}}"#));
+        }
+        // A line cut short (being written).
+        out.push_str(&format!(r#"{{"type":"user","sessionId":"{session}","timestamp":"{}""#, iso(t0)));
+        out
+    }
+
+    #[test]
+    fn new_wanted_matches_old() {
+        let lines: Vec<Vec<u8>> = vec![
+            br#"{"type":"user"}"#.to_vec(),
+            br#"{"type":"usera"}"#.to_vec(),
+            br#"{"type": "user"}"#.to_vec(),
+            br#"{"permissionMode":"plan"}"#.to_vec(),
+            br#"{"x":"queued_command"}"#.to_vec(),
+            br#"{"attachment":{"type":"queued_command"}}"#.to_vec(),
+            // A key straddling the 400-byte head.
+            format!(r#"{{"a":"{}","type":"ai-title"}}"#, "q".repeat(380)).into_bytes(),
+            format!(r#"{{"a":"{}","type":"system"}}"#, "q".repeat(5000)).into_bytes(),
+            format!(r#"{{"a":"{}","type":"system"}}"#, "q".repeat(200_000)).into_bytes(),
+            format!(r#"{{"type":"assistant","a":"{}"}}"#, "q".repeat(200_000)).into_bytes(),
+            br#"""""type":"user""#.to_vec(),
+            b"".to_vec(),
+            b"\"".to_vec(),
+        ];
+        for l in &lines {
+            assert_eq!(wanted(l), old::wanted(l), "{}", String::from_utf8_lossy(&l[..l.len().min(80)]));
+        }
+        for l in fixture("s", 1_800_000_000, 6).lines() {
+            assert_eq!(wanted(l.as_bytes()), old::wanted(l.as_bytes()), "{l}");
+        }
+    }
+
+    #[test]
+    fn pruned_lines_apply_like_whole_ones() {
+        let odd = [
+            // Repeated keys: the last one counts.
+            r#"{"type":"user","type":"assistant","message":{"id":"a","usage":{"input_tokens":5},"usage":{"input_tokens":7},"model":"m"},"timestamp":"2026-11-27T10:00:00Z"}"#,
+            r#"{"type":"assistant","message":"not an object","timestamp":"2026-11-27T10:00:00Z"}"#,
+            r#"{"type":"user","message":{"content":{"weird":1}},"timestamp":"2026-11-27T10:00:00Z"}"#,
+            r#"{"type":"user","message":{"content":["str",1,null,{"type":"text","text":"hi"}]},"timestamp":"2026-11-27T10:00:01Z"}"#,
+            r#"{"type":"attachment","attachment":"text"}"#,
+            r#"["type","user"]"#,
+            r#""type""#,
+            // Rejected by serde_json: a lone surrogate, in a part we skip.
+            r#"{"type":"assistant","message":{"id":"b","model":"m","usage":{"output_tokens":9},"content":[{"type":"thinking","thinking":"\ud83d"}]},"timestamp":"2026-11-27T10:00:02Z"}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"bad \x"}]}}"#,
+            r#"{"type":"user"} trailing"#,
+            r#"{"type":"assistant","message":{"id":"c","model":"m","usage":{"output_tokens":1e999}}}"#,
+        ];
+        for keep in [false, true] {
+            for l in odd {
+                let full = serde_json::from_str::<Value>(l).ok();
+                let pruned = parse_line(l.as_bytes(), keep);
+                assert_eq!(full.is_some(), pruned.is_some(), "{l}");
+                if let (Some(a), Some(b)) = (full, pruned) {
+                    let (mut x, mut y) = (FileState::default(), FileState::default());
+                    apply(&mut x, &a);
+                    apply(&mut y, &b);
+                    assert_eq!(said(&x), said(&y), "{l}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chunked_reads_match_one_read() {
+        let data = fixture("s1", now() - 7200, 12).into_bytes();
+        let want = said(&old::full_read(&data, "claude", false));
+        for chunk in [1usize, 7, 100, 4096, 300_001, data.len()] {
+            let mut st = FileState::new("claude", false, (0, 0));
+            for c in data.chunks(chunk) {
+                lines_in(&mut st, c);
+            }
+            assert_eq!(said(&st), want, "chunk {chunk}");
+            // The tail is what precedes the resume point.
+            let done = st.done() as usize;
+            assert_eq!(st.tail, data[done.saturating_sub(TAIL)..done]);
+        }
+    }
+
+    /// A scratch folder laid out like `~/.claude/projects`, removed on drop.
+    struct Sandbox(PathBuf);
+
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("mira-ai-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(d.join(".claude/projects/-home-u-proj/s1/subagents")).unwrap();
+            Self(d)
+        }
+        fn root(&self) -> PathBuf {
+            self.0.join(".claude/projects")
+        }
+        fn log(&self) -> PathBuf {
+            self.root().join("-home-u-proj/s1.jsonl")
+        }
+        fn agent(&self) -> PathBuf {
+            self.root().join("-home-u-proj/s1/subagents/agent-a1.jsonl")
+        }
+        fn ai(&self) -> Ai {
+            Ai::with(vec![self.root()], Some(self.0.join("cache")))
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn walk() -> Job {
+        Job {
+            walk: true,
+            ..Default::default()
+        }
+    }
+
+    fn append(p: &Path, s: &str) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(p)
+            .unwrap()
+            .write_all(s.as_bytes())
+            .unwrap();
+    }
+
+    fn read(ai: &Ai) -> u64 {
+        ai.bytes_read.load(Ordering::Relaxed)
+    }
+
+    fn state_of(ai: &Ai, p: &Path) -> Value {
+        said(&ai.files.lock().unwrap()[p])
+    }
+
+    #[test]
+    fn appends_are_read_from_where_reading_stopped() {
+        let sb = Sandbox::new("append");
+        let all = fixture("s1", now() - 7200, 10);
+        let cut = all.len() / 2;
+        append(&sb.log(), &all[..cut]);
+        let ai = sb.ai();
+        assert!(ai.scan(walk()));
+        assert_eq!(read(&ai), cut as u64);
+        append(&sb.log(), &all[cut..]);
+        let before = read(&ai);
+        let job = Job {
+            logs: vec![Log { path: sb.log(), profile: "claude".into(), sub: false }],
+            ..Default::default()
+        };
+        assert!(ai.scan(job));
+        // The new bytes, and the few before them that are checked.
+        assert_eq!(read(&ai) - before, (all.len() - cut + TAIL) as u64);
+        assert_eq!(state_of(&ai, &sb.log()), said(&old::full_read(all.as_bytes(), "claude", false)));
+        // Nothing new: nothing read.
+        let before = read(&ai);
+        assert!(!ai.scan(walk()));
+        assert_eq!(read(&ai), before);
+    }
+
+    #[test]
+    fn truncated_or_replaced_logs_are_read_again() {
+        let sb = Sandbox::new("rotate");
+        let a = fixture("s1", now() - 7200, 6);
+        append(&sb.log(), &a);
+        let ai = sb.ai();
+        ai.scan(walk());
+        // Truncated and rewritten shorter.
+        let b = fixture("s2", now() - 3600, 2);
+        std::fs::write(sb.log(), &b).unwrap();
+        let before = read(&ai);
+        assert!(ai.scan(walk()));
+        assert_eq!(read(&ai) - before, b.len() as u64);
+        assert_eq!(state_of(&ai, &sb.log()), said(&old::full_read(b.as_bytes(), "claude", false)));
+        // Replaced by another file (rename over it), longer.
+        let c = fixture("s3", now() - 1800, 8);
+        let tmp = sb.0.join("new.jsonl");
+        std::fs::write(&tmp, &c).unwrap();
+        std::fs::rename(&tmp, sb.log()).unwrap();
+        let before = read(&ai);
+        assert!(ai.scan(walk()));
+        assert_eq!(read(&ai) - before, c.len() as u64);
+        assert_eq!(state_of(&ai, &sb.log()), said(&old::full_read(c.as_bytes(), "claude", false)));
+        // Rewritten in place, same file, longer: the tail check notices.
+        let d = fixture("s4", now() - 900, 9).replace("make it fast", "go faster now");
+        assert!(d.len() > c.len());
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(sb.log())
+            .and_then(|mut f| std::io::Write::write_all(&mut f, d.as_bytes()))
+            .unwrap();
+        assert!(ai.scan(walk()));
+        assert_eq!(state_of(&ai, &sb.log()), said(&old::full_read(d.as_bytes(), "claude", false)));
+        // Deleted: forgotten.
+        std::fs::remove_file(sb.log()).unwrap();
+        assert!(ai.scan(walk()));
+        assert!(ai.files.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_restart_reads_almost_nothing() {
+        let sb = Sandbox::new("restart");
+        let t = now();
+        append(&sb.log(), &fixture("s1", t - 7200, 10));
+        append(&sb.agent(), &fixture("s1", t - 7000, 3).replace("\"isSidechain\":false", "\"isSidechain\":true"));
+        let first = sb.ai();
+        first.scan(walk());
+        first.persist();
+        let ov = first.build();
+        assert_eq!(ov.sessions.len(), 1);
+        let states: Vec<Value> = [sb.log(), sb.agent()].iter().map(|p| state_of(&first, p)).collect();
+
+        let second = sb.ai();
+        second.load();
+        second.scan(walk());
+        // Only the tails are checked, and the lines cut short (not saved)
+        // read again.
+        let partials: usize = [sb.log(), sb.agent()]
+            .iter()
+            .map(|p| first.files.lock().unwrap()[p].partial.len())
+            .sum();
+        assert_eq!(read(&second) as usize, 2 * TAIL + partials);
+        let after: Vec<Value> = [sb.log(), sb.agent()].iter().map(|p| state_of(&second, p)).collect();
+        assert_eq!(states, after);
+        // Nothing new now.
+        let before = read(&second);
+        assert!(!second.scan(walk()));
+        assert_eq!(read(&second), before);
+        assert_eq!(rounded(&second.build()), rounded(&ov));
+        // And a log appended while it was down resumes where it stopped.
+        append(&sb.log(), "\n");
+        let third = sb.ai();
+        third.load();
+        third.scan(walk());
+        let part = fixture("s1", t - 7200, 10);
+        let tail_len = part.len() - part.rfind('\n').unwrap() - 1;
+        let agent_tail = fixture("s1", t - 7000, 3);
+        let agent_tail = agent_tail.len() - agent_tail.rfind('\n').unwrap() - 1;
+        assert_eq!(read(&third) as usize, tail_len + 1 + agent_tail + 2 * TAIL);
+    }
+
+    #[test]
+    fn same_results_as_a_full_scan() {
+        let sb = Sandbox::new("same");
+        let t = now();
+        let main = fixture("s1", t - 7200, 14);
+        let agent = fixture("s1", t - 7100, 5).replace("\"isSidechain\":false", "\"isSidechain\":true");
+        let ai = sb.ai();
+        // Written and read in pieces, with restarts in between.
+        let mut ai = ai;
+        for (i, step) in [0.1, 0.35, 0.6, 0.61, 1.0].iter().enumerate() {
+            for (p, s) in [(sb.log(), &main), (sb.agent(), &agent)] {
+                let have = std::fs::metadata(&p).map_or(0, |m| m.len() as usize);
+                let to = (s.len() as f64 * step) as usize;
+                append(&p, &s[have..to]);
+            }
+            ai.scan(walk());
+            if i % 2 == 1 {
+                ai.persist();
+                ai = sb.ai();
+                ai.load();
+                ai.scan(walk());
+            }
+        }
+        // The old way: everything read at once.
+        let reference = sb.ai();
+        {
+            let mut files = reference.files.lock().unwrap();
+            files.insert(sb.log(), old::full_read(main.as_bytes(), "claude", false));
+            files.insert(sb.agent(), old::full_read(agent.as_bytes(), "claude", true));
+        }
+        assert_eq!(state_of(&ai, &sb.log()), state_of(&reference, &sb.log()));
+        assert_eq!(state_of(&ai, &sb.agent()), state_of(&reference, &sb.agent()));
+        let ov = ai.build();
+        assert!(!ov.sessions.is_empty() && ov.tokens_today > 0);
+        assert_eq!(rounded(&ov), rounded(&reference.build()));
+        let d = ai.detail("s1").unwrap();
+        assert_eq!(d, reference.detail("s1").unwrap());
+    }
+
+    #[test]
+    fn old_usage_cache_is_taken_over() {
+        let sb = Sandbox::new("migrate");
+        let data = fixture("s1", now() - 20 * 3600, 4);
+        append(&sb.log(), &data);
+        let m = std::fs::metadata(sb.log()).unwrap();
+        let full = old::full_read(data.as_bytes(), "claude", false);
+        let mut old = HashMap::new();
+        old.insert(
+            sb.log(),
+            serde_json::json!({"len": m.len(), "mtime": stat(&m).mtime, "uses": full.uses}),
+        );
+        std::fs::create_dir_all(sb.0.join("cache")).unwrap();
+        std::fs::write(sb.0.join("cache/ai-usage.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        let ai = sb.ai();
+        ai.load();
+        ai.scan(walk());
+        assert_eq!(read(&ai), 0, "cached usage is used as is");
+        assert_eq!(ai.files.lock().unwrap()[&sb.log()].uses, full.uses);
+        ai.persist();
+        assert!(!sb.0.join("cache/ai-usage.json").exists());
+        // Woken up: read from the start for the rest of its state.
+        append(&sb.log(), "\n");
+        ai.scan(walk());
+        assert_eq!(read(&ai), data.len() as u64 + 1);
+        assert_eq!(ai.files.lock().unwrap()[&sb.log()].title, "Speed up the scanner");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inotify_reports_new_and_changed_logs() {
+        let sb = Sandbox::new("inotify");
+        let ai = std::sync::Arc::new(sb.ai());
+        assert!(inotify::start(ai.clone()));
+        let wait = |what: &dyn Fn(&Pending) -> bool| {
+            for _ in 0..200 {
+                if what(&ai.pending.lock().unwrap()) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        append(&sb.log(), "{}\n");
+        assert!(wait(&|p| p.logs.get(&sb.log()) == Some(&(0, false))));
+        append(&sb.agent(), "{}\n");
+        assert!(wait(&|p| p.logs.get(&sb.agent()) == Some(&(0, true))));
+        // A new project, and a session in it that gets sub-agents.
+        let proj = sb.root().join("-home-u-other");
+        std::fs::create_dir_all(proj.join("s9")).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::create_dir_all(proj.join("s9/subagents")).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let a = proj.join("s9/subagents/agent-b.jsonl");
+        append(&a, "{}\n");
+        assert!(wait(&|p| p.logs.contains_key(&a)));
+        assert!(!ai.pending.lock().unwrap().poll);
+    }
+
+    /// The real logs (read only): the new reader gives the same states as
+    /// the old one, and how long each takes. `cargo test --release -- --ignored real_logs --nocapture`
+    #[test]
+    #[ignore]
+    fn real_logs_read_the_same() {
+        let ai = Ai::new();
+        let mut logs = Vec::new();
+        for (i, root) in ai.roots.iter().enumerate() {
+            for proj in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                ai.walk_dir(&proj.path(), i, &mut logs);
+            }
+        }
+        let cutoff = now() - USAGE_FOR.as_secs();
+        let (mut t_old, mut t_new, mut bytes, mut n) = (Duration::ZERO, Duration::ZERO, 0, 0);
+        for log in logs {
+            let Ok(m) = std::fs::metadata(&log.path) else { continue };
+            if stat(&m).mtime < cutoff {
+                continue;
+            }
+            let data = std::fs::read(&log.path).unwrap();
+            let t = Instant::now();
+            let a = old::full_read(&data, &log.profile, log.sub);
+            t_old += t.elapsed();
+            let t = Instant::now();
+            let mut b = FileState::new(&log.profile, log.sub, (0, 0));
+            for c in data.chunks(CHUNK) {
+                lines_in(&mut b, c);
+            }
+            t_new += t.elapsed();
+            assert!(said(&a) == said(&b), "{}", log.path.display());
+            bytes += data.len();
+            n += 1;
+        }
+        println!("{n} logs, {} MB: old {t_old:?}, new {t_new:?}", bytes >> 20);
+    }
+
+    /// Parse throughput on one log (`MIRA_BENCH_LOG=path`), old vs new.
+    #[test]
+    #[ignore]
+    fn bench_one_log() {
+        let Some(p) = std::env::var_os("MIRA_BENCH_LOG") else { return };
+        let data = std::fs::read(p).unwrap();
+        let mb = data.len() as f64 / 1e6;
+        // MIRA_BENCH_NEW_ONLY: just the new reader (for profiling it).
+        let new_only = std::env::var_os("MIRA_BENCH_NEW_ONLY").is_some();
+        for round in 0..2 {
+            let t = Instant::now();
+            let a = (!new_only).then(|| old::full_read(&data, "claude", false));
+            let old_s = t.elapsed().as_secs_f64();
+            let t = Instant::now();
+            let mut b = FileState::new("claude", false, (0, 0));
+            for c in data.chunks(CHUNK) {
+                lines_in(&mut b, c);
+            }
+            let new_s = t.elapsed().as_secs_f64();
+            if let Some(a) = a {
+                assert!(said(&a) == said(&b));
+            }
+            println!("round {round}: {mb:.0} MB  old {:.0} MB/s  new {:.0} MB/s", mb / old_s, mb / new_s);
+        }
+    }
 }
+
