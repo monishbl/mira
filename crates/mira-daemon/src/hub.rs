@@ -434,7 +434,29 @@ impl Hub {
 
     /// Applies a layout edit from a device and broadcasts the result.
     pub fn apply_edit(&self, form: &str, edit: mira_proto::LayoutEdit) -> anyhow::Result<()> {
+        self.apply_edit_inner(form, edit, true)
+    }
+
+    fn apply_edit_inner(&self, form: &str, edit: mira_proto::LayoutEdit, record: bool) -> anyhow::Result<()> {
         use mira_proto::LayoutEdit as E;
+        // A batch: one history step, then each edit in turn (stopping at
+        // the first that fails; what applied so far stays, and undoes as one).
+        if let E::Batch { edits } = edit {
+            if record {
+                let cfg = self.config.borrow().clone();
+                let key = cfg.layout_for(form).0.to_string();
+                let layout = cfg.layouts[&key].clone();
+                let key = if crate::config::FORMS.contains(&form) { form.to_string() } else { key };
+                let mut h = self.history.lock().unwrap();
+                let (undo, redo) = h.entry(key).or_default();
+                undo.push(layout);
+                redo.clear();
+            }
+            for e in edits {
+                self.apply_edit_inner(form, e, false)?;
+            }
+            return Ok(());
+        }
         let mut cfg = (**self.config.borrow()).clone();
         // Editing a fallback layout gives this form its own copy.
         let key = cfg.layout_for(form).0.to_string();
@@ -466,6 +488,7 @@ impl Hub {
                 cfg.layouts.insert(key, prev);
                 return self.replace_config(cfg);
             }
+            _ if !record => {}
             _ => {
                 let mut h = self.history.lock().unwrap();
                 let (undo, redo) = h.entry(key.clone()).or_default();
@@ -477,7 +500,7 @@ impl Hub {
             }
         }
         match edit {
-            E::BeginEdit | E::Undo | E::Redo => unreachable!(),
+            E::BeginEdit | E::Undo | E::Redo | E::Batch { .. } => unreachable!(),
             E::Place { page, tiles } => {
                 let i = page_mut(&mut layout, &page)?;
                 for p in tiles {

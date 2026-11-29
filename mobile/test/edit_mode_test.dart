@@ -145,7 +145,8 @@ void main() {
     await _frames(tester, 900); // hold
     await g.up();
     await _frames(tester, 400);
-    expect(sent, contains('{"MoveToPage":{"tile":"a","page":"two"}}'));
+    // One change (one undo step): the move travels inside a Batch.
+    expect(sent, anyElement(allOf(startsWith('{"Batch"'), contains('{"MoveToPage":{"tile":"a","page":"two"}}'))));
   });
 
   testWidgets('gallery: tapping a whole card places it in the largest free area', (tester) async {

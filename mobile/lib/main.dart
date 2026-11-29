@@ -173,6 +173,10 @@ typedef CarryPlan = ({String page, List<TileDef> tiles, int x, int y, int w, int
 /// A widget being carried across screens: one dragged in edit mode, or one
 /// dragged out of the widget picker. Every grid listens; the one showing
 /// [over] works out where it would land ([plan]) and draws that.
+/// The page each screen is showing (a screen or one of its sub-pages), so
+/// a carried widget lands on the page you see.
+final shownPage = <String, String>{};
+
 class Carry extends ChangeNotifier {
   TileDef? tile; // a widget moved in edit mode…
   CatalogEntry? entry; // …or one from the picker
@@ -737,11 +741,14 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     final p = box.globalToLocal(global);
     if (p.dy < 0 || p.dy > box.size.height) return 0;
     const zone = 50.0; // the grid's 6 px inset + 44
-    final i = _deckPages.indexWhere((e) => e.id == carry.over);
+    final i = _screenOf(carry.over);
     if (p.dx < zone && i > 0) return -1;
     if (p.dx > box.size.width - zone) return 1;
     return 0;
   }
+
+  /// The screen index holding page [id] (a screen or one of its sub-pages).
+  int _screenOf(String id) => _deckPages.indexWhere((e) => e.id == id || state.subPages(e.id).any((p) => p.id == id));
 
   void _onCarry() {
     if (!carry.active) _newScreen = null;
@@ -755,7 +762,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void _flipTo(int side) {
     if (!mounted || !carry.active || !pager.hasClients) return;
     final pages = _deckPages;
-    final i = pages.indexWhere((e) => e.id == carry.over);
+    final i = _screenOf(carry.over);
     final to = (i < 0 ? page : i) + side;
     if (to < 0) return;
     if (to < pages.length) return _showCarry(to);
@@ -770,7 +777,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     final pages = _deckPages;
     if (i >= pages.length || !pager.hasClients) return;
     carry
-      ..over = pages[i].id
+      // The page that screen shows (it may be scrolled to a sub-page).
+      ..over = shownPage[pages[i].id] ?? pages[i].id
       ..plan = null
       ..miss = null;
     carry.move(carry.at); // the sides may differ there
@@ -1401,6 +1409,7 @@ class _ScreenStackState extends State<_ScreenStack>
           itemCount: all.length,
           onPageChanged: (i) {
             Fb.tick();
+            shownPage[widget.screen.id] = all[i].id;
             setState(() => _at = i);
           },
           itemBuilder: (context, i) => Padding(
@@ -1807,11 +1816,14 @@ class _DeckGridState extends State<DeckGrid>
       showToast(context, '“${dest.name}” is full', seconds: 2);
       return;
     }
-    _applyPlaced(s, to, plan.tiles);
-    // Smaller than it was: shrink it here first (the PC moves it at its size).
-    if (plan.w != t.w || plan.h != t.h) s.place(widget.page.id, [_at(t, (t.x, t.y, plan.w, plan.h))]);
-    s.moveTileToPage(t.id, to);
-    s.place(to, [_at(t, (plan.x, plan.y, plan.w, plan.h))]);
+    // One change (one undo step), though the PC gets several edits.
+    s.batch(() {
+      _applyPlaced(s, to, plan.tiles);
+      // Smaller than it was: shrink it here first (the PC moves it at its size).
+      if (plan.w != t.w || plan.h != t.h) s.place(widget.page.id, [_at(t, (t.x, t.y, plan.w, plan.h))]);
+      s.moveTileToPage(t.id, to);
+      s.place(to, [_at(t, (plan.x, plan.y, plan.w, plan.h))]);
+    });
     Fb.click();
   }
 
@@ -1838,8 +1850,10 @@ class _DeckGridState extends State<DeckGrid>
       return;
     }
     if (!s.editing) s.setEditing(true);
-    _applyPlaced(s, to, plan.tiles);
-    s.addControlAt(to, e.id, plan.x, plan.y, plan.w, plan.h);
+    s.batch(() {
+      _applyPlaced(s, to, plan.tiles);
+      s.addControlAt(to, e.id, plan.x, plan.y, plan.w, plan.h);
+    });
     Fb.click();
   }
 

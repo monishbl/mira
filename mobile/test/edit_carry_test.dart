@@ -54,9 +54,21 @@ Future<TestGesture> _drag(WidgetTester tester, Offset from, Offset by) async {
   return g;
 }
 
+/// Every edit sent, with batches opened up.
+Iterable<Object?> _edits(List<String> sent) sync* {
+  for (final e in sent) {
+    final j = jsonDecode(e);
+    if (j case {'Batch': {'edits': final List es}}) {
+      yield* es;
+    } else {
+      yield j;
+    }
+  }
+}
+
 List<Map<String, dynamic>> _placed(List<String> sent, String page) => [
-  for (final e in sent)
-    if (jsonDecode(e) case {'Place': {'page': final String p, 'tiles': final List ts}} when p == page)
+  for (final j in _edits(sent))
+    if (j case {'Place': {'page': final String p, 'tiles': final List ts}} when p == page)
       for (final t in ts) t as Map<String, dynamic>,
 ];
 
@@ -115,7 +127,7 @@ void main() {
     await _frames(tester, 500);
     await g.up();
     await _frames(tester, 400);
-    expect(sent, contains('{"MoveToPage":{"tile":"a","page":"two"}}'));
+    expect(sent, anyElement(allOf(startsWith('{"Batch"'), contains('{"MoveToPage":{"tile":"a","page":"two"}}'))));
     final p = _placed(sent, 'two').single;
     expect(p['tile'], 'a');
     expect((p['w'], p['h']), (1, 1));

@@ -1090,7 +1090,25 @@ class DeckState extends ChangeNotifier {
   /// Tests capture layout edits here instead of sending them.
   void Function(String json)? editSink;
   void _send(String json) => editSink != null ? editSink!(json) : link.edit(json: json);
+  /// Edits made inside [batch] go to the PC as one change (one undo step).
+  List<Object>? _batch;
+  void batch(void Function() edits) {
+    final outer = _batch == null;
+    _batch ??= [];
+    edits();
+    if (!outer) return;
+    final ops = _batch!;
+    _batch = null;
+    if (ops.isEmpty) return;
+    if (ops.length == 1) return _edit(ops.first as Map<String, dynamic>);
+    _edit({'Batch': {'edits': ops}});
+  }
+
   void _edit(Map<String, dynamic> op) {
+    if (_batch != null) {
+      _batch!.add(op);
+      return;
+    }
     _send(jsonEncode(op));
     if (editing) {
       undoSteps++;

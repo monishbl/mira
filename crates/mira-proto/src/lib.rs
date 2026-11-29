@@ -237,6 +237,10 @@ pub enum LayoutEdit {
         w: u8,
         h: u8,
     },
+    /// Several edits applied as one change (one undo step).
+    Batch {
+        edits: Vec<LayoutEdit>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
