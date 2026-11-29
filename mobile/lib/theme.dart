@@ -28,9 +28,6 @@ class LookPrefs {
   /// Widget effects: animated sky, rain, stars, spinning vinyl, visualizer.
   bool effects = true;
 
-  /// The deck of widgets (Home is your first screen).
-  bool get widget => true;
-
   bool get living => motion == 'living';
 }
 

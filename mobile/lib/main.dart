@@ -31,7 +31,6 @@ import 'expand.dart'
         saverState,
         saverRequest,
         widgetAnchors;
-import 'home.dart';
 import 'side_menu.dart';
 import 'theme.dart';
 import 'tiles.dart';
@@ -176,26 +175,22 @@ void showToast(
     SnackBar(
       content: Text(
         text,
-        style: look.widget
-            ? W.body(14.5, color: W.ink, weight: FontWeight.w500)
-            : null,
+        style: W.body(14.5, color: W.ink, weight: FontWeight.w500),
       ),
       duration: Duration(seconds: seconds),
       persist: false,
       // Widget style: a floating capsule, like an iOS banner.
-      width: look.widget ? 460 : null,
-      behavior: look.widget ? SnackBarBehavior.floating : null,
-      backgroundColor: look.widget ? const Color(0xF2262629) : null,
-      elevation: look.widget ? 0 : null,
-      shape: look.widget
-          ? const StadiumBorder(side: BorderSide(color: W.hairline))
-          : null,
+      width: 460,
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: const Color(0xF2262629),
+      elevation: 0,
+      shape: const StadiumBorder(side: BorderSide(color: W.hairline)),
       action: action == null
           ? null
           : SnackBarAction(
               label: action,
               onPressed: onAction ?? () {},
-              textColor: look.widget ? W.blue : null,
+              textColor: W.blue,
             ),
     ),
   );
@@ -223,7 +218,7 @@ class DeckScreen extends StatefulWidget {
   final DeckState? state;
   final bool autoStart;
 
-  /// 0 = Home, 1.. = your screens (tests/previews).
+  /// The screen to start on (tests/previews; 0 = Home, your first screen).
   final int startPage;
   @override
   State<DeckScreen> createState() => _DeckScreenState();
@@ -353,7 +348,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   // Idle: back to Home, then the screensaver (a fullscreen view over
   // Home; one touch morphs it back to exactly where you were).
-  final _home = GlobalKey<HomeScreenState>();
   Widget? _frozen; // the deck as last built (kept while hidden)
   Timer? _idle;
 
@@ -423,7 +417,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       }
       // Touched while it slid back to Home: not idle any more.
       if (mounted && !saverOn && touches == _touches)
-        look.widget ? _widgetSaver() : _home.currentState?.startSaver();
+        _widgetSaver();
     });
   }
 
@@ -437,9 +431,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (anchor != null && openSaverFrom(anchor)) return;
     expand(context, state, kind, saver: true, look: Look.chip);
   }
-
-  /// Screens before your own: none (Home is your first screen).
-  int get _lead => look.widget ? 0 : 1;
 
   // Touches anywhere, including fullscreen views above the deck.
   int _fingers = 0, _touches = 0;
@@ -459,7 +450,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     for (final p in state.layout?.pages ?? const <PageDef>[])
       if (!(p.tiles.isNotEmpty && p.tiles.every((t) => t.kind == 'Glance')) &&
           p.name.toLowerCase() != 'core' &&
-          (look.widget || p.id != 'home') &&
           !state.isSubPage(p.id))
         p,
   ];
@@ -583,66 +573,16 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;
       final n = state.banner!;
-      if (look.widget) {
-        _pill(n);
-        return;
-      }
-      final m = ScaffoldMessenger.of(context);
-      m.hideCurrentMaterialBanner();
-      m.showMaterialBanner(
-        MaterialBanner(
-          backgroundColor: kTileHi,
-          leading: const Icon(Icons.notifications_rounded, color: kOrange),
-          content: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '${n['app']} · ${n['title']}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: kText,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if ((n['body'] as String).isNotEmpty)
-                Text(
-                  n['body'],
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: kMuted),
-                ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: m.hideCurrentMaterialBanner,
-              child: const Text('Dismiss'),
-            ),
-          ],
-        ),
-      );
-      Future.delayed(const Duration(seconds: 5), () {
-        if (mounted && state.bannerSeq == _bannerSeen)
-          m.hideCurrentMaterialBanner();
-      });
+      _pill(n);
+      return;
     }
-    final pages = _lead + _deckPages.length; // (built-in Home) + yours
+    final pages = _deckPages.length;
     if (pages > 0 && page >= pages) setState(() => page = pages - 1);
-    // The built-in Home isn't editable: editing starts on your first screen.
-    if (state.editing && page < _lead && pages > 1 && pager.hasClients) {
-      pager.animateToPage(
-        1,
-        duration: const Duration(milliseconds: 380),
-        curve: Curves.easeInOutCubic,
-      );
-    }
     // The PC switched apps and a screen follows that app.
     if (state.showSeq != _showSeen) {
       _showSeen = state.showSeq;
       final j = _deckPages.indexWhere((p) => p.id == state.showPageId);
-      final i = j + _lead;
+      final i = j;
       if (j >= 0 &&
           i != page &&
           !state.editing &&
@@ -683,7 +623,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   String? get _pageId {
     final pages = _deckPages;
     if (pages.isEmpty) return null;
-    return pages[(page - _lead).within(0, pages.length - 1)].id;
+    return pages[page.within(0, pages.length - 1)].id;
   }
 
   @override
@@ -832,7 +772,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                       state: state,
                       deck: deck,
                       page: page,
-                      lead: _lead,
                       deckSize: _deckSize,
                       onClose: _closeMenu,
                       onPage: (i) {
@@ -846,9 +785,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                       onEdit: () {
                         _closeMenu();
                         HapticFeedback.mediumImpact();
-                        page < _lead
-                            ? showEditHome(context, state)
-                            : state.setEditing(true);
+                        state.setEditing(true);
                       },
                       onSettings: () {
                         _closeMenu();
@@ -902,7 +839,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                               state: state,
                               onAdd: () => _gallery(context),
                               onScreens: () => _screens(context),
-                              onSettings: () => _settings(context),
                             ),
                           )
                         : const SizedBox(width: double.infinity),
@@ -925,15 +861,11 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                     physics: dragging
                                         ? const NeverScrollableScrollPhysics()
                                         : const PageScrollPhysics(),
-                                    itemCount: _lead + deck.pages.length,
+                                    itemCount: deck.pages.length,
                                     onPageChanged: (i) {
                                       AudioOverlay.dismiss();
                                       setState(() => page = i);
-                                      state.setVisiblePage(
-                                        i < _lead
-                                            ? null
-                                            : deck.pages[i - _lead].id,
-                                      );
+                                      state.setVisiblePage(deck.pages[i].id);
                                     },
                                     // 6 px each side: screens sit one grid gap (12) apart.
                                     itemBuilder: (context, i) => _PageFade(
@@ -943,15 +875,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 6,
                                         ),
-                                        child: i < _lead
-                                            ? HomeScreen(
-                                                key: _home,
-                                                state: state,
-                                              )
-                                            : _ScreenStack(
+                                        child: _ScreenStack(
                                                 state: state,
                                                 dragging: dragging,
-                                                screen: deck.pages[i - _lead],
+                                                screen: deck.pages[i],
                                                 grid: (page) => DeckGrid(
                                                   layout: deck,
                                                   page: page,
@@ -961,7 +888,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                                   ),
                                                   onMoveTo: (i) =>
                                                       pager.animateToPage(
-                                                        i + _lead,
+                                                        i,
                                                         duration:
                                                             const Duration(
                                                               milliseconds: 320,
@@ -980,9 +907,9 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                             },
                           ),
                   ),
-                  if (layout != null && _lead + deck.pages.length > 1)
+                  if (layout != null && deck.pages.length > 1)
                     _Dots(
-                      count: _lead + deck.pages.length,
+                      count: deck.pages.length,
                       index: page,
                       onTap: (i) => pager.animateToPage(
                         i,
@@ -1003,8 +930,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
         ListenableBuilder(
           listenable: state,
           builder: (context, _) =>
-              look.widget &&
-                  look.canvas == 'wallpaper' &&
+              look.canvas == 'wallpaper' &&
                   look.gradient != 'off'
               ? Wallpaper(state: state)
               : ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
@@ -1042,57 +968,31 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void _gallery(BuildContext context) {
     final pageId = _pageId;
     if (pageId == null) return;
-    if (look.widget) {
-      final l = state.layout!;
-      final page = l.pages.firstWhere(
-        (p) => p.id == pageId,
-        orElse: () => l.pages.first,
-      );
-      showWidgetGallery(
-        context,
-        state,
-        pageId,
-        fits: (c) =>
-            freeSpot(
-              page.tiles,
-              c.w.clamp(1, l.cols),
-              c.h.clamp(1, l.rows),
-              l.cols,
-              l.rows,
-            ) !=
-            null,
-      );
-      return;
-    }
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      isScrollControlled: true,
-      showDragHandle: true,
-      constraints: const BoxConstraints(maxWidth: double.infinity),
-      builder: (_) => _Gallery(state: state, pageId: pageId),
+    final l = state.layout!;
+    final page = l.pages.firstWhere(
+      (p) => p.id == pageId,
+      orElse: () => l.pages.first,
+    );
+    showWidgetGallery(
+      context,
+      state,
+      pageId,
+      fits: (c) =>
+          freeSpot(
+            page.tiles,
+            c.w.clamp(1, l.cols),
+            c.h.clamp(1, l.rows),
+            l.cols,
+            l.rows,
+          ) !=
+          null,
     );
   }
 
-  void _screens(BuildContext context) => look.widget
-      ? showScreensCard(context, state)
-      : showModalBottomSheet(
-          context: context,
-          backgroundColor: kTile,
-          showDragHandle: true,
-          isScrollControlled: true,
-          builder: (_) => _ScreensSheet(state: state),
-        );
+  void _screens(BuildContext context) => showScreensCard(context, state);
 
-  void _settings(BuildContext context) => look.widget
-      ? showWidgetSettings(context, state, onPortrait: applyOrientation)
-      : showModalBottomSheet(
-          context: context,
-          backgroundColor: kTile,
-          isScrollControlled: true,
-          showDragHandle: true,
-          builder: (_) => _Settings(state: state),
-        );
+  void _settings(BuildContext context) =>
+      showWidgetSettings(context, state, onPortrait: applyOrientation);
 }
 
 // ---- top strip & page dots ---------------------------------------------------------
@@ -1102,10 +1002,9 @@ class _TopStrip extends StatelessWidget {
     required this.state,
     required this.onAdd,
     required this.onScreens,
-    required this.onSettings,
   });
   final DeckState state;
-  final VoidCallback onAdd, onScreens, onSettings;
+  final VoidCallback onAdd, onScreens;
 
   Widget _pillButton(
     IconData icon,
@@ -1146,7 +1045,7 @@ class _TopStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (state.editing && look.widget) {
+    if (state.editing) {
       return SizedBox(
         height: 40,
         child: Row(
@@ -1168,55 +1067,6 @@ class _TopStrip extends StatelessWidget {
               'Done',
               () => state.setEditing(false),
               primary: true,
-            ),
-          ],
-        ),
-      );
-    }
-    if (state.editing) {
-      return SizedBox(
-        height: 40,
-        child: Row(
-          children: [
-            FilledButton.tonalIcon(
-              onPressed: onAdd,
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Add control'),
-              style: FilledButton.styleFrom(
-                backgroundColor: kTileHi,
-                foregroundColor: kText,
-              ),
-            ),
-            const SizedBox(width: 8),
-            TextButton.icon(
-              onPressed: onScreens,
-              icon: const Icon(Icons.view_carousel_rounded),
-              label: const Text('Screens'),
-              style: TextButton.styleFrom(foregroundColor: kText),
-            ),
-            Expanded(
-              child: Text(
-                'Drag to move · tap to edit · hold at a side to change screen',
-                maxLines: 1,
-                textAlign: TextAlign.right,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: kMuted, fontSize: 12),
-              ),
-            ),
-            const SizedBox(width: 12),
-            FilledButton(
-              onPressed: () {
-                HapticFeedback.selectionClick();
-                state.setEditing(false);
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.black,
-              ),
-              child: const Text(
-                'Done',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
             ),
           ],
         ),
@@ -1761,7 +1611,6 @@ class _DeckGridState extends State<DeckGrid>
       return Expandable(
         kind: 'card',
         state: widget.state,
-        look: Look.widget,
         tapOpens: true,
         card: true,
         onHold: (r) => _menu(t, r),
@@ -1778,7 +1627,6 @@ class _DeckGridState extends State<DeckGrid>
       child: Expandable(
         kind: open,
         state: widget.state,
-        look: Look.widget,
         tapOpens: true,
         anchor: widget.page.id == 'home' && first
             ? widgetAnchors.putIfAbsent(open, GlobalKey.new)
@@ -1802,31 +1650,14 @@ class _DeckGridState extends State<DeckGrid>
 
   void _openTile(TileDef t) {
     HapticFeedback.selectionClick();
-    if (look.widget) {
-      showTileCard(
-        context,
-        state: widget.state,
-        tile: t,
-        page: widget.page,
-        layout: widget.layout,
-        onResize: (w, h) => _resizeTo(t, w, h),
-        onRemove: () => _remove(t),
-      );
-      return;
-    }
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (_) => _TileSheet(
-        tile: t,
-        page: widget.page,
-        layout: widget.layout,
-        state: widget.state,
-        onResize: (w, h) => _resizeTo(t, w, h),
-        onRemove: () => _remove(t),
-      ),
+    showTileCard(
+      context,
+      state: widget.state,
+      tile: t,
+      page: widget.page,
+      layout: widget.layout,
+      onResize: (w, h) => _resizeTo(t, w, h),
+      onRemove: () => _remove(t),
     );
   }
 
@@ -2105,7 +1936,7 @@ class _DeckGridState extends State<DeckGrid>
       );
     }
     if (!canEdit) {
-      if (look.widget && !widget.preview) child = _widgetGestures(t, child);
+      if (!widget.preview) child = _widgetGestures(t, child);
       // Tiles always own their touches (nothing falls through to the
       // long-press-to-edit layer behind them).
       child = Listener(behavior: HitTestBehavior.opaque, child: child);
@@ -2122,596 +1953,6 @@ class _DeckGridState extends State<DeckGrid>
     );
   }
 }
-
-/// Tap a tile in edit mode: rename, size, move to another screen, remove.
-class _TileSheet extends StatefulWidget {
-  const _TileSheet({
-    required this.tile,
-    required this.page,
-    required this.layout,
-    required this.state,
-    required this.onResize,
-    required this.onRemove,
-  });
-  final TileDef tile;
-  final PageDef page;
-  final DeckLayout layout;
-  final DeckState state;
-  final bool Function(int w, int h) onResize;
-  final VoidCallback onRemove;
-  @override
-  State<_TileSheet> createState() => _TileSheetState();
-}
-
-class _TileSheetState extends State<_TileSheet> {
-  late final name = TextEditingController(text: widget.tile.label);
-  String? error;
-
-  @override
-  void dispose() {
-    name.dispose();
-    super.dispose();
-  }
-
-  void _saveName() {
-    final v = name.text.trim();
-    if (v != widget.tile.label) widget.state.setTileLabel(widget.tile.id, v);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.tile, l = widget.layout;
-    const presets = [
-      (1, 1),
-      (2, 1),
-      (1, 2),
-      (2, 2),
-      (3, 2),
-      (4, 1),
-      (4, 2),
-      (3, 3),
-      (4, 3),
-      (4, 4),
-      (6, 4),
-      (8, 2),
-      (8, 4),
-    ];
-    final sizes = presets
-        .where((s) => s.$1 <= l.cols && s.$2 <= l.rows)
-        .toList();
-    final others = l.pages.where((p) => p.id != widget.page.id).toList();
-    Widget label(String t) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        t,
-        style: const TextStyle(
-          color: kMuted,
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1,
-        ),
-      ),
-    );
-    final header = Row(
-      children: [
-        Icon(kindIcon(t.kind, t.icon), color: kText),
-        const SizedBox(width: 10),
-        Expanded(
-          child: TextField(
-            controller: name,
-            style: const TextStyle(
-              color: kText,
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-            ),
-            decoration: const InputDecoration(
-              hintText: 'Name',
-              isDense: true,
-              suffixIcon: Icon(Icons.edit_rounded, size: 16, color: kMuted),
-              enabledBorder: UnderlineInputBorder(
-                borderSide: BorderSide(color: kLine),
-              ),
-            ),
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _saveName(),
-            onTapOutside: (_) => _saveName(),
-          ),
-        ),
-      ],
-    );
-    final size = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        label('SIZE  ·  now ${t.w}×${t.h}'),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final (w, h) in sizes)
-              ChoiceChip(
-                visualDensity: VisualDensity.compact,
-                label: Text('$w×$h'),
-                selected: t.w == w && t.h == h,
-                onSelected: (_) {
-                  _saveName();
-                  if (widget.onResize(w, h)) {
-                    Navigator.pop(context);
-                  } else {
-                    HapticFeedback.heavyImpact();
-                    setState(() => error = 'No room for $w×$h on this screen');
-                  }
-                },
-              ),
-          ],
-        ),
-        if (error != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(error!, style: const TextStyle(color: kRed)),
-          ),
-      ],
-    );
-    final move = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        label('MOVE TO SCREEN'),
-        if (others.isEmpty)
-          const Text(
-            'Only one screen. Add more under Screens.',
-            style: TextStyle(color: kMuted),
-          ),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final p in others)
-              ActionChip(
-                visualDensity: VisualDensity.compact,
-                avatar: const Icon(Icons.arrow_forward_rounded, size: 16),
-                label: Text(p.name),
-                onPressed: () {
-                  _saveName();
-                  widget.state.moveTileToPage(t.id, p.id);
-                  Navigator.pop(context);
-                },
-              ),
-          ],
-        ),
-      ],
-    );
-    final actions = Row(
-      children: [
-        TextButton.icon(
-          onPressed: () {
-            Navigator.pop(context);
-            widget.onRemove();
-          },
-          icon: const Icon(Icons.delete_outline_rounded, color: kRed),
-          label: const Text('Remove', style: TextStyle(color: kRed)),
-        ),
-        const SizedBox(width: 8),
-        const Expanded(
-          child: Text(
-            'Actions are set in the admin panel',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.right,
-            style: TextStyle(color: kMuted, fontSize: 12),
-          ),
-        ),
-        const SizedBox(width: 12),
-        FilledButton(
-          onPressed: () {
-            _saveName();
-            Navigator.pop(context);
-          },
-          style: FilledButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: Colors.black,
-          ),
-          child: const Text('Done'),
-        ),
-      ],
-    );
-    final mq = MediaQuery.of(context);
-    final wide = mq.size.width > mq.size.height;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(20, 0, 20, 12 + mq.viewInsets.bottom),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            header,
-            const SizedBox(height: 12),
-            // Landscape phones are short: size and screens side by side.
-            if (wide)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 3, child: size),
-                  const SizedBox(width: 20),
-                  Expanded(flex: 2, child: move),
-                ],
-              )
-            else ...[
-              size,
-              const SizedBox(height: 14),
-              move,
-            ],
-            const SizedBox(height: 8),
-            actions,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---- add-control gallery --------------------------------------------------------------
-
-/// The "add control" gallery for [pageId]; [at] = the cell to put it in.
-void showControlGallery(
-  BuildContext context,
-  DeckState state,
-  String pageId, {
-  (int, int)? at,
-}) => showModalBottomSheet(
-  context: context,
-  backgroundColor: kTile,
-  isScrollControlled: true,
-  showDragHandle: true,
-  constraints: const BoxConstraints(maxWidth: double.infinity),
-  builder: (_) => _Gallery(state: state, pageId: pageId, at: at),
-);
-
-class _Gallery extends StatefulWidget {
-  const _Gallery({required this.state, required this.pageId, this.at});
-  final DeckState state;
-  final String pageId;
-  final (int, int)? at;
-  @override
-  State<_Gallery> createState() => _GalleryState();
-}
-
-class _GalleryState extends State<_Gallery> {
-  String cat = 'All';
-
-  @override
-  Widget build(BuildContext context) {
-    final state = widget.state;
-    final cats = <String>[
-      'All',
-      ...{for (final c in state.catalog) c.category},
-    ];
-    final items = state.catalog
-        .where((c) => cat == 'All' || c.category == cat)
-        .toList();
-    final l = state.layout!;
-    final page = l.pages.firstWhere(
-      (p) => p.id == widget.pageId,
-      orElse: () => l.pages.first,
-    );
-    bool fits(CatalogEntry c) =>
-        freeSpot(
-          page.tiles,
-          c.w.clamp(1, l.cols),
-          c.h.clamp(1, l.rows),
-          l.cols,
-          l.rows,
-        ) !=
-        null;
-    return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.88,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Text(
-                  'Add a control',
-                  style: TextStyle(
-                    color: kText,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'to “${page.name}” · custom buttons are made in the admin panel',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: kMuted),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  for (final c in cats)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(c),
-                        selected: c == cat,
-                        onSelected: (_) => setState(() => cat = c),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 10),
-            Expanded(
-              child: GridView.extent(
-                maxCrossAxisExtent: 136,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: 1.15,
-                padding: const EdgeInsets.only(bottom: 20),
-                children: [
-                  for (final c in items)
-                    _GalleryItem(
-                      entry: c,
-                      fits: fits(c),
-                      onTap: () {
-                        if (!fits(c)) {
-                          HapticFeedback.heavyImpact();
-                          return;
-                        }
-                        HapticFeedback.lightImpact();
-                        state.addControl(widget.pageId, c.id, at: widget.at);
-                        Navigator.pop(context);
-                      },
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _GalleryItem extends StatelessWidget {
-  const _GalleryItem({
-    required this.entry,
-    required this.onTap,
-    this.fits = true,
-  });
-  final CatalogEntry entry;
-  final VoidCallback onTap;
-  final bool fits;
-  @override
-  Widget build(BuildContext context) {
-    const unit = 11.0;
-    final w = entry.w * unit, h = entry.h * unit;
-    final round = entry.w == entry.h && entry.w == 1;
-    return Opacity(
-      opacity: fits ? 1 : 0.4,
-      child: Material(
-        color: kTileHi,
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.all(10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Center(
-                    child: Container(
-                      width: math.max(w, 28),
-                      height: math.max(h, 28),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF3A3A3C),
-                        shape: round ? BoxShape.circle : BoxShape.rectangle,
-                        borderRadius: round ? null : BorderRadius.circular(8),
-                      ),
-                      child: Icon(
-                        kindIcon(entry.kind, entry.icon),
-                        size: 16,
-                        color: kText,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  entry.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: kText,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  fits
-                      ? '${entry.w}×${entry.h}'
-                      : '${entry.w}×${entry.h} · no room',
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: fits ? kMuted : kOrange,
-                    fontSize: 11,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ---- screens manager -------------------------------------------------------------------
-
-class _ScreensSheet extends StatelessWidget {
-  const _ScreensSheet({required this.state});
-  final DeckState state;
-
-  Future<String?> _ask(BuildContext context, String title, String initial) {
-    final ctl = TextEditingController(text: initial);
-    return showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        backgroundColor: kTile,
-        title: Text(title),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          onSubmitted: (v) => Navigator.pop(c, v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, ctl.text),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: state,
-    builder: (context, _) {
-      final pages = state.layout?.pages ?? const <PageDef>[];
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Screens',
-              style: TextStyle(
-                color: kText,
-                fontSize: 20,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            Text(
-              state.focusedApp == null
-                  ? 'Link a screen to a PC app and it shows up when you switch to that app.'
-                  : 'Focused on your PC now: ${state.focusedApp}. Tap the app icon on a screen to link it.',
-              style: const TextStyle(color: kMuted),
-            ),
-            const SizedBox(height: 8),
-            for (var i = 0; i < pages.length; i++)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                  backgroundColor: kTileHi,
-                  child: Text('${i + 1}', style: const TextStyle(color: kText)),
-                ),
-                title: Text(
-                  pages[i].name,
-                  style: const TextStyle(color: kText),
-                ),
-                subtitle: Text(
-                  [
-                    '${pages[i].tiles.length} controls',
-                    if (pages[i].apps.isNotEmpty)
-                      'follows ${pages[i].apps.join(', ')}',
-                    'tap to rename',
-                  ].join(' · '),
-                  style: const TextStyle(color: kMuted),
-                ),
-                onTap: () async {
-                  final n = await _ask(context, 'Rename screen', pages[i].name);
-                  if (n != null && n.trim().isNotEmpty)
-                    state.renamePage(pages[i].id, n.trim());
-                },
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: pages[i].apps.isNotEmpty
-                          ? 'Stop following ${pages[i].apps.join(', ')}'
-                          : (state.focusedApp == null
-                                ? 'Focus an app on the PC to link it'
-                                : 'Show when ${state.focusedApp} is focused'),
-                      onPressed: pages[i].apps.isNotEmpty
-                          ? () => state.setPageApps(pages[i].id, [])
-                          : (state.focusedApp == null
-                                ? null
-                                : () => state.setPageApps(pages[i].id, [
-                                    state.focusedApp!,
-                                  ])),
-                      icon: Icon(
-                        pages[i].apps.isNotEmpty
-                            ? Icons.link_off_rounded
-                            : Icons.app_shortcut_rounded,
-                        color: pages[i].apps.isNotEmpty ? kOrange : null,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Move left',
-                      onPressed: i == 0
-                          ? null
-                          : () => state.movePage(pages[i].id, i - 1),
-                      icon: const Icon(Icons.chevron_left_rounded),
-                    ),
-                    IconButton(
-                      tooltip: 'Move right',
-                      onPressed: i == pages.length - 1
-                          ? null
-                          : () => state.movePage(pages[i].id, i + 1),
-                      icon: const Icon(Icons.chevron_right_rounded),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete',
-                      onPressed: pages.length <= 1
-                          ? null
-                          : () => state.removePage(pages[i].id),
-                      icon: const Icon(
-                        Icons.delete_outline_rounded,
-                        color: kRed,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 8),
-            FilledButton.tonalIcon(
-              onPressed: () async {
-                final n = await _ask(
-                  context,
-                  'New screen',
-                  'Screen ${pages.length + 1}',
-                );
-                if (n != null && n.trim().isNotEmpty) state.addPage(n.trim());
-              },
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Add screen'),
-            ),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-// ---- waiting & settings ---------------------------------------------------------------------
 
 class _Waiting extends StatelessWidget {
   const _Waiting({required this.state});
@@ -2884,495 +2125,4 @@ class _NotificationPillState extends State<_NotificationPill>
       ),
     ),
   );
-}
-
-class _Settings extends StatefulWidget {
-  const _Settings({required this.state});
-  final DeckState state;
-  @override
-  State<_Settings> createState() => _SettingsState();
-}
-
-class _SettingsState extends State<_Settings> {
-  final addr = TextEditingController();
-  final pairAddr = TextEditingController();
-  final pairCode = TextEditingController();
-  String? pairMsg;
-  bool pairing = false;
-  late final AppLifecycleListener _life;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.state.checkReopen();
-    // Back from Android's permission screen: look again.
-    _life = AppLifecycleListener(onResume: widget.state.checkReopen);
-  }
-
-  @override
-  void dispose() {
-    _life.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = widget.state;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        0,
-        20,
-        20 + MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: ListenableBuilder(
-        listenable: s,
-        builder: (context, _) => SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (s.appUpdate != null) _UpdateCard(state: s),
-              const Text(
-                'Look',
-                style: TextStyle(
-                  color: kText,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 10),
-              _choice(
-                'Motion',
-                'Gentle living: glows drift and breathe slowly.',
-                s.motion,
-                const {'static': 'Only on touch', 'living': 'Gentle living'},
-                (v) => s.setLook(motion: v),
-              ),
-              if (s.widgetStyle) ...[
-                _choice('Canvas', 'Behind the widgets.', s.canvas, const {
-                  'black': 'Black',
-                  'wallpaper': 'Dynamic',
-                }, (v) => s.setLook(canvas: v)),
-                _choice(
-                  'Glass',
-                  'Real blur costs battery and GPU.',
-                  s.glass,
-                  const {
-                    'never': 'Never',
-                    'imagery': 'Over art',
-                    'all': 'Everywhere',
-                  },
-                  (v) => s.setLook(glass: v),
-                ),
-              ],
-              const Divider(color: kLine, height: 28),
-              const Text(
-                'Connection',
-                style: TextStyle(
-                  color: kText,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 12),
-              _kv('PC', s.host ?? '—'),
-              _kv('App', s.appVersion),
-              _kv(
-                'USB',
-                s.usbUp
-                    ? (s.path == LinkPath.usb
-                          ? 'connected · active'
-                          : 'connected')
-                    : 'not connected',
-              ),
-              _kv(
-                'Wi-Fi',
-                s.wifiUp
-                    ? (s.path == LinkPath.wifi
-                          ? 'connected · active'
-                          : 'connected · standby')
-                    : 'not connected',
-              ),
-              _kv(
-                'Layout',
-                s.layout == null
-                    ? '—'
-                    : '${s.layout!.form} · ${s.layout!.cols}×${s.layout!.rows}',
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'PCs',
-                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600),
-              ),
-              for (final pc in s.pcs)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  leading: Icon(
-                    pc.key == s.activePc
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
-                    color: pc.key == s.activePc ? kGreen : kMuted,
-                  ),
-                  title: Text(pc.name, style: const TextStyle(color: kText)),
-                  subtitle: Text(
-                    pc.urls.isEmpty
-                        ? 'USB only'
-                        : pc.urls.first
-                              .replaceAll('ws://', '')
-                              .replaceAll(':7701/link', ''),
-                    style: const TextStyle(color: kMuted),
-                  ),
-                  onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
-                  trailing: IconButton(
-                    tooltip: 'Forget',
-                    icon: const Icon(Icons.close_rounded, color: kMuted),
-                    onPressed: () => s.forgetPc(pc.key),
-                  ),
-                ),
-              if (s.pcs.length > 1)
-                const Text(
-                  'Tap a PC to switch. Plugging in USB switches to that PC automatically.',
-                  style: TextStyle(color: kMuted, fontSize: 12),
-                ),
-              const SizedBox(height: 8),
-              const Text(
-                'Known PC addresses',
-                style: TextStyle(color: kMuted, fontWeight: FontWeight.w600),
-              ),
-              for (final u in s.lanUrls)
-                Text(
-                  u,
-                  style: const TextStyle(
-                    color: kText,
-                    fontFamily: 'monospace',
-                    fontSize: 12.5,
-                  ),
-                ),
-              if (s.lanUrls.isEmpty)
-                const Text(
-                  'None yet: plug in USB once, or add one below.',
-                  style: TextStyle(color: kMuted),
-                ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: addr,
-                      style: const TextStyle(color: kText),
-                      decoration: const InputDecoration(
-                        hintText: 'PC IP, e.g. 192.168.1.20',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  FilledButton(
-                    onPressed: () {
-                      if (addr.text.trim().isNotEmpty)
-                        s.addPcAddress(addr.text.trim());
-                      addr.clear();
-                    },
-                    child: const Text('Add'),
-                  ),
-                ],
-              ),
-              TextButton(
-                onPressed: s.forgetPcAddresses,
-                child: const Text('Forget addresses'),
-              ),
-              const Divider(color: kLine),
-              const Text(
-                'Pair with code (no USB)',
-                style: TextStyle(color: kText, fontWeight: FontWeight.w700),
-              ),
-              const Text(
-                'On the PC: admin panel → Devices → Show pairing code. Wi-Fi is encrypted and only paired phones get in.',
-                style: TextStyle(color: kMuted),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: pairAddr,
-                      style: const TextStyle(color: kText),
-                      decoration: const InputDecoration(
-                        hintText: 'PC address',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 120,
-                    child: TextField(
-                      controller: pairCode,
-                      keyboardType: TextInputType.number,
-                      style: const TextStyle(color: kText, letterSpacing: 2),
-                      decoration: const InputDecoration(
-                        hintText: 'Code',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  FilledButton(
-                    onPressed: pairing
-                        ? null
-                        : () async {
-                            setState(() {
-                              pairing = true;
-                              pairMsg = null;
-                            });
-                            final e = await s.pairWithCode(
-                              pairAddr.text.trim(),
-                              pairCode.text.trim(),
-                            );
-                            setState(() {
-                              pairing = false;
-                              pairMsg =
-                                  e ??
-                                  'Paired. Connected over encrypted Wi-Fi.';
-                            });
-                          },
-                    child: Text(pairing ? '…' : 'Pair'),
-                  ),
-                ],
-              ),
-              if (pairMsg != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(pairMsg!, style: const TextStyle(color: kMuted)),
-                ),
-              _kv(
-                'Security',
-                s.pcKey == null
-                    ? 'not paired yet (plug in USB once)'
-                    : 'paired · Wi-Fi encrypted',
-              ),
-              const Divider(color: kLine),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: s.stayConnected,
-                onChanged: s.setStayConnected,
-                title: const Text(
-                  'Stay connected with the screen off',
-                  style: TextStyle(color: kText),
-                ),
-                subtitle: const Text(
-                  'Shows a quiet notification while Mira runs in the background.',
-                  style: TextStyle(color: kMuted),
-                ),
-              ),
-              if (!s.widgetStyle)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Home layout',
-                        style: TextStyle(color: kText, fontSize: 16),
-                      ),
-                      const SizedBox(height: 8),
-                      SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        segments: [
-                          for (final e in homeLayouts.entries)
-                            ButtonSegment(
-                              value: e.key,
-                              label: Text(
-                                '${e.key.toUpperCase()} · ${e.value}',
-                              ),
-                            ),
-                        ],
-                        selected: {s.homeLayout},
-                        onSelectionChanged: (v) => s.setHomeLayout(v.first),
-                      ),
-                    ],
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
-                  children: [
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Screensaver',
-                            style: TextStyle(color: kText, fontSize: 16),
-                          ),
-                          Text(
-                            'Cover-flow while music plays, else the clock (or the view you set); touch to wake',
-                            style: TextStyle(color: kMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SegmentedButton<int>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: 0, label: Text('Never')),
-                        ButtonSegment(value: 15, label: Text('15s')),
-                        ButtonSegment(value: 30, label: Text('30s')),
-                        ButtonSegment(value: 60, label: Text('1 min')),
-                        ButtonSegment(value: 120, label: Text('2 min')),
-                      ],
-                      selected: {s.dimAfter},
-                      onSelectionChanged: (v) => s.setDimAfter(v.first),
-                    ),
-                  ],
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: s.allowPortrait,
-                onChanged: (v) {
-                  s.setAllowPortrait(v);
-                  applyOrientation(v);
-                },
-                title: const Text(
-                  'Allow portrait',
-                  style: TextStyle(color: kText),
-                ),
-                subtitle: const Text(
-                  'Mira is designed for landscape, like StandBy. Portrait shows the grid rotated.',
-                  style: TextStyle(color: kMuted),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _choice(
-    String title,
-    String sub,
-    String value,
-    Map<String, String> options,
-    ValueChanged<String> onPick,
-  ) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: const TextStyle(color: kText, fontSize: 16)),
-              Text(sub, style: const TextStyle(color: kMuted, fontSize: 12.5)),
-            ],
-          ),
-        ),
-        SegmentedButton<String>(
-          showSelectedIcon: false,
-          segments: [
-            for (final e in options.entries)
-              ButtonSegment(value: e.key, label: Text(e.value)),
-          ],
-          selected: {value},
-          onSelectionChanged: (v) => onPick(v.first),
-        ),
-      ],
-    ),
-  );
-
-  Widget _kv(String k, String v) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Row(
-      children: [
-        SizedBox(
-          width: 70,
-          child: Text(k, style: const TextStyle(color: kMuted)),
-        ),
-        Expanded(
-          child: Text(v, style: const TextStyle(color: kText)),
-        ),
-      ],
-    ),
-  );
-}
-
-/// Settings: the app update the PC offers (installs without USB debugging).
-class _UpdateCard extends StatelessWidget {
-  const _UpdateCard({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = state, u = s.appUpdate!, p = s.updateProgress;
-    final mb = ((u['size'] as num) / 1e6).toStringAsFixed(1);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E1E21),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.system_update_rounded, color: kGreen),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Mira ${u['version']} is ready',
-                  style: const TextStyle(
-                    color: kText,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  s.updateError ??
-                      (p != null
-                          ? 'Getting it from your PC… ${(p * 100).round()}%'
-                          : 'From your PC · $mb MB · you confirm the install'),
-                  style: TextStyle(
-                    color: s.updateError != null ? kOrange : kMuted,
-                    fontSize: 13,
-                  ),
-                ),
-                if (p != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: LinearProgressIndicator(
-                      value: p,
-                      color: kGreen,
-                      backgroundColor: Colors.white12,
-                    ),
-                  ),
-                // Android won't let an app reopen itself after updating unless
-                // it may "display over other apps"; else a notification opens it.
-                if (!s.canReopen)
-                  GestureDetector(
-                    onTap: s.allowReopen,
-                    child: const Padding(
-                      padding: EdgeInsets.only(top: 6),
-                      child: Text(
-                        'Reopen Mira by itself after updating →',
-                        style: TextStyle(color: kGreen, fontSize: 13),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          FilledButton(
-            onPressed: p == null ? s.installUpdate : null,
-            child: const Text('Update'),
-          ),
-        ],
-      ),
-    );
-  }
 }

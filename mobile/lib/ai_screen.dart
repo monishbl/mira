@@ -63,16 +63,10 @@ Widget chip(String text, Color color) => Container(
 /// A session's details: a near-fullscreen popup in the Widget style (over
 /// the deck).
 Future<void> openAiSession(BuildContext context, DeckState state, String id) =>
-    look.widget
-    ? showBigCard<void>(
-        context,
-        builder: (_) => AiSessionScreen(state: state, id: id, inCard: true),
-      )
-    : Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => AiSessionScreen(state: state, id: id),
-        ),
-      );
+    showBigCard<void>(
+      context,
+      builder: (_) => AiSessionScreen(state: state, id: id, inCard: true),
+    );
 
 class AiSessionScreen extends StatefulWidget {
   const AiSessionScreen({
@@ -614,38 +608,12 @@ class _AiUsageBody extends StatelessWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (look.widget)
-                WHeader(
-                  icon: Icons.data_usage_rounded,
-                  title: 'Claude limits',
-                  trailing:
-                      '${tokens((state.ai?['tokens_today'] as num?) ?? 0)} today',
-                )
-              else
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.data_usage_rounded,
-                      color: kAccent,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Claude limits',
-                        style: TextStyle(
-                          color: kText,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${tokens((state.ai?['tokens_today'] as num?) ?? 0)} today',
-                      style: const TextStyle(color: kMuted, fontSize: 12),
-                    ),
-                  ],
-                ),
+              WHeader(
+                icon: Icons.data_usage_rounded,
+                title: 'Claude limits',
+                trailing:
+                    '${tokens((state.ai?['tokens_today'] as num?) ?? 0)} today',
+              ),
               const SizedBox(height: 8),
               Expanded(
                 child: ListView(

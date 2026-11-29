@@ -345,7 +345,6 @@ void main() {
     ]}}});
     s.ai = null;
     s.pressSink = (_) {};
-    await s.setHomeLayout('d');
     await tester.pumpWidget(MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Roboto'),

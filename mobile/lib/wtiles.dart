@@ -11,7 +11,6 @@ import 'package:flutter/services.dart';
 import 'deck_state.dart';
 import 'expand.dart' show Look, MorphView;
 import 'fullscreen.dart' show skyFor;
-import 'home.dart' show playerKey;
 import 'theme.dart';
 import 'tiles.dart' show EagerPan;
 
@@ -91,6 +90,19 @@ class WWeather extends StatelessWidget {
 }
 
 // ---- now playing ---------------------------------------------------------------------------
+
+/// A player id as a short app name: Windows gives app ids like
+/// "SpotifyAB.SpotifyMusic_zpd…!Spotify" or "C:\\…\\chrome.exe".
+String playerKey(String id) {
+  // Windows store app: after the "!" ("…!Spotify", "…!Microsoft.ZuneMusic").
+  if (id.contains('!')) return id.split('!').last.split('.').last;
+  // Windows desktop app: the exe's name.
+  var k = id.split(RegExp(r'[\\/]')).last;
+  if (k.toLowerCase().endsWith('.exe')) return k.substring(0, k.length - 4);
+  // Linux MPRIS: "firefox.instance_1_74" → "firefox".
+  return k.split('.').first;
+}
+
 
 String playerName(String raw) => switch (playerKey(raw).toLowerCase()) {
   'cider' => 'Apple Music',

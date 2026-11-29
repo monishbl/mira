@@ -1,9 +1,6 @@
-// Fullscreen views opened from Home (long-press a card or the clock), and
-// the screensaver. The card morphs into the view: its background grows to
-// fill the screen and its key piece (art, temperature, time) flies to its
-// new place (shared-element "hero" transitions); everything else fades.
-// Leave with a tap on empty space, a swipe down (follows the finger) or a
-// pinch, and it morphs back into the card.
+// Full views the morph (expand.dart) hands over to: the live clock faces
+// and the screensaver's music view, plus the clock face pieces (flip,
+// dial, world) the clock widget shares, and the weather sky colours.
 
 import 'dart:async';
 import 'dart:math' as math;
@@ -16,30 +13,7 @@ import 'package:timezone/timezone.dart' as tz;
 import 'deck_state.dart';
 import 'expand.dart' show fitText, widgetDate, widgetDateStyle, widgetTimeStyle;
 import 'glance.dart';
-import 'theme.dart';
-import 'main.dart' show DeckGrid, showControlGallery;
 import 'tiles.dart';
-
-/// Names of the fullscreen views.
-const fullNames = {
-  'clock': 'Clock',
-  'music': 'Cover-flow',
-  'weather': 'Weather',
-  'calendar': 'Calendar',
-  'ai': 'AI sessions',
-  'notifs': 'Notifications',
-  'grid': 'Core grid',
-};
-
-/// Pieces used to fly between views; the morph (expand.dart) moves them now.
-Widget morph(String tag, Widget child, {BoxFit? fit, Alignment? align}) => child;
-Widget textHero(String tag, Widget child) => child;
-
-/// The card's panel on Home.
-const _cardColor = Color(0x47000000);
-Widget cardPanel(String kind, {bool full = false}) => DecoratedBox(
-  decoration: BoxDecoration(color: full ? Colors.black : _cardColor, borderRadius: BorderRadius.circular(full ? 0 : 26)),
-);
 
 // ---- clock faces ----------------------------------------------------------------------
 
@@ -52,18 +26,16 @@ String dateLine(DateTime d) {
 
 /// Swipe between big digits, flip, analog and world clocks.
 class ClockFaces extends StatefulWidget {
-  const ClockFaces({super.key, required this.state, this.initialFace});
+  const ClockFaces({super.key, required this.state});
   final DeckState state;
 
-  /// Start on this face (else the last one used).
-  final int? initialFace;
   @override
   State<ClockFaces> createState() => _ClockFacesState();
 }
 
 class _ClockFacesState extends State<ClockFaces> {
   int get _lastFace => widget.state.clockFace;
-  late final _pager = PageController(initialPage: widget.initialFace ?? _lastFace);
+  late final _pager = PageController(initialPage: _lastFace);
   late Timer _tick;
   DateTime _now = clockNow();
 
@@ -91,7 +63,7 @@ class _ClockFacesState extends State<ClockFaces> {
           setState(() {});
         },
         children: [
-          _digits(),
+          _widgetDigits(),
           Center(child: FlipClock(now: _now)),
           Center(
             child: AspectRatio(
@@ -139,56 +111,6 @@ class _ClockFacesState extends State<ClockFaces> {
         children: [
           SizedBox(width: c.maxWidth, height: 22, child: fitText(widgetDate(_now), widgetDateStyle.copyWith(fontSize: 12), align: Alignment.center)),
           SizedBox(width: c.maxWidth * 0.86, height: c.maxHeight * 0.62, child: fitText(hhmm(_now), widgetTimeStyle, align: Alignment.center)),
-          Container(
-            width: c.maxWidth * 0.4,
-            height: 2,
-            color: Colors.white12,
-            alignment: Alignment.centerLeft,
-            child: AnimatedFractionallySizedBox(
-              duration: const Duration(milliseconds: 950),
-              widthFactor: _now.second / 59,
-              child: const ColoredBox(color: Colors.white70),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-
-  Widget _digits() => look.widget ? _widgetDigits() : LayoutBuilder(
-    builder: (context, c) => Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          morph(
-            'clock-date',
-            Text(
-              dateLine(_now),
-              style: const TextStyle(color: kRed, fontSize: 18, fontWeight: FontWeight.w500),
-            ),
-            align: Alignment.center,
-          ),
-          SizedBox(
-            height: c.maxHeight * 0.62,
-            width: c.maxWidth * 0.86,
-            child: textHero(
-              'clock-time',
-              FittedBox(
-                child: Text(
-                  hhmm(_now),
-                  style: const TextStyle(
-                    color: kText,
-                    fontSize: 200,
-                    fontWeight: FontWeight.w200,
-                    height: 1,
-                    letterSpacing: -6,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // Seconds as a hairline.
           Container(
             width: c.maxWidth * 0.4,
             height: 2,
@@ -633,200 +555,4 @@ List<Color> skyFor(Map<String, dynamic>? w) {
   if (h >= 5 && h <= 7) return const [Color(0xFFF6B78C), Color(0xFF7A8FC4), Color(0xFF243156)];
   if (day) return const [Color(0xFF3B82D6), Color(0xFF6FAEE8), Color(0xFF1E4F86)];
   return const [Color(0xFF0B1026), Color(0xFF1B2A4A), Color(0xFF060914)];
-}
-
-// ---- lists: calendar, AI, notifications (two panes) -----------------------------------------
-
-class RowItem {
-  const RowItem(this.title, this.sub, this.detail, {this.hot = false, this.id});
-  final String title, sub, detail;
-  final bool hot;
-  final String? id;
-}
-
-List<RowItem> rowsFor(DeckState s, String kind) {
-  switch (kind) {
-    case 'calendar':
-      return [
-        for (final e in ((s.feeds['calendar']?['items'] as List?) ?? const []).cast<Map>())
-          RowItem(e['title'] ?? '', '${e['sub'] ?? ''}', '${e['trailing'] ?? ''}', hot: e['accent'] == 'orange'),
-      ];
-    case 'ai':
-      return [
-        for (final a in ((s.ai?['sessions'] as List?) ?? const []).cast<Map>())
-          RowItem(
-            a['title'] ?? '',
-            switch (a['status']) {
-              'waiting' => 'Needs you',
-              'working' => 'Working',
-              'your-turn' => 'Your turn',
-              _ => 'Idle',
-            },
-            [
-              '${a['project']} · ${a['branch']} · ${a['model']}',
-              if ((a['detail'] as String? ?? '').isNotEmpty) a['detail'],
-              if ((a['last_prompt'] as String? ?? '').isNotEmpty) '“${a['last_prompt']}”',
-              if ((a['agents_running'] as num? ?? 0) > 0) '${a['agents_running']} agents running',
-            ].join('\n\n'),
-            hot: a['status'] == 'waiting',
-            id: a['id'] as String?,
-          ),
-      ];
-    default:
-      return [for (final n in s.notifications) RowItem('${n['app']} · ${n['title']}', n['body'] ?? '', n['body'] ?? '')];
-  }
-}
-
-// ---- core grid -------------------------------------------------------------------------
-
-/// The screen that holds the Home core grid (named "Core"), if any.
-PageDef? corePage(DeckState s) => s.layout?.pages.where((p) => p.name.toLowerCase() == 'core').firstOrNull;
-
-/// Add a control at a grid cell, creating the Core screen first if needed.
-Future<void> addCoreControl(BuildContext context, DeckState s, (int, int) at) async {
-  var page = corePage(s);
-  if (page == null) {
-    s.addPage('Core');
-    for (var i = 0; i < 20 && page == null; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      page = corePage(s);
-    }
-    if (page == null || !context.mounted) return;
-  }
-  if (context.mounted) showControlGallery(context, s, page.id, at: at);
-}
-
-/// 4×4 of the Core screen's controls; [edit] shows − and + to change them.
-class CoreGrid extends StatelessWidget {
-  const CoreGrid({super.key, required this.state, this.edit = false});
-  final DeckState state;
-  final bool edit;
-
-  @override
-  Widget build(BuildContext context) {
-    final page = corePage(state);
-    final layout = state.layout;
-    if (!edit && page != null && page.tiles.isNotEmpty && layout != null) {
-      final four = PageDef(page.id, page.name, [
-        for (final t in page.tiles)
-          if (t.x + t.w <= 4 && t.y + t.h <= 4) t,
-      ]);
-      return DeckGrid(layout: DeckLayout(layout.form, 4, 4, [four]), page: four, state: state, onDragging: (_) {}, onMoveTo: (_) {});
-    }
-    // Edit (or empty): every cell; tiles get −, empty cells get +.
-    final taken = <(int, int), TileDef>{};
-    for (final t in page?.tiles ?? const <TileDef>[]) {
-      for (var x = t.x; x < t.x + t.w; x++) {
-        for (var y = t.y; y < t.y + t.h; y++) {
-          taken[(x, y)] = t;
-        }
-      }
-    }
-    return LayoutBuilder(
-      builder: (context, c) {
-        const gap = 8.0;
-        final cw = (c.maxWidth - gap * 3) / 4, ch = (c.maxHeight - gap * 3) / 4;
-        Rect cell(int x, int y, [int w = 1, int h = 1]) => Rect.fromLTWH(x * (cw + gap), y * (ch + gap), w * cw + (w - 1) * gap, h * ch + (h - 1) * gap);
-        final drawn = <String>{};
-        return Stack(
-          children: [
-            for (var y = 0; y < 4; y++)
-              for (var x = 0; x < 4; x++)
-                if (taken[(x, y)] == null)
-                  Positioned.fromRect(
-                    rect: cell(x, y),
-                    child: GestureDetector(
-                      onTap: () => addCoreControl(context, state, (x, y)),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: Colors.white24),
-                        ),
-                        child: const Icon(Icons.add_rounded, color: Colors.white38),
-                      ),
-                    ),
-                  )
-                else if (drawn.add(taken[(x, y)]!.id) && taken[(x, y)]!.x + taken[(x, y)]!.w <= 4)
-                  Positioned.fromRect(
-                    rect: cell(taken[(x, y)]!.x, taken[(x, y)]!.y, taken[(x, y)]!.w, taken[(x, y)]!.h),
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        Positioned.fill(
-                          child: Container(
-                            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(14)),
-                            alignment: Alignment.center,
-                            padding: const EdgeInsets.all(6),
-                            child: Text(
-                              taken[(x, y)]!.label.isEmpty ? taken[(x, y)]!.kind : taken[(x, y)]!.label,
-                              textAlign: TextAlign.center,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: kText, fontSize: 12),
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          top: -6,
-                          left: -6,
-                          child: GestureDetector(
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              state.removeTile(page!.id, taken[(x, y)]!.id);
-                            },
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: const BoxDecoration(color: kRed, shape: BoxShape.circle),
-                              child: const Icon(Icons.remove_rounded, size: 18, color: Colors.white),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class GridFull extends StatefulWidget {
-  const GridFull({required this.state});
-  final DeckState state;
-  @override
-  State<GridFull> createState() => _GridFullState();
-}
-
-class _GridFullState extends State<GridFull> {
-  bool _edit = false;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(24, 56, 24, 20),
-    child: Row(
-      children: [
-        const Spacer(),
-        AspectRatio(
-          aspectRatio: 1,
-          child: morph(
-            'core-grid',
-            CoreGrid(state: widget.state, edit: _edit || corePage(widget.state) == null),
-            fit: BoxFit.fill,
-          ),
-        ),
-        Expanded(
-          child: Align(
-            alignment: Alignment.bottomRight,
-            child: FilledButton(
-              onPressed: () => setState(() => _edit = !_edit),
-              style: FilledButton.styleFrom(backgroundColor: _edit ? Colors.white : kTile, foregroundColor: _edit ? Colors.black : kText),
-              child: Text(_edit ? 'Done' : 'Edit'),
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 }

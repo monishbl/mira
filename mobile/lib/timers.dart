@@ -242,9 +242,7 @@ class TimerTile extends StatelessWidget {
                       Icon(c.done ? Icons.alarm_on_rounded : Icons.timer_rounded, color: color),
                       Text(
                         c.idle ? 'Timer' : (c.done ? 'Done' : mmss(c.remaining)),
-                        style: look.widget
-                            ? W.display(30)
-                            : const TextStyle(color: kText, fontSize: 26, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                        style: W.display(30),
                       ),
                       Text(c.idle ? 'tap to set' : (c.running ? 'tap to pause' : (c.done ? 'tap to clear' : 'paused')),
                           style: const TextStyle(color: kMuted, fontSize: 11)),
@@ -298,9 +296,7 @@ class PomodoroTile extends StatelessWidget {
                       Text(p.onBreak ? 'Break' : 'Focus', style: TextStyle(color: color, fontWeight: FontWeight.w700)),
                       Text(
                         mmss(started ? p.remaining : p.phaseTotal),
-                        style: look.widget
-                            ? W.display(30)
-                            : const TextStyle(color: kText, fontSize: 26, fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]),
+                        style: W.display(30),
                       ),
                       Text('${'●' * (p.completed % 4)}${'○' * (4 - p.completed % 4)}',
                           style: const TextStyle(color: kMuted, letterSpacing: 2)),

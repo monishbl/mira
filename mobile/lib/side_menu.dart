@@ -20,7 +20,6 @@ class SideMenu extends StatefulWidget {
     required this.state,
     required this.deck,
     required this.page,
-    this.lead = 1,
     required this.deckSize,
     required this.onPage,
     required this.onEdit,
@@ -30,9 +29,6 @@ class SideMenu extends StatefulWidget {
   final DeckState state;
   final DeckLayout deck;
   final int page; // the pager's index
-
-  /// 1 if the built-in Home comes before your screens, else 0.
-  final int lead;
   final Size deckSize; // the page area, for true-to-shape previews
   final ValueChanged<int> onPage;
   final VoidCallback onEdit, onSettings, onClose;
@@ -67,144 +63,16 @@ class _SideMenuState extends State<SideMenu> {
     };
     final now = clockNow();
     final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
-    final lead = widget.lead;
-    final count = lead + widget.deck.pages.length;
+    final count = widget.deck.pages.length;
     final aspect = widget.deckSize.width / widget.deckSize.height.clamp(1, double.infinity);
-    if (look.widget) return _widgetMenu(context, s, icon, color, how, now, np, count, lead, aspect);
-    return Material(
-      color: const Color(0xFF0E0E10),
-      child: SafeArea(
-        right: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Connection + PC.
-              Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(color: color.withValues(alpha: 0.16), shape: BoxShape.circle),
-                    child: Icon(icon, size: 18, color: color),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.host ?? 'Not connected',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w700),
-                        ),
-                        Text(how, style: const TextStyle(color: kMuted, fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.chevron_left_rounded, color: kMuted),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'SCREENS',
-                style: TextStyle(color: kMuted, fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: 1),
-              ),
-              const SizedBox(height: 8),
-              // Live previews, true to shape.
-              Expanded(
-                child: GridView.builder(
-                  padding: EdgeInsets.zero,
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: aspect * 0.8,
-                  ),
-                  itemCount: count,
-                  itemBuilder: (context, i) => _Thumb(
-                    label: i < lead ? 'Home' : widget.deck.pages[i - lead].name,
-                    current: i == widget.page,
-                    aspect: aspect,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      widget.onPage(i);
-                    },
-                    child: i < lead ? _HomeThumb(state: s) : _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i - lead], size: widget.deckSize),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  _Action(Icons.mouse_rounded, 'Touchpad', () {
-                    widget.onClose();
-                    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
-                  }),
-                  const SizedBox(width: 8),
-                  _Action(Icons.edit_rounded, 'Edit', widget.onEdit),
-                  const SizedBox(width: 8),
-                  _Action(Icons.tune_rounded, 'Settings', widget.onSettings),
-                ],
-              ),
-              const SizedBox(height: 14),
-              // Clock + what's playing.
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
-                    style: const TextStyle(color: kText, fontSize: 34, fontWeight: FontWeight.w300, height: 1, fontFeatures: [FontFeature.tabularFigures()]),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: np == null
-                        ? const Text('Nothing playing', style: TextStyle(color: kMuted))
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                np.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: kText, fontWeight: FontWeight.w600),
-                              ),
-                              Text(
-                                np.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: kMuted, fontSize: 12),
-                              ),
-                            ],
-                          ),
-                  ),
-                  if (np != null)
-                    IconButton(
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        s.media('PlayPause');
-                      },
-                      icon: Icon(np.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: kText),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    return _widgetMenu(context, s, icon, color, how, now, np, count, aspect);
   }
 }
 
 extension on _SideMenuState {
   /// Widget style: a dark glass panel with rounded inner edge, screen
   /// previews as squircles, Control Center-like actions and a mini player.
-  Widget _widgetMenu(BuildContext context, DeckState s, IconData icon, Color color, String how, DateTime now, NowPlaying? np, int count, int lead, double aspect) {
+  Widget _widgetMenu(BuildContext context, DeckState s, IconData icon, Color color, String how, DateTime now, NowPlaying? np, int count, double aspect) {
     final bytes = np?.artKey == null ? null : s.art[np!.artKey];
     Widget action(IconData i, String label, VoidCallback onTap) => Expanded(
       child: GestureDetector(
@@ -293,12 +161,12 @@ extension on _SideMenuState {
                                     side: BorderSide(color: current ? Colors.white : W.hairline, width: current ? 1.5 : 1),
                                   ),
                                 ),
-                                child: i < lead ? _HomeThumb(state: s) : _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i - lead], size: widget.deckSize),
+                                child: _PagePreview(state: s, deck: widget.deck, page: widget.deck.pages[i], size: widget.deckSize),
                               ),
                             ),
                             const SizedBox(height: 5),
                             Text(
-                              i < lead ? 'Home' : widget.deck.pages[i - lead].name,
+                              widget.deck.pages[i].name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: W.body(12, color: current ? W.ink : W.ink3, weight: current ? FontWeight.w600 : FontWeight.w500),
@@ -366,44 +234,6 @@ extension on _SideMenuState {
   }
 }
 
-class _Thumb extends StatelessWidget {
-  const _Thumb({required this.label, required this.current, required this.aspect, required this.onTap, required this.child});
-  final String label;
-  final bool current;
-  final double aspect;
-  final VoidCallback onTap;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    onTap: onTap,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            decoration: BoxDecoration(
-              color: Colors.black,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: current ? Colors.white : Colors.white12, width: current ? 2 : 1),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: child,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: current ? kText : kMuted, fontSize: 12, fontWeight: current ? FontWeight.w700 : FontWeight.w500),
-        ),
-      ],
-    ),
-  );
-}
-
 /// A screen, drawn at full size and scaled down (not interactive).
 class _PagePreview extends StatelessWidget {
   const _PagePreview({required this.state, required this.deck, required this.page, required this.size});
@@ -425,73 +255,6 @@ class _PagePreview extends StatelessWidget {
               padding: const EdgeInsets.all(8),
               child: DeckGrid(layout: deck, page: page, state: state, onDragging: (_) {}, onMoveTo: (_) {}, preview: true),
             ),
-          ),
-        ),
-      ),
-    ),
-  );
-}
-
-class _HomeThumb extends StatelessWidget {
-  const _HomeThumb({required this.state});
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final np = state.nowPlaying;
-    final bytes = np?.artKey == null ? null : state.art[np!.artKey];
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (bytes != null) Opacity(opacity: 0.35, child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)),
-        Center(
-          child: AspectRatio(
-            aspectRatio: 1,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: bytes != null
-                    ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                    : const ColoredBox(
-                        color: kTile,
-                        child: Icon(Icons.music_note_rounded, color: kMuted),
-                      ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _Action extends StatelessWidget {
-  const _Action(this.icon, this.label, this.onTap);
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Expanded(
-    child: Material(
-      color: kTile,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap();
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 11),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: kText, size: 20),
-              const SizedBox(width: 8),
-              Text(label, style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600)),
-            ],
           ),
         ),
       ),

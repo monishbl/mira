@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'glance.dart';
-import 'home.dart' show ControlsGroup;
+import 'controls.dart' show ControlsGroup;
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -25,12 +25,9 @@ const kLine = Color(0x14FFFFFF);
 const kText = Color(0xFFFFFFFF);
 const kMuted = Color(0x99EBEBF5);
 const kAccent = Color(0xFF9B8CFF);
-const kAccent2 = Color(0xFFC084FC);
 const kRed = Color(0xFFFF453A);
 const kOrange = Color(0xFFFF9F0A);
 const kGreen = Color(0xFF30D158);
-
-const kGradient = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [kAccent, kAccent2]);
 
 
 IconData iconFor(String? name) => switch (name) {
@@ -97,47 +94,37 @@ Widget buildTile(TileDef t, DeckState s) => MetaData(
   child: _tileOf(t, s),
 );
 
-Widget _tileOf(TileDef t, DeckState s) => look.widget && t.kind == 'Slider' && audioTarget(t.icon, t.label) != null
-    ? WAudioControl(state: s, target: audioTarget(t.icon, t.label)!, label: t.label, round: false)
-    : look.widget
-    ? switch (t.kind) {
-        'NowPlaying' => WMusic(state: s),
-        'Clock' => WClock(state: s),
-        'Weather' => WWeather(state: s),
-        'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
-        'WeatherView' => weatherView(t.metric ?? 'sky', s),
-        'MusicView' => musicView(t.metric ?? 'vinyl', s),
-        'Controls' => ControlsGroup(state: s),
-        _ => _classic(t, s),
-      }
-    : _classic(t, s);
-
-Widget _classic(TileDef t, DeckState s) => switch (t.kind) {
-  'Button' => PressTile(tile: t, state: s),
-  'Toggle' => PressTile(tile: t, state: s, toggle: true),
-  'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),
-  'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
-  'Controls' => ControlsGroup(state: s),
-  'Slider' => SliderTile(tile: t, state: s),
-  'NowPlaying' => NowPlayingTile(state: s),
-  'Mixer' => MixerTile(state: s),
-  'Stat' => StatTile(tile: t, state: s),
-  'Clock' => const ClockTile(),
-  'Plugin' || 'Display' => CardTile(tile: t, state: s),
-  'Weather' => WeatherTile(state: s),
-  'Notes' => NotesTile(tile: t, state: s),
-  'Notifications' => NotificationsTile(state: s),
-  'AiSessions' => AiSessionsTile(state: s),
-  'Glance' => GlanceTile(state: s),
-  'AiUsage' => AiUsageTile(state: s),
-  'Timer' => TimerTile(id: t.id, tools: s.time),
-  'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
-  'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
-  'Feed' => FeedTile(tile: t, state: s),
-  'WeatherView' => weatherView(t.metric ?? 'sky', s),
-  'MusicView' => musicView(t.metric ?? 'vinyl', s),
-  _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
-};
+Widget _tileOf(TileDef t, DeckState s) {
+  // A volume slider for the mic or speaker: the mic/speaker control.
+  final audio = t.kind == 'Slider' ? audioTarget(t.icon, t.label) : null;
+  if (audio != null) return WAudioControl(state: s, target: audio, label: t.label, round: false);
+  return switch (t.kind) {
+    'NowPlaying' => WMusic(state: s),
+    'Clock' => WClock(state: s),
+    'Weather' => WWeather(state: s),
+    'Stat' => WStat(metric: t.metric ?? 'cpu', label: t.label, state: s, tileId: t.id),
+    'WeatherView' => weatherView(t.metric ?? 'sky', s),
+    'MusicView' => musicView(t.metric ?? 'vinyl', s),
+    'Controls' => ControlsGroup(state: s),
+    'Button' => PressTile(tile: t, state: s),
+    'Toggle' => PressTile(tile: t, state: s, toggle: true),
+    'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),
+    'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
+    'Slider' => SliderTile(tile: t, state: s),
+    'Mixer' => MixerTile(state: s),
+    'Plugin' || 'Display' => CardTile(tile: t, state: s),
+    'Notes' => NotesTile(tile: t, state: s),
+    'Notifications' => NotificationsTile(state: s),
+    'AiSessions' => AiSessionsTile(state: s),
+    'Glance' => GlanceTile(state: s),
+    'AiUsage' => AiUsageTile(state: s),
+    'Timer' => TimerTile(id: t.id, tools: s.time),
+    'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
+    'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
+    'Feed' => FeedTile(tile: t, state: s),
+    _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
+  };
+}
 
 /// Corner radius that reads as iOS at any tile size.
 double moduleRadius(Size s) => math.min(30, math.min(s.width, s.height) * 0.28);
@@ -156,47 +143,30 @@ class Module extends StatelessWidget {
     builder: (context, c) {
       final size = Size(c.maxWidth, c.maxHeight);
       final round = circle ?? (size.width - size.height).abs() < 2;
-      if (look.widget) {
-        return AnimatedScale(
-          scale: pressed ? 0.94 : 1,
-          duration: pressed ? W.quick : W.medium,
-          curve: pressed ? Curves.easeOut : W.spring,
-          child: on
-              ? AnimatedContainer(
-                  duration: W.medium,
-                  padding: EdgeInsets.all(padding),
-                  decoration: ShapeDecoration(
-                    color: Colors.white,
-                    shape: round ? const CircleBorder() : widgetShape(size),
-                  ),
-                  child: child,
-                )
-              : round
-              ? Container(
-                  padding: EdgeInsets.all(padding),
-                  decoration: const ShapeDecoration(
-                    shape: CircleBorder(),
-                    gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF2A2A2E), Color(0xFF1C1C1F)]),
-                  ),
-                  child: child,
-                )
-              : Surface(padding: EdgeInsets.all(padding), child: child),
-        );
-      }
       return AnimatedScale(
         scale: pressed ? 0.94 : 1,
-        duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOut,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: EdgeInsets.all(padding),
-          decoration: BoxDecoration(
-            color: on ? Colors.white : (pressed ? kTileHi : kTile),
-            shape: round ? BoxShape.circle : BoxShape.rectangle,
-            borderRadius: round ? null : BorderRadius.circular(moduleRadius(size)),
-          ),
-          child: child,
-        ),
+        duration: pressed ? W.quick : W.medium,
+        curve: pressed ? Curves.easeOut : W.spring,
+        child: on
+            ? AnimatedContainer(
+                duration: W.medium,
+                padding: EdgeInsets.all(padding),
+                decoration: ShapeDecoration(
+                  color: Colors.white,
+                  shape: round ? const CircleBorder() : widgetShape(size),
+                ),
+                child: child,
+              )
+            : round
+            ? Container(
+                padding: EdgeInsets.all(padding),
+                decoration: const ShapeDecoration(
+                  shape: CircleBorder(),
+                  gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF2A2A2E), Color(0xFF1C1C1F)]),
+                ),
+                child: child,
+              )
+            : Surface(padding: EdgeInsets.all(padding), child: child),
       );
     },
   );
@@ -267,143 +237,30 @@ class _PressTileState extends State<PressTile> {
       _ => widget.toggle && widget.state.tileStates[t.id] == true,
     };
     final label = t.label.isEmpty ? t.id : t.label;
-    // Mute toggles light up orange/red like iOS when active.
-    final onColor = (t.icon ?? '').contains('mic') ? kOrange : ((t.icon ?? '').contains('volume') ? kRed : Colors.black);
     // Widget style mic/speaker mutes: tap, drag for volume, hold to push.
     final target = t.kind == 'Toggle' ? audioTarget(t.icon, t.label) : null;
-    if (look.widget && target != null) {
+    if (target != null) {
       return WAudioControl(state: widget.state, target: target, label: label, round: t.w == 1 && t.h == 1);
     }
-    if (look.widget) {
-      final icon = t.icon ?? '';
-      // Colour by meaning: a muted mic is orange, a muted speaker red.
-      final tint = icon.contains('mic') ? W.orange : (icon.contains('volume') ? W.red : Colors.black);
-      return Semantics(
-        label: label,
-        button: true,
-        child: Listener(
-          onPointerDown: (_) => _set(true),
-          onPointerUp: (_) => _set(false),
-          onPointerCancel: (_) => _set(false),
-          child: WControl(
-            icon: kindIcon(t.kind, t.icon),
-            label: label,
-            on: on,
-            pressed: _down,
-            onColor: tint,
-            sub: widget.toggle ? (on ? 'On' : 'Off') : null,
-            round: t.w == 1 && t.h == 1,
-          ),
+    final icon = t.icon ?? '';
+    // Colour by meaning: a muted mic is orange, a muted speaker red.
+    final tint = icon.contains('mic') ? W.orange : (icon.contains('volume') ? W.red : Colors.black);
+    return Semantics(
+      label: label,
+      button: true,
+      child: Listener(
+        onPointerDown: (_) => _set(true),
+        onPointerUp: (_) => _set(false),
+        onPointerCancel: (_) => _set(false),
+        child: WControl(
+          icon: kindIcon(t.kind, t.icon),
+          label: label,
+          on: on,
+          pressed: _down,
+          onColor: tint,
+          sub: widget.toggle ? (on ? 'On' : 'Off') : null,
+          round: t.w == 1 && t.h == 1,
         ),
-      );
-    }
-    return Listener(
-      onPointerDown: (_) => _set(true),
-      onPointerUp: (_) => _set(false),
-      onPointerCancel: (_) => _set(false),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          // 1×1 controls are always perfect circles (Control Center).
-          final square = t.w == 1 && t.h == 1;
-          final icon = Icon(kindIcon(t.kind, t.icon), color: on ? onColor : kText);
-          if (square) {
-            // Round Control Center button: icon only.
-            final d = math.min(c.maxWidth, c.maxHeight);
-            return Semantics(
-              label: label,
-              button: true,
-              child: Center(
-                child: SizedBox.square(
-                  dimension: d,
-                  child: Module(
-                    on: on,
-                    pressed: _down,
-                    padding: 0,
-                    circle: true,
-                    child: Center(
-                      child: IconTheme(data: IconThemeData(size: (d * 0.38).clamp(20, 64)), child: icon),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-          if (c.maxWidth < c.maxHeight || c.maxWidth < c.maxHeight * 1.4) {
-            // Tall or squarish (2×2, portrait): icon above the label.
-            return Module(
-              on: on,
-              pressed: _down,
-              padding: 8,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconTheme(
-                    data: IconThemeData(size: (math.min(c.maxWidth, c.maxHeight) * 0.3).clamp(18, 56)),
-                    child: icon,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    label,
-                    maxLines: 2,
-                    textAlign: TextAlign.center,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: on ? Colors.black : kText,
-                      fontSize: (math.min(c.maxWidth, c.maxHeight) * 0.09).clamp(12, 18),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (widget.toggle && c.maxHeight > 120)
-                    Text(on ? 'On' : 'Off', style: TextStyle(color: on ? Colors.black54 : kMuted, fontSize: 12)),
-                ],
-              ),
-            );
-          }
-          // Wide module: icon badge + title + state.
-          final h = math.min(c.maxHeight, c.maxWidth);
-          return Module(
-            on: on,
-            pressed: _down,
-            padding: (h * 0.16).clamp(10, 20),
-            child: Row(
-              children: [
-                Container(
-                  width: (h * 0.56).clamp(30, 64),
-                  height: (h * 0.56).clamp(30, 64),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: on ? onColor.withValues(alpha: 0.12) : kTileHi,
-                  ),
-                  child: IconTheme(data: IconThemeData(size: (h * 0.28).clamp(18, 34)), child: icon),
-                ),
-                SizedBox(width: (h * 0.14).clamp(8, 16)),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: on ? Colors.black : kText,
-                          fontSize: (h * 0.17).clamp(13, 20),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (widget.toggle)
-                        Text(
-                          on ? 'On' : 'Off',
-                          style: TextStyle(color: on ? Colors.black54 : kMuted, fontSize: (h * 0.14).clamp(11, 16)),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
       ),
     );
   }
@@ -430,16 +287,9 @@ class QuickHorizontalDrag extends HorizontalDragGestureRecognizer {
 }
 
 class SliderTile extends StatefulWidget {
-  const SliderTile({super.key, required this.tile, required this.state, this.value, this.onSet, this.pill = false});
+  const SliderTile({super.key, required this.tile, required this.state});
   final TileDef tile;
   final DeckState state;
-
-  /// Outside a tile (Home's volume): the value to show and where to send it.
-  final double? value;
-  final ValueChanged<double>? onSet;
-
-  /// Fully round ends (Home's circles layout).
-  final bool pill;
   @override
   State<SliderTile> createState() => _SliderTileState();
 }
@@ -461,7 +311,7 @@ class _SliderTileState extends State<SliderTile> {
     }
   }
 
-  void _send(double v) => widget.onSet != null ? widget.onSet!(v) : widget.state.slider(widget.tile.id, v);
+  void _send(double v) => widget.state.slider(widget.tile.id, v);
 
   void _end() {
     if (_drag != null) _send(_drag!);
@@ -471,13 +321,13 @@ class _SliderTileState extends State<SliderTile> {
   @override
   Widget build(BuildContext context) {
     final remote = widget.state.tileStates[widget.tile.id];
-    final v = _drag ?? widget.value ?? (remote is double ? remote : 0.0);
+    final v = _drag ?? (remote is double ? remote : 0.0);
     return LayoutBuilder(
       builder: (context, c) {
         final vertical = c.maxHeight > c.maxWidth;
         double frac(Offset p) => vertical ? 1 - p.dy / c.maxHeight : p.dx / c.maxWidth;
         final thick = vertical ? c.maxWidth : c.maxHeight;
-        final radius = widget.pill || look.widget ? thick / 2 : math.min(thick / 2, 34.0);
+        final radius = thick / 2;
         // Icon sits at the start; it turns dark once the white fill covers it.
         final covered = v > (thick * 0.6) / (vertical ? c.maxHeight : c.maxWidth);
         final iconName = widget.tile.icon ?? 'volume_up';
@@ -518,7 +368,7 @@ class _SliderTileState extends State<SliderTile> {
               borderRadius: BorderRadius.circular(radius),
               child: Stack(
                 children: [
-                  Container(color: look.widget ? W.control : kTile),
+                  Container(color: W.control),
                   Align(
                     alignment: vertical ? Alignment.bottomCenter : Alignment.centerLeft,
                     child: FractionallySizedBox(
@@ -556,156 +406,6 @@ class _SliderTileState extends State<SliderTile> {
   }
 }
 
-// ---- now playing ------------------------------------------------------------------
-
-String _mmss(int? ms) {
-  if (ms == null) return '–';
-  final s = ms ~/ 1000;
-  return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
-}
-
-class NowPlayingTile extends StatefulWidget {
-  const NowPlayingTile({super.key, required this.state});
-  final DeckState state;
-  @override
-  State<NowPlayingTile> createState() => _NowPlayingTileState();
-}
-
-class _NowPlayingTileState extends State<NowPlayingTile> {
-  Timer? _tick;
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.state.nowPlaying?.playing == true) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  Widget _btn(IconData i, String cmd, double size) => IconButton(
-    onPressed: () {
-      HapticFeedback.lightImpact();
-      widget.state.media(cmd);
-    },
-    iconSize: size,
-    color: kText,
-    padding: EdgeInsets.zero,
-    icon: Icon(i),
-  );
-
-  Widget _art(NowPlaying? np, double radius) {
-    final bytes = np?.artKey == null ? null : widget.state.art[np!.artKey];
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: bytes != null
-          ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
-          : Container(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF3A2F6B), Color(0xFF2C2C2E)],
-                ),
-              ),
-              child: const Center(child: Icon(Icons.music_note_rounded, color: Colors.white38, size: 40)),
-            ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final np = widget.state.nowPlaying;
-    return LayoutBuilder(
-      builder: (context, c) {
-        final s = math.min(c.maxWidth, c.maxHeight);
-        final pad = (s * 0.07).clamp(10.0, 22.0);
-        final wide = c.maxWidth > c.maxHeight * 1.5;
-        final pos = np?.positionMs, len = np?.lengthMs;
-
-        final info = Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              np == null ? 'Not Playing' : (np.title.isEmpty ? 'Unknown' : np.title),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: kText, fontSize: (s * 0.075).clamp(15, 26), fontWeight: FontWeight.w700),
-            ),
-            Text(
-              np == null ? 'Play something on your PC' : [np.artist, np.player].where((e) => e.isNotEmpty).join(' · '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: kMuted, fontSize: (s * 0.055).clamp(12, 18)),
-            ),
-            SizedBox(height: pad * 0.6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: LinearProgressIndicator(
-                value: (pos != null && len != null && len > 0) ? pos / len : 0,
-                minHeight: 5,
-                color: Colors.white,
-                backgroundColor: Colors.white24,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                Text(_mmss(pos), style: const TextStyle(color: kMuted, fontSize: 11)),
-                const Spacer(),
-                Text(_mmss(len), style: const TextStyle(color: kMuted, fontSize: 11)),
-              ],
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _btn(Icons.fast_rewind_rounded, 'Previous', (s * 0.12).clamp(26, 44)),
-                _btn(
-                  np?.playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  'PlayPause',
-                  (s * 0.16).clamp(32, 58),
-                ),
-                _btn(Icons.fast_forward_rounded, 'Next', (s * 0.12).clamp(26, 44)),
-              ],
-            ),
-          ],
-        );
-
-        return Module(
-          padding: pad,
-          circle: false,
-          child: wide
-              ? Row(
-                  children: [
-                    AspectRatio(aspectRatio: 1, child: _art(np, 14)),
-                    SizedBox(width: pad),
-                    Expanded(child: Center(child: info)),
-                  ],
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.topLeft,
-                        child: AspectRatio(aspectRatio: 1, child: _art(np, 16)),
-                      ),
-                    ),
-                    SizedBox(height: pad * 0.7),
-                    info,
-                  ],
-                ),
-        );
-      },
-    );
-  }
-}
-
 // ---- mixer ----------------------------------------------------------------------
 
 class MixerTile extends StatelessWidget {
@@ -721,8 +421,7 @@ class MixerTile extends StatelessWidget {
       circle: false,
       child: rows.isEmpty
           ? const Center(child: Text('No audio streams', style: TextStyle(color: kMuted)))
-          : look.widget
-          ? Column(
+          : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Padding(padding: EdgeInsets.fromLTRB(6, 4, 6, 4), child: WHeader(icon: Icons.tune_rounded, title: 'Mixer')),
@@ -733,10 +432,6 @@ class MixerTile extends StatelessWidget {
                   ),
                 ),
               ],
-            )
-          : ListView(
-              padding: EdgeInsets.zero,
-              children: [for (final s in rows) _MixerRow(stream: s, state: state)],
             ),
     );
   }
@@ -770,7 +465,7 @@ class _MixerRowState extends State<_MixerRow> {
           ),
           SizedBox(
             width: 110,
-            child: Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: look.widget ? W.title(14, weight: FontWeight.w500) : const TextStyle(color: kText)),
+            child: Text(s.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14, weight: FontWeight.w500)),
           ),
           Expanded(
             child: SliderTheme(
@@ -803,147 +498,6 @@ class _MixerRowState extends State<_MixerRow> {
       ),
     );
   }
-}
-
-// ---- stats ------------------------------------------------------------------------
-
-String _bytes(num n) {
-  const u = ['B', 'KB', 'MB', 'GB'];
-  var v = n.toDouble();
-  var i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return '${v.toStringAsFixed(v < 10 && i > 0 ? 1 : 0)} ${u[i]}';
-}
-
-class StatTile extends StatelessWidget {
-  const StatTile({super.key, required this.tile, required this.state});
-  final TileDef tile;
-  final DeckState state;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(listenable: state.statsTick, builder: (context, _) => _build(context));
-
-  Widget _build(BuildContext context) {
-    final st = state.stats;
-    final metric = tile.metric ?? 'cpu';
-    String value = '–', sub = '';
-    List<double> hist = const [];
-    double max = 100;
-    var color = kGreen;
-    if (st != null) {
-      switch (metric) {
-        case 'cpu':
-          final pct = (st['cpu_pct'] as num).toDouble();
-          value = '${pct.round()}%';
-          final t = st['cpu_temp_c'];
-          sub = t == null ? 'CPU' : 'CPU · ${(t as num).round()}°';
-          hist = state.cpuHistory;
-          color = pct > 80 ? kRed : (pct > 50 ? kOrange : kGreen);
-        case 'mem':
-          value = '${((st['mem_used'] as num) / (st['mem_total'] as num) * 100).round()}%';
-          sub = 'Memory · ${_bytes(st['mem_used'])}';
-          color = kAccent;
-        case 'net':
-          value = '${_bytes((st['net_rx_bps'] as num) + (st['net_tx_bps'] as num))}/s';
-          sub = 'Network';
-          hist = state.netHistory;
-          max = hist.isEmpty ? 1 : hist.reduce(math.max).clamp(1, double.infinity);
-          color = const Color(0xFF64D2FF);
-        default:
-          sub = metric;
-      }
-    }
-    return Module(
-      circle: false,
-      child: LayoutBuilder(
-        builder: (context, c) {
-          final big = c.maxHeight > 90;
-          final valueText = Text(
-            value,
-            style: const TextStyle(
-              color: kText,
-              fontSize: 32,
-              fontWeight: FontWeight.w700,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          );
-          final label = Text(
-            sub.isEmpty ? tile.label : sub,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: kMuted, fontSize: 13, fontWeight: FontWeight.w600),
-          );
-          if (c.maxHeight < 64) {
-            // Short tile: one line, label left, value right.
-            return Row(
-              children: [
-                Expanded(child: label),
-                const SizedBox(width: 8),
-                Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: valueText)),
-              ],
-            );
-          }
-          return Stack(
-            children: [
-              if (hist.length > 1 && big)
-                Positioned.fill(top: 26, bottom: 44, child: CustomPaint(painter: _Spark(hist, max, color))),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  label,
-                  const Spacer(),
-                  Flexible(flex: 0, child: FittedBox(fit: BoxFit.scaleDown, child: valueText)),
-                ],
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _Spark extends CustomPainter {
-  _Spark(this.values, this.max, this.color);
-  final List<double> values;
-  final double max;
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path();
-    for (var i = 0; i < values.length; i++) {
-      final x = size.width * i / (values.length - 1);
-      final y = size.height * (1 - (values[i] / max).clamp(0.0, 1.0));
-      i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
-    }
-    final fill = Path.from(path)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(
-      fill,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [color.withValues(alpha: 0.35), color.withValues(alpha: 0)],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _Spark old) => true;
 }
 
 // ---- weather (WMO codes from Open-Meteo) ----------------------------------------------
@@ -1069,23 +623,10 @@ class AiSessionsTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (look.widget)
-            WHeader(
-              icon: Icons.auto_awesome_rounded,
-              title: 'AI sessions',
-              trailing: ai == null ? null : '${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
-            )
-          else
-          Row(
-            children: [
-              const Icon(Icons.auto_awesome_rounded, color: kAccent, size: 18),
-              const SizedBox(width: 8),
-              const Text('AI sessions', style: TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
-              const Spacer(),
-              if (ai != null)
-                Text('${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
-                    style: const TextStyle(color: kMuted, fontSize: 12)),
-            ],
+          WHeader(
+            icon: Icons.auto_awesome_rounded,
+            title: 'AI sessions',
+            trailing: ai == null ? null : '${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
           ),
           const SizedBox(height: 10),
           Expanded(
@@ -1140,11 +681,11 @@ class _AiCard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: rowFill,
-        gradient: look.widget && status == 'waiting'
+        gradient: status == 'waiting'
             ? LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [W.orange.withValues(alpha: 0.22), W.orange.withValues(alpha: 0.06)])
             : null,
-        borderRadius: BorderRadius.circular(look.widget ? 18 : 16),
-        border: Border.all(color: status == 'waiting' ? kOrange.withValues(alpha: look.widget ? 0.5 : 1) : Colors.transparent, width: look.widget ? 1 : 1.5),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: status == 'waiting' ? kOrange.withValues(alpha: 0.5) : Colors.transparent, width: 1),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1198,7 +739,7 @@ class NotificationsTile extends StatelessWidget {
     return Module(
       circle: false,
       padding: 12,
-      child: look.widget && !embedded
+      child: !embedded
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1283,41 +824,14 @@ class NotesTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (look.widget)
-            WHeader(
-              icon: Icons.checklist_rounded,
-              title: n?['title'] as String? ?? tile.label,
-              trailing: items.isEmpty ? null : '$done of ${items.length}',
-              action: GestureDetector(
-                onTap: n == null ? null : () => _add(context, id),
-                child: const Padding(padding: EdgeInsets.only(left: 8), child: Icon(Icons.add_circle_rounded, color: W.orange, size: 22)),
-              ),
-            )
-          else
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  n?['title'] as String? ?? tile.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15),
-                ),
-              ),
-              if (done > 0)
-                IconButton(
-                  tooltip: 'Clear done',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => state.noteOp({'ClearDone': {'note': id}}),
-                  icon: const Icon(Icons.cleaning_services_rounded, size: 18, color: kMuted),
-                ),
-              IconButton(
-                tooltip: 'Add',
-                visualDensity: VisualDensity.compact,
-                onPressed: n == null ? null : () => _add(context, id),
-                icon: const Icon(Icons.add_circle_rounded, color: kOrange),
-              ),
-            ],
+          WHeader(
+            icon: Icons.checklist_rounded,
+            title: n?['title'] as String? ?? tile.label,
+            trailing: items.isEmpty ? null : '$done of ${items.length}',
+            action: GestureDetector(
+              onTap: n == null ? null : () => _add(context, id),
+              child: const Padding(padding: EdgeInsets.only(left: 8), child: Icon(Icons.add_circle_rounded, color: W.orange, size: 22)),
+            ),
           ),
           Expanded(
             child: n == null
@@ -1391,15 +905,15 @@ class CardTile extends StatelessWidget {
         builder: (context, c) {
           final short = c.maxHeight < 64;
           final titleW = Text(
-            look.widget ? title.toUpperCase() : title,
+            title.toUpperCase(),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: look.widget ? W.eyebrow(11) : const TextStyle(color: kMuted, fontSize: 13, fontWeight: FontWeight.w600),
+            style: W.eyebrow(11),
           );
           final valueW = FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(value, style: look.widget ? W.display(34) : const TextStyle(color: kText, fontSize: 30, fontWeight: FontWeight.w700)),
+            child: Text(value, style: W.display(34)),
           );
           if (short) {
             return Row(children: [Expanded(child: titleW), const SizedBox(width: 8), Flexible(child: valueW)]);
@@ -1420,68 +934,6 @@ class CardTile extends StatelessWidget {
   }
 }
 
-// ---- clock (StandBy style) ----------------------------------------------------------
-
-class ClockTile extends StatefulWidget {
-  const ClockTile({super.key});
-  @override
-  State<ClockTile> createState() => _ClockTileState();
-}
-
-class _ClockTileState extends State<ClockTile> {
-  late Timer _t;
-  @override
-  void initState() {
-    super.initState();
-    _t = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
-  }
-
-  @override
-  void dispose() {
-    _t.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final n = clockNow();
-    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    final hh = n.hour.toString().padLeft(2, '0'), mm = n.minute.toString().padLeft(2, '0');
-    // No module: StandBy draws the clock straight on black.
-    return LayoutBuilder(
-      builder: (context, c) => Padding(
-        padding: EdgeInsets.symmetric(horizontal: c.maxWidth * 0.04),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${days[n.weekday - 1]}, ${n.day} ${months[n.month - 1]}',
-              style: TextStyle(color: kRed, fontSize: (c.maxHeight * 0.1).clamp(12, 26), fontWeight: FontWeight.w600),
-            ),
-            Flexible(
-              child: FittedBox(
-                child: Text(
-                  '$hh:$mm',
-                  style: const TextStyle(
-                    color: kText,
-                    fontSize: 120,
-                    height: 1.0,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -2,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 // ---- feeds (calendar, GitHub, play queue, streams) ---------------------------
 
 IconData feedIcon(String id) => switch (id.split(':').first) {
@@ -1495,7 +947,7 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
 };
 
 /// A list row's fill inside a widget.
-Color get rowFill => look.widget ? W.row : kTileHi;
+Color get rowFill => W.row;
 
 Color accentColor(String a) => switch (a) {
   'red' => kRed,
@@ -1526,24 +978,7 @@ class FeedTile extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (look.widget)
-              WHeader(icon: feedIcon(id), title: title, trailing: f?['status'] as String?)
-            else
-            Row(children: [
-              Icon(feedIcon(id), color: kAccent, size: 18),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: kText, fontWeight: FontWeight.w700, fontSize: 15)),
-              ),
-              if ((f?['status'] as String? ?? '').isNotEmpty)
-                Flexible(
-                  child: Text(f!['status'],
-                      maxLines: 1, overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: kMuted, fontSize: 12)),
-                ),
-            ]),
+            WHeader(icon: feedIcon(id), title: title, trailing: f?['status'] as String?),
             if (!compact) const SizedBox(height: 8),
             Expanded(
               child: f == null
@@ -1580,7 +1015,7 @@ class _FeedRow extends StatelessWidget {
     final trailing = item['trailing'] as String? ?? '';
     return Material(
       color: rowFill,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(look.widget ? 14 : 12)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -1646,10 +1081,10 @@ class _MixerBar extends StatelessWidget {
           child: SizedBox(
             height: 18,
             child: Stack(alignment: Alignment.centerLeft, clipBehavior: Clip.none, children: [
-            Container(height: look.widget ? 8 : 6, decoration: BoxDecoration(color: look.widget ? W.control : kTileHi, borderRadius: BorderRadius.circular(4))),
+            Container(height: 8, decoration: BoxDecoration(color: W.control, borderRadius: BorderRadius.circular(4))),
             FractionallySizedBox(
               widthFactor: value,
-              child: Container(height: look.widget ? 8 : 6, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(4))),
+              child: Container(height: 8, decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(4))),
             ),
             Positioned(
               left: (w - 18) * value,

@@ -288,29 +288,6 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Home: left cards (all, in order) and the ones switched off.
-  static const homeCardIds = ['music', 'weather', 'calendar', 'ai', 'notifs', 'grid'];
-  List<String> homeOrder = [...homeCardIds];
-  Set<String> homeOff = {};
-  List<String> get homeCards => [for (final k in homeOrder) if (!homeOff.contains(k)) k];
-
-  Future<void> setHomeCards(List<String> order, Set<String> off) async {
-    homeOrder = order;
-    homeOff = off;
-    await _prefs?.setStringList('home_order', order);
-    await _prefs?.setStringList('home_off', off.toList());
-    notifyListeners();
-  }
-
-  /// Home layout: b widget grid · d the default grid.
-  String homeLayout = 'd';
-
-  Future<void> setHomeLayout(String id) async {
-    homeLayout = id;
-    await _prefs?.setString('home_layout', id);
-    notifyListeners();
-  }
-
   /// Ambient motion at rest: 'static' (only when touched) or 'living'.
   String motion = 'static';
 
@@ -379,7 +356,6 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setBool('layout_borders', on);
   }
 
-  bool get widgetStyle => true;
   /// Run edge to edge past the camera cutout (off: keep clear of it).
   bool edgeToEdge = false;
 
@@ -403,7 +379,7 @@ class DeckState extends ChangeNotifier {
     ..canvas = canvas
     ..glass = glass;
 
-  /// Home: the four controls on the right.
+  /// The round controls of the Controls widget (up to four).
   List<String> homeControls = ['mic', 'mute', 'ptt', 'pcaudio'];
 
   Future<void> setHomeControls(List<String> ids) async {
@@ -433,16 +409,6 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Quick toggles shown on the quick screen, in order.
-  static const quickDefaults = ['mute', 'mic', 'pcaudio', 'play', 'display', 'lock'];
-  List<String> quick = [...quickDefaults];
-
-  Future<void> setQuick(List<String> ids) async {
-    quick = ids;
-    await _prefs?.setStringList('quick_toggles', ids);
-    notifyListeners();
-  }
-
   /// The PC's display was turned off from here (Display toggle).
   bool displayOff = false;
 
@@ -463,7 +429,7 @@ class DeckState extends ChangeNotifier {
   double? updateProgress;
   String? updateError;
 
-  /// The screen on show (its page id; null = the built-in Home).
+  /// The screen on show (its page id).
   String? _visible;
   bool? _statsSent;
 
@@ -639,13 +605,7 @@ class DeckState extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
     dimAfter = _prefs!.getInt('dim_after') ?? 30;
-    quick = _prefs!.getStringList('quick_toggles') ?? [...quickDefaults];
-    final order = _prefs!.getStringList('home_order');
-    if (order != null) homeOrder = [...order, ...homeCardIds.where((k) => !order.contains(k))];
-    homeOff = (_prefs!.getStringList('home_off') ?? const []).toSet();
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
-    homeLayout = _prefs!.getString('home_layout') ?? 'd';
-    if (!const {'b', 'd'}.contains(homeLayout)) homeLayout = 'd'; // removed layouts → the default
     motion = _prefs!.getString('motion') ?? 'static';
     canvas = _prefs!.getString('canvas') ?? 'black';
     glass = _prefs!.getString('glass') ?? 'never';
