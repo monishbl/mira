@@ -845,6 +845,18 @@ void main() {
       pt('a', 0, 0, 4, 2, {'WeatherView': {'view': 'sky'}}), pt('b', 4, 0, 2, 2, {'WeatherView': {'view': 'sun'}}), pt('c', 6, 0, 2, 4, {'WeatherView': {'view': 'hourly'}}),
       pt('d', 0, 2, 2, 2, {'WeatherView': {'view': 'text'}}), pt('f', 2, 2, 2, 2, 'Weather'), pt('e', 4, 2, 2, 2, {'WeatherView': {'view': 'week'}}),
     ],
+    'controls': [
+      {...pt('b1', 0, 0, 1, 1, 'Button'), 'label': 'Lock', 'icon': 'lock'},
+      {...pt('b2', 1, 0, 1, 1, 'Toggle'), 'label': 'Focus', 'icon': 'do_not_disturb'},
+      {...pt('b3', 0, 1, 2, 1, 'Toggle'), 'label': 'Night light', 'icon': 'nightlight'},
+      {...pt('b4', 2, 0, 2, 2, 'Touchpad'), 'label': 'Touchpad', 'icon': 'touch_app'},
+      {...pt('mic', 0, 2, 1, 1, 'Toggle'), 'label': 'Mic', 'icon': 'mic_off', 'bind': 'mute:in:default'},
+      {...pt('home-mic', 1, 2, 2, 1, 'Toggle'), 'label': 'Mic', 'icon': 'mic_off', 'bind': 'mute:in:default'},
+      {...pt('vol', 4, 0, 1, 4, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
+      {...pt('vol2', 5, 0, 3, 1, 'Slider'), 'label': 'Volume', 'icon': 'volume_up'},
+      {...pt('b5', 0, 3, 4, 1, 'Button'), 'label': 'Screenshot', 'icon': 'screenshot'},
+      {...pt('b6', 5, 1, 2, 2, 'Button'), 'label': 'Terminal', 'icon': 'terminal'},
+    ],
     'stats': [
       pt('s1', 0, 0, 2, 2, {'Stat': {'metric': 'cpu'}}), pt('s2', 2, 0, 2, 2, {'Stat': {'metric': 'mem'}}), pt('s3', 4, 0, 4, 2, {'Stat': {'metric': 'cpu'}}),
       pt('s4', 0, 2, 4, 2, {'Stat': {'metric': 'mem'}}), pt('s5', 4, 2, 2, 1, {'Stat': {'metric': 'cpu_temp'}}), pt('s6', 4, 3, 2, 1, {'Stat': {'metric': 'mem'}}),

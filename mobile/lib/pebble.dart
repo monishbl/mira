@@ -71,7 +71,7 @@ abstract final class P {
   static const canvas = Color(0xFF000000);
   static const surface = Color(0xFF1E1E20);
   static const surfaceHi = Color(0xFF2A2A2D);
-  static const on = Color(0xFFFFFFFF);
+  static const on = Color(0xFFF4EDE6); // pale warm white: on / primary
   static const ink = Color(0xFFFFFFFF);
   static const ink2 = Color(0xB3FFFFFF);
   static const ink3 = Color(0x73FFFFFF);

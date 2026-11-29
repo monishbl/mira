@@ -607,6 +607,58 @@ class WControl extends StatelessWidget {
       final d = math.min(c.maxWidth, c.maxHeight);
       final round = this.round ?? (c.maxWidth - c.maxHeight).abs() < 4;
       final fg = on ? onColor : Colors.white;
+      if (look.pebble) {
+        // Android 16 quick settings: a flat dark pebble that fills pale and
+        // goes a little squarer when on (on a spring); round ones stack the
+        // icon over the label. The press squash is the tile's.
+        final size = c.biggest;
+        final shape = resolveShape(PebbleScope.shapeOf(context), size);
+        final stacked = shape != 'pill' && d > 120;
+        final ink = on ? Colors.black : W.ink;
+        return TweenAnimationBuilder<double>(
+          tween: Tween(end: on ? 1.0 : 0.0),
+          duration: const Duration(milliseconds: 460),
+          curve: W.spring,
+          builder: (context, v, child) => DecoratedBox(
+            decoration: ShapeDecoration(color: Color.lerp(P.surface, P.on, v.clamp(0.0, 1.0)), shape: pebbleBorderOf(context, press: 0.65 * v)),
+            child: child,
+          ),
+          child: round
+              ? Center(child: Icon(icon, color: fg, size: (d * 0.4).clamp(18, 40)))
+              : stacked
+              ? Padding(
+                  padding: pebbleInset(shape, size),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon, color: fg, size: (d * 0.24).clamp(22, 48)),
+                      SizedBox(height: d * 0.06),
+                      Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: W.title(15, color: ink)),
+                      if (sub != null) Text(sub!, maxLines: 1, style: W.body(12, color: on ? Colors.black54 : W.ink3)),
+                    ],
+                  ),
+                )
+              : Padding(
+                  padding: EdgeInsets.symmetric(horizontal: d * 0.2),
+                  child: Row(
+                    children: [
+                      Icon(icon, color: fg, size: (d * 0.36).clamp(18, 32)),
+                      SizedBox(width: d * 0.16),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14, color: ink)),
+                            if (sub != null) Text(sub!, maxLines: 1, style: W.body(12, color: on ? Colors.black54 : W.ink3)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        );
+      }
       final body = AnimatedContainer(
         duration: W.medium,
         curve: W.ease,
@@ -1568,7 +1620,7 @@ class _WAudioControlState extends State<WAudioControl> {
 
   void _slideEnd() {
     if (_vol != null) s.setVolume(widget.target, _vol!);
-    _sliding = false;
+    if (mounted) setState(() => _sliding = false);
     _released = DateTime.now();
     _longT?.cancel();
     Timer(const Duration(milliseconds: 1600), _settle);
@@ -1617,14 +1669,22 @@ class _WAudioControlState extends State<WAudioControl> {
         duration: _pressing ? W.quick : W.medium,
         curve: _pressing ? Curves.easeOut : W.spring,
         child: AnimatedContainer(
-          duration: W.medium,
+          duration: look.pebble ? const Duration(milliseconds: 420) : W.medium,
+          curve: look.pebble ? W.spring : Curves.linear,
           width: d,
           height: d,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: on ? Colors.white : const Color(0xFF2C2C30),
-            boxShadow: on ? [BoxShadow(color: Colors.white.withValues(alpha: 0.18), blurRadius: 16)] : const [],
-          ),
+          // Pebble (Android 16 quick settings): a dark circle that fills pale
+          // and morphs into a rounded square when on; flat, no glow.
+          decoration: look.pebble
+              ? ShapeDecoration(
+                  color: on ? P.on : P.surfaceHi,
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(on ? d * 0.3 : d / 2)),
+                )
+              : BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: on ? Colors.white : const Color(0xFF2C2C30),
+                  boxShadow: on ? [BoxShadow(color: Colors.white.withValues(alpha: 0.18), blurRadius: 16)] : const [],
+                ),
           child: Icon(icon, size: d * 0.44, color: on ? (muted ? (_input ? W.orange : W.red) : Colors.black) : Colors.white),
         ),
       ),
@@ -1643,11 +1703,24 @@ class _WAudioControlState extends State<WAudioControl> {
           final w = c.maxWidth, h = c.maxHeight;
           if (widget.round) return Center(child: _button(math.min(w, h), muted));
           final vertical = h > w * 1.15;
-          final fill = muted ? Colors.white.withValues(alpha: 0.32) : Colors.white;
+          final fill = muted ? Colors.white.withValues(alpha: 0.32) : (look.pebble ? P.on : Colors.white);
+          // Pebble: an orange ring round the pill while it's in use.
+          Widget ringed(Widget child, double r) => !look.pebble
+              ? child
+              : AnimatedContainer(
+                  duration: W.medium,
+                  foregroundDecoration: ShapeDecoration(
+                    shape: RoundedSuperellipseBorder(
+                      borderRadius: BorderRadius.circular(r),
+                      side: BorderSide(color: (_sliding || _holding) ? P.accent : Colors.transparent, width: 2),
+                    ),
+                  ),
+                  child: child,
+                );
           final pct = Text('${(vol * 100).round()}%', style: W.body(12, color: W.ink2, weight: FontWeight.w600).copyWith(fontFeatures: const [FontFeature.tabularFigures()]));
           if (vertical) {
             final d = w * 0.7;
-            return ClipRSuperellipse(
+            return ringed(ClipRSuperellipse(
               borderRadius: BorderRadius.circular(w / 2),
               child: Stack(
                 children: [
@@ -1656,7 +1729,7 @@ class _WAudioControlState extends State<WAudioControl> {
                       vertical: true,
                       child: Stack(
                         children: [
-                          const Positioned.fill(child: ColoredBox(color: W.control)),
+                          Positioned.fill(child: ColoredBox(color: look.pebble ? P.surface : W.control)),
                           Align(
                             alignment: Alignment.bottomCenter,
                             child: FractionallySizedBox(heightFactor: vol, widthFactor: 1, child: ColoredBox(color: fill)),
@@ -1669,15 +1742,15 @@ class _WAudioControlState extends State<WAudioControl> {
                   Positioned(left: (w - d) / 2, bottom: (w - d) / 2, child: _button(d, muted)),
                 ],
               ),
-            );
+            ), w / 2);
           }
           // Wide: button | rail.
           final d = h * 0.78;
-          return ClipRSuperellipse(
+          return ringed(ClipRSuperellipse(
             borderRadius: BorderRadius.circular(h / 2),
             child: Stack(
               children: [
-                const Positioned.fill(child: ColoredBox(color: W.control)),
+                Positioned.fill(child: ColoredBox(color: look.pebble ? P.surface : W.control)),
                 Positioned(
                   left: 0,
                   top: 0,
@@ -1689,7 +1762,7 @@ class _WAudioControlState extends State<WAudioControl> {
                 Positioned(left: (h - d) / 2, top: (h - d) / 2, child: _button(d, muted)),
               ],
             ),
-          );
+          ), h / 2);
         },
       ),
     );
