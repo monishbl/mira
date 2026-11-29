@@ -1112,6 +1112,10 @@ class DeckState extends ChangeNotifier {
   void addControl(String page, String catalogId, {(int, int)? at}) =>
       _edit({'Add': {'page': page, 'catalog': catalogId, 'at': at == null ? null : [at.$1, at.$2]}});
 
+  /// Adds a widget at exactly (x, y) with size w×h (cells already free).
+  void addControlAt(String page, String catalogId, int x, int y, int w, int h) =>
+      _edit({'AddAt': {'page': page, 'catalog': catalogId, 'x': x, 'y': y, 'w': w, 'h': h}});
+
   void removeTile(String page, String tile) {
     layout?.pages.where((p) => p.id == page).forEach((p) => p.tiles.removeWhere((t) => t.id == tile));
     _edit({'Remove': {'tile': tile}});

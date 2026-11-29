@@ -520,6 +520,26 @@ impl Hub {
                 (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
                 layout.pages[i].tiles.push(tile);
             }
+            E::AddAt { page, catalog, x, y, w, h } => {
+                let i = page_mut(&mut layout, &page)?;
+                let item = crate::catalog::all(self)
+                    .into_iter()
+                    .find(|c| c.id == catalog)
+                    .ok_or_else(|| anyhow!("unknown control `{catalog}`"))?;
+                let p = &layout.pages[i];
+                let fits = w >= 1
+                    && h >= 1
+                    && x + w <= layout.cols
+                    && y + h <= layout.rows
+                    && !p.tiles.iter().any(|o| o.x < x + w && x < o.x + o.w && o.y < y + h && y < o.y + o.h);
+                if !fits {
+                    anyhow::bail!("no room for a {w}x{h} widget there");
+                }
+                let mut tile = item.tile;
+                tile.id = unique_id(&layout, &catalog);
+                (tile.x, tile.y, tile.w, tile.h) = (x, y, w, h);
+                layout.pages[i].tiles.push(tile);
+            }
             E::Remove { tile } => {
                 let mut removed = None;
                 for p in &mut layout.pages {

@@ -227,6 +227,16 @@ pub enum LayoutEdit {
     /// Step back / forward through this edit session's changes.
     Undo,
     Redo,
+    /// Add a widget from the catalog at an exact spot and size (the phone
+    /// checked it's free).
+    AddAt {
+        page: String,
+        catalog: String,
+        x: u8,
+        y: u8,
+        w: u8,
+        h: u8,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

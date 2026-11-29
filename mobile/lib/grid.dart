@@ -50,3 +50,55 @@ List<TileDef>? placeTile(List<TileDef> tiles, String id, int x, int y, int w, in
   }
   return best;
 }
+
+/// The largest empty w×h area (by cells, then squarest), as (x, y, w, h).
+/// With [contains], only areas covering that cell count. Null: no free cell.
+(int, int, int, int)? largestFree(List<TileDef> tiles, int cols, int rows, {(int, int)? contains, String? ignore}) {
+  final busy = List.generate(rows, (_) => List.filled(cols, false));
+  for (final t in tiles) {
+    if (t.id == ignore) continue;
+    for (var y = t.y; y < t.y + t.h && y < rows; y++) {
+      for (var x = t.x; x < t.x + t.w && x < cols; x++) {
+        if (x >= 0 && y >= 0) busy[y][x] = true;
+      }
+    }
+  }
+  (int, int, int, int)? best;
+  var bestArea = 0, bestSkew = 1 << 30;
+  for (var y = 0; y < rows; y++) {
+    for (var x = 0; x < cols; x++) {
+      if (busy[y][x]) continue;
+      for (var h = 1; y + h <= rows; h++) {
+        for (var w = 1; x + w <= cols; w++) {
+          var free = true;
+          for (var yy = y; yy < y + h && free; yy++) {
+            for (var xx = x; xx < x + w; xx++) {
+              if (busy[yy][xx]) {
+                free = false;
+                break;
+              }
+            }
+          }
+          if (!free) break;
+          if (contains != null && !(contains.$1 >= x && contains.$1 < x + w && contains.$2 >= y && contains.$2 < y + h)) continue;
+          final area = w * h, skew = (w - h).abs();
+          if (area > bestArea || (area == bestArea && skew < bestSkew)) {
+            bestArea = area;
+            bestSkew = skew;
+            best = (x, y, w, h);
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/// The smallest a widget of [kind] may be (cells): controls 1×1; clock,
+/// weather, stats 2×1; music and lists 2×2.
+(int, int) minSize(String kind) => switch (kind) {
+  'Button' || 'Toggle' || 'Slider' || 'Touchpad' || 'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' || 'Timer' || 'Stopwatch' || 'Pomodoro' => (1, 1),
+  'Clock' || 'Weather' || 'WeatherView' || 'Stat' || 'Display' || 'Plugin' => (2, 1),
+  'Controls' => (2, 1),
+  _ => (2, 2), // music, lists, notes, AI, glance…
+};
