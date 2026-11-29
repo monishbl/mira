@@ -22,10 +22,12 @@ pub enum Mode {
     /// Observer hook (session status for the AI widget): fire and forget,
     /// print nothing. Replaces the `curl … /api/claude-hook` command.
     Observe,
+    /// `mirad statusline`: Claude Code's status line (see [`crate::statusline`]).
+    StatusLine,
 }
 
-/// The `hook` subcommand, found without clap: `mirad [--admin ADDR] hook
-/// [--observe]`. `None` when this isn't a hook call (or has something we
+/// The `hook` and `statusline` subcommands, found without clap: `mirad
+/// [--admin ADDR] hook [--observe]` or `mirad [--admin ADDR] statusline`. `None` when this isn't a hook call (or has something we
 /// don't parse here), so the normal startup and clap handle it.
 pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
     let mut admin: SocketAddr = ([127, 0, 0, 1], 7700).into();
@@ -37,7 +39,8 @@ pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
             "--admin" => admin = it.next()?.parse().ok()?,
             s if s.starts_with("--admin=") => admin = s["--admin=".len()..].parse().ok()?,
             "hook" if !hook => hook = true,
-            "--observe" if hook => mode = Mode::Observe,
+            "--observe" if hook && mode == Mode::Ask => mode = Mode::Observe,
+            "statusline" if !hook => (hook, mode) = (true, Mode::StatusLine),
             _ => return None,
         }
     }
@@ -52,6 +55,7 @@ pub fn run(admin: SocketAddr, mode: Mode) {
     let (path, body, wait) = match mode {
         // Sent as is, like curl did: the daemon parses it.
         Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
+        Mode::StatusLine => return crate::statusline::run(admin, &input),
         Mode::Ask => {
             let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&input) else {
                 return;
@@ -66,7 +70,7 @@ pub fn run(admin: SocketAddr, mode: Mode) {
             ("/api/claude-ask", body, ask_wait())
         }
     };
-    if let Some(answer) = post(admin, path, &body, wait)
+    if let Some(answer) = request(admin, "POST", path, &body, wait)
         && mode == Mode::Ask
     {
         let mut out = std::io::stdout().lock();
@@ -84,16 +88,17 @@ pub fn ask_wait() -> Duration {
     crate::asks::WAIT + Duration::from_secs(5)
 }
 
-/// POSTs JSON and returns the body of a 2xx answer. `None` on any failure
-/// or when the whole exchange takes longer than `wait`.
-fn post(addr: SocketAddr, path: &str, body: &[u8], wait: Duration) -> Option<Vec<u8>> {
+/// Sends a request (a JSON body for POST) and returns the body of a 2xx
+/// answer. `None` on any failure or when the whole exchange takes longer
+/// than `wait`.
+pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Duration) -> Option<Vec<u8>> {
     let deadline = Instant::now() + wait;
     let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
     let mut s = TcpStream::connect_timeout(&addr, left()?).ok()?;
     let _ = s.set_nodelay(true);
     s.set_write_timeout(left()).ok()?;
     let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     // One write: header and body in the same segment.
@@ -200,6 +205,10 @@ mod tests {
         assert_eq!(fast_args(&args(&["mirad", "autostart", "on"])), None);
         assert_eq!(fast_args(&args(&["mirad", "hook", "--help"])), None);
         assert_eq!(fast_args(&args(&["mirad", "--observe", "hook"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "statusline"])), Some((def, Mode::StatusLine)));
+        assert_eq!(fast_args(&args(&["mirad", "--admin=127.0.0.1:17700", "statusline"])), Some((a, Mode::StatusLine)));
+        assert_eq!(fast_args(&args(&["mirad", "statusline", "--observe"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "hook", "statusline"])), None);
     }
 
     #[test]
@@ -246,11 +255,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         });
         let t0 = Instant::now();
-        let r = post(addr, "/api/claude-ask", b"{\"x\":1}", Duration::from_secs(5));
+        let r = request(addr, "POST", "/api/claude-ask", b"{\"x\":1}", Duration::from_secs(5));
         assert_eq!(r, Some(b"{\"y\"}".to_vec()));
         assert!(t0.elapsed() < Duration::from_millis(250), "returned once complete");
         let t0 = Instant::now();
-        assert_eq!(post(addr, "/api/claude-ask", b"{}", Duration::from_millis(150)), None);
+        assert_eq!(request(addr, "POST", "/api/claude-ask", b"{}", Duration::from_millis(150)), None);
         assert!(t0.elapsed() < Duration::from_millis(450));
         t.join().unwrap();
     }

@@ -360,6 +360,76 @@ void main() {
   });
 
   group('questions', () {
+    List<Object?> progress(List<String> sent) => [
+      for (final m in _msgs(sent))
+        if ((m as Map).containsKey('AgentProgress')) m['AgentProgress'],
+    ];
+    String ring(WidgetTester tester) => tester.widget<Text>(find.byKey(const ValueKey('ask-timer-label'))).data!;
+    Map<String, dynamic> steps(int step, List<List<String>> answers, {int since = 100}) => {
+      'AgentSteps': [{'id': 'a1', 'step': step, 'answers': answers, 'since': since, 'until': since + 120}],
+    };
+    final two = [_q('Which music?', header: 'Music'), _q('Which lights?', header: 'Lights')];
+
+    testWidgets('each question has its own two minutes: the ring starts over on the next', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('question', questions: two)]);
+      s.applyMessage(steps(0, []));
+      await _card(tester, s);
+      expect(ring(tester), '1:56', reason: '4 s into the first question');
+      askNow = () => _t0 + 90000;
+      await tester.pump(const Duration(seconds: 1));
+      expect(ring(tester), '30');
+      await tester.tap(find.byKey(const ValueKey('ask-opt-Vue')));
+      await _run(tester, 700);
+      expect(find.text('Which lights?'), findsOneWidget);
+      expect(ring(tester), '2:00', reason: 'the second question starts its own countdown');
+      expect(progress(sent), [
+        {'id': 'a1', 'step': 0, 'answers': [['Which music?', 'Vue']]},
+        {'id': 'a1', 'step': 1, 'answers': [['Which music?', 'Vue']]},
+      ], reason: 'the pick, then the move');
+      // The PC's echo of the pick lands after the move: no jump back, and
+      // its clock for the new step doesn't restart the ring.
+      askNow = () => _t0 + 100000;
+      s.applyMessage(steps(0, [['Which music?', 'Vue']]));
+      s.applyMessage(steps(1, [['Which music?', 'Vue']], since: 190));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Which lights?'), findsOneWidget);
+      expect(ring(tester), '1:50');
+      // Back to the first one: its own two minutes again.
+      await tester.tap(find.byKey(const ValueKey('ask-back')));
+      await _run(tester, 700);
+      expect(ring(tester), '2:00');
+      expect((progress(sent).last as Map)['step'], 0);
+    });
+
+    testWidgets('another phone moving on moves this card too', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('question', questions: two)]);
+      s.applyMessage(steps(0, []));
+      await _card(tester, s);
+      expect(find.text('Which music?'), findsOneWidget);
+      s.applyMessage(steps(1, [['Which music?', 'React']]));
+      await _run(tester, 700);
+      expect(find.text('Which lights?'), findsOneWidget);
+      expect(ring(tester), '2:00');
+      expect(find.text('✓ Music', findRichText: true), findsOneWidget, reason: 'its answer came along');
+      expect(progress(sent), isEmpty, reason: 'following is not a move of its own');
+      await tester.tap(find.byKey(const ValueKey('ask-opt-Vue')));
+      await _run(tester, 700);
+      expect(find.text('Send these answers?'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('ask-send-all')));
+      expect(_answers(sent), [
+        {'Answers': [['Which music?', 'React'], ['Which lights?', 'Vue']]},
+      ]);
+    });
+
+    test('an older PC hears no progress', () {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('question', questions: two)]);
+      s.askProgress('a1', 1, [['Which music?', 'Vue']]);
+      expect(sent, isEmpty);
+    });
+
     testWidgets('one single-choice question: a tap answers it', (tester) async {
       final sent = <String>[];
       final s = _state(sent, [_ask('question', questions: [_q('Which?')])]);

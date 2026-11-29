@@ -71,11 +71,18 @@
 	// Installed by an older Mira (observer through curl): reconnecting swaps
 	// in the faster `mirad hook --observe`.
 	let hooksOutdated = $state(false);
-	onMount(async () => {
+	// Per profile: Mira's status line ("mira"), the user's own ("other",
+	// never replaced) or none.
+	let hookProfiles = $state<{ path: string; installed: boolean; statusline?: string }[]>([]);
+	async function loadHooks() {
 		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }));
 		hooksInstalled = s.installed;
 		hooksOutdated = !!s.outdated;
-	});
+		hookProfiles = s.profiles ?? [];
+	}
+	onMount(loadHooks);
+	const lineText = (l?: string) =>
+		l === 'mira' ? "Mira's status line" : l === 'other' ? 'your own status line (kept; Mira\'s is not added)' : 'no status line';
 	// Adds (or removes) only Mira's entries in every profile's settings.json;
 	// the daemon backs each file up first (settings.json.mira-backup).
 	async function connectClaude(on: boolean) {
@@ -90,6 +97,7 @@
 		if (!r.error) {
 			hooksInstalled = on;
 			hooksOutdated = false;
+			loadHooks();
 		}
 	}
 
@@ -560,9 +568,11 @@
 		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
 		Connect Claude Code to answer its permission prompts, questions and plans on the phone; it also makes
 		"needs your permission" instant and exact. While the phone shows an ask, the terminal can't: Claude Code
-		waits for Mira first ("running … hook"). So the PC waits 20 seconds for someone to touch the phone and then hands
-		the ask back to the terminal; once the phone is touched it waits up to 2 minutes (tap Open on PC to answer at the
-		desk sooner). With no phone connected, the terminal asks right away.
+		waits for Mira first ("Answering on your phone"). So each step gets 2 minutes on the phone: a permission prompt or
+		a plan, and each question of a multi-question ask (and its review) from when it comes up. When a question's time
+		runs out, the answers already given are kept and the terminal asks only the rest (tap Open on PC to answer at the
+		desk sooner). With no phone connected, the terminal asks right away. Connecting also adds Mira's status line
+		(what the phone has, and its countdown) to each profile that has none of its own.
 	</p>
 	<label class="inline quota">
 		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />
@@ -579,6 +589,13 @@
 		<div class="row"><p class="ok">Claude Code connected.</p>{#if hooksOutdated}<button onclick={() => connectClaude(true)}>Update hooks</button>{/if}<button onclick={() => connectClaude(false)}>Disconnect</button></div>
 	{:else if hooksInstalled === false}
 		<button onclick={() => connectClaude(true)}>Connect Claude Code</button>
+	{/if}
+	{#if hookProfiles.length}
+		<ul class="muted small profiles">
+			{#each hookProfiles as p (p.path)}
+				<li><code>{p.path.replace(/\/settings\.json$/, '')}</code>: {p.installed ? 'hooks on' : 'hooks off'} · {lineText(p.statusline)}</li>
+			{/each}
+		</ul>
 	{/if}
 </section>
 

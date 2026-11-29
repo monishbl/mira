@@ -17,6 +17,9 @@ import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
 
+/// The clock the ask cards count with (tests set it).
+int Function() askNow = () => DateTime.now().millisecondsSinceEpoch;
+
 // ---- models (mirror mira-proto, decoded from JSON) --------------------------
 
 /// Time source for clocks; tests pin it for stable screenshots.
@@ -257,6 +260,71 @@ class DeckState extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> askEnds = {};
   bool _richAsks = false;
 
+  /// Question asks' progress, from PCs since 1.13.1 (else empty): by id,
+  /// {step, answers: [[question, answer]…], since, until}. Each question
+  /// (and the review) has its own countdown of `until - since`, counted
+  /// from [stepGot] (when that step began here, ms: the clocks needn't
+  /// agree). [askMoved] counts moves made on another phone, which the card
+  /// here follows.
+  final Map<String, Map<String, dynamic>> askSteps = {};
+  final Map<String, int> stepGot = {};
+  final Map<String, int> askMoved = {};
+  bool _stepsPc = false;
+  // This phone's recent moves per ask: the PC echoes each one to every
+  // phone, and an echo can land after the next move here, so it mustn't
+  // read as a move from elsewhere (the card would jump back).
+  final Map<String, List<String>> _sentSteps = {};
+
+  static String _stepKey(Object? step, Object? answers) => jsonEncode([step, answers]);
+
+  /// The user moved through question ask [id] here: on [step] (== the
+  /// number of questions: the review) with [answers] so far. The PC starts
+  /// that step's own two minutes and tells the other phones.
+  void askProgress(String id, int step, List<List<String>> answers) {
+    final cur = askSteps[id];
+    // An older PC neither counts per question nor knows the message.
+    if (!_stepsPc || cur == null) return;
+    final key = _stepKey(step, answers);
+    if (_stepKey(cur['step'], cur['answers']) == key) return;
+    if (cur['step'] != step) stepGot[id] = askNow();
+    askSteps[id] = {...cur, 'step': step, 'answers': answers};
+    final sent = _sentSteps.putIfAbsent(id, () => []);
+    sent.add(key);
+    if (sent.length > 8) sent.removeAt(0);
+    _sendMsg({'AgentProgress': {'id': id, 'step': step, 'answers': answers}});
+  }
+
+  void _takeSteps(List list) {
+    _stepsPc = true;
+    final now = askNow();
+    final ids = <String>{};
+    for (final raw in list) {
+      final e = Map<String, dynamic>.from(raw as Map);
+      final id = e['id'] as String;
+      ids.add(id);
+      final prev = askSteps[id];
+      final key = _stepKey(e['step'], e['answers']);
+      final sent = _sentSteps[id] ?? const <String>[];
+      if (prev != null && sent.contains(key)) {
+        // Our own move back from the PC: its clock, our step. An older
+        // one is stale (we've moved since).
+        if (key == sent.last) askSteps[id] = {...prev, 'since': e['since'], 'until': e['until']};
+        continue;
+      }
+      if (prev == null) {
+        stepGot[id] = e['step'] == 0 ? (askGot[id] ?? now) : now;
+      } else {
+        if (prev['step'] != e['step']) stepGot[id] = now;
+        askMoved[id] = (askMoved[id] ?? 0) + 1;
+      }
+      askSteps[id] = e;
+    }
+    askSteps.removeWhere((id, _) => !ids.contains(id));
+    stepGot.removeWhere((id, _) => !ids.contains(id));
+    askMoved.removeWhere((id, _) => !ids.contains(id));
+    _sentSteps.removeWhere((id, _) => !ids.contains(id));
+  }
+
   void _takeAsks(List<Map<String, dynamic>> list) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final fresh = list.where((a) => !askGot.containsKey(a['id'])).toList();
@@ -277,9 +345,10 @@ class DeckState extends ChangeNotifier {
   }
 
   /// Asks the PC was told someone is here for, and when the phone was last
-  /// touched. The PC hands an ask back to the terminal after a short glance
-  /// (its hook blocks the terminal's own dialog meanwhile) unless the phone
-  /// is touched; then it waits the full time.
+  /// touched. A PC before 1.13.1 hands an ask back to the terminal after a
+  /// short glance (its hook blocks the terminal's own dialog meanwhile)
+  /// unless the phone is touched; newer ones give each step two minutes
+  /// and ignore it.
   final Set<String> _asksSeen = {};
   int _touchedAt = 0;
 
@@ -1210,6 +1279,8 @@ class DeckState extends ChangeNotifier {
           for (final x in body['asks'] as List)
             {...Map<String, dynamic>.from(x['ask'] as Map), ...Map<String, dynamic>.from(x as Map)..remove('ask')},
         ]);
+      case 'AgentSteps':
+        _takeSteps(body as List);
       case 'PageParents':
         pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
       case 'Forecast':

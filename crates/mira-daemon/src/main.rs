@@ -22,6 +22,7 @@ mod radio;
 mod rules;
 mod security;
 mod session;
+mod statusline;
 mod system;
 mod tray;
 mod update;
@@ -89,6 +90,9 @@ enum Cmd {
         #[arg(long)]
         observe: bool,
     },
+    /// Claude Code status line: what this session waits for on the phone
+    /// (reads the status line JSON on stdin, prints one line).
+    Statusline,
 }
 
 pub struct AppState {
@@ -97,7 +101,8 @@ pub struct AppState {
 }
 
 fn main() -> anyhow::Result<()> {
-    // `mirad hook` runs on every Claude Code tool call: answer it before
+    // `mirad hook` runs on every Claude Code tool call (and `mirad
+    // statusline` every second): answer it before
     // building the runtime, parsing with clap or starting logging (its
     // stdout is read by Claude Code).
     let argv: Vec<String> = std::env::args().collect();
@@ -106,12 +111,13 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let args = Args::parse();
-    if let Some(Cmd::Hook { observe }) = &args.cmd {
-        let mode = if *observe {
-            hook::Mode::Observe
-        } else {
-            hook::Mode::Ask
-        };
+    let mode = match &args.cmd {
+        Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
+        Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
+        Some(Cmd::Statusline) => Some(hook::Mode::StatusLine),
+        _ => None,
+    };
+    if let Some(mode) = mode {
         hook::run(args.admin, mode);
         return Ok(());
     }

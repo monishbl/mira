@@ -540,7 +540,10 @@ async fn handle<F, Fut>(
                 send(ServerMsg::Toast { text: "Answer it in the terminal on the PC".into() }).await;
             }
         }
-        ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
+        // Each step has its own two minutes now (no short glance to
+        // extend), so a touch changes nothing; older phones still send it.
+        ClientMsg::AgentSeen { .. } => {}
+        ClientMsg::AgentProgress { id, step, answers } => hub.asks.progress(&id, step, answers),
         ClientMsg::SetOffline { on } => {
             if let Err(e) = hub.set_offline(on) {
                 send(ServerMsg::Toast { text: format!("{e:#}") }).await;
@@ -913,6 +916,8 @@ where
 {
     send(ServerMsg::AgentAsks(q.asks.iter().map(|a| a.ask.clone()).collect())).await;
     send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
+    // After the queue: phones match the steps to the asks it listed.
+    send(ServerMsg::AgentSteps(q.steps)).await;
 }
 
 #[cfg(test)]

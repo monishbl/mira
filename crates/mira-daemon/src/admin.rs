@@ -6,7 +6,7 @@
 
 use crate::AppState;
 use crate::config::{Action, Config};
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -35,6 +35,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/hooks/{name}", post(incoming_hook))
         .route("/api/claude-hook", post(claude_hook))
         .route("/api/claude-ask", post(claude_ask))
+        .route("/api/claude-status", get(claude_status))
         .route(
             "/api/claude-hooks",
             get(claude_hooks_status)
@@ -535,15 +536,62 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     }));
     let input = v["tool_input"].clone();
     let session = ask.ask.session.clone();
-    match asks.wait(ask, input, pid, crate::asks::GLANCE, crate::asks::WAIT).await {
-        Some(a) => {
+    match asks.wait(ask, input, pid).await {
+        crate::asks::Waited::Answer(a) => {
             if a == mira_proto::AgentAnswer::ApproveAcceptEdits {
                 asks.accept_plan(&session);
             }
             Json(crate::asks::reply(&v, &a))
         }
-        None => Json(json!({})),
+        // Answers given before the time ran out are kept; the terminal
+        // asks the rest.
+        crate::asks::Waited::Timeout(answers) => Json(crate::asks::timeout_reply(&v, &answers)),
+        crate::asks::Waited::Gone => Json(json!({})),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct StatusQuery {
+    #[serde(default)]
+    session: String,
+    #[serde(default)]
+    cwd: String,
+}
+
+/// The line `mirad statusline` prints for a Claude Code session (plain
+/// text with colour codes). Answered from memory: it's asked every second.
+async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response {
+    use crate::statusline::Link;
+    let asks = &st.hub.asks;
+    let live = asks.live(&q.session, &q.cwd);
+    let link = if live.is_some() {
+        Link::Phone // not shown while there's an ask
+    } else if !asks.has_phone() {
+        Link::None
+    } else {
+        let mut best = Link::Phone;
+        for s in st.server.sessions() {
+            // A busy link task mustn't hold up the status line.
+            let Ok(Ok(stats)) = tokio::time::timeout(std::time::Duration::from_millis(15), s.stats()).await else {
+                continue;
+            };
+            match stats.active.map(|k| k.to_string()).as_deref() {
+                Some("usb") => {
+                    best = Link::Usb;
+                    break;
+                }
+                Some("lan") => best = Link::WiFi,
+                Some("remote") if best == Link::Phone => best = Link::Remote,
+                _ => {}
+            }
+        }
+        best
+    };
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        crate::statusline::text(live.as_ref(), link),
+    )
+        .into_response()
 }
 
 async fn ai_overview(State(st): St) -> Json<mira_proto::AiOverview> {
@@ -637,7 +685,8 @@ async fn claude_hooks_status() -> Json<serde_json::Value> {
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
             let on = v.as_ref().is_some_and(hooks_installed);
             let old = v.as_ref().is_some_and(hooks_outdated);
-            json!({ "path": p.display().to_string(), "installed": on, "outdated": old })
+            let line = v.as_ref().map_or("none", statusline_of);
+            json!({ "path": p.display().to_string(), "installed": on, "outdated": old, "statusline": line })
         })
         .collect();
     let installed = !profiles.is_empty() && profiles.iter().all(|p| p["installed"] == true);
@@ -649,12 +698,66 @@ async fn claude_hooks_status() -> Json<serde_json::Value> {
 /// everything else, writes a backup). Only runs when the user clicks it in
 /// the admin panel.
 async fn install_claude_hooks() -> Response {
-    edit_claude_settings(|v| add_hooks(v, &ask_cmd()))
+    let ask = ask_cmd();
+    let line = statusline_cmd(&ask);
+    edit_claude_settings(|v| {
+        add_hooks(v, &ask);
+        add_statusline(v, &line);
+    })
 }
 
-/// Takes only Mira's hooks out again.
+/// Takes only Mira's hooks (and status line) out again.
 async fn remove_claude_hooks() -> Response {
-    edit_claude_settings(strip_hooks)
+    edit_claude_settings(|v| {
+        strip_hooks(v);
+        strip_statusline(v);
+    })
+}
+
+/// The status line command: the same mirad as the hooks.
+fn statusline_cmd(ask: &str) -> String {
+    match ask.strip_suffix(" hook") {
+        Some(exe) => format!("{exe} statusline"),
+        None => "mirad statusline".into(),
+    }
+}
+
+/// Mira's own status line (any mirad path)?
+fn is_mira_statusline(v: &serde_json::Value) -> bool {
+    let c = v["statusLine"]["command"].as_str().unwrap_or_default();
+    c.contains("mirad") && c.trim_end().ends_with(" statusline")
+}
+
+/// "mira" (ours), "other" (the user's own: left alone) or "none".
+fn statusline_of(v: &serde_json::Value) -> &'static str {
+    match v.get("statusLine") {
+        None | Some(serde_json::Value::Null) => "none",
+        Some(_) if is_mira_statusline(v) => "mira",
+        Some(_) => "other",
+    }
+}
+
+/// Mira's live status line, refreshed every second (the fastest Claude
+/// Code allows) so the phone's countdown shows in the terminal. Only where
+/// there's no status line yet or it is Mira's already: a user's own is
+/// never replaced (the status reports it instead).
+fn add_statusline(v: &mut serde_json::Value, cmd: &str) {
+    if statusline_of(v) == "other" {
+        return;
+    }
+    if !v.is_object() {
+        *v = json!({});
+    }
+    v["statusLine"] = json!({ "type": "command", "command": cmd, "refreshInterval": 1 });
+}
+
+/// Removes the status line only if it is Mira's.
+fn strip_statusline(v: &mut serde_json::Value) {
+    if is_mira_statusline(v)
+        && let Some(o) = v.as_object_mut()
+    {
+        o.remove("statusLine");
+    }
 }
 
 fn edit_claude_settings(f: impl Fn(&mut serde_json::Value)) -> Response {
@@ -725,7 +828,10 @@ fn add_hooks(v: &mut serde_json::Value, ask: &str) {
         v["hooks"] = json!({});
     }
     let decide = |matcher: &str| {
-        json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": ask, "timeout": crate::asks::HOOK_TIMEOUT }] })
+        json!({ "matcher": matcher, "hooks": [{
+            "type": "command", "command": ask,
+            "timeout": crate::asks::HOOK_TIMEOUT, "statusMessage": crate::asks::HOOK_STATUS,
+        }] })
     };
     let mut add = |ev: &str, entry: serde_json::Value| match v["hooks"][ev].as_array_mut() {
         Some(a) => a.push(entry),
@@ -751,7 +857,8 @@ mod hook_tests {
         assert!(hooks_installed(&v));
         assert_eq!(v["hooks"]["PreToolUse"][0], mine);
         assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
-        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 120);
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 600);
+        assert!(v["hooks"]["PreToolUse"][2]["hooks"][0]["statusMessage"].as_str().unwrap().starts_with("📱 Answering on your phone"));
         // Again (e.g. mirad moved): replaced, not doubled.
         add_hooks(&mut v, "\"/opt/mirad\" hook");
         assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
@@ -779,6 +886,33 @@ mod hook_tests {
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "\"/usr/bin/mirad\" hook --observe || true");
         strip_hooks(&mut v);
         assert_eq!(v, json!({}));
+    }
+
+    #[test]
+    fn status_line_never_replaces_the_users_own() {
+        let cmd = statusline_cmd("\"/usr/bin/mirad\" hook");
+        assert_eq!(cmd, "\"/usr/bin/mirad\" statusline");
+        // None yet: Mira's goes in, and comes out again.
+        let mut v = json!({ "model": "x" });
+        assert_eq!(statusline_of(&v), "none");
+        add_statusline(&mut v, &cmd);
+        assert_eq!(v["statusLine"], json!({ "type": "command", "command": cmd, "refreshInterval": 1 }));
+        assert_eq!(statusline_of(&v), "mira");
+        // Mira's from another path: updated.
+        add_statusline(&mut v, "\"/opt/mirad\" statusline");
+        assert_eq!(v["statusLine"]["command"], "\"/opt/mirad\" statusline");
+        strip_statusline(&mut v);
+        assert_eq!(v, json!({ "model": "x" }));
+        // The user's own: left as it is, by install and removal alike.
+        let own = json!({ "type": "command", "command": "~/.claude/statusline.sh", "padding": 0 });
+        let mut v = json!({ "statusLine": own.clone() });
+        add_statusline(&mut v, &cmd);
+        add_hooks(&mut v, "\"/usr/bin/mirad\" hook");
+        assert_eq!(v["statusLine"], own);
+        assert_eq!(statusline_of(&v), "other");
+        strip_statusline(&mut v);
+        strip_hooks(&mut v);
+        assert_eq!(v, json!({ "statusLine": own }));
     }
 
     #[test]

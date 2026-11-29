@@ -139,18 +139,24 @@ List<Map<String, dynamic>> askOrder(List<Map<String, dynamic>> asks) {
   return [for (final id in askStack(const [], asks)) byId[id]!];
 }
 
-/// The clock the cards count with (tests set it).
-int Function() askNow = () => DateTime.now().millisecondsSinceEpoch;
-
 /// Seconds an ask has waited on this phone, and seconds left until the PC
 /// hands it back to the terminal (from when it got here, so the two
 /// clocks needn't agree). [got] and [now] stop it for an ask that ended.
+/// A question ask counts down its current step only (each question and
+/// the review get their own time, see [DeckState.askSteps]).
 (int waited, int left, int total) askClock(DeckState s, Map a, {int? got, int? now}) {
-  final total = ((a['until'] as num? ?? 0) - (a['since'] as num? ?? 0)).toInt().clamp(1, 1 << 30);
   now ??= askNow();
   got ??= s.askGot[a['id']] ?? now;
   final waited = ((now - got) ~/ 1000).clamp(0, 1 << 30);
-  return (waited, (total - waited).clamp(0, total), total);
+  final st = s.askSteps[a['id']];
+  final total = (st == null
+          ? (a['until'] as num? ?? 0) - (a['since'] as num? ?? 0)
+          : (st['until'] as num? ?? 0) - (st['since'] as num? ?? 0))
+      .toInt()
+      .clamp(1, 1 << 30);
+  final from = st == null ? got : s.stepGot[a['id']] ?? got;
+  final gone = ((now - from) ~/ 1000).clamp(0, 1 << 30);
+  return (waited, (total - gone).clamp(0, total), total);
 }
 
 /// The agent's mark: Claude Code's spark, Codex's prompt.
@@ -350,6 +356,11 @@ class _AgentAskCardState extends State<AgentAskCard> {
     for (final (i, q) in _qs.indexed) {
       if ((q['options'] as List? ?? const []).isEmpty || q['text'] == true) _other[i] = _textEntry(i, q, text: true);
     }
+    // Another phone may have got further already; follow its moves.
+    if (kind == 'question') {
+      _takeSteps();
+      widget.state.addListener(_stateChanged);
+    }
     Dictation.available.then((v) {
       if (mounted && v) setState(() => _mic = true);
     });
@@ -357,6 +368,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
 
   @override
   void dispose() {
+    widget.state.removeListener(_stateChanged);
     _tick?.cancel();
     _advance?.cancel();
     if (_listening) Dictation.stop();
@@ -858,6 +870,49 @@ class _AgentAskCardState extends State<AgentAskCard> {
       _dir = step >= _step ? 1 : -1;
       _step = step;
     });
+    _report();
+  }
+
+  /// Tells the PC where the user is (it starts this step's own countdown,
+  /// shows it in the terminal, and keeps the answers if time runs out).
+  void _report() => widget.state.askProgress(id, _step, [
+    for (final (i, q) in _qs.indexed)
+      if (_answer(i) case final ans?) ['${q['question']}', ans],
+  ]);
+
+  int _moved = 0;
+
+  void _stateChanged() {
+    if (!mounted || (widget.state.askMoved[id] ?? 0) == _moved) return;
+    _advance?.cancel();
+    setState(_takeSteps);
+  }
+
+  /// Takes the step and answers another phone got to.
+  void _takeSteps() {
+    final st = widget.state.askSteps[id];
+    _moved = widget.state.askMoved[id] ?? 0;
+    if (st == null) return;
+    for (final pair in st['answers'] as List? ?? const []) {
+      final i = _qs.indexWhere((q) => q['question'] == pair[0]);
+      final ans = '${pair[1]}';
+      if (i < 0 || _answer(i) == ans) continue;
+      final q = _qs[i];
+      final labels = {for (final o in (q['options'] as List? ?? const [])) '${o['label']}'};
+      final parts = q['multi'] == true ? ans.split(', ') : [ans];
+      _picks[i].clear();
+      if (!_isText(i) && parts.every(labels.contains)) {
+        _picks[i].addAll(parts);
+        _other[i] = null;
+      } else {
+        (_other[i] ??= _textEntry(i, q, text: _isText(i))).controller.text = ans;
+      }
+    }
+    final step = ((st['step'] as num?)?.toInt() ?? 0).clamp(0, _qs.length);
+    if (step != _step) {
+      _dir = step >= _step ? 1 : -1;
+      _step = step;
+    }
   }
 
   /// After question [_step]: the next one, the review, or (one question)
@@ -1034,6 +1089,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
         }
       }
     });
+    _report();
     if (!multi) {
       // Single choice: on to the next step a beat later (you see the tick).
       _advance?.cancel();

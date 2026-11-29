@@ -129,9 +129,10 @@ pub enum ClientMsg {
         id: String,
         answer: AgentAnswer,
     },
-    /// Someone touched the phone while it showed [`AgentAsk`] `id`: the PC
-    /// waits the full time for the answer instead of handing the ask back
-    /// to the terminal after a short glance.
+    /// Someone touched the phone while it showed [`AgentAsk`] `id`. PCs
+    /// before 1.13.1 waited only a short glance until then; newer ones give
+    /// every question its own two minutes and ignore this (phones still
+    /// send it for the older ones).
     AgentSeen {
         id: String,
     },
@@ -151,6 +152,16 @@ pub enum ClientMsg {
     /// Cider: reads its API token from Cider's own settings and saves it.
     MusicConnect {
         id: String,
+    },
+    /// Where the user is in a multi-question ask (`step`: the question on
+    /// screen, == the number of questions for the review) and what they
+    /// picked so far, per question text. Sent on every move: the PC starts
+    /// that step's own countdown, shows it in the terminal's status line,
+    /// and keeps the answers if the time runs out (see [`AgentStep`]).
+    AgentProgress {
+        id: String,
+        step: u32,
+        answers: Vec<(String, String)>,
     },
 }
 
@@ -510,6 +521,26 @@ pub enum ServerMsg {
     /// Music services the PC can use for the queue and lyrics (on connect
     /// and on change).
     MusicServices(Vec<MusicService>),
+    /// Progress of every multi-step ask (sent with [`ServerMsg::AgentQueue`]),
+    /// so all phones show the same question, picks and countdown. A
+    /// separate message rather than a field of [`AgentAsk`]: older phones
+    /// decode that struct and would break on a new field.
+    AgentSteps(Vec<AgentStep>),
+}
+
+/// How far the user got in a question ask, and that step's countdown.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentStep {
+    pub id: String,
+    /// The question shown (== the number of questions: the review).
+    pub step: u32,
+    /// Answers given so far, per question text.
+    pub answers: Vec<(String, String)>,
+    /// Unix seconds (PC clock) when this step started and when it times
+    /// out. Phones count `until - since` from when they learn of the step,
+    /// so the two clocks needn't agree.
+    pub since: u64,
+    pub until: u64,
 }
 
 /// A music service as Settings → Widgets → Music services shows it.
@@ -1142,6 +1173,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect",
+                "AgentProgress",
             ]
         );
     }
@@ -1155,7 +1187,7 @@ mod wire_order {
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
-                "AgentAsks", "AgentQueue", "Offline", "MusicServices",
+                "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentSteps",
             ]
         );
     }
