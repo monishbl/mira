@@ -11,6 +11,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'pebble.dart';
+
 /// Look preferences the whole app reads (kept in sync by DeckState).
 class LookPrefs {
   String style = 'widget';
@@ -28,7 +30,19 @@ class LookPrefs {
 
   /// Widget effects: animated sky, rain, stars, spinning vinyl, visualizer.
   bool effects = true;
-  bool get widget => style == 'widget';
+
+  /// The deck of widgets (Home is your first screen). Both styles are this
+  /// deck now; Pebble only draws it differently.
+  bool get widget => true;
+
+  /// The Pebble skin: flat pebbles on black (see pebble.dart).
+  bool get pebble => style == 'pebble';
+
+  /// Pebble: the shape of every widget ('auto', 'circle', 'pill', 'soft',
+  /// 'cookie', 'clover', 'flower'), how round (0..1), and the press morph.
+  String pebbleShape = 'auto';
+  double roundness = 1;
+  bool morphPress = true;
   bool get living => motion == 'living';
 }
 
@@ -78,7 +92,8 @@ abstract final class W {
   static const mono = 'JetBrainsMono';
 
   /// Continuous-corner radius for a widget of [s].
-  static double radius(Size s) => (s.shortestSide * 0.19).clamp(14.0, 34.0);
+  static double radius(Size s) =>
+      look.pebble ? s.shortestSide / 2 * (0.42 + 0.58 * look.roundness) : (s.shortestSide * 0.19).clamp(14.0, 34.0);
 
   /// Big light numerals (time, temperature, percentages).
   static TextStyle display(double size, {Color color = ink, FontWeight weight = FontWeight.w300}) => TextStyle(
@@ -99,7 +114,7 @@ abstract final class W {
 
   /// Small monospace caps for labels ("TODAY'S SUNSET").
   static TextStyle eyebrow(double size, {Color color = ink3}) =>
-      TextStyle(fontFamily: mono, fontSize: size, fontWeight: FontWeight.w500, color: color, letterSpacing: size * 0.12, height: 1.2);
+      TextStyle(fontFamily: look.pebble ? sans : mono, fontSize: size, fontWeight: FontWeight.w500, color: color, letterSpacing: size * 0.12, height: 1.2);
 
   // Motion.
   static const quick = Duration(milliseconds: 180);
@@ -117,8 +132,9 @@ const surfaceFill = LinearGradient(
 );
 
 /// The squircle shape of a widget of size [s].
-ShapeBorder widgetShape(Size s, {double? radius}) =>
-    RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius ?? W.radius(s)));
+ShapeBorder widgetShape(Size s, {double? radius}) => look.pebble && radius == null
+    ? PebbleBorder(shape: look.pebbleShape, roundness: look.roundness)
+    : RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius ?? W.radius(s)));
 
 /// Clips [child] to the widget squircle at its laid-out size.
 class Squircle extends StatelessWidget {
@@ -127,7 +143,7 @@ class Squircle extends StatelessWidget {
   final double? radius;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => look.pebble && radius == null ? PebbleClip(child: child) : LayoutBuilder(
     builder: (context, c) =>
         ClipRSuperellipse(borderRadius: BorderRadius.circular(radius ?? W.radius(c.biggest)), child: child),
   );
@@ -214,10 +230,56 @@ class Surface extends StatelessWidget {
     return body;
   }
 
+  /// Pebble: one flat fill in the widget's pebble shape (art still fills
+  /// it); content stays inside the round edge. A coloured widget (weather,
+  /// music) gets a dark tint of its colour as its accent.
+  Widget _pebble(BuildContext context, Size size) {
+    final key = PebbleScope.shapeOf(context);
+    final shape = resolveShape(key, size);
+    final fill = bare || image != null
+        ? Colors.transparent
+        : rich && glow != null
+        ? P.tint(glow!)
+        : switch (gradient) {
+            LinearGradient g => P.tint(Color.lerp(g.colors.first, g.colors.last, 0.5)!),
+            _ => P.surface,
+          };
+    final inset = pebbleInset(shape, size);
+    Widget body(double press) {
+      final border = pebbleBorderOf(context, press: press);
+      // Padded content keeps inside the round edge; full-bleed layers (art,
+      // shades) are clipped to it instead.
+      final full = padding == EdgeInsets.zero;
+      Widget content = DecoratedBox(
+        decoration: ShapeDecoration(color: fill, shape: border),
+        child: child == null ? null : (full ? ClipPath(clipper: ShapeBorderClipper(shape: border), child: child) : Padding(padding: padding.add(inset), child: child)),
+      );
+      if (image != null) {
+        content = ClipPath(
+          clipper: ShapeBorderClipper(shape: border),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image(image: image!, fit: BoxFit.cover, gaplessPlayback: true),
+              if (shade > 0) ColoredBox(color: Colors.black.withValues(alpha: shade.clamp(0.0, 1.0))),
+              content,
+            ],
+          ),
+        );
+      }
+      return content;
+    }
+
+    final press = PebbleScope.pressOf(context);
+    if (press == null) return body(0);
+    return ValueListenableBuilder<double>(valueListenable: press, builder: (_, p, _) => body(p));
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, c) {
       final size = c.biggest;
+      if (look.pebble) return _pebble(context, size);
       if (look.gradient == 'off') return _flat(size);
       final r = radius ?? W.radius(size);
       return ClipRSuperellipse(
@@ -392,7 +454,7 @@ class Glass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blur = look.gradient != 'off' && (look.glass == 'all' || (look.glass == 'imagery' && overImagery));
+    final blur = !look.pebble && look.gradient != 'off' && (look.glass == 'all' || (look.glass == 'imagery' && overImagery));
     final body = DecoratedBox(decoration: ShapeDecoration(color: tint, shape: shape ?? const StadiumBorder()), child: child);
     if (!blur) return body;
     return ClipPath(

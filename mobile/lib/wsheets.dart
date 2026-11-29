@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'deck_state.dart';
 import 'debug_borders.dart';
 import 'theme.dart';
+import 'pebble.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show looksOf, playerName;
 
@@ -482,8 +483,20 @@ class _Swatch extends CustomPainter {
           _glow(c, a, W.indigo, 0.6);
           _card(c, b, fill: const Color(0xFF3B6FB0));
         } else {
-          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.3, Paint()..color = const Color(0xFFE3B47C));
-          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), Paint()..color = const Color(0xFF8AB4F8));
+          c.drawRect(Offset.zero & s, Paint()..color = Colors.black);
+          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.3, Paint()..color = P.surfaceHi);
+          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), Paint()..color = P.tint(W.orange));
+          c.drawCircle(Offset(w * 0.25, h * 0.5), h * 0.08, Paint()..color = W.orange);
+        }
+      case 'pshape':
+        c.drawRect(Offset.zero & s, Paint()..color = Colors.black);
+        final fill = Paint()..color = const Color(0xFF3A3A3E);
+        if (option == 'auto') {
+          c.drawCircle(Offset(w * 0.26, h * 0.5), h * 0.3, fill);
+          c.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(w * 0.5, h * 0.2, w * 0.42, h * 0.6), Radius.circular(h)), fill);
+        } else {
+          final r = option == 'pill' ? Rect.fromCenter(center: Offset(w / 2, h / 2), width: w * 0.7, height: h * 0.5) : Rect.fromCenter(center: Offset(w / 2, h / 2), width: h * 0.72, height: h * 0.72);
+          c.drawPath(PebbleBorder(shape: option).getOuterPath(r), fill);
         }
       case 'gradient':
         _card(c, a);
@@ -1167,6 +1180,7 @@ class _SettingsState extends State<_Settings> {
                 onChanged: (v) => s.setLook(motion: v),
                 swatch: 'motion',
               ),
+              if (!s.pebbleStyle) ...[
               WChoiceRow(
                 icon: Icons.gradient_rounded,
                 iconColor: W.orange,
@@ -1208,8 +1222,45 @@ class _SettingsState extends State<_Settings> {
                 onChanged: (v) => s.setLook(glass: v),
                 swatch: 'glass',
               ),
+              ],
             ],
           ),
+          if (s.pebbleStyle)
+            WGroup(
+              title: 'Pebble',
+              children: [
+                WChoiceRow(
+                  icon: Icons.interests_rounded,
+                  iconColor: W.orange,
+                  title: 'Shape',
+                  sub: 'Auto: square widgets are circles, long ones pills. A widget can pick its own (hold it)',
+                  value: look.pebbleShape,
+                  options: pebbleShapes,
+                  onChanged: (v) => s.setPebble(shape: v),
+                  swatch: 'pshape',
+                ),
+                WRow(
+                  icon: Icons.rounded_corner_rounded,
+                  iconColor: W.indigo,
+                  title: 'Roundness',
+                  value: '${(look.roundness * 100).round()}%',
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(48, 0, 6, 8),
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(activeTrackColor: Colors.white, thumbColor: Colors.white, inactiveTrackColor: W.control, overlayShape: SliderComponentShape.noOverlay),
+                    child: Slider(value: look.roundness, divisions: 10, onChanged: (v) => s.setPebble(roundness: v)),
+                  ),
+                ),
+                WRow(
+                  icon: Icons.touch_app_rounded,
+                  iconColor: W.green,
+                  title: 'Morph on press',
+                  sub: 'A pressed widget squashes, goes a little squarer and bounces back',
+                  trailing: wSwitch(look.morphPress, (v) => s.setPebble(morph: v)),
+                ),
+              ],
+            ),
           WGroup(
             title: 'Screen',
             children: [

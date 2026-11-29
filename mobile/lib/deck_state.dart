@@ -360,7 +360,29 @@ class DeckState extends ChangeNotifier {
     await _prefs?.setBool('layout_borders', on);
   }
 
-  bool get widgetStyle => style == 'widget';
+  bool get widgetStyle => true; // both styles are the widget deck now
+  bool get pebbleStyle => style == 'pebble';
+
+  /// Pebble: every widget's shape, roundness and press morph (see pebble.dart).
+  Future<void> setPebble({String? shape, double? roundness, bool? morph}) async {
+    if (shape != null) look.pebbleShape = shape;
+    if (roundness != null) look.roundness = roundness;
+    if (morph != null) look.morphPress = morph;
+    await _prefs?.setString('pebble_shape', look.pebbleShape);
+    await _prefs?.setDouble('pebble_roundness', look.roundness);
+    await _prefs?.setBool('pebble_morph', look.morphPress);
+    notifyListeners();
+  }
+
+  /// Pebble: one widget's own shape (null = the global one).
+  Map<String, String> tileShapes = {};
+  String? tileShape(String tileId) => tileShapes[tileId];
+  Future<void> setTileShape(String tileId, String? shape) async {
+    tileShapes = {...tileShapes}..remove(tileId);
+    if (shape != null && shape != 'auto') tileShapes[tileId] = shape;
+    await _prefs?.setString('tile_shapes', jsonEncode(tileShapes));
+    notifyListeners();
+  }
 
   void _syncLook() => look
     ..gradient = gradient
@@ -624,6 +646,13 @@ class DeckState extends ChangeNotifier {
     effects = _prefs!.getBool('effects') ?? true;
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
+    look
+      ..pebbleShape = _prefs!.getString('pebble_shape') ?? 'auto'
+      ..roundness = _prefs!.getDouble('pebble_roundness') ?? 1
+      ..morphPress = _prefs!.getBool('pebble_morph') ?? true;
+    try {
+      tileShapes = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_shapes') ?? '{}') as Map);
+    } catch (_) {}
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {

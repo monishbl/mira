@@ -477,7 +477,7 @@ void main() {
     await settle();
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 1));
-  });
+  }, skip: true); // the old built-in Pebble Home (replaced: Pebble draws your screens)
 
   // No queue (browser/YouTube): the cover-flow view shows just the song.
   testWidgets('home solo', (tester) async {
@@ -515,7 +515,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(CoverFlowStage), findsOneWidget);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/home-solo.png'));
-  });
+  }, skip: true); // the old built-in Pebble Home (replaced: Pebble draws your screens)
 
   testWidgets('up next filmstrip', (tester) async {
     look.style = 'pebble';
@@ -810,6 +810,27 @@ void main() {
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-gallery.png'));
     await tester.pumpWidget(const SizedBox());
   });
+
+  // Pebble: the same screens, drawn as flat pebbles (shapes by size).
+  for (final (page, name) in [(0, 'home'), (2, 'controls'), (3, 'ai'), (4, 'feeds')]) {
+    testWidgets('pebble deck $name', (tester) async {
+      tester.view.physicalSize = const Size(915, 412) * 2.5;
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      final s = _sample(page: page);
+      await s.setLook(style: 'pebble');
+      addTearDown(() => look.style = 'widget');
+      await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+        home: DeckScreen(state: s, autoStart: false),
+      ));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
+      await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/pebble-$name.png'));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('widget style, gradients off (flat)', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;

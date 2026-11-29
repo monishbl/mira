@@ -11,6 +11,7 @@ import 'glance.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
+import 'pebble.dart';
 import 'wtiles.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
@@ -90,7 +91,11 @@ IconData kindIcon(String kind, String? icon) => icon != null
 /// Marks tiles in the hit path (a long press on a tile never opens the menu).
 const kTileTag = 'mira-tile';
 
-Widget buildTile(TileDef t, DeckState s) => MetaData(metaData: kTileTag, behavior: HitTestBehavior.translucent, child: _tileOf(t, s));
+Widget buildTile(TileDef t, DeckState s) => MetaData(
+  metaData: kTileTag,
+  behavior: HitTestBehavior.translucent,
+  child: look.pebble ? PebbleTile(shape: s.tileShape(t.id), child: _tileOf(t, s)) : _tileOf(t, s),
+);
 
 Widget _tileOf(TileDef t, DeckState s) => look.widget && t.kind == 'Slider' && audioTarget(t.icon, t.label) != null
     ? WAudioControl(state: s, target: audioTarget(t.icon, t.label)!, label: t.label, round: false)
@@ -149,6 +154,25 @@ class Module extends StatelessWidget {
     builder: (context, c) {
       final size = Size(c.maxWidth, c.maxHeight);
       final round = circle ?? (size.width - size.height).abs() < 2;
+      if (look.pebble) {
+        // Android 16 quick settings: a dark pebble; on, it fills white and
+        // morphs a little squarer. The springy press is the tile's.
+        final inset = pebbleInset(resolveShape(PebbleScope.shapeOf(context), size), size) * 0.6;
+        return TweenAnimationBuilder<double>(
+          tween: Tween(end: on ? 1.0 : 0.0),
+          duration: const Duration(milliseconds: 420),
+          curve: W.spring,
+          builder: (context, v, ch) => Container(
+            padding: EdgeInsets.all(padding).add(inset),
+            decoration: ShapeDecoration(
+              color: Color.lerp(pressed ? P.surfaceHi : P.surface, Colors.white, v.clamp(0.0, 1.0)),
+              shape: pebbleBorderOf(context, press: 0.65 * v),
+            ),
+            child: ch,
+          ),
+          child: child,
+        );
+      }
       if (look.widget) {
         return AnimatedScale(
           scale: pressed ? 0.94 : 1,

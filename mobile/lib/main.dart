@@ -33,6 +33,7 @@ import 'expand.dart'
         widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
+import 'pebble.dart' show pebbleShapes, PebbleBorder;
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
@@ -1672,6 +1673,23 @@ class _DeckGridState extends State<DeckGrid>
             () => widget.state.setTileView(t.id, id),
             selected: cur == id,
           ),
+      // Pebble: this widget's own shape.
+      if (look.pebble)
+        for (final e in pebbleShapes.entries)
+          MenuItem(
+            e.key == 'auto' ? 'Shape: as all' : e.value,
+            switch (e.key) {
+              'auto' => Icons.auto_awesome_rounded,
+              'circle' => Icons.circle_outlined,
+              'pill' => Icons.rectangle_rounded,
+              'soft' => Icons.square_rounded,
+              'cookie' => Icons.cookie_outlined,
+              'clover' => Icons.filter_vintage_outlined,
+              _ => Icons.local_florist_outlined,
+            },
+            () => widget.state.setTileShape(t.id, e.key),
+            selected: (widget.state.tileShape(t.id) ?? 'auto') == e.key,
+          ),
       MenuItem(
         'Remove',
         Icons.remove_circle_outline_rounded,
@@ -1963,13 +1981,22 @@ class _DeckGridState extends State<DeckGrid>
           Positioned.fill(
             child: IgnorePointer(
               child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: kBg,
-                  borderRadius: BorderRadius.circular(moduleRadius(rect.size)),
-                  border: Border.all(
-                    color: active ? Colors.white54 : Colors.white24,
-                  ),
-                ),
+                decoration: look.pebble
+                    ? ShapeDecoration(
+                        color: kBg,
+                        shape: PebbleBorder(
+                          shape: widget.state.tileShape(t.id) ?? look.pebbleShape,
+                          roundness: look.roundness,
+                          side: BorderSide(color: active ? Colors.white54 : Colors.white24),
+                        ),
+                      )
+                    : BoxDecoration(
+                        color: kBg,
+                        borderRadius: BorderRadius.circular(moduleRadius(rect.size)),
+                        border: Border.all(
+                          color: active ? Colors.white54 : Colors.white24,
+                        ),
+                      ),
               ),
             ),
           ),

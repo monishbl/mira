@@ -1114,8 +1114,8 @@ String widgetDate(DateTime n) {
   return '${days[n.weekday - 1]} ${n.day} ${months[n.month - 1]}'.toUpperCase();
 }
 
-const widgetDateStyle = TextStyle(
-  fontFamily: W.mono,
+TextStyle get widgetDateStyle => TextStyle(
+  fontFamily: look.pebble ? W.sans : W.mono,
   fontWeight: FontWeight.w500,
   color: Color(0xFFFF6B5E),
   letterSpacing: 1.4,
