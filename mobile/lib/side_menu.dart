@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'main.dart' show DeckGrid;
+import 'pebble.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
@@ -214,7 +215,8 @@ extension on _SideMenuState {
         },
         child: Container(
           height: 64,
-          decoration: ShapeDecoration(color: W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20))),
+          // Pebble: pill buttons.
+          decoration: ShapeDecoration(color: look.pebble ? P.surface : W.control, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 32 : 20))),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -227,9 +229,9 @@ extension on _SideMenuState {
       ),
     );
     return Glass(
-      tint: look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D),
+      tint: look.pebble ? Colors.black : (look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D)),
       overImagery: false,
-      shape: const RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(34))),
+      shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(look.pebble ? 44 : 34))),
       child: Material(
         type: MaterialType.transparency,
         child: SafeArea(

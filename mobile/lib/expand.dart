@@ -1748,6 +1748,46 @@ class _ClockMorph extends StatefulWidget {
 }
 
 class _ClockMorphState extends State<_ClockMorph> {
+  /// The Pebble screensaver face (ticks once a second: the blob turns a
+  /// hair each tick, cheap enough to run all night).
+  Widget _pebbleSaver(Rect A) {
+    final blob = A.height * 0.62;
+    final turn = _now.millisecondsSinceEpoch / 1000 / 12;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        children: [
+          Positioned(
+            left: A.right - blob - A.width * 0.06,
+            top: A.top + (A.height - blob) / 2,
+            width: blob,
+            height: blob,
+            child: BlobArt(t: turn, shape: 'cookie', accent: P.accent),
+          ),
+          Positioned(
+            left: A.left + A.width * 0.06,
+            top: A.top,
+            height: A.height,
+            width: A.width * 0.58,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(widgetDate(_now), style: W.title(18, color: P.accent, weight: FontWeight.w600).copyWith(letterSpacing: 1.2)),
+                const SizedBox(height: 4),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(hhmm(_now), style: W.display(A.height * 0.5, weight: FontWeight.w200)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Timer? _tick, _rotate;
   DateTime _now = clockNow();
   int _q = 0;
@@ -1825,7 +1865,20 @@ class _ClockMorphState extends State<_ClockMorph> {
         ? ''
         : lines[(clockNow().millisecondsSinceEpoch ~/ 4000) % lines.length];
     if (m.look == Look.widget)
-      return _widget(m, t, F, A, dateF, timeF, dialF, lines);
+    {
+      final face = _widget(m, t, F, A, dateF, timeF, dialF, lines);
+      if (!(m.saver && look.pebble)) return face;
+      // Pebble screensaver: the clock grows out and becomes a huge Inter
+      // time, an accent date and a slowly turning blob.
+      final k = _smooth(0.35, 0.95, t);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (k < 1) Opacity(opacity: 1 - k, child: face),
+          if (k > 0) Opacity(opacity: k, child: _pebbleSaver(A)),
+        ],
+      );
+    }
     final children = <Widget>[_bg(_homeFill(m.look), _solid(Colors.black), t)];
     if (analog) {
       children.addAll([

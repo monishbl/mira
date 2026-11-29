@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'pebble.dart';
 import 'theme.dart';
 
 class MenuItem {
@@ -72,8 +73,8 @@ class _MenuRoute extends PopupRoute<void> {
               child: Container(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 decoration: ShapeDecoration(
-                  color: const Color(0xF2242427),
-                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: W.hairline)),
+                  color: look.pebble ? P.surfaceHi : const Color(0xF2242427),
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 28 : 20), side: BorderSide(color: look.pebble ? Colors.transparent : W.hairline)),
                   shadows: const [BoxShadow(color: Color(0x99000000), blurRadius: 30, offset: Offset(0, 12))],
                 ),
                 constraints: BoxConstraints(maxHeight: maxH),

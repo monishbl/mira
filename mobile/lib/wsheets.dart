@@ -58,9 +58,9 @@ class _BigCardRoute<T> extends PopupRoute<T> {
         child: Glass(
           tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
           overImagery: false,
-          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 40 : 32), side: BorderSide(color: look.pebble ? Colors.transparent : W.hairline)),
           child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(32),
+            borderRadius: BorderRadius.circular(look.pebble ? 40 : 32),
             child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
           ),
         ),
@@ -241,7 +241,7 @@ class WGroup extends StatelessWidget {
       children: [
         if (title != null) Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: Text(title!.toUpperCase(), style: W.eyebrow(11))),
         DecoratedBox(
-          decoration: ShapeDecoration(color: const Color(0xFF222225), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18))),
+          decoration: ShapeDecoration(color: look.pebble ? P.surface : const Color(0xFF222225), shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 28 : 18))),
           child: Column(
             children: [
               for (final (i, c) in children.indexed) ...[
@@ -287,7 +287,7 @@ class WRow extends StatelessWidget {
               Container(
                 width: 30,
                 height: 30,
-                decoration: ShapeDecoration(color: iconColor, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(8))),
+                decoration: ShapeDecoration(color: iconColor, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(look.pebble ? 15 : 8))),
                 child: Icon(icon, size: 18, color: Colors.white),
               ),
               const SizedBox(width: 12),
@@ -313,7 +313,10 @@ class WRow extends StatelessWidget {
 }
 
 /// An Apple-style switch.
-Widget wSwitch(bool value, ValueChanged<bool> onChanged) => CupertinoSwitch(value: value, onChanged: onChanged, activeTrackColor: W.green);
+Widget wSwitch(bool value, ValueChanged<bool> onChanged) => look.pebble
+    // Pebble: a Material 3 switch, pale when on.
+    ? Switch(value: value, onChanged: onChanged, activeThumbColor: Colors.black, activeTrackColor: P.on, inactiveThumbColor: W.ink3, inactiveTrackColor: P.surfaceHi, trackOutlineColor: WidgetStateProperty.all(Colors.transparent))
+    : CupertinoSwitch(value: value, onChanged: onChanged, activeTrackColor: W.green);
 
 /// A segmented control: a white pill slides to the chosen option.
 class WSegments<T> extends StatelessWidget {

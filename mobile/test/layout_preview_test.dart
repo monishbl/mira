@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/home.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/expand.dart' show fullOpen, saverOn;
+import 'package:mira/expand.dart' show fullOpen, saverOn, expand, Look;
 import 'package:mira/glance.dart';
 import 'package:mira/theme.dart';
 import 'package:mira/wweather.dart' show fxUsers;
@@ -936,6 +936,73 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(fullOpen.value, 0, reason: '$name closed');
     }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('pebble screensaver', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await s.setLook(style: 'pebble');
+    addTearDown(() => look.style = 'widget');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expand(tester.element(find.byType(DeckScreen)), s, 'clock', saver: true, look: Look.widget, from: const Rect.fromLTWH(480, 10, 420, 190));
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-saver.png'));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('pebble menu, settings, edit', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await s.setLook(style: 'pebble');
+    addTearDown(() => look.style = 'widget');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    Future<void> frames([int n = 30]) async {
+      for (var i = 0; i < n; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    await frames();
+    await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
+    await frames();
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-menu.png'));
+    await tester.tap(find.text('Settings'));
+    await frames(40);
+    expect(tester.takeException(), isNull);
+    await tester.dragUntilVisible(find.text('PEBBLE'), find.byType(ListView).last, const Offset(0, -120));
+    await frames(10);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-settings.png'));
+    await tester.tap(find.text('Expressive mix'));
+    await frames(10);
+    expect(look.pebbleShape, 'mix');
+    await s.setPebble(shape: 'auto');
+    Navigator.of(tester.element(find.text('Settings').last)).pop();
+    await frames(30);
+    s.setEditing(true);
+    await frames(30);
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-edit.png'));
+    s.setEditing(false);
+    await frames(30);
     await tester.pumpWidget(const SizedBox());
   });
 
