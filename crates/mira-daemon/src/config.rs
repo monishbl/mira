@@ -104,6 +104,55 @@ pub struct Integrations {
     /// Discord voice control (the client secret and tokens live in secrets.json).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discord: Option<DiscordCfg>,
+    /// Where Claude Code's questions go: the phone, the terminal, or both.
+    #[serde(default, skip_serializing_if = "AskRoutes::is_empty")]
+    pub ai_questions: AskRoutes,
+}
+
+/// "AI questions go to" (phone Settings → Widgets, admin panel → Claude
+/// Code): a default and per-profile overrides. Kept as strings, not an
+/// enum, so a hand-edited typo only falls back to the default instead of
+/// making the whole config fail to load.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct AskRoutes {
+    /// For every profile without its own ("" = the built-in default).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub route: String,
+    /// Profile name ("default", "sol"…) → its own route.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, String>,
+}
+
+impl AskRoutes {
+    pub fn is_empty(&self) -> bool {
+        self.route.is_empty() && self.profiles.is_empty()
+    }
+
+    /// The route for `profile`: its own, else the default, else
+    /// [`crate::asks::Route::default`] (unknown words count as unset).
+    pub fn route_for(&self, profile: &str) -> crate::asks::Route {
+        use crate::asks::Route;
+        self.profiles
+            .get(profile)
+            .and_then(|r| Route::parse(r))
+            .or_else(|| Route::parse(&self.route))
+            .unwrap_or_default()
+    }
+
+    /// Sets the default (`profile` empty) or one profile's route; an empty
+    /// or unknown `route` clears it.
+    pub fn set(&mut self, profile: &str, route: &str) {
+        let r = crate::asks::Route::parse(route).map(|r| r.as_str().to_string());
+        match (profile.is_empty(), r) {
+            (true, r) => self.route = r.unwrap_or_default(),
+            (false, Some(r)) => {
+                self.profiles.insert(profile.to_string(), r);
+            }
+            (false, None) => {
+                self.profiles.remove(profile);
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

@@ -106,6 +106,30 @@
 		await loadHooks();
 	}
 
+	// "AI questions go to": config.integrations.ai_questions = { route, profiles: { name: route } };
+	// an unset route means "both", an unset profile follows the default.
+	const routeNames: Record<string, string> = { both: 'Both', phone_first: 'Phone first', terminal: 'Terminal', phone: 'Phone' };
+	const routeLine = (r: string) =>
+		({
+			both: 'Both: terminal and phone together where supported; otherwise phone first.',
+			phone_first: 'The phone for 10 s; touching the card keeps it there, 2 min per question.',
+			terminal: 'Only the terminal; the phone shows a short note.',
+			phone: 'The phone, 2 min per question even untouched, then the terminal.'
+		})[r] ?? '';
+	const routeOf = () => (ints.ai_questions?.route as string) || 'both';
+	const profileRoute = (name: string) => (ints.ai_questions?.profiles?.[name] as string) ?? '';
+	function setRoute(route: string, profile?: string) {
+		const cur = { route: '', profiles: {} as Record<string, string>, ...(ints.ai_questions ?? {}) };
+		const profiles = { ...(cur.profiles ?? {}) };
+		if (profile === undefined) cur.route = route === 'both' ? '' : route;
+		else if (route) profiles[profile] = route;
+		else delete profiles[profile];
+		const next: Record<string, unknown> = {};
+		if (cur.route) next.route = cur.route;
+		if (Object.keys(profiles).length) next.profiles = profiles;
+		saveInt('ai_questions', Object.keys(next).length ? next : null);
+	}
+
 	// OBS & Home Assistant
 	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; paused?: boolean; virtualcam?: boolean; host?: string; port?: number } | null>(null);
 	let obsForm = $state({ host: '127.0.0.1', port: 4455, password: '' });
@@ -541,12 +565,20 @@
 		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
 		Connect Claude Code to answer its permission prompts, questions and plans on the phone; it also makes
 		"needs your permission" instant and exact. While the phone shows an ask, the terminal can't: Claude Code
-		waits for Mira first ("Answering on your phone"). So each step gets 2 minutes on the phone: a permission prompt or
-		a plan, and each question of a multi-question ask (and its review) from when it comes up. When a question's time
-		runs out, the answers already given are kept and the terminal asks only the rest (tap Open on PC to answer at the
-		desk sooner). With no phone connected, the terminal asks right away. Connecting also adds Mira's status line
-		(what the phone has, and its countdown) to each profile that has none of its own.
+		waits for Mira first. So a new ask shows on the phone for 10 s; touch the card and it stays, with 2 minutes per
+		step: a permission prompt or a plan, and each question of a multi-question ask (and its review) from when it comes
+		up. Untouched, the terminal asks after the 10 s. When a question's time runs out, the answers already given are
+		kept and Claude asks only the rest again, in the terminal (tap Open on PC to answer at the desk sooner). With no
+		phone connected, the terminal asks right away. Connecting also adds Mira's status line (what the phone has, and its
+		countdown) to each profile that has none of its own.
 	</p>
+	<label class="inline">
+		AI questions go to
+		<select value={routeOf()} onchange={(e) => setRoute((e.currentTarget as HTMLSelectElement).value)}>
+			{#each Object.entries(routeNames) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+		</select>
+	</label>
+	<p class="muted small">{routeLine(routeOf())} Each profile below can have its own.</p>
 	<label class="inline quota">
 		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />
 		Show live subscription limits (5-hour and weekly %)
@@ -564,6 +596,17 @@
 					<tr>
 						<td><b>{p.name}</b><br /><code class="small">{p.path}</code>{#if p.statusline}<br /><span class="muted small">{lineText(p.statusline)}</span>{/if}</td>
 						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span></td>
+						<td>
+							<select
+								title={routeLine(profileRoute(p.name) || routeOf())}
+								value={profileRoute(p.name)}
+								onchange={(e) => setRoute((e.currentTarget as HTMLSelectElement).value, p.name)}
+							>
+								<option value="">Default ({routeNames[routeOf()]})</option>
+								{#each Object.entries(routeNames) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+							</select>
+							{#if profileRoute(p.name) === 'both'}<br /><span class="muted small">{routeLine('both')}</span>{/if}
+						</td>
 						<td class="actions">
 							{#if p.state === 'not installed'}
 								<button onclick={() => connectClaude(true, p.name)}>Install</button>

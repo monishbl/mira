@@ -62,7 +62,17 @@ List<Object?> _answers(List<String> sent) => [
     if ((jsonDecode(m.substring(4)) as Map).containsKey('AgentAnswer')) (jsonDecode(m.substring(4)) as Map)['AgentAnswer']['answer'],
 ];
 
-List<Object?> _msgs(List<String> sent) => [for (final m in sent) jsonDecode(m.substring(4))];
+/// What went to the PC, but for AgentSeen (a touch on the card, which
+/// every tap here is: see the test of its own).
+List<Object?> _msgs(List<String> sent) => [
+  for (final m in sent)
+    if (!(jsonDecode(m.substring(4)) as Map).containsKey('AgentSeen')) jsonDecode(m.substring(4)),
+];
+
+List<Object?> _seen(List<String> sent) => [
+  for (final m in sent)
+    if ((jsonDecode(m.substring(4)) as Map).containsKey('AgentSeen')) jsonDecode(m.substring(4)),
+];
 
 /// One card on its own (no layer), at the design's size.
 Future<void> _card(WidgetTester tester, DeckState s, {double width = 600}) async {
@@ -144,17 +154,74 @@ void main() {
   setUpAll(_fonts);
   setUp(() => askNow = () => _t0 + 4000);
 
-  test('a touch tells the PC someone is at the phone, once per ask', () {
+  testWidgets('a touch on the card keeps it on the phone: AgentSeen, once; not ✕, not elsewhere', (tester) async {
     final sent = <String>[];
-    final s = DeckState()..pressSink = sent.add;
-    s.applyMessage({'AgentQueue': {'asks': [_ask('permission')], 'ended': []}});
+    final s = _state(sent, [_ask('permission'), _ask('plan', id: 'a2')]);
     expect(sent, isEmpty, reason: 'nobody touched it yet: the PC only waits a glance');
-    s.phoneTouched();
-    s.phoneTouched();
-    expect(_msgs(sent), [{'AgentSeen': {'id': 'a1'}}]);
-    sent.clear();
-    s.applyMessage({'AgentQueue': {'asks': [_ask('permission'), _ask('plan', id: 'a2')], 'ended': []}});
-    expect(_msgs(sent), [{'AgentSeen': {'id': 'a2'}}], reason: 'arriving while the phone is in use counts as seen');
+    s.touchAsk('nope');
+    expect(sent, isEmpty, reason: 'not an ask that waits');
+    var later = 0;
+    tester.view.physicalSize = const Size(800, 360) * 3;
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        backgroundColor: Colors.black,
+        body: Center(child: SizedBox(width: 600, child: AgentAskCard(state: s, ask: s.agentAsks.first, onLater: () => later++))),
+      ),
+    ));
+    await tester.pump();
+    // ✕ puts it away: that mustn't hold the terminal up.
+    await tester.tap(find.byKey(const ValueKey('ask-later')));
+    expect((later, sent.length), (1, 0));
+    // Anywhere else on the card counts: its title, the middle.
+    await tester.tap(find.text('Claude Code · mira'));
+    await tester.tapAt(tester.getCenter(find.byKey(const ValueKey('ask-card'))));
+    await tester.pump();
+    expect(_seen(sent), [{'AgentSeen': {'id': 'a1'}}], reason: 'once per ask');
+    s.touchAsk('a2');
+    expect(_seen(sent).last, {'AgentSeen': {'id': 'a2'}});
+  });
+
+  test('the ring counts the 10 s glance, then two minutes from the touch', () {
+    final s = _state([], [_ask('permission')]);
+    final a = s.agentAsks.first;
+    // The PC's step for a new ask: its glance.
+    s.applyMessage({'AgentSteps': [{'id': 'a1', 'step': 0, 'answers': [], 'since': 100, 'until': 110}]});
+    expect(askClock(s, a), (4, 6, 10), reason: '4 s into the 10 s glance');
+    // Touched at 7 s: the PC gives the step two minutes from then.
+    askNow = () => _t0 + 7000;
+    s.applyMessage({'AgentSteps': [{'id': 'a1', 'step': 0, 'answers': [], 'since': 107, 'until': 227}]});
+    expect(askClock(s, a), (7, 120, 120));
+    askNow = () => _t0 + 37000;
+    expect(askClock(s, a), (37, 90, 120));
+    // The same clock again (any other message): it keeps counting.
+    s.applyMessage({'AgentSteps': [{'id': 'a1', 'step': 0, 'answers': [], 'since': 107, 'until': 227}]});
+    expect(askClock(s, a), (37, 90, 120));
+    expect(s.askMoved['a1'] ?? 0, 0, reason: 'a new clock is no move to follow');
+  });
+
+  test('a pick in the glance: its echo with the two minutes restarts the ring', () {
+    final sent = <String>[];
+    final s = _state(sent, [_ask('question', questions: [_q('Which music?'), _q('Which lights?')])]);
+    final a = s.agentAsks.first;
+    s.applyMessage({'AgentSteps': [{'id': 'a1', 'step': 0, 'answers': [], 'since': 100, 'until': 110}]});
+    askNow = () => _t0 + 5000;
+    s.askProgress('a1', 1, [['Which music?', 'Vue']]);
+    askNow = () => _t0 + 5300;
+    s.applyMessage({'AgentSteps': [{'id': 'a1', 'step': 1, 'answers': [['Which music?', 'Vue']], 'since': 105, 'until': 225}]});
+    expect(askClock(s, a), (5, 120, 120));
+  });
+
+  test('asks the terminal took show as a short toast, each once', () {
+    final s = DeckState()..pressSink = (_) {};
+    final n = {'id': 'n1', 'text': 'Claude is asking in the terminal', 'profile': 'sol', 'project': 'mira', 'title': 'Run the tests', 'at': 1};
+    s.applyMessage({'AgentNotices': [n]});
+    expect((s.lastToast, s.toastSeq, s.toastSeconds), ('Claude is asking in the terminal · sol · Run the tests', 1, 6));
+    s.applyMessage({'AgentNotices': [n]});
+    expect(s.toastSeq, 1, reason: 'shown once');
+    s.applyMessage({'AgentNotices': [n, {...n, 'id': 'n2', 'text': 'Asked in the terminal', 'profile': ''}]});
+    expect((s.lastToast, s.toastSeq), ('Asked in the terminal · Run the tests', 2));
   });
 
   test('the full queue wins over the plain list', () {
@@ -270,7 +337,7 @@ void main() {
       expect(find.text('Any cargo build in this project'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('ask-scope-1')));
       await tester.pump();
-      expect(sent, isEmpty, reason: 'a row only picks the scope');
+      expect(_msgs(sent), isEmpty, reason: 'a row only picks the scope');
       expect(find.byKey(const ValueKey('ask-scope-menu')), findsNothing);
       expect(find.text('Always allow cargo build:*'), findsOneWidget, reason: 'the button says which');
       await tester.tap(find.byKey(const ValueKey('ask-always')));
@@ -427,7 +494,7 @@ void main() {
       final sent = <String>[];
       final s = _state(sent, [_ask('question', questions: two)]);
       s.askProgress('a1', 1, [['Which music?', 'Vue']]);
-      expect(sent, isEmpty);
+      expect(_msgs(sent), isEmpty);
     });
 
     testWidgets('one single-choice question: a tap answers it', (tester) async {
@@ -436,7 +503,7 @@ void main() {
       await _card(tester, s);
       await tester.tap(find.byKey(const ValueKey('ask-opt-Vue')));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(sent, isEmpty, reason: 'the tick shows first');
+      expect(_msgs(sent), isEmpty, reason: 'the tick shows first');
       await tester.pump(const Duration(milliseconds: 200));
       expect(_answers(sent), [{'Answers': [['Which?', 'Vue']]}]);
     });
@@ -477,7 +544,7 @@ void main() {
       expect(find.text('Which extras?'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('ask-next')));
       await _run(tester, 700);
-      expect(sent, isEmpty, reason: 'nothing goes before Send answers');
+      expect(_msgs(sent), isEmpty, reason: 'nothing goes before Send answers');
       await tester.tap(find.byKey(const ValueKey('ask-send-all')));
       expect(_answers(sent), [
         {'Answers': [
@@ -508,7 +575,7 @@ void main() {
       expect(find.text('Codex · website'), findsOneWidget);
       expect(tester.testTextInput.isVisible, isFalse, reason: 'no surprise keyboard');
       await tester.tap(find.byKey(const ValueKey('ask-next')));
-      expect(sent, isEmpty, reason: 'Send is off while empty');
+      expect(_msgs(sent), isEmpty, reason: 'Send is off while empty');
       await tester.tap(find.byKey(const ValueKey('ask-quick-Something shorter')));
       expect(_answers(sent), [{'Answers': [['What should the empty-cart message say?', 'Something shorter']]}]);
 

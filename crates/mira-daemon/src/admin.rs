@@ -517,11 +517,34 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     {
         return Json(r);
     }
-    // No phone with a live link: `{}` at once, so the terminal asks now.
-    let Some(mut ask) = crate::asks::ask_of(&v, now).filter(|_| asks.has_phone()) else {
+    let Some(mut ask) = crate::asks::ask_of(&v, now) else {
         return Json(json!({}));
     };
     asks.note_profile(&v);
+    let profile = match v["transcript_path"].as_str().map(crate::asks::profile_of) {
+        Some(p) if !p.is_empty() => p,
+        _ => asks.profile(&ask.ask.session),
+    };
+    let route = st.hub.config.borrow().integrations.ai_questions.route_for(&profile);
+    // The rest of a question ask the phone timed out on: Claude asks it
+    // again as told, and the terminal shows it (the phone had its turn).
+    if asks.take_terminal_bound(&v) {
+        asks.notice(&ask, &profile, "Asked in the terminal");
+        return Json(json!({}));
+    }
+    let window = match crate::asks::delivery(route) {
+        crate::asks::Delivery::Terminal => {
+            if asks.has_phone() {
+                asks.notice(&ask, &profile, "Claude is asking in the terminal");
+            }
+            return Json(json!({}));
+        }
+        crate::asks::Delivery::Phone(w) => w,
+    };
+    // No phone with a live link: `{}` at once, so the terminal asks now.
+    if !asks.has_phone() {
+        return Json(json!({}));
+    }
     ask.session_title = st
         .hub
         .ai
@@ -538,16 +561,16 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     }));
     let input = v["tool_input"].clone();
     let session = ask.ask.session.clone();
-    match asks.wait(ask, input, pid).await {
+    match asks.wait(ask, input, pid, window).await {
         crate::asks::Waited::Answer(a) => {
             if a == mira_proto::AgentAnswer::ApproveAcceptEdits {
                 asks.accept_plan(&session);
             }
             Json(crate::asks::reply(&v, &a))
         }
-        // Answers given before the time ran out are kept; the terminal
-        // asks the rest.
-        crate::asks::Waited::Timeout(answers) => Json(crate::asks::timeout_reply(&v, &answers)),
+        // Answers given before the time ran out are kept; Claude asks the
+        // rest again, in the terminal.
+        crate::asks::Waited::Timeout(answers) => Json(asks.hand_back(&v, &answers)),
         crate::asks::Waited::Gone => Json(json!({})),
     }
 }
@@ -558,6 +581,10 @@ struct StatusQuery {
     session: String,
     #[serde(default)]
     cwd: String,
+    /// The Claude Code profile, from the status line's `transcript_path`
+    /// (else the one the session's hooks last showed).
+    #[serde(default)]
+    profile: String,
 }
 
 /// The line `mirad statusline` prints for a Claude Code session (plain
@@ -566,7 +593,9 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
     use crate::statusline::Link;
     let asks = &st.hub.asks;
     let live = asks.live(&q.session, &q.cwd);
-    let link = if live.is_some() {
+    let profile = if q.profile.is_empty() { asks.profile(&q.session) } else { q.profile.clone() };
+    let terminal = st.hub.config.borrow().integrations.ai_questions.route_for(&profile) == crate::asks::Route::Terminal;
+    let link = if live.is_some() || terminal {
         Link::Phone // not shown while there's an ask
     } else if !asks.has_phone() {
         Link::None
@@ -591,7 +620,7 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
     };
     (
         [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        crate::statusline::text(live.as_ref(), link),
+        crate::statusline::text(live.as_ref(), link, terminal),
     )
         .into_response()
 }
@@ -717,6 +746,11 @@ fn profile_name(settings: &std::path::Path) -> String {
         ".claude" => "default".into(),
         d => d.strip_prefix(".claude-").unwrap_or(d).to_string(),
     }
+}
+
+/// The names of the Claude Code profiles on this PC ("default", "sol"…).
+pub(crate) fn claude_profiles() -> Vec<String> {
+    claude_settings().iter().map(|p| profile_name(p)).collect()
 }
 
 async fn claude_hooks_status() -> Json<serde_json::Value> {
@@ -915,7 +949,7 @@ mod hook_tests {
         assert_eq!(v["hooks"]["PreToolUse"][0], mine);
         assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
         assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 600);
-        assert!(v["hooks"]["PreToolUse"][2]["hooks"][0]["statusMessage"].as_str().unwrap().starts_with("📱 Answering on your phone"));
+        assert!(v["hooks"]["PreToolUse"][2]["hooks"][0]["statusMessage"].as_str().unwrap().starts_with("📱 On your phone (Mira)"));
         // Again (e.g. mirad moved): replaced, not doubled.
         add_hooks(&mut v, "\"/opt/mirad\" hook");
         assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);

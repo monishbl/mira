@@ -33,7 +33,9 @@ pub fn run(admin: SocketAddr, input: &[u8]) {
         "" => v["workspace"]["current_dir"].as_str().unwrap_or_default(),
         c => c,
     };
-    let path = format!("/api/claude-status?session={}&cwd={}", enc(s("session_id")), enc(cwd));
+    // The profile picks the route ("terminal mode"), as for the hook.
+    let profile = crate::asks::profile_of(s("transcript_path"));
+    let path = format!("/api/claude-status?session={}&cwd={}&profile={}", enc(s("session_id")), enc(cwd), enc(&profile));
     let line = crate::hook::request(admin, "GET", &path, b"", WAIT)
         .and_then(|b| String::from_utf8(b).ok())
         .filter(|l| is_line(l))
@@ -89,12 +91,14 @@ fn short(s: &str, n: usize) -> String {
 }
 
 /// The status line for this session: amber while the phone has the
-/// question, green for a moment after it answered, else a dim marker.
-pub fn text(live: Option<&Live>, link: Link) -> String {
+/// question, green for a moment after it answered, else a dim marker
+/// (`terminal`: this profile's questions stay in the terminal).
+pub fn text(live: Option<&Live>, link: Link, terminal: bool) -> String {
     match live {
-        Some(Live::Waiting { ask, step, left }) => {
+        Some(Live::Waiting { ask, step, left, armed }) => {
             let a = &ask.ask;
-            let left = format!("{} left", mmss(*left));
+            // Untouched, the card only has its glance: say what follows.
+            let left = if *armed { format!("{} left", mmss(*left)) } else { format!("{} left, then the terminal", mmss(*left)) };
             let parts: Vec<String> = match a.kind.as_str() {
                 "plan" => vec!["plan approval".into(), left],
                 "question" => {
@@ -125,6 +129,7 @@ pub fn text(live: Option<&Live>, link: Link) -> String {
             format!("{AMBER}📱 Mira · {}{RESET}", parts.join(" · "))
         }
         Some(Live::Answered(how)) => format!("{GREEN}📱 Mira · answered on phone: {}{RESET}", short(how, 60)),
+        None if terminal => format!("{DIM}📱 Mira · terminal mode{RESET}"),
         None => {
             let tail = match link {
                 Link::None => " · no phone",
@@ -148,6 +153,10 @@ mod tests {
     }
 
     fn waiting(kind: &str, tool: &str, step: Option<AgentStep>, left: u64) -> Live {
+        waiting_as(kind, tool, step, left, true)
+    }
+
+    fn waiting_as(kind: &str, tool: &str, step: Option<AgentStep>, left: u64, armed: bool) -> Live {
         let q = |t: &str, h: &str| AgentQuestion { question: t.into(), header: h.into(), ..Default::default() };
         Live::Waiting {
             ask: Box::new(AgentAskMore {
@@ -164,12 +173,13 @@ mod tests {
             }),
             step,
             left,
+            armed,
         }
     }
 
     #[test]
     fn one_line_per_state() {
-        let t = |l: Option<&Live>, k| plain(text(l, k));
+        let t = |l: Option<&Live>, k| plain(text(l, k, false));
         let step = |at, answers: &[(&str, &str)]| {
             Some(AgentStep {
                 step: at,
@@ -195,9 +205,24 @@ mod tests {
         assert_eq!(t(None, Link::None), "📱 Mira · no phone");
         assert_eq!(t(None, Link::Phone), "📱 Mira");
         // Colour: amber while waiting, green once answered, dim otherwise.
-        assert!(text(Some(&plan), Link::Usb).starts_with(AMBER));
-        assert!(text(Some(&Live::Answered("x".into())), Link::Usb).starts_with(GREEN));
-        assert!(text(None, Link::Usb).starts_with(DIM) && text(None, Link::Usb).ends_with(RESET));
+        assert!(text(Some(&plan), Link::Usb, false).starts_with(AMBER));
+        assert!(text(Some(&Live::Answered("x".into())), Link::Usb, false).starts_with(GREEN));
+        assert!(text(None, Link::Usb, false).starts_with(DIM) && text(None, Link::Usb, false).ends_with(RESET));
+    }
+
+    /// The glance counts down to the terminal; "terminal" mode says so
+    /// while nothing waits.
+    #[test]
+    fn glance_and_terminal_mode() {
+        let g = waiting_as("question", "AskUserQuestion", Some(AgentStep::default()), 8, false);
+        assert_eq!(plain(text(Some(&g), Link::Usb, false)), "📱 Mira · on your phone · Q1/3 · 0:08 left, then the terminal");
+        let p = waiting_as("permission", "Bash", None, 9, false);
+        assert_eq!(plain(text(Some(&p), Link::Usb, false)), "📱 Mira · Allow Bash: cargo test? · 0:09 left, then the terminal");
+        assert_eq!(plain(text(None, Link::Usb, true)), "📱 Mira · terminal mode");
+        assert!(text(None, Link::None, true).starts_with(DIM));
+        // An ask still on the phone (a route changed meanwhile) shows as such.
+        assert!(plain(text(Some(&p), Link::Usb, true)).starts_with("📱 Mira · Allow Bash"));
+        assert!(is_line(&text(None, Link::Usb, true)));
     }
 
     #[test]
@@ -206,13 +231,13 @@ mod tests {
         if let Live::Waiting { ask, .. } = &mut p {
             ask.ask.preview = "cargo test --workspace\n  && cargo clippy --all-targets -- -D warnings".into();
         }
-        let l = plain(text(Some(&p), Link::Usb));
+        let l = plain(text(Some(&p), Link::Usb, false));
         assert_eq!(l, "📱 Mira · Allow Bash: cargo test --workspace && cargo clippy …? · 0:01 left");
     }
 
     #[test]
     fn only_our_line_is_printed() {
-        assert!(is_line(&text(None, Link::Usb)));
+        assert!(is_line(&text(None, Link::Usb, false)));
         assert!(is_line("\x1b[33m📱 Mira · plan approval · 0:58 left\x1b[0m\n"));
         assert!(!is_line("<!doctype html>\n<html lang=\"en\">…📱 Mira"));
         assert!(!is_line(""));

@@ -382,6 +382,18 @@ class WSegments<T> extends StatelessWidget {
   }
 }
 
+/// "AI questions go to" (stored on the PC, see DeckState.askRoute).
+const askRouteNames = {'both': 'Both', 'phone_first': 'Phone first', 'terminal': 'Terminal', 'phone': 'Phone'};
+
+/// One line on what [route] does.
+String askRouteLine(String route) => switch (route) {
+  'both' => 'Both: terminal and phone together where supported; otherwise phone first.',
+  'phone_first' => 'The phone for 10 s; touch the card for 2 min per question',
+  'terminal' => 'Only the terminal; the phone shows a short note',
+  'phone' => 'The phone, 2 min per question, then the terminal',
+  _ => '',
+};
+
 /// A row holding a title and, under it, a full-width segmented control.
 class WChoiceRow<T> extends StatelessWidget {
   const WChoiceRow({super.key, required this.icon, required this.iconColor, required this.title, this.sub, required this.value, required this.options, required this.onChanged, this.swatch});
@@ -1139,6 +1151,30 @@ class _SettingsState extends State<_Settings> {
               ),
               if (s.askMode == 'popup')
                 WRow(icon: Icons.volume_up_rounded, iconColor: W.red, title: 'Soft sound', trailing: wSwitch(s.askSound, s.setAskSound)),
+              // Stored on the PC (since 1.14): hidden until it says.
+              if (s.askRoute case final route?) ...[
+                WChoiceRow<String>(
+                  key: const ValueKey('ask-route'),
+                  icon: Icons.alt_route_rounded,
+                  iconColor: W.blue,
+                  title: 'AI questions go to',
+                  sub: askRouteLine(route),
+                  value: route,
+                  options: askRouteNames,
+                  onChanged: (v) => s.setAskRoute(v),
+                ),
+                for (final (profile, own) in s.askRouteProfiles)
+                  WChoiceRow<String>(
+                    key: ValueKey('ask-route-$profile'),
+                    icon: Icons.person_rounded,
+                    iconColor: W.indigo,
+                    title: 'Profile $profile',
+                    sub: own.isEmpty ? 'Default: ${askRouteNames[route] ?? route}' : askRouteLine(own),
+                    value: own,
+                    options: {'': 'Default', ...askRouteNames},
+                    onChanged: (v) => s.setAskRoute(v, profile: profile),
+                  ),
+              ],
             ],
           ),
           WGroup(

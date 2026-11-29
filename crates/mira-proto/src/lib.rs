@@ -129,10 +129,11 @@ pub enum ClientMsg {
         id: String,
         answer: AgentAnswer,
     },
-    /// Someone touched the phone while it showed [`AgentAsk`] `id`. PCs
-    /// before 1.13.1 waited only a short glance until then; newer ones give
-    /// every question its own two minutes and ignore this (phones still
-    /// send it for the older ones).
+    /// Someone touched the card of [`AgentAsk`] `id` (a tap, a scroll,
+    /// typing). Since 1.14 a new ask waits only a short glance on the phone
+    /// ("phone first"); this keeps it there, with two minutes per question
+    /// from then on. (1.13.1–1.13.x ignored it; before that it meant the
+    /// same as now.)
     AgentSeen {
         id: String,
     },
@@ -171,6 +172,14 @@ pub enum ClientMsg {
         id: String,
         step: u32,
         answers: Vec<(String, String)>,
+    },
+    /// Settings → Widgets → AI questions: where Claude Code's questions go
+    /// ("both" | "phone_first" | "terminal" | "phone"). `profile` empty:
+    /// the default for every profile; else that profile's own, where an
+    /// empty `route` drops it (the default applies again).
+    SetAskRoute {
+        profile: String,
+        route: String,
     },
 }
 
@@ -542,6 +551,33 @@ pub enum ServerMsg {
     /// separate message rather than a field of [`AgentAsk`]: older phones
     /// decode that struct and would break on a new field.
     AgentSteps(Vec<AgentStep>),
+    /// Where AI questions go (see [`ClientMsg::SetAskRoute`]): the default
+    /// and every Claude Code profile the PC knows, each with its own route
+    /// or "" (the default). On connect and when it changes.
+    AskRoutes {
+        route: String,
+        profiles: Vec<(String, String)>,
+    },
+    /// Short notes about asks that went to the terminal, not to a card
+    /// ("terminal" mode, or the rest of a question ask the phone timed
+    /// out on), recent ones only. Sent after [`ServerMsg::AgentSteps`];
+    /// phones show each new `id` once, for a few seconds.
+    AgentNotices(Vec<AgentNotice>),
+}
+
+/// An ask the terminal takes, as the phone mentions it in passing.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentNotice {
+    pub id: String,
+    /// "Claude is asking in the terminal", "Asked in the terminal".
+    pub text: String,
+    /// The Claude Code profile ("sol"), if known.
+    pub profile: String,
+    pub project: String,
+    /// What is asked: the ask's title ("Run the tests"…).
+    pub title: String,
+    /// Unix seconds (PC clock).
+    pub at: u64,
 }
 
 /// How far the user got in a question ask, and that step's countdown.
@@ -1190,7 +1226,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress",
+                "AgentProgress", "SetAskRoute",
             ]
         );
     }
@@ -1205,6 +1241,7 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
+                "AskRoutes", "AgentNotices",
             ]
         );
     }

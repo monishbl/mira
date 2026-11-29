@@ -151,8 +151,9 @@ List<Map<String, dynamic>> askOrder(List<Map<String, dynamic>> asks) {
 /// Seconds an ask has waited on this phone, and seconds left until the PC
 /// hands it back to the terminal (from when it got here, so the two
 /// clocks needn't agree). [got] and [now] stop it for an ask that ended.
-/// A question ask counts down its current step only (each question and
-/// the review get their own time, see [DeckState.askSteps]).
+/// It counts down the ask's current step only: first the 10 s glance, then,
+/// once the card was touched, each question's (and the review's) own two
+/// minutes (see [DeckState.askSteps]).
 (int waited, int left, int total) askClock(DeckState s, Map a, {int? got, int? now}) {
   now ??= askNow();
   got ??= s.askGot[a['id']] ?? now;
@@ -437,13 +438,26 @@ class _AgentAskCardState extends State<AgentAskCard> {
         _ => _permission(),
       };
     }
-    return Container(
-      key: const ValueKey('ask-card'),
-      clipBehavior: Clip.antiAlias,
-      decoration: widget.framed ? BoxDecoration(borderRadius: BorderRadius.circular(A.radius)) : A.decoration,
-      child: Material(type: MaterialType.transparency, child: body),
+    // Any finger on the card (a pick, a scroll, the keyboard's field)
+    // keeps the ask on the phone past its 10 s glance, except ✕: putting
+    // it away must not hold the terminal up for two more minutes.
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) {
+        if (!_laterDown && widget.frozen == null) widget.state.touchAsk(id);
+        _laterDown = false;
+      },
+      child: Container(
+        key: const ValueKey('ask-card'),
+        clipBehavior: Clip.antiAlias,
+        decoration: widget.framed ? BoxDecoration(borderRadius: BorderRadius.circular(A.radius)) : A.decoration,
+        child: Material(type: MaterialType.transparency, child: body),
+      ),
     );
   }
+
+  // Set by ✕'s own pointer-down, which comes before the card's.
+  bool _laterDown = false;
 
   Widget _head({String? who, String? sub, bool timer = true}) {
     final (waited, left, total) = _clock;
@@ -477,14 +491,17 @@ class _AgentAskCardState extends State<AgentAskCard> {
           if (timer) ...[const SizedBox(width: 8), _Ring(left: left, total: total)],
           if (widget.onLater != null) ...[
             const SizedBox(width: 8),
-            _Round(
-              key: const ValueKey('ask-later'),
-              onTap: () {
-                Fb.tick();
-                _unfocus();
-                widget.onLater!();
-              },
-              child: const Icon(Icons.close_rounded, size: 16, color: A.ink2),
+            Listener(
+              onPointerDown: (_) => _laterDown = true,
+              child: _Round(
+                key: const ValueKey('ask-later'),
+                onTap: () {
+                  Fb.tick();
+                  _unfocus();
+                  widget.onLater!();
+                },
+                child: const Icon(Icons.close_rounded, size: 16, color: A.ink2),
+              ),
             ),
           ],
         ],

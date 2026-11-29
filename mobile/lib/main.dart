@@ -581,7 +581,6 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       _fingers++;
       _touches++;
       _touched();
-      state.phoneTouched();
       if (_saverBack?.isActive ?? false) _onAskShowing();
     } else if (e is PointerUpEvent || e is PointerCancelEvent) {
       _fingers = math.max(0, _fingers - 1);
@@ -759,7 +758,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
     if (state.toastSeq != _toastSeen && mounted) {
       _toastSeen = state.toastSeq;
-      showToast(context, state.lastToast ?? '');
+      showToast(context, state.lastToast ?? '', seconds: state.toastSeconds);
+      state.toastSeconds = 3;
     }
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;

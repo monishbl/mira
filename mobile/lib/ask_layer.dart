@@ -94,8 +94,12 @@ const _cleared = 0.82;
   if (ask['kind'] == 'question') {
     final heads = [for (final q in (ask['questions'] as List? ?? const [])) '${q['header'] ?? ''}'.trim()]..removeWhere((h) => h.isEmpty);
     final name = heads.isEmpty ? short : heads.join(' · ');
+    final result = '${end?['result'] ?? ''}';
     return switch ('${end?['how'] ?? 'terminal'}') {
       'answered' => ('Answered on another phone', name, Icons.check_rounded, A.green),
+      // Some answered here ("1 of 3 answered"): those count, Claude asks
+      // the rest again in the terminal.
+      'timeout' when result.isNotEmpty && result != 'Answered' => ('Back in the terminal — the rest is asked there', '$result · $name', Icons.undo_rounded, A.amber),
       'timeout' || 'handoff' => ('Back in the terminal — nothing was decided', name, Icons.undo_rounded, A.amber),
       'gone' => ('${agentName(ask)} stopped asking', name, Icons.close_rounded, A.ink2),
       _ => ('Answered on the PC', name, Icons.check_rounded, A.green),

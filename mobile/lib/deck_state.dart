@@ -313,17 +313,27 @@ class DeckState extends ChangeNotifier {
       final prev = askSteps[id];
       final key = _stepKey(e['step'], e['answers']);
       final sent = _sentSteps[id] ?? const <String>[];
+      // The PC restarted the step's clock: a touch on the card (here or on
+      // another phone) turned its 10 s glance into two minutes. A new
+      // length tells that apart from our own move coming back (whose clock
+      // started here when we moved).
+      int len(Map m) => ((m['until'] as num? ?? 0) - (m['since'] as num? ?? 0)).toInt();
+      final reclocked = prev != null && (prev['since'] != e['since'] || prev['until'] != e['until']);
       if (prev != null && sent.contains(key)) {
         // Our own move back from the PC: its clock, our step. An older
         // one is stale (we've moved since).
-        if (key == sent.last) askSteps[id] = {...prev, 'since': e['since'], 'until': e['until']};
+        if (key == sent.last) {
+          if (len(prev) != len(e)) stepGot[id] = now;
+          askSteps[id] = {...prev, 'since': e['since'], 'until': e['until']};
+        }
         continue;
       }
       if (prev == null) {
         stepGot[id] = e['step'] == 0 ? (askGot[id] ?? now) : now;
       } else {
-        if (prev['step'] != e['step']) stepGot[id] = now;
-        askMoved[id] = (askMoved[id] ?? 0) + 1;
+        if (prev['step'] != e['step'] || reclocked) stepGot[id] = now;
+        // Only the clock changed: nothing for the card to follow.
+        if (_stepKey(prev['step'], prev['answers']) != key) askMoved[id] = (askMoved[id] ?? 0) + 1;
       }
       askSteps[id] = e;
     }
@@ -363,30 +373,54 @@ class DeckState extends ChangeNotifier {
     if (askEnds.length > 32) askEnds.remove(askEnds.keys.first);
     if (answeredHere.length > 32) answeredHere.remove(answeredHere.first);
     agentAsks = list;
-    // In use right now: no need to wait for a touch.
-    if (fresh.isNotEmpty && now - _touchedAt < 10000) _seeAsks();
     if (fresh.isNotEmpty) askSeq++;
   }
 
-  /// Asks the PC was told someone is here for, and when the phone was last
-  /// touched. A PC before 1.13.1 hands an ask back to the terminal after a
-  /// short glance (its hook blocks the terminal's own dialog meanwhile)
-  /// unless the phone is touched; newer ones give each step two minutes
-  /// and ignore it.
+  /// Asks the PC was told someone touched the card of. A PC since 1.14
+  /// shows a new ask here only for a 10 s glance ("phone first"), since
+  /// its hook blocks the terminal's own dialog meanwhile: a touch on the
+  /// card keeps it, with two minutes per question from then on. Only the
+  /// card counts, not the phone being in use: the user may be at the PC.
   final Set<String> _asksSeen = {};
-  int _touchedAt = 0;
 
-  /// A finger on the screen anywhere (pop-up, AI widget, screensaver…).
-  void phoneTouched() {
-    _touchedAt = DateTime.now().millisecondsSinceEpoch;
-    _seeAsks();
+  /// A finger on ask [id]'s card (a tap, a scroll, typing): once per ask.
+  void touchAsk(String id) {
+    if (agentAsks.any((a) => a['id'] == id) && _asksSeen.add(id)) _sendMsg({'AgentSeen': {'id': id}});
   }
 
-  void _seeAsks() {
-    for (final a in agentAsks) {
-      final id = a['id'] as String;
-      if (_asksSeen.add(id)) _sendMsg({'AgentSeen': {'id': id}});
+  /// Settings → Widgets → AI questions, from PCs since 1.14 (else null):
+  /// where Claude Code's questions go ('both' | 'phone_first' | 'terminal'
+  /// | 'phone'), and each Claude Code profile's own ('' = that default),
+  /// in the PC's order.
+  String? askRoute;
+  List<(String, String)> askRouteProfiles = [];
+
+  /// Sets the default ([profile] null) or one profile's route ('' drops
+  /// it). Shown at once; the PC's AskRoutes confirms.
+  void setAskRoute(String route, {String? profile}) {
+    if (profile == null) {
+      askRoute = route;
+    } else {
+      askRouteProfiles = [for (final (p, r) in askRouteProfiles) (p, p == profile ? route : r)];
     }
+    _sendMsg({'SetAskRoute': {'profile': profile ?? '', 'route': route}});
+    notifyListeners();
+  }
+
+  /// Notices already shown (each once).
+  final Set<String> _noticesSeen = {};
+
+  /// Asks that went to the terminal, as a short toast: "Claude is asking
+  /// in the terminal · sol · Run the tests".
+  void _takeNotices(List list) {
+    for (final raw in list) {
+      final n = Map<String, dynamic>.from(raw as Map);
+      if (!_noticesSeen.add('${n['id']}')) continue;
+      lastToast = [n['text'], n['profile'], n['title']].map((x) => '${x ?? ''}').where((x) => x.isNotEmpty).join(' · ');
+      toastSeconds = 6;
+      toastSeq++;
+    }
+    if (_noticesSeen.length > 64) _noticesSeen.remove(_noticesSeen.first);
   }
 
   /// Puts the pop-up away (the AI widget still has it).
@@ -521,6 +555,9 @@ class DeckState extends ChangeNotifier {
   /// Message from the PC (e.g. a plugin result), shown as a snackbar.
   String? lastToast;
   int toastSeq = 0;
+
+  /// How long the next toast shows (the shell sets it back to 3 after).
+  int toastSeconds = 3;
 
   /// Last refused edit, shown as a snackbar; [errorSeq] bumps on each one.
   String? lastError;
@@ -1306,6 +1343,11 @@ class DeckState extends ChangeNotifier {
         ]);
       case 'AgentSteps':
         _takeSteps(body as List);
+      case 'AgentNotices':
+        _takeNotices(body as List);
+      case 'AskRoutes':
+        askRoute = '${body['route']}';
+        askRouteProfiles = [for (final p in body['profiles'] as List) ('${(p as List)[0]}', '${p[1]}')];
       case 'PageParents':
         pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
       case 'Forecast':

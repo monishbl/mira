@@ -10,14 +10,21 @@
 //!
 //! Claude Code runs these hooks *before* it shows its own dialog (the
 //! permission prompt as much as the question or plan), so while one waits
-//! the terminal only says "Answering on your phone" and can't be answered.
-//! Every step therefore gets its own [`STEP`] (two minutes): a permission
-//! prompt or a plan once, a question ask once per question and once more
-//! for its review, each from when it comes up on the phone (see
-//! [`Asks::progress`]). When a question's time runs out, what was answered
-//! is kept and the terminal asks only the rest ([`timeout_reply`]).
+//! the terminal can't be answered. A new ask therefore only shows on the
+//! phone for a [`GLANCE`] (10 s): untouched by then, the terminal asks at
+//! once. A touch on the card (see [`Asks::seen`], [`Asks::progress`])
+//! keeps it on the phone, and from then on every step gets its own
+//! [`STEP`] (two minutes): a permission prompt or a plan once, a question
+//! ask once per question and once more for its review, each from when it
+//! comes up. When a question's time runs out, what was answered is kept
+//! and Claude is told to ask only the rest in the terminal
+//! ([`Asks::hand_back`]).
+//!
+//! Where an ask goes at all is the user's [`Route`] (per Claude Code
+//! profile, see [`crate::config::AskRoutes`]), turned into a [`Delivery`]
+//! by [`delivery`].
 
-use mira_proto::{AgentAnswer, AgentAsk, AgentAskMore, AgentEnd, AgentOption, AgentQuestion, AgentScope, AgentStep};
+use mira_proto::{AgentAnswer, AgentAsk, AgentAskMore, AgentEnd, AgentNotice, AgentOption, AgentQuestion, AgentScope, AgentStep};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -26,8 +33,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, oneshot, watch};
 
 /// How long each step waits on the phone (a permission prompt, a plan, one
-/// question, the review) before the terminal gets it back.
+/// question, the review) before the terminal gets it back, once the card
+/// was touched.
 pub const STEP: Duration = Duration::from_secs(120);
+/// How long a new ask shows on the phone before, untouched, the terminal
+/// gets it: short, because the terminal is blocked meanwhile and the user
+/// may well be sitting at it.
+pub const GLANCE: Duration = Duration::from_secs(10);
 /// The longest an ask waits in all, however often the user moves between
 /// questions: four questions and the review are 5 × [`STEP`], cut to stay
 /// under [`HOOK_TIMEOUT`] (the hook client waits a little longer, and we
@@ -37,13 +49,97 @@ pub const WAIT: Duration = Duration::from_secs(585);
 /// worst case above plus a margin, at Claude Code's own default cap.
 pub const HOOK_TIMEOUT: u64 = 600;
 /// Shown by Claude Code while the decide hook runs (its spinner text), so
-/// the blocked terminal says where the question went.
-pub const HOOK_STATUS: &str = "📱 Answering on your phone (Mira) — or wait, the terminal asks after 2 min";
+/// the blocked terminal says where the question went. (Changed in 1.14,
+/// when the wait became a glance: installs with the old "after 2 min" text
+/// read as outdated, so Update puts the true one in.)
+pub const HOOK_STATUS: &str = "📱 On your phone (Mira) — the terminal asks if it isn't picked up";
 /// How long an ended ask's reason stays in the list (a phone that was
 /// showing it says what happened).
 const ENDED_FOR: u64 = 15;
 /// How long the terminal's status line says how the phone answered.
 const ANSWERED_FOR: Duration = Duration::from_secs(10);
+/// How long the questions a phone timed out on stay bound for the terminal
+/// (see [`Asks::take_terminal_bound`]): Claude asks them again within
+/// seconds; much later, the same words are a new question.
+const BOUND_FOR: Duration = Duration::from_secs(180);
+/// How long a notice stays in the queue (phones show it ~6 s, and one
+/// connecting just then still gets it).
+const NOTICE_FOR: u64 = 8;
+
+/// "AI questions go to": where a Claude Code ask is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Route {
+    /// The terminal and the phone together where that's possible; for now
+    /// the same as [`Route::PhoneFirst`] (see [`delivery`]).
+    #[default]
+    Both,
+    /// The phone for a [`GLANCE`], kept there by a touch.
+    PhoneFirst,
+    /// Only the terminal; the phone just mentions it.
+    Terminal,
+    /// The phone, [`STEP`] from the start, touched or not.
+    Phone,
+}
+
+impl Route {
+    pub const ALL: [Route; 4] = [Route::Both, Route::PhoneFirst, Route::Terminal, Route::Phone];
+
+    pub fn parse(s: &str) -> Option<Route> {
+        Route::ALL.into_iter().find(|r| r.as_str() == s.trim())
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Route::Both => "both",
+            Route::PhoneFirst => "phone_first",
+            Route::Terminal => "terminal",
+            Route::Phone => "phone",
+        }
+    }
+}
+
+/// How long an ask's first window on the phone is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// [`GLANCE`], then the terminal, unless the card is touched.
+    Glance,
+    /// [`STEP`] right away.
+    Full,
+}
+
+/// What happens to an ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The hook answers `{}` at once (the terminal asks); phones only get
+    /// a notice.
+    Terminal,
+    /// A card on the phone, first for this long.
+    Phone(Window),
+}
+
+/// The one place a route becomes behaviour.
+pub fn delivery(route: Route) -> Delivery {
+    match route {
+        Route::Terminal => Delivery::Terminal,
+        Route::Phone => Delivery::Phone(Window::Full),
+        Route::PhoneFirst => Delivery::Phone(Window::Glance),
+        Route::Both => both(),
+    }
+}
+
+/// "Both": the terminal's own dialog and the phone's card at the same
+/// time, the first answer winning.
+///
+/// TODO(both): a hook can't do that (Claude Code shows its dialog only
+/// after the hook returns), so this is "phone first" for now. A prototype
+/// that has Claude Code show an MCP elicitation form while the phone shows
+/// the card is being tried; if it works, it plugs in here (a new
+/// `Delivery` variant that `admin::claude_ask` routes to it), and nothing
+/// else needs to change: settings, the phone and the admin panel already
+/// store and show "both".
+fn both() -> Delivery {
+    Delivery::Phone(Window::Glance)
+}
 
 struct Pending {
     ask: AgentAskMore,
@@ -53,8 +149,11 @@ struct Pending {
     /// Questions only: where the user is on the phone.
     step: Option<AgentStep>,
     /// When the current step runs out; `moved` wakes the waiter when a new
-    /// step moves it.
+    /// step (or the first touch) moves it.
     started: tokio::time::Instant,
+    /// The card was touched (or the route skips the glance): steps get
+    /// [`STEP`] each. Before that, only the [`GLANCE`].
+    armed: bool,
     deadline: tokio::time::Instant,
     moved: Arc<Notify>,
     /// Why it stops waiting, once known (else the agent went away).
@@ -72,6 +171,8 @@ pub struct Queue {
     /// "sol"…), sent as [`mira_proto::ServerMsg::AgentProfiles`]: with
     /// several profiles in use, the card must say which one asks.
     pub profiles: BTreeMap<String, String>,
+    /// Asks that went to the terminal instead, recent ones.
+    pub notices: Vec<AgentNotice>,
 }
 
 /// How [`Asks::wait`] ended.
@@ -85,11 +186,18 @@ pub enum Waited {
     Gone,
 }
 
+/// The texts of a question ask's questions, for matching a re-ask: the
+/// same words, whatever the spacing.
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// One session's ask as the terminal's status line shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Live {
-    /// Boxed: an ask is much bigger than the answered text.
-    Waiting { ask: Box<AgentAskMore>, step: Option<AgentStep>, left: u64 },
+    /// Boxed: an ask is much bigger than the answered text. `armed`: the
+    /// card was touched (else `left` counts down the [`GLANCE`]).
+    Waiting { ask: Box<AgentAskMore>, step: Option<AgentStep>, left: u64, armed: bool },
     /// A phone answered a moment ago ("Allowed", "Music: Spotify"…).
     Answered(String),
 }
@@ -117,6 +225,14 @@ pub struct Asks {
     no_phone: Notify,
     /// Session id → profile, from the hook payload's `transcript_path`.
     profiles: Mutex<HashMap<String, String>>,
+    /// [`GLANCE`]; shorter in tests.
+    glance_for: Duration,
+    /// Per session: the questions (normalized, see [`norm`]) a phone timed
+    /// out on while others were answered there, and when. Claude is told
+    /// to ask them again; that ask goes straight to the terminal.
+    terminal_bound: Mutex<HashMap<String, (Vec<String>, Instant)>>,
+    /// Recent notices for phones (newest last).
+    notices: Mutex<VecDeque<AgentNotice>>,
 }
 
 /// A phone session's share of [`Asks::has_phone`]: counts while its link
@@ -201,6 +317,13 @@ fn step_deadline(
     (now + step).min(started + max)
 }
 
+/// A step that starts `now` and ends at `deadline`, in unix seconds as
+/// phones get it (rounded: a fresh two minutes reads 2:00, not 1:59).
+fn window_secs(now: tokio::time::Instant, deadline: tokio::time::Instant) -> (u64, u64) {
+    let since = unix_now();
+    (since, since + deadline.saturating_duration_since(now).as_secs_f64().round() as u64)
+}
+
 /// "Header: answer" for each answer (the header, else the question).
 fn answer_parts(questions: &[AgentQuestion], answers: &[(String, String)]) -> Vec<String> {
     answers
@@ -231,7 +354,21 @@ impl Asks {
             live: AtomicUsize::new(0),
             no_phone: Notify::new(),
             profiles: Mutex::new(HashMap::new()),
+            glance_for: GLANCE,
+            terminal_bound: Mutex::new(HashMap::new()),
+            notices: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The same with another [`GLANCE`] (tests).
+    pub fn with_glance(mut self, glance: Duration) -> Self {
+        self.glance_for = glance;
+        self
+    }
+
+    /// The profile last seen for `session` (see [`Asks::note_profile`]).
+    pub fn profile(&self, session: &str) -> String {
+        self.profiles.lock().unwrap().get(session).cloned().unwrap_or_default()
     }
 
     /// Any phone connected to answer? Only phones whose link is up count
@@ -270,14 +407,22 @@ impl Asks {
         mut ask: AgentAskMore,
         input: Value,
         pid: Option<u32>,
+        window: Window,
     ) -> (Ticket<'_>, oneshot::Receiver<AgentAnswer>) {
         let id = format!("a{}", self.next.fetch_add(1, Ordering::Relaxed));
         ask.ask.id = id.clone();
         let now = tokio::time::Instant::now();
-        let deadline = step_deadline(now, now, self.step_for, self.wait_for);
+        let first = match window {
+            Window::Glance => self.glance_for,
+            Window::Full => self.step_for,
+        };
+        let deadline = step_deadline(now, now, first, self.wait_for);
         // Phones count down from this (until - since).
-        ask.ask.until = ask.ask.since + self.step_for.as_secs();
-        let step = (ask.ask.kind == "question").then(|| AgentStep {
+        ask.ask.until = ask.ask.since + first.as_secs();
+        // Every ask has a step, not just questions: it carries the clock,
+        // which the first touch restarts (phones since 1.13.1 count the
+        // step's `until - since`, and only a question ever moves on).
+        let step = Some(AgentStep {
             id: id.clone(),
             since: ask.ask.since,
             until: ask.ask.until,
@@ -293,6 +438,7 @@ impl Asks {
                 tx: Some(tx),
                 step,
                 started: now,
+                armed: window == Window::Full,
                 deadline,
                 moved: Arc::new(Notify::new()),
                 end: None,
@@ -303,9 +449,10 @@ impl Asks {
     }
 
     /// Shows `ask` and waits for a phone's answer until the current step
-    /// runs out (each step restarts the clock, see [`Asks::progress`]).
-    pub async fn wait(&self, ask: AgentAskMore, input: Value, pid: Option<u32>) -> Waited {
-        let (ticket, mut rx) = self.open(ask, input, pid);
+    /// runs out (`window` is the first one; a touch and each new step
+    /// restart the clock, see [`Asks::seen`] and [`Asks::progress`]).
+    pub async fn wait(&self, ask: AgentAskMore, input: Value, pid: Option<u32>, window: Window) -> Waited {
+        let (ticket, mut rx) = self.open(ask, input, pid, window);
         loop {
             // Registered before the check, so a link going down in between
             // still wakes this.
@@ -378,42 +525,80 @@ impl Asks {
             if p.tx.is_none() {
                 return;
             }
-            let n = p.ask.ask.questions.len();
-            let Some(s) = p.step.as_mut() else { return };
-            // Only this ask's questions, once each, in their order: the
-            // answers end up in Claude Code's input.
-            let answers: Vec<(String, String)> = p
-                .ask
-                .ask
-                .questions
-                .iter()
-                .filter_map(|q| {
-                    answers
-                        .iter()
-                        .find(|(t, a)| *t == q.question && !a.trim().is_empty())
-                        .map(|(t, a)| (t.clone(), a.clone()))
-                })
-                .collect();
-            let step = step.min(n as u32);
-            let mut changed = s.answers != answers;
-            s.answers = answers;
-            if s.step != step {
-                let now = tokio::time::Instant::now();
-                p.deadline = step_deadline(p.started, now, self.step_for, self.wait_for);
-                s.step = step;
-                s.since = unix_now();
-                s.until = s.since + p.deadline.saturating_duration_since(now).as_secs();
-                // Older phones count `until - since` from when the ask
-                // reached them: that's this step's end too.
-                p.ask.ask.until = s.until;
-                p.moved.notify_one();
-                changed = true;
-            }
-            changed
+            // A pick is a touch too (a phone may send it before AgentSeen).
+            let armed = self.arm(p);
+            let moved = p.ask.ask.kind == "question" && self.move_to(p, step, answers);
+            armed || moved
         };
         if changed {
             self.publish();
         }
+    }
+
+    /// [`Asks::progress`] for a question ask: true if anything changed.
+    fn move_to(&self, p: &mut Pending, step: u32, answers: Vec<(String, String)>) -> bool {
+        let n = p.ask.ask.questions.len();
+        let Some(s) = p.step.as_mut() else { return false };
+        // Only this ask's questions, once each, in their order: the
+        // answers end up in Claude Code's input.
+        let answers: Vec<(String, String)> = p
+            .ask
+            .ask
+            .questions
+            .iter()
+            .filter_map(|q| {
+                answers
+                    .iter()
+                    .find(|(t, a)| *t == q.question && !a.trim().is_empty())
+                    .map(|(t, a)| (t.clone(), a.clone()))
+            })
+            .collect();
+        let step = step.min(n as u32);
+        let mut changed = s.answers != answers;
+        s.answers = answers;
+        if s.step != step {
+            let now = tokio::time::Instant::now();
+            p.deadline = step_deadline(p.started, now, self.step_for, self.wait_for);
+            s.step = step;
+            (s.since, s.until) = window_secs(now, p.deadline);
+            // Older phones count `until - since` from when the ask
+            // reached them: that's this step's end too.
+            p.ask.ask.until = s.until;
+            p.moved.notify_one();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Someone touched the card of ask `id`: it stays on the phone, its
+    /// current step getting a whole [`STEP`] from now (once; later touches
+    /// change nothing, moving on is [`Asks::progress`]).
+    pub fn seen(&self, id: &str) {
+        let armed = {
+            let mut m = self.pending.lock().unwrap();
+            m.get_mut(id).is_some_and(|p| p.tx.is_some() && self.arm(p))
+        };
+        if armed {
+            self.publish();
+        }
+    }
+
+    /// Ends `p`'s glance: true if it was still in it.
+    fn arm(&self, p: &mut Pending) -> bool {
+        if p.armed {
+            return false;
+        }
+        p.armed = true;
+        let now = tokio::time::Instant::now();
+        p.deadline = step_deadline(p.started, now, self.step_for, self.wait_for);
+        let (since, until) = window_secs(now, p.deadline);
+        // A new `since`/`until` for the same step: phones restart its ring.
+        if let Some(s) = p.step.as_mut() {
+            (s.since, s.until) = (since, until);
+        }
+        p.ask.ask.until = until;
+        p.moved.notify_one();
+        true
     }
 
     /// The phone's answer. False when that ask is gone already.
@@ -454,8 +639,10 @@ impl Asks {
                 .min_by_key(|p| (p.ask.ask.since, p.ask.ask.id.len(), p.ask.ask.id.clone()))
                 .map(|p| Live::Waiting {
                     ask: Box::new(p.ask.clone()),
-                    step: p.step.clone(),
+                    // Only a question's step says more than the clock.
+                    step: p.step.clone().filter(|_| p.ask.ask.kind == "question"),
                     left: p.deadline.saturating_duration_since(now).as_secs(),
+                    armed: p.armed,
                 })
         };
         if waiting.is_some() {
@@ -557,7 +744,72 @@ impl Asks {
                 .filter_map(|a| Some((a.ask.session.clone(), m.get(&a.ask.session)?.clone())))
                 .collect()
         };
-        self.list.send_replace(Queue { asks, ended, steps, profiles });
+        let notices = {
+            let mut n = self.notices.lock().unwrap();
+            n.retain(|x| x.at + NOTICE_FOR >= now);
+            n.iter().cloned().collect()
+        };
+        self.list.send_replace(Queue { asks, ended, steps, profiles, notices });
+    }
+
+    /// Tells phones in passing that `ask` is asked in the terminal (`text`
+    /// says how: "Claude is asking in the terminal"…).
+    pub fn notice(&self, ask: &AgentAskMore, profile: &str, text: &str) {
+        let id = format!("n{}", self.next.fetch_add(1, Ordering::Relaxed));
+        let mut n = self.notices.lock().unwrap();
+        n.push_back(AgentNotice {
+            id,
+            text: text.into(),
+            profile: profile.into(),
+            project: ask.ask.project.clone(),
+            title: ask.ask.title.clone(),
+            at: unix_now(),
+        });
+        while n.len() > 8 {
+            n.pop_front();
+        }
+        drop(n);
+        self.publish();
+    }
+
+    /// The hook's reply when ask `v` stopped waiting with `answers` given on
+    /// the phone (see [`Waited::Timeout`] and [`timeout_reply`]). When some
+    /// questions were answered and some not, Claude is told to ask the rest
+    /// again, and that ask is bound for the terminal (see
+    /// [`Asks::take_terminal_bound`]): the phone gave up on those already.
+    pub fn hand_back(&self, v: &Value, answers: &[(String, String)]) -> Value {
+        let rest = unanswered(v, answers);
+        if !answers.is_empty() && !rest.is_empty() {
+            let session = v["session_id"].as_str().unwrap_or_default().to_string();
+            let mut m = self.terminal_bound.lock().unwrap();
+            m.retain(|_, (_, at)| at.elapsed() < BOUND_FOR);
+            m.insert(session, (rest.iter().map(|q| norm(q)).collect(), Instant::now()));
+        }
+        timeout_reply(v, answers)
+    }
+
+    /// True when `v` is the re-ask [`Asks::hand_back`] asked for: an
+    /// AskUserQuestion of that session whose questions all are among those
+    /// left for the terminal (same words; spacing may differ). Those are
+    /// then taken off the list, so a later ask of the same goes to the
+    /// phone again.
+    pub fn take_terminal_bound(&self, v: &Value) -> bool {
+        if v["tool_name"] != "AskUserQuestion" || v["hook_event_name"] != "PreToolUse" {
+            return false;
+        }
+        let Some(session) = v["session_id"].as_str() else { return false };
+        let asked: Vec<String> = questions_of(&v["tool_input"]).iter().map(|q| norm(&q.question)).collect();
+        let mut m = self.terminal_bound.lock().unwrap();
+        m.retain(|_, (_, at)| at.elapsed() < BOUND_FOR);
+        let Some((left, _)) = m.get_mut(session) else { return false };
+        if asked.is_empty() || !asked.iter().all(|q| left.contains(q)) {
+            return false;
+        }
+        left.retain(|q| !asked.contains(q));
+        if left.is_empty() {
+            m.remove(session);
+        }
+        true
     }
 }
 
@@ -1148,45 +1400,48 @@ pub fn reply(v: &Value, answer: &AgentAnswer) -> Value {
     }
 }
 
+/// The questions of ask `v` that `answers` has no answer for, as asked.
+pub fn unanswered(v: &Value, answers: &[(String, String)]) -> Vec<String> {
+    if v["tool_name"] != "AskUserQuestion" {
+        return Vec::new();
+    }
+    questions_of(&v["tool_input"])
+        .into_iter()
+        .map(|q| q.question)
+        .filter(|q| !answers.iter().any(|(t, _)| t == q))
+        .collect()
+}
+
 /// The hook's reply when a step's time ran out with `answers` given on the
-/// phone (see [`Waited::Timeout`]). Only a question ask keeps answers:
-/// - none given: `{}`, the terminal asks everything, as before;
+/// phone (see [`Waited::Timeout`]; [`Asks::hand_back`] wraps it). Only a
+/// question ask keeps answers:
+/// - none given: `{}`, the terminal asks everything;
 /// - all given (the review timed out): sent as if "Send answers" was hit;
-/// - some: "allow" with only the unanswered questions and no answers, so
-///   Claude Code shows its own dialog for just those, and the phone's
-///   answers go to Claude as `additionalContext`.
+/// - some: "deny", telling Claude what the phone answered and to ask only
+///   the rest again (which then goes to the terminal).
 ///
-/// That "allow" with questions but no `answers` shows the terminal's
-/// dialog is our reading of the hooks docs (`updatedInput` replaces the
-/// tool's input; AskUserQuestion asks whatever it has no answer for), not
-/// something they state. If it's wrong, the worst case is still safe:
-/// AskUserQuestion has no effect of its own, nothing gets decided for the
-/// user (no answer is made up), and Claude still learns the phone's
-/// answers from `additionalContext` and can ask the rest again.
+/// Not "allow" with just the unanswered questions and no answers (what
+/// 1.13.1 did): Claude Code doesn't show its dialog for that, so the rest
+/// was never asked. A deny's reason reaches Claude, which re-asks.
 pub fn timeout_reply(v: &Value, answers: &[(String, String)]) -> Value {
     if v["tool_name"] != "AskUserQuestion" || answers.is_empty() {
         return json!({});
     }
-    let input = &v["tool_input"];
-    let questions: Vec<&Value> = input["questions"].as_array().into_iter().flatten().collect();
-    let given = |q: &Value| answers.iter().any(|(t, _)| q["question"].as_str() == Some(t.as_str()));
-    let rest: Vec<Value> = questions.iter().filter(|q| !given(q)).map(|q| (*q).clone()).collect();
+    let rest = unanswered(v, answers);
     if rest.is_empty() {
         return reply(v, &AgentAnswer::Answers(answers.to_vec()));
     }
-    let mut upd = input.clone();
-    upd["questions"] = Value::Array(rest);
-    if let Some(o) = upd.as_object_mut() {
-        o.remove("answers");
-    }
     let said: Vec<String> = answers.iter().map(|(q, a)| format!("{q} → {a}")).collect();
+    let open: Vec<String> = rest.iter().map(|q| format!("\"{q}\"")).collect();
     json!({ "hookSpecificOutput": {
         "hookEventName": "PreToolUse",
-        "permissionDecision": "allow",
-        "updatedInput": upd,
-        "additionalContext": format!(
-            "Answered on the phone: {}. The other questions timed out on the phone and are asked in the terminal.",
-            said.join("; ")
+        "permissionDecision": "deny",
+        "permissionDecisionReason": format!(
+            "The user answered some of these on their phone (Mira): {}. These are still unanswered: {}. \
+             Call AskUserQuestion again with ONLY the unanswered questions (same wording and options), \
+             and treat the phone answers as final.",
+            said.join("; "),
+            open.join(", "),
         ),
     } })
 }
@@ -1294,8 +1549,8 @@ mod tests {
     #[tokio::test]
     async fn answers_reach_their_ask_only() {
         let asks = Asks::default();
-        let (t1, rx1) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None);
-        let (t2, rx2) = asks.open(ask_of(&bash(), 2).unwrap(), json!({}), Some(7));
+        let (t1, rx1) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full);
+        let (t2, rx2) = asks.open(ask_of(&bash(), 2).unwrap(), json!({}), Some(7), Window::Full);
         assert_eq!(asks.list.borrow().asks.len(), 2);
         assert_eq!(asks.pid(&t2.id), Some(7));
         assert!(!asks.answer("nope", AgentAnswer::Allow));
@@ -1315,7 +1570,7 @@ mod tests {
     async fn unanswered_asks_time_out() {
         let asks = std::sync::Arc::new(Asks::with_times(Duration::from_millis(30), Duration::from_secs(5)));
         let _phone = PhoneLink::new(asks.clone());
-        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert_eq!(got, Waited::Timeout(vec![]));
         assert!(asks.list.borrow().asks.is_empty());
         // Answered in time.
@@ -1328,7 +1583,7 @@ mod tests {
             let id = rx.borrow().asks[0].ask.id.clone();
             a2.answer(&id, AgentAnswer::Allow)
         });
-        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert!(answer.await.unwrap());
         assert_eq!(got, Waited::Answer(AgentAnswer::Allow));
     }
@@ -1371,7 +1626,7 @@ mod tests {
             id
         });
         let t0 = tokio::time::Instant::now();
-        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Full).await;
         phone.await.unwrap();
         let took = t0.elapsed();
         assert!(took >= Duration::from_millis(340) && took < Duration::from_millis(1000), "{took:?}");
@@ -1398,7 +1653,7 @@ mod tests {
             }
         });
         let t0 = tokio::time::Instant::now();
-        asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None).await;
+        asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert!(t0.elapsed() < Duration::from_millis(400), "{:?}", t0.elapsed());
     }
 
@@ -1418,30 +1673,194 @@ mod tests {
         let v = three_questions();
         // Nothing answered: the terminal asks everything.
         assert_eq!(timeout_reply(&v, &[]), json!({}));
-        // Some: only the unanswered ones, no answers, the rest as context.
+        // Some: denied, telling Claude what the phone answered and to ask
+        // only the rest again.
         let r = timeout_reply(&v, &[("Which music?".into(), "A".into())]);
         let o = &r["hookSpecificOutput"];
-        assert_eq!(o["permissionDecision"], "allow");
-        let qs: Vec<&str> = o["updatedInput"]["questions"].as_array().unwrap().iter().map(|q| q["question"].as_str().unwrap()).collect();
-        assert_eq!(qs, ["Which lights?", "Which scene?"]);
-        assert!(o["updatedInput"].get("answers").is_none(), "no answers: Claude Code asks");
-        assert_eq!(o["updatedInput"]["questions"][0], v["tool_input"]["questions"][1], "as Claude asked them");
-        assert!(o["additionalContext"].as_str().unwrap().starts_with("Answered on the phone: Which music? → A."));
+        assert_eq!(o["permissionDecision"], "deny");
+        assert!(o.get("updatedInput").is_none(), "nothing is allowed without answers");
+        let why = o["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.starts_with("The user answered some of these on their phone (Mira): Which music? → A. "), "{why}");
+        assert!(why.contains(r#"These are still unanswered: "Which lights?", "Which scene?". Call AskUserQuestion again with ONLY"#), "{why}");
+        assert!(why.ends_with("treat the phone answers as final."), "{why}");
+        assert_eq!(unanswered(&v, &[("Which music?".into(), "A".into())]), ["Which lights?", "Which scene?"]);
         // All answered (the review timed out): sent as they are.
         let all: Vec<(String, String)> =
             ["Which music?", "Which lights?", "Which scene?"].iter().map(|q| (q.to_string(), "B".into())).collect();
         let r = timeout_reply(&v, &all);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "allow");
         assert_eq!(r["hookSpecificOutput"]["updatedInput"]["answers"]["Which scene?"], "B");
         assert_eq!(r["hookSpecificOutput"]["updatedInput"]["questions"], v["tool_input"]["questions"]);
         // Never for a permission prompt or a plan.
         assert_eq!(timeout_reply(&bash(), &all), json!({}));
+        assert!(unanswered(&bash(), &[]).is_empty());
+    }
+
+    /// The re-ask Claude makes after a partial hand-back: questions with the
+    /// words of those left (spacing aside) go straight to the terminal,
+    /// once; anything else is a new ask for the phone.
+    #[test]
+    fn the_rest_is_asked_in_the_terminal() {
+        let asks = Asks::default();
+        let v = three_questions();
+        let reask = |qs: &[&str], session: &str| {
+            let qs: Vec<Value> = qs.iter().map(|q| json!({ "question": q, "header": "", "options": [] })).collect();
+            json!({ "session_id": session, "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": { "questions": qs } })
+        };
+        // Nothing answered: `{}`, nothing remembered.
+        assert_eq!(asks.hand_back(&v, &[]), json!({}));
+        assert!(!asks.take_terminal_bound(&reask(&["Which lights?"], "s1")));
+        // One answered: a deny, and the other two are bound for the terminal.
+        let r = asks.hand_back(&v, &[("Which music?".into(), "A".into())]);
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(!asks.take_terminal_bound(&reask(&["Which lights?"], "other")), "another session");
+        assert!(!asks.take_terminal_bound(&reask(&["Which lights?", "Which music?"], "s1")), "one was answered: a new ask");
+        assert!(!asks.take_terminal_bound(&reask(&["Which light?"], "s1")), "other words");
+        let mut perm = reask(&["Which lights?"], "s1");
+        perm["tool_name"] = json!("Bash");
+        assert!(!asks.take_terminal_bound(&perm));
+        assert!(asks.take_terminal_bound(&reask(&["  Which   lights?\n", "Which scene?"], "s1")), "spacing aside");
+        assert!(!asks.take_terminal_bound(&reask(&["Which lights?"], "s1")), "only once");
+        // A part at a time works too, and it runs out.
+        asks.hand_back(&v, &[("Which music?".into(), "A".into())]);
+        assert!(asks.take_terminal_bound(&reask(&["Which scene?"], "s1")));
+        assert!(asks.take_terminal_bound(&reask(&["Which lights?"], "s1")));
+        asks.hand_back(&v, &[("Which music?".into(), "A".into())]);
+        asks.terminal_bound.lock().unwrap().get_mut("s1").unwrap().1 = Instant::now() - BOUND_FOR;
+        assert!(!asks.take_terminal_bound(&reask(&["Which scene?"], "s1")), "too late: a new question");
+        // All answered: nothing is left for the terminal.
+        let all: Vec<(String, String)> =
+            ["Which music?", "Which lights?", "Which scene?"].iter().map(|q| (q.to_string(), "B".into())).collect();
+        asks.hand_back(&v, &all);
+        assert!(!asks.take_terminal_bound(&reask(&["Which scene?"], "s1")));
+    }
+
+    /// Phone first: untouched for the glance, the terminal gets it at once
+    /// (`{}`), long before a step would end.
+    #[tokio::test]
+    async fn an_untouched_card_goes_back_after_the_glance() {
+        let asks = std::sync::Arc::new(Asks::with_times(Duration::from_secs(5), Duration::from_secs(9)).with_glance(Duration::from_millis(60)));
+        let _phone = PhoneLink::new(asks.clone());
+        let t0 = tokio::time::Instant::now();
+        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Glance).await;
+        assert_eq!(got, Waited::Timeout(vec![]));
+        assert!(t0.elapsed() < Duration::from_millis(1000), "{:?}", t0.elapsed());
+        assert_eq!(asks.hand_back(&three_questions(), &[]), json!({}), "the terminal asks everything");
+        assert_eq!(ended(&asks), [("timeout".to_string(), String::new())]);
+        // "Phone": no glance, the whole step even untouched.
+        let asks = std::sync::Arc::new(Asks::with_times(Duration::from_millis(150), Duration::from_secs(9)).with_glance(Duration::from_millis(20)));
+        let _phone = PhoneLink::new(asks.clone());
+        let t0 = tokio::time::Instant::now();
+        asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
+        assert!(t0.elapsed() >= Duration::from_millis(150));
+    }
+
+    /// A touch in the glance keeps the card: from then on each question has
+    /// its own step from when it comes up.
+    #[tokio::test]
+    async fn a_touch_keeps_it_on_the_phone() {
+        let asks = std::sync::Arc::new(Asks::with_times(Duration::from_millis(200), Duration::from_secs(9)).with_glance(Duration::from_millis(80)));
+        let _phone = PhoneLink::new(asks.clone());
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        let phone = tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let (id, s0) = (rx.borrow().asks[0].ask.id.clone(), rx.borrow().steps[0].clone());
+            assert_eq!(s0.until - s0.since, 0, "the glance (80 ms) rounds to 0 s");
+            assert!(!matches!(a2.live("s1", ""), Some(Live::Waiting { armed: true, .. })));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            a2.seen(&id);
+            let s1 = a2.list.borrow().steps[0].clone();
+            assert_eq!((s1.step, s1.until - s1.since), (0, 0), "a new window for the same step");
+            assert!(matches!(a2.live("s1", ""), Some(Live::Waiting { armed: true, .. })));
+            a2.seen(&id); // again: nothing new
+            // Past the glance: still waiting (the touch gave it a step).
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!a2.list.borrow().asks.is_empty(), "kept by the touch");
+            // 150 ms into the first step's 200: moving on starts the next.
+            a2.progress(&id, 1, vec![("Which music?".into(), "A".into())]);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(!a2.list.borrow().asks.is_empty(), "the second question has its own time");
+        });
+        let t0 = tokio::time::Instant::now();
+        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Glance).await;
+        phone.await.unwrap();
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(330) && took < Duration::from_millis(1200), "{took:?}");
+        assert_eq!(got, Waited::Timeout(vec![("Which music?".into(), "A".into())]));
+    }
+
+    /// A pick (AgentProgress) counts as a touch, for phones that send it
+    /// first.
+    #[tokio::test]
+    async fn a_pick_is_a_touch() {
+        let asks = std::sync::Arc::new(Asks::with_times(Duration::from_millis(300), Duration::from_secs(9)).with_glance(Duration::from_millis(60)));
+        let _phone = PhoneLink::new(asks.clone());
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let id = rx.borrow().asks[0].ask.id.clone();
+            a2.progress(&id, 0, vec![("Which music?".into(), "A".into())]);
+        });
+        let t0 = tokio::time::Instant::now();
+        asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Glance).await;
+        assert!(t0.elapsed() >= Duration::from_millis(300), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn routes_become_deliveries() {
+        assert_eq!(delivery(Route::PhoneFirst), Delivery::Phone(Window::Glance));
+        assert_eq!(delivery(Route::Phone), Delivery::Phone(Window::Full));
+        assert_eq!(delivery(Route::Terminal), Delivery::Terminal);
+        // For now (see `both`).
+        assert_eq!(delivery(Route::Both), delivery(Route::PhoneFirst));
+        assert_eq!(Route::default(), Route::Both);
+        for r in Route::ALL {
+            assert_eq!(Route::parse(r.as_str()), Some(r));
+        }
+        assert_eq!(Route::parse("phone-first"), None);
+    }
+
+    /// The route for a profile: its own, else the default, else "both".
+    #[test]
+    fn routes_resolve_profile_then_default() {
+        let mut r = crate::config::AskRoutes::default();
+        assert_eq!(r.route_for("sol"), Route::Both);
+        r.set("", "phone");
+        assert_eq!(r.route_for("sol"), Route::Phone);
+        r.set("sol", "terminal");
+        assert_eq!((r.route_for("sol"), r.route_for("default"), r.route_for("")), (Route::Terminal, Route::Phone, Route::Phone));
+        r.set("sol", "");
+        assert_eq!(r.route_for("sol"), Route::Phone, "cleared: the default again");
+        r.set("", "nonsense");
+        assert!(r.is_empty());
+        // A typo in the file counts as unset.
+        let r: crate::config::AskRoutes = serde_json::from_value(json!({ "route": "terminal", "profiles": { "mov": "fone" } })).unwrap();
+        assert_eq!(r.route_for("mov"), Route::Terminal);
+        let r: crate::config::AskRoutes = serde_json::from_value(json!({ "route": "fone" })).unwrap();
+        assert_eq!(r.route_for("mov"), Route::Both);
+        // Stored compactly: nothing set, nothing written.
+        let c = crate::config::Integrations::default();
+        assert!(serde_json::to_value(&c).unwrap().get("ai_questions").is_none());
+    }
+
+    #[test]
+    fn notices_reach_the_queue() {
+        let asks = Asks::default();
+        let m = ask_of(&bash(), 1).unwrap();
+        asks.notice(&m, "sol", "Claude is asking in the terminal");
+        let n = asks.list.borrow().notices.clone();
+        assert_eq!(n.len(), 1);
+        assert_eq!((n[0].text.as_str(), n[0].profile.as_str(), n[0].title.as_str(), n[0].project.as_str()), ("Claude is asking in the terminal", "sol", "Remove node_modules", "proj"));
+        asks.notice(&m, "", "x");
+        let ids: Vec<String> = asks.list.borrow().notices.iter().map(|n| n.id.clone()).collect();
+        assert!(ids.len() == 2 && ids[0] != ids[1]);
     }
 
     #[test]
     fn the_status_line_follows_the_ask() {
         let asks = Asks::default();
         assert_eq!(asks.live("s1", ""), None);
-        let (t, _rx) = asks.open(ask_of(&three_questions(), 1).unwrap(), json!({}), None);
+        let (t, _rx) = asks.open(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Full);
         let Some(Live::Waiting { step, left, .. }) = asks.live("s1", "") else { panic!() };
         assert_eq!((step.unwrap().step, left), (0, 119));
         assert_eq!(asks.live("other", ""), None);
@@ -1452,7 +1871,7 @@ mod tests {
         asks.answer(&t.id, AgentAnswer::Answers(vec![("Which music?".into(), "Spotify".into())]));
         drop(t);
         assert_eq!(asks.live("s1", ""), Some(Live::Answered("Music: Spotify".into())));
-        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None);
+        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full);
         asks.answer(&t.id, AgentAnswer::Allow);
         assert_eq!(asks.live("s1", ""), Some(Live::Answered("Allowed".into())));
     }
@@ -1464,7 +1883,7 @@ mod tests {
         let asks = std::sync::Arc::new(Asks::default());
         assert!(!asks.has_phone());
         let t = std::time::Instant::now();
-        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert_eq!(got, Waited::Timeout(vec![]));
         assert!(t.elapsed() < Duration::from_millis(200));
 
@@ -1492,7 +1911,7 @@ mod tests {
             phone
         });
         let t = std::time::Instant::now();
-        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert_eq!(got, Waited::Timeout(vec![]));
         assert!(t.elapsed() < Duration::from_secs(2), "not the full step");
         drop(leaver.await.unwrap());
@@ -1512,7 +1931,7 @@ mod tests {
             phone.set(false);
             phone
         });
-        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None).await;
+        let got = asks.wait(ask_of(&three_questions(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert_eq!(got, Waited::Timeout(vec![("Which music?".into(), "A".into())]));
         drop(leaver.await.unwrap());
     }
@@ -1532,7 +1951,7 @@ mod tests {
         let mut v = bash();
         v["transcript_path"] = json!("/home/u/.claude-sol/projects/-home-u-proj/s1.jsonl");
         asks.note_profile(&v);
-        let (_t, _rx) = asks.open(ask_of(&v, 1).unwrap(), json!({}), None);
+        let (_t, _rx) = asks.open(ask_of(&v, 1).unwrap(), json!({}), None, Window::Full);
         let q = asks.list.borrow().clone();
         assert_eq!(q.profiles.get("s1").map(String::as_str), Some("sol"));
     }
@@ -1541,7 +1960,7 @@ mod tests {
     fn terminal_answers_clear_the_card() {
         let asks = Asks::default();
         let input = bash()["tool_input"].clone();
-        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None);
+        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None, Window::Full);
         // Another call finishing leaves it.
         asks.on_event(&json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "ls" } }));
         assert_eq!(asks.list.borrow().asks.len(), 1);
@@ -1560,31 +1979,31 @@ mod tests {
         let asks = Asks::default();
         let e = |x: &str, y: &str| (x.to_string(), y.to_string());
         // Answered on a phone.
-        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None);
+        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full);
         asks.answer(&t.id, AgentAnswer::Deny);
         drop(t);
         assert_eq!(ended(&asks), [e("answered", "Denied")]);
         // Handed to the terminal from a phone.
-        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None);
+        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full);
         asks.answer(&t.id, AgentAnswer::OpenOnPc);
         drop(t);
         assert_eq!(ended(&asks)[1], e("handoff", ""));
         // Nobody answered in time.
         let quick = std::sync::Arc::new(Asks::with_times(Duration::from_millis(10), Duration::from_millis(10)));
         let _phone = PhoneLink::new(quick.clone());
-        quick.wait(ask_of(&bash(), 1).unwrap(), json!({}), None).await;
+        quick.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full).await;
         assert_eq!(ended(&quick), [e("timeout", "")]);
         assert_eq!(ended(&asks).len(), 2);
         // The terminal moved on: ran it (allowed there), or the session ended.
         let input = bash()["tool_input"].clone();
-        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None);
+        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None, Window::Full);
         asks.on_event(&json!({ "session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": input }));
         assert_eq!(ended(&asks)[2], e("terminal", "Allowed"));
-        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None);
+        let (_t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), input.clone(), None, Window::Full);
         asks.on_event(&json!({ "session_id": "s1", "hook_event_name": "Stop" }));
         assert_eq!(ended(&asks)[3], e("gone", ""));
         // The hook went away by itself (Esc in the terminal).
-        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None);
+        let (t, _rx) = asks.open(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Full);
         drop(t);
         assert_eq!(ended(&asks)[4], e("gone", ""));
     }

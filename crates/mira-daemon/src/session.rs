@@ -538,9 +538,15 @@ async fn handle<F, Fut>(
                 send(ServerMsg::Toast { text: "Answer it in the terminal on the PC".into() }).await;
             }
         }
-        // Each step has its own two minutes now (no short glance to
-        // extend), so a touch changes nothing; older phones still send it.
-        ClientMsg::AgentSeen { .. } => {}
+        // A touch on the card: it stays on the phone (see Asks::seen).
+        ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
+        ClientMsg::SetAskRoute { profile, route } => {
+            let mut cfg = (**hub.config.borrow()).clone();
+            cfg.integrations.ai_questions.set(profile.trim(), &route);
+            if let Err(e) = hub.replace_config(cfg) {
+                warn!("AI question route not saved: {e:#}");
+            }
+        }
         ClientMsg::AgentProgress { id, step, answers } => hub.asks.progress(&id, step, answers),
         // Deprecated (1.11–1.12 phones): the PC no longer has an offline
         // mode, so the old switch does nothing.
@@ -780,6 +786,7 @@ fn page_for(hub: &Hub, form: &str, info: &mira_proto::FocusInfo) -> Option<Strin
 struct Sent {
     notes: Option<Vec<mira_proto::Note>>,
     cities: Option<Vec<String>>,
+    routes: Option<crate::config::AskRoutes>,
     layout: Option<mira_proto::Layout>,
     parents: Option<Vec<(String, String)>>,
     catalog: Option<Arc<Vec<mira_proto::CatalogEntry>>>,
@@ -807,6 +814,36 @@ where
         sent.cities = Some(cities.clone());
         send(ServerMsg::WorldCities { cities: cities.clone() }).await;
     }
+    let routes = &cfg.integrations.ai_questions;
+    if sent.routes.as_ref() != Some(routes) {
+        sent.routes = Some(routes.clone());
+        let (route, profiles) = ask_routes(routes, crate::admin::claude_profiles());
+        send(ServerMsg::AskRoutes { route, profiles }).await;
+    }
+}
+
+/// [`ServerMsg::AskRoutes`]: the default route and each profile's own
+/// ("" = the default), for the profiles on disk (`found`) and any other
+/// with a route set (its folder may be gone; it can still be cleared).
+fn ask_routes(r: &crate::config::AskRoutes, found: Vec<String>) -> (String, Vec<(String, String)>) {
+    let mut names = found;
+    for p in r.profiles.keys() {
+        if !names.contains(p) {
+            names.push(p.clone());
+        }
+    }
+    let own = |p: &str| {
+        r.profiles.get(p).and_then(|x| crate::asks::Route::parse(x)).map_or("", |x| x.as_str()).to_string()
+    };
+    let route = crate::asks::Route::parse(&r.route).unwrap_or_default().as_str().to_string();
+    let profiles = names
+        .into_iter()
+        .map(|p| {
+            let o = own(&p);
+            (p, o)
+        })
+        .collect();
+    (route, profiles)
 }
 
 /// Layout, sub-page links, gallery and unsupported entries, each only when
@@ -931,6 +968,30 @@ where
     send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
     // After the queue: phones match the steps to the asks it listed.
     send(ServerMsg::AgentSteps(q.steps)).await;
+    send(ServerMsg::AgentNotices(q.notices)).await;
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::ask_routes;
+
+    #[test]
+    fn every_profile_with_its_own_route() {
+        let mut r = crate::config::AskRoutes::default();
+        let found = || vec!["default".to_string(), "sol".into(), "mov".into()];
+        assert_eq!(
+            ask_routes(&r, found()),
+            ("both".into(), vec![("default".into(), "".into()), ("sol".into(), "".into()), ("mov".into(), "".into())])
+        );
+        r.set("", "phone_first");
+        r.set("mov", "terminal");
+        r.set("old", "phone"); // a profile whose folder is gone
+        let (route, p) = ask_routes(&r, found());
+        assert_eq!(route, "phone_first");
+        assert_eq!(p[2], ("mov".to_string(), "terminal".to_string()));
+        assert_eq!(p[3], ("old".to_string(), "phone".to_string()));
+        assert_eq!(p.len(), 4);
+    }
 }
 
 #[cfg(test)]
