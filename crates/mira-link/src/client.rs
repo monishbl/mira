@@ -35,7 +35,7 @@ pub async fn connect(
             last_rx,
             ..
         } => {
-            let (handle, events) = session::spawn(session_id, token, cfg);
+            let (handle, events) = session::spawn(session_id, token, cfg, None);
             let watch = handle
                 .attach_with(
                     path,

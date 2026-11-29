@@ -1,6 +1,7 @@
 //! Android USB without USB debugging: Android Open Accessory (AOA).
 //!
-//! Every second, look at the USB bus. A plugged-in Android phone (not in
+//! On every USB plug/unplug (libusb hotplug; once a second where libusb
+//! has none), look at the USB bus. A plugged-in Android phone (not in
 //! "File transfer" mode, which is left alone) is asked to switch into
 //! accessory mode as "Mira / Mira Link"; it comes back as Google's accessory
 //! device (18d1:2d00/2d01) and the Mira app picks it up. Its bulk pipe then
@@ -15,13 +16,14 @@
 //! Linux needs the user to have access to the phone's USB device: the udev
 //! rule in packaging/linux/51-mira-android.rules (adb's own rules work too).
 
+use bytes::{Bytes, BytesMut};
 use rusb::{Context, Device, DeviceHandle, Direction, TransferType, UsbContext};
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
 const NOP: u8 = 0;
@@ -60,6 +62,52 @@ const ANDROID_VENDORS: &[u16] = &[
 /// (bus, address): a device for as long as it stays plugged in.
 type Key = (u8, u8);
 
+/// Frames waiting for the USB writer thread. Bounded: a phone that stops
+/// reading makes the senders wait (back-pressure to each channel's TCP
+/// reader) instead of queueing without end.
+const WRITE_QUEUE: usize = 256;
+/// Parsed frames waiting for the channel task.
+const UP_QUEUE: usize = 1024;
+
+struct Plugged(watch::Sender<u64>);
+
+impl<T: UsbContext> rusb::Hotplug<T> for Plugged {
+    fn device_arrived(&mut self, _: Device<T>) {
+        self.0.send_modify(|n| *n = n.wrapping_add(1));
+    }
+    fn device_left(&mut self, _: Device<T>) {
+        self.0.send_modify(|n| *n = n.wrapping_add(1));
+    }
+}
+
+/// Bumped on every USB plug or unplug (libusb hotplug, its own context and
+/// thread, which sleeps in libusb until something happens). None where
+/// libusb has no hotplug support: poll there. adb's watcher uses it too.
+pub fn usb_changes() -> Option<watch::Receiver<u64>> {
+    static HOTPLUG: OnceLock<Option<watch::Sender<u64>>> = OnceLock::new();
+    HOTPLUG
+        .get_or_init(|| {
+            if !rusb::has_hotplug() {
+                return None;
+            }
+            let ctx = Context::new().ok()?;
+            let tx = watch::Sender::new(0u64);
+            // Not enumerating: whoever asks looks at the bus once itself.
+            let reg = rusb::HotplugBuilder::new().register::<Context, &Context>(&ctx, Box::new(Plugged(tx.clone()))).ok()?;
+            std::thread::Builder::new()
+                .name("mira-usb-events".into())
+                .spawn(move || {
+                    let _reg = reg; // unregisters when dropped
+                    while ctx.handle_events(None).is_ok() {}
+                    warn!("USB hotplug events stopped");
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+        .map(|t| t.subscribe())
+}
+
 pub fn spawn(port: u16) {
     let ctx = match Context::new() {
         Ok(c) => c,
@@ -84,6 +132,10 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
     // Devices that aren't phones (keyboards, hubs…): not looked at again.
     let mut not_phone: HashSet<Key> = HashSet::new();
     let mut denied: HashMap<Key, Instant> = HashMap::new();
+    let mut plugged = usb_changes();
+    // After a plug event, look again each second for a bit: a phone that
+    // was just asked to switch, or whose permissions land a moment late.
+    let mut busy_until = Instant::now() + Duration::from_secs(3);
     loop {
         let list = ctx.devices().map(|l| l.iter().collect::<Vec<_>>()).unwrap_or_default();
         let present: HashSet<Key> = list.iter().map(|d| (d.bus_number(), d.address())).collect();
@@ -135,7 +187,24 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
                 Err(e) => debug!(%e, "accessory switch failed"),
             }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        let Some(rx) = plugged.as_mut() else {
+            std::thread::sleep(Duration::from_secs(1)); // no hotplug: poll
+            continue;
+        };
+        let wait = if Instant::now() < busy_until {
+            Duration::from_secs(1)
+        } else if !denied.is_empty() {
+            Duration::from_secs(10) // retry those (the udev rule may be installed meanwhile)
+        } else {
+            Duration::from_secs(60) // a backstop; plugging in wakes this
+        };
+        rx.borrow_and_update();
+        let woke = rt.block_on(async { tokio::time::timeout(wait, rx.changed()).await });
+        match woke {
+            Ok(Ok(())) => busy_until = Instant::now() + Duration::from_secs(3),
+            Ok(Err(_)) => plugged = None, // the event thread died: poll
+            Err(_) => {}
+        }
     }
 }
 
@@ -196,8 +265,9 @@ fn frame(ty: u8, ch: u32, payload: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Splits a byte stream into frames; returns how much was used.
-fn parse(buf: &[u8], mut f: impl FnMut(u8, u32, &[u8])) -> io::Result<usize> {
+/// Splits a byte stream into frames (type, channel, payload range in
+/// `buf`); returns how much was used.
+fn parse(buf: &[u8], mut f: impl FnMut(u8, u32, std::ops::Range<usize>)) -> io::Result<usize> {
     let mut at = 0;
     while buf.len() - at >= HEADER {
         let ty = buf[at];
@@ -209,7 +279,7 @@ fn parse(buf: &[u8], mut f: impl FnMut(u8, u32, &[u8])) -> io::Result<usize> {
         if buf.len() - at < HEADER + n {
             break;
         }
-        f(ty, ch, &buf[at + HEADER..at + HEADER + n]);
+        f(ty, ch, at + HEADER..at + HEADER + n);
         at += HEADER + n;
     }
     Ok(at)
@@ -241,7 +311,8 @@ fn endpoints(dev: &Device<Context>) -> rusb::Result<(u8, u8, u8)> {
 
 enum Up {
     Open(u32),
-    Data(u32, Vec<u8>),
+    /// A slice of the read buffer: no copy on the way to TCP.
+    Data(u32, Bytes),
     Close(u32),
     Hello,
 }
@@ -254,13 +325,14 @@ fn bridge(dev: &Device<Context>, port: u16, rt: &tokio::runtime::Handle) -> rusb
     h.claim_interface(iface)?;
     info!(port, "USB link ready (accessory mode, no USB debugging needed)");
 
-    // Writer: one thread, whole frames.
-    let (wtx, wrx) = std_mpsc::sync_channel::<Vec<u8>>(256);
+    // Writer: one thread, whole frames, fed straight from async code
+    // (no blocking-pool hop per frame).
+    let (wtx, mut wrx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
     let hw = h.clone();
     std::thread::Builder::new()
         .name("mira-aoa-write".into())
         .spawn(move || {
-            for b in wrx {
+            while let Some(b) = wrx.blocking_recv() {
                 if hw.write_bulk(ep_out, &b, Duration::ZERO).is_err() {
                     return;
                 }
@@ -269,63 +341,72 @@ fn bridge(dev: &Device<Context>, port: u16, rt: &tokio::runtime::Handle) -> rusb
         .ok();
 
     // Channels ↔ loopback TCP, on the runtime.
-    let (utx, urx) = mpsc::unbounded_channel::<Up>();
+    let (utx, urx) = mpsc::channel::<Up>(UP_QUEUE);
     rt.spawn(channels(urx, wtx, port));
 
     // Reader: this thread (blocking, no timeout: no partial transfers lost).
-    let mut buf = vec![0u8; 16 * 1024];
-    let mut pending: Vec<u8> = Vec::new();
+    // Reads land in `pending` itself; whole frames are split off it and
+    // handed on as slices.
+    const READ: usize = 16 * 1024;
+    let mut pending = BytesMut::with_capacity(2 * READ);
+    let mut frames: Vec<(u8, u32, std::ops::Range<usize>)> = Vec::new();
     let res = loop {
-        match h.read_bulk(ep_in, &mut buf, Duration::ZERO) {
+        let start = pending.len();
+        pending.resize(start + READ, 0);
+        match h.read_bulk(ep_in, &mut pending[start..], Duration::ZERO) {
             Ok(n) => {
-                pending.extend_from_slice(&buf[..n]);
-                let used = parse(&pending, |ty, ch, p| {
-                    let _ = utx.send(match ty {
-                        OPEN => Up::Open(ch),
-                        DATA => Up::Data(ch, p.to_vec()),
-                        CLOSE => Up::Close(ch),
-                        HELLO => Up::Hello,
-                        _ => return,
-                    });
-                });
+                pending.truncate(start + n);
+                frames.clear();
+                let used = parse(&pending, |ty, ch, r| frames.push((ty, ch, r)));
                 match used {
                     Ok(u) => {
-                        pending.drain(..u);
+                        let chunk = pending.split_to(u).freeze();
+                        for (ty, ch, r) in frames.drain(..) {
+                            let up = match ty {
+                                OPEN => Up::Open(ch),
+                                DATA => Up::Data(ch, chunk.slice(r)),
+                                CLOSE => Up::Close(ch),
+                                HELLO => Up::Hello,
+                                _ => continue,
+                            };
+                            // Waits while the channel task is behind
+                            // (back-pressure over USB), never drops.
+                            let _ = utx.blocking_send(up);
+                        }
                     }
                     Err(_) => break Err(rusb::Error::Io),
                 }
             }
-            Err(rusb::Error::Timeout | rusb::Error::Interrupted) => {}
-            Err(rusb::Error::NoDevice) => break Ok(()),
-            Err(e) => break Err(e),
+            Err(e) => {
+                pending.truncate(start);
+                match e {
+                    rusb::Error::Timeout | rusb::Error::Interrupted => {}
+                    rusb::Error::NoDevice => break Ok(()),
+                    e => break Err(e),
+                }
+            }
         }
     };
     let _ = h.release_interface(iface);
     res
 }
 
-async fn channels(mut up: mpsc::UnboundedReceiver<Up>, wtx: std_mpsc::SyncSender<Vec<u8>>, port: u16) {
-    let mut open: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
-    let send = move |w: &std_mpsc::SyncSender<Vec<u8>>, b: Vec<u8>| {
-        let w = w.clone();
-        // The writer thread may block on USB; don't stall the runtime.
-        tokio::task::spawn_blocking(move || w.send(b).is_ok())
-    };
+async fn channels(mut up: mpsc::Receiver<Up>, wtx: mpsc::Sender<Vec<u8>>, port: u16) {
+    let mut open: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
     while let Some(m) = up.recv().await {
         match m {
             Up::Hello => open.clear(), // the app restarted: old channels are gone
             Up::Open(ch) => {
-                let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+                let (tx, mut rx) = mpsc::channel::<Bytes>(64);
                 open.insert(ch, tx);
                 let w = wtx.clone();
                 tokio::spawn(async move {
                     let Ok(tcp) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
-                        let _ = send(&w, frame(CLOSE, ch, &[])).await;
+                        let _ = w.send(frame(CLOSE, ch, &[])).await;
                         return;
                     };
                     let _ = tcp.set_nodelay(true);
                     let (mut r, mut wr) = tcp.into_split();
-                    let w2 = w.clone();
                     // Phone → daemon.
                     let down = tokio::spawn(async move {
                         while let Some(b) = rx.recv().await {
@@ -334,19 +415,21 @@ async fn channels(mut up: mpsc::UnboundedReceiver<Up>, wtx: std_mpsc::SyncSender
                             }
                         }
                     });
-                    // Daemon → phone.
+                    // Daemon → phone. Most messages are small: one
+                    // exact-size frame each beats a fresh CHUNK buffer.
                     let mut buf = vec![0u8; CHUNK];
                     loop {
                         match r.read(&mut buf).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if !send(&w2, frame(DATA, ch, &buf[..n])).await.unwrap_or(false) {
+                                // Waits while the writer is WRITE_QUEUE behind.
+                                if w.send(frame(DATA, ch, &buf[..n])).await.is_err() {
                                     break;
                                 }
                             }
                         }
                     }
-                    let _ = send(&w2, frame(CLOSE, ch, &[])).await;
+                    let _ = w.send(frame(CLOSE, ch, &[])).await;
                     down.abort();
                 });
             }
@@ -375,7 +458,7 @@ mod tests {
             let f = frame(DATA, 7, &p);
             assert_ne!(f.len() % 64, 0, "payload {n}");
             let mut got = Vec::new();
-            let used = parse(&f, |ty, ch, b| got.push((ty, ch, b.to_vec()))).unwrap();
+            let used = parse(&f, |ty, ch, r| got.push((ty, ch, f[r].to_vec()))).unwrap();
             assert_eq!(used, f.len());
             assert_eq!(got[0], (DATA, 7, p));
             assert!(got[1..].iter().all(|g| g.0 == NOP));

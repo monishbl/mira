@@ -315,7 +315,33 @@ pub fn cider_state(stored: Option<&str>, live: Probe, file_token: Option<&str>, 
     }
 }
 
+/// Whether a Cider process runs, from a scan at most `max_age` old: the
+/// scan reads every /proc/*/comm (~1,500 syscalls), and only matters while
+/// Cider's API is down anyway (it answering already says it runs).
+async fn cider_seen(max_age: Duration) -> bool {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    if let Some((t, seen)) = *LAST.lock().unwrap_or_else(|e| e.into_inner())
+        && t.elapsed() < max_age
+    {
+        return seen;
+    }
+    let seen = tokio::task::spawn_blocking(|| process_seen("cider")).await.unwrap_or(false);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), seen));
+    seen
+}
+
+/// The background poller's view: the process scan every 30 s at most.
 pub async fn status(hub: &Hub) -> Vec<MusicService> {
+    status_with(hub, Duration::from_secs(30)).await
+}
+
+/// Asked for now (the admin panel's Music services, open on screen): a
+/// fresh look, give or take a couple of seconds.
+pub async fn status_now(hub: &Hub) -> Vec<MusicService> {
+    status_with(hub, Duration::from_secs(2)).await
+}
+
+async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
     let (cfg, offline) = {
         let c = hub.config.borrow();
         (c.integrations.music.clone().unwrap_or_default(), c.offline)
@@ -327,7 +353,7 @@ pub async fn status(hub: &Hub) -> Vec<MusicService> {
     let file_token = file.as_ref().and_then(|(_, s)| s.token()).map(String::from);
     let stored = cfg.cider.as_deref();
     let live = probe_cider(hub, stored.or(file_token.as_deref()).unwrap_or("")).await;
-    let running = live != Probe::Down || tokio::task::spawn_blocking(|| process_seen("cider")).await.unwrap_or(false);
+    let running = live != Probe::Down || cider_seen(scan_age).await;
     out.push(cider_state(stored, live, file_token.as_deref(), running));
 
     // Spotify's Web API is on the internet.

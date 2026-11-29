@@ -32,4 +32,4 @@ pub use error::LinkError;
 pub use frame::{Frame, PROTOCOL_VERSION, PathKind, Resume, SessionId, Token};
 pub use path::{LinkCutter, PathHandle, memory_pair};
 pub use server::{Accepted, Server};
-pub use session::{CloseReason, Event, Events, PathInfo, PathWatch, SessionHandle, Stats};
+pub use session::{CloseReason, EVENTS_CAP, Event, Events, PathInfo, PathWatch, SessionHandle, Stats};

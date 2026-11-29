@@ -70,6 +70,26 @@ impl Audio {
     }
 }
 
+/// Bumped when programs start or stop recording from a microphone (Linux:
+/// `pactl subscribe`'s source-output events), so mic-user checks needn't
+/// poll. None where there are no such events.
+pub fn mic_changes() -> Option<watch::Receiver<u64>> {
+    #[cfg(target_os = "linux")]
+    return Some(crate::linux::audio::MIC.subscribe());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// Streams recording from a microphone, as `pactl -f json list
+/// source-outputs` objects (natively where possible). None where Mira
+/// can't tell (no Pulse/PipeWire, other systems).
+pub async fn source_outputs() -> Option<Vec<serde_json::Value>> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::audio::list("source-outputs").await.ok();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 pub(crate) fn find<'a>(st: &'a AudioState, target: &str) -> Option<&'a mira_proto::AudioStream> {
     match target {
         "out:default" => st.outputs.iter().find(|s| s.is_default),

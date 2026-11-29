@@ -12,6 +12,18 @@ fn hypr_dir() -> Option<PathBuf> {
     Some(PathBuf::from(runtime).join("hypr").join(sig))
 }
 
+/// Bumped when a window opens, closes or changes title (Hyprland's
+/// events), so window-list readers needn't poll `j/clients`.
+static WINDOWS: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
+
+pub fn window_changes() -> Option<watch::Receiver<u64>> {
+    hypr_dir().map(|_| WINDOWS.subscribe())
+}
+
+fn windows_changed() {
+    WINDOWS.send_modify(|n| *n = n.wrapping_add(1));
+}
+
 pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
     let Some(dir) = hypr_dir() else {
         info!("focused-app tracking: only Hyprland is supported on Linux so far");
@@ -24,8 +36,13 @@ pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
         }
         match UnixStream::connect(dir.join(".socket2.sock")).await {
             Ok(sock) => {
+                windows_changed(); // anything may have changed while disconnected
                 let mut lines = BufReader::new(sock).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    let ev = line.split_once(">>").map_or(line.as_str(), |(e, _)| e);
+                    if matches!(ev, "openwindow" | "closewindow" | "windowtitle" | "windowtitlev2" | "movewindow" | "movewindowv2") {
+                        windows_changed();
+                    }
                     if let Some(rest) = line.strip_prefix("activewindow>>") {
                         let (class, title) = rest.split_once(',').unwrap_or((rest, ""));
                         let info = (!class.is_empty()).then(|| FocusInfo {

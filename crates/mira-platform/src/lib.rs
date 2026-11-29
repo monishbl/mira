@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod focus;
+pub mod fswatch;
 pub mod input;
 pub mod keys;
 pub mod launch;

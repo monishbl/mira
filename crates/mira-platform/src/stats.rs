@@ -3,16 +3,26 @@
 use mira_proto::{DiskStat, SysStats};
 use std::collections::HashSet;
 use std::time::Instant;
-use sysinfo::{Components, Disks, Networks, System};
+#[cfg(not(target_os = "linux"))]
+use sysinfo::Components;
+use sysinfo::{Disks, Networks, System};
 
 pub struct Sampler {
     sys: System,
     networks: Networks,
     disks: Disks,
+    #[cfg(not(target_os = "linux"))]
     components: Components,
+    /// Linux reads hwmon itself, finding the inputs once and reading slow
+    /// (firmware) ones rarely; sysinfo's Components re-reads every input
+    /// and label on each refresh.
+    #[cfg(target_os = "linux")]
+    sensors: crate::sensors::linux::Cache,
     last: Instant,
     /// Disks and sensors change slowly: refresh them every 10th sample.
     n: u32,
+    #[cfg(target_os = "linux")]
+    cpu_temp: Option<f32>,
 }
 
 impl Sampler {
@@ -25,9 +35,14 @@ impl Sampler {
             sys,
             networks: Networks::new_with_refreshed_list().map_err(e)?,
             disks: Disks::new_with_refreshed_list().map_err(e)?,
+            #[cfg(not(target_os = "linux"))]
             components: Components::new_with_refreshed_list().map_err(e)?,
+            #[cfg(target_os = "linux")]
+            sensors: Default::default(),
             last: Instant::now(),
             n: 0,
+            #[cfg(target_os = "linux")]
+            cpu_temp: None,
         })
     }
 
@@ -39,9 +54,15 @@ impl Sampler {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         self.networks.refresh(true);
-        if self.n.is_multiple_of(10) {
+        let slow_turn = self.n.is_multiple_of(10);
+        if slow_turn {
             self.disks.refresh(true);
+            #[cfg(not(target_os = "linux"))]
             self.components.refresh(true);
+            #[cfg(target_os = "linux")]
+            {
+                self.cpu_temp = self.sensors.cpu_temp();
+            }
         }
         self.n = self.n.wrapping_add(1);
 
@@ -67,6 +88,9 @@ impl Sampler {
             })
             .collect();
 
+        #[cfg(target_os = "linux")]
+        let cpu_temp_c = self.cpu_temp;
+        #[cfg(not(target_os = "linux"))]
         let cpu_temp_c = self
             .components
             .iter()
@@ -99,11 +123,16 @@ impl Sampler {
 impl Sampler {
     /// Hardware sensors (temperatures, fans, GPU, battery).
     pub fn sensors(&mut self) -> mira_proto::Sensors {
+        #[cfg(not(target_os = "linux"))]
         self.components.refresh(true);
         self.sys.refresh_cpu_frequency();
         let cpus = self.sys.cpus();
         let mhz = if cpus.is_empty() { None } else { Some(cpus.iter().map(|c| c.frequency() as f32).sum::<f32>() / cpus.len() as f32) };
-        crate::sensors::read(&self.components, mhz.filter(|m| *m > 0.0))
+        let mhz = mhz.filter(|m| *m > 0.0);
+        #[cfg(target_os = "linux")]
+        return mira_proto::Sensors { cpu_mhz: mhz, ..self.sensors.read() };
+        #[cfg(not(target_os = "linux"))]
+        crate::sensors::read(&self.components, mhz)
     }
 }
 

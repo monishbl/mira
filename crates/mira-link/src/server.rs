@@ -28,17 +28,23 @@ struct Entry {
 pub struct Server {
     cfg: LinkConfig,
     sessions: Arc<Mutex<HashMap<SessionId, Entry>>>,
-    incoming: mpsc::UnboundedSender<Accepted>,
+    incoming: mpsc::Sender<Accepted>,
+    changes: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
+/// New sessions waiting for the application. It takes them as they come;
+/// one that doesn't fit is refused rather than queued without end.
+const INCOMING_CAP: usize = 64;
+
 impl Server {
-    pub fn new(cfg: LinkConfig) -> (Self, mpsc::UnboundedReceiver<Accepted>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn new(cfg: LinkConfig) -> (Self, mpsc::Receiver<Accepted>) {
+        let (tx, rx) = mpsc::channel(INCOMING_CAP);
         (
             Self {
                 cfg,
                 sessions: Default::default(),
                 incoming: tx,
+                changes: Arc::new(tokio::sync::watch::Sender::new(0)),
             },
             rx,
         )
@@ -111,7 +117,7 @@ impl Server {
         }
 
         let (id, token) = (SessionId::random(), Token::random());
-        let (handle, events) = session::spawn(id, token, self.cfg.clone());
+        let (handle, events) = session::spawn(id, token, self.cfg.clone(), Some(self.changes.clone()));
         handle
             .attach_with(
                 path,
@@ -130,13 +136,24 @@ impl Server {
             },
         );
         info!(session = %id, %kind, "new session");
-        let _ = self.incoming.send(Accepted {
-            session: handle,
+        let accepted = Accepted {
+            session: handle.clone(),
             events,
             kind,
             peer,
-        });
+        };
+        if self.incoming.try_send(accepted).is_err() {
+            handle.close().await;
+            return Err(LinkError::Transport("too many new sessions waiting".into()));
+        }
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
         Ok(())
+    }
+
+    /// Bumped whenever a session is added, closes, or changes its active
+    /// path: wait on this instead of polling [Self::sessions].
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     pub fn sessions(&self) -> Vec<SessionHandle> {

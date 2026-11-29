@@ -158,16 +158,10 @@ impl MeetingState {
 async fn mic_users() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
-        let out = tokio::process::Command::new("pactl")
-            .args(["-f", "json", "list", "source-outputs"])
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        // Natively over the audio connection (pactl only as its fallback).
+        let v = mira_platform::audio::source_outputs().await?;
         Some(
-            v.as_array()?
-                .iter()
+            v.iter()
                 .filter_map(|o| {
                     let p = &o["properties"];
                     // Level meters (pavucontrol, Mira's own visualizer) peek at
@@ -184,18 +178,100 @@ async fn mic_users() -> Option<Vec<String>> {
     None
 }
 
+/// Looks now: the window list and the mic's users.
+async fn detect_now() -> MeetingState {
+    let windows = tokio::task::spawn_blocking(mira_platform::focus::windows).await.unwrap_or_default();
+    let mic = mic_users().await;
+    detect(&windows, mic.as_deref())
+}
+
+/// Does any tile show the meeting state? Only then is it tracked.
+fn shown(hub: &Hub) -> bool {
+    hub.config.borrow().tiles().any(|t| t.bind.as_deref() == Some("meeting"))
+}
+
+/// The meeting state, fresh even while it isn't tracked (the admin panel).
+pub async fn current(hub: &Hub) -> MeetingState {
+    if shown(hub) { hub.meeting.borrow().clone() } else { detect_now().await }
+}
+
+/// Keeps `hub.meeting` fresh while a tile shows it. Event-driven where the
+/// PC says what changed (Hyprland's window events, PipeWire's recording
+/// streams), so nothing runs between changes; polled every 2 s elsewhere.
 pub fn spawn(hub: Arc<Hub>) {
     tokio::spawn(async move {
+        let mut cfg_rx = hub.config.subscribe();
+        let mut win_rx = mira_platform::focus::window_changes();
+        let mut mic_rx = mira_platform::audio::mic_changes();
+        // Windows has no window events here: a window can only be seen by
+        // looking. Elsewhere this is a backstop (Linux without Hyprland
+        // lists no windows at all; the mic has its events).
+        let poll = Duration::from_secs(if cfg!(windows) { 2 } else { 60 });
+        async fn changed(rx: &mut Option<watch::Receiver<u64>>) {
+            // A closed or missing source never fires.
+            let ok = match rx {
+                Some(r) => r.changed().await.is_ok(),
+                None => false,
+            };
+            if !ok {
+                *rx = None;
+                std::future::pending::<()>().await;
+            }
+        }
+        // What was seen last: a window event re-lists only the windows, a
+        // mic event re-asks only pactl.
+        let (mut windows, mut mic) = (Vec::new(), None);
+        let (mut need_win, mut need_mic) = (true, true);
         loop {
-            let windows = tokio::task::spawn_blocking(mira_platform::focus::windows).await.unwrap_or_default();
-            let mic = mic_users().await;
+            cfg_rx.borrow_and_update();
+            if !shown(&hub) {
+                // Nobody shows it: forget it (buttons then look for the
+                // window themselves) and wait for the layout to change.
+                hub.meeting.send_if_modified(|cur| std::mem::take(cur) != MeetingState::default());
+                if cfg_rx.changed().await.is_err() {
+                    return;
+                }
+                (need_win, need_mic) = (true, true);
+                continue;
+            }
+            if need_win {
+                windows = tokio::task::spawn_blocking(mira_platform::focus::windows).await.unwrap_or_default();
+            }
+            if need_mic {
+                mic = mic_users().await;
+            }
+            (need_win, need_mic) = (false, false);
+            let looked = tokio::time::Instant::now();
             let st = detect(&windows, mic.as_deref());
             hub.meeting.send_if_modified(|cur| {
                 let changed = *cur != st;
                 *cur = st;
                 changed
             });
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::select! {
+                _ = changed(&mut win_rx) => need_win = true,
+                _ = changed(&mut mic_rx) => need_mic = true,
+                r = cfg_rx.changed() => if r.is_err() { return },
+                _ = tokio::time::sleep(poll) => (need_win, need_mic) = (true, true),
+            }
+            // A window opening comes with several events (open, title,
+            // focus), and some apps retitle all the time (terminals,
+            // players): let a burst land, and look at most every 2 s, the
+            // old poll's pace.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep_until(looked + Duration::from_secs(2)).await;
+            if let Some(r) = &mut win_rx
+                && r.has_changed().unwrap_or(false)
+            {
+                r.borrow_and_update();
+                need_win = true;
+            }
+            if let Some(r) = &mut mic_rx
+                && r.has_changed().unwrap_or(false)
+            {
+                r.borrow_and_update();
+                need_mic = true;
+            }
         }
     });
 }

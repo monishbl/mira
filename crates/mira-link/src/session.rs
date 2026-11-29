@@ -39,8 +39,16 @@ pub enum CloseReason {
     Rejected(String),
 }
 
-/// Unbounded so a slow consumer can never stall heartbeats.
-pub type Events = mpsc::UnboundedReceiver<Event>;
+/// Bounded, but the session never waits on it: a slow consumer can't
+/// stall heartbeats. A datagram that doesn't fit is dropped (best effort
+/// anyway); a reliable message that doesn't fit closes the session, since
+/// a consumer [EVENTS_CAP] events behind is stuck, and an unbounded queue
+/// would only grow until the daemon runs out of memory.
+pub type Events = mpsc::Receiver<Event>;
+
+/// Room for bursts: an app update's chunks, a long touchpad drag while the
+/// consumer does something slow.
+pub const EVENTS_CAP: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub struct PathInfo {
@@ -166,10 +174,17 @@ impl SessionHandle {
     }
 }
 
-pub(crate) fn spawn(id: SessionId, token: Token, cfg: LinkConfig) -> (SessionHandle, Events) {
+/// `changes` is bumped when the session's active path changes or it
+/// closes (the server's [crate::Server::changes]).
+pub(crate) fn spawn(
+    id: SessionId,
+    token: Token,
+    cfg: LinkConfig,
+    changes: Option<std::sync::Arc<tokio::sync::watch::Sender<u64>>>,
+) -> (SessionHandle, Events) {
     let (cmd_tx, cmd_rx) = mpsc::channel(256);
     let (data_tx, data_rx) = mpsc::channel(256);
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::channel(EVENTS_CAP);
     let (in_tx, in_rx) = mpsc::channel(1024);
     let actor = Actor {
         linger_deadline: Some(Instant::now() + cfg.linger),
@@ -192,6 +207,8 @@ pub(crate) fn spawn(id: SessionId, token: Token, cfg: LinkConfig) -> (SessionHan
         data_rx,
         data_open: true,
         events: ev_tx,
+        overflowed: std::cell::Cell::new(false),
+        changes,
         closed: None,
     };
     tokio::spawn(actor.run());
@@ -251,13 +268,21 @@ struct Actor {
     cmd_rx: mpsc::Receiver<Cmd>,
     data_rx: mpsc::Receiver<Bytes>,
     data_open: bool,
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::Sender<Event>,
+    /// A reliable message didn't fit in `events` (see [Events]).
+    overflowed: std::cell::Cell<bool>,
+    changes: Option<std::sync::Arc<tokio::sync::watch::Sender<u64>>>,
     closed: Option<CloseReason>,
 }
 
 impl Actor {
     async fn run(mut self) {
         while self.closed.is_none() {
+            if self.overflowed.get() {
+                warn!(session = %self.id, "the application stopped reading this session's messages; closing it");
+                self.close_local();
+                break;
+            }
             // Sleep until something is due (a ping, a deadline, an ack),
             // not on a fixed beat.
             let wake = self.next_wake(Instant::now());
@@ -282,7 +307,20 @@ impl Actor {
     }
 
     fn emit(&self, ev: Event) {
-        let _ = self.events.send(ev);
+        let notify = matches!(ev, Event::ActivePath(_) | Event::Closed(_));
+        if self.overflowed.get() && matches!(ev, Event::Message(_)) {
+            return; // past a gap: nothing more in order to deliver
+        }
+        match self.events.try_send(ev) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(Event::Message(_))) => self.overflowed.set(true),
+            // Datagrams and path news: best effort; Closed on a full queue
+            // still reaches the consumer as the queue's end.
+            Err(_) => {}
+        }
+        if notify && let Some(c) = &self.changes {
+            c.send_modify(|n| *n = n.wrapping_add(1));
+        }
     }
 
     fn finish(&mut self, reason: CloseReason) {
