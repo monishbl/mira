@@ -2611,6 +2611,8 @@ dependencies = [
  "futures",
  "if-addrs",
  "ksni",
+ "libc",
+ "memchr",
  "mira-link",
  "mira-platform",
  "mira-proto",

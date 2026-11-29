@@ -42,6 +42,8 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 extism = { version = "1", optional = true, default-features = false, features = ["http", "register-http", "register-filesystem"] }
 open = "5"
 if-addrs = "0.15.0"
+# SIMD byte search for the Claude log scanner (already in the tree via serde_json/regex).
+memchr = "2"
 
 [target.'cfg(not(windows))'.dependencies]
 # Android USB without USB debugging (accessory mode). Windows would need a
@@ -50,6 +52,8 @@ rusb = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
+# inotify for the Claude Code log scanner (already in the tree via mira-platform).
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.27"
