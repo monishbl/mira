@@ -300,7 +300,14 @@ class _PebbleTileState extends State<PebbleTile> with SingleTickerProviderStateM
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
+  Widget build(BuildContext context) {
+    // Already inside this widget's own pebble (an opener wraps the tile).
+    final outer = PebbleScope.tileOf(context);
+    if (outer != null && outer == widget.tileId) return widget.child;
+    return _pebble();
+  }
+
+  Widget _pebble() => Listener(
     behavior: HitTestBehavior.translucent,
     onPointerDown: (_) => _to(1),
     onPointerUp: (_) => _to(0),

@@ -901,6 +901,44 @@ void main() {
     });
   }
 
+  // Pebble: a view grows out of the widget's own shape on a springy spring.
+  testWidgets('pebble morph frames', (tester) async {
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = _sample();
+    await s.setLook(style: 'pebble');
+    addTearDown(() => look.style = 'widget');
+    await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+      home: DeckScreen(state: s, autoStart: false),
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    for (final (name, at) in [('weather', const Offset(570, 300)), ('clock', const Offset(680, 100))]) {
+      await tester.tapAt(at);
+      final shots = <String>[];
+      for (final (i, ms) in [60, 60, 80, 120, 200, 400].indexed) {
+        await tester.pump(Duration(milliseconds: ms));
+        shots.add('$ms');
+        if (const {1, 3}.contains(i)) {
+          await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-open-$name-$i.png'));
+        }
+      }
+      expect(tester.takeException(), isNull);
+      expect(fullOpen.value, 1, reason: '$name opened');
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pebble-open-$name.png'));
+      // Close (tap empty space isn't there fullscreen: pull down).
+      await tester.dragFrom(const Offset(450, 120), const Offset(0, 300));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(tester.takeException(), isNull);
+      expect(fullOpen.value, 0, reason: '$name closed');
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('widget style, gradients off (flat)', (tester) async {
     tester.view.physicalSize = const Size(915, 412) * 2.5;
     tester.view.devicePixelRatio = 2.5;

@@ -156,6 +156,8 @@ double _extra(double p) =>
     _ramp(0.5, 1, p); // what's behind/around it staggers in
 
 /// Expands [kind] out of [from] (the block's rect on screen).
+bool get _pebbleOn => look.pebble;
+
 Future<void> expand(
   BuildContext context,
   DeckState state,
@@ -174,6 +176,9 @@ Future<void> expand(
   AudioOverlay.dismiss();
   return Navigator.of(context).push(
     _ExpandRoute(
+      // Pebble: the view grows out of this widget's own shape and keeps its looks.
+      pShape: _pebbleOn ? PebbleScope.shapeOf(context) : null,
+      pTile: PebbleScope.tileOf(context),
       state: state,
       kind: kind,
       from: from,
@@ -204,7 +209,10 @@ class _ExpandRoute extends PageRoute<void> {
     this.content,
     this.contentIsMorph = true,
     this.card,
+    this.pShape,
+    this.pTile,
   });
+  final String? pShape, pTile;
   final DeckState state;
   final String kind;
   final Rect? from;
@@ -235,19 +243,22 @@ class _ExpandRoute extends PageRoute<void> {
     BuildContext context,
     Animation<double> a,
     Animation<double> s,
-  ) => _Expanded(
-    state: state,
-    kind: kind,
-    from: from,
-    look: look,
-    source: source,
-    saver: saver,
-    side: side,
-    preview: preview,
-    content: content,
-    contentIsMorph: contentIsMorph,
-    card: card,
-  );
+  ) {
+    final view = _Expanded(
+      state: state,
+      kind: kind,
+      from: from,
+      look: look,
+      source: source,
+      saver: saver,
+      side: side,
+      preview: preview,
+      content: content,
+      contentIsMorph: contentIsMorph,
+      card: card,
+    );
+    return pShape == null && pTile == null ? view : PebbleScope(shape: pShape, tileId: pTile, child: view);
+  }
 }
 
 class _Expanded extends StatefulWidget {
@@ -294,7 +305,8 @@ class _Expanded extends StatefulWidget {
 }
 
 class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
-  late final AnimationController _p = AnimationController(vsync: this);
+  // Pebble opens on a springy spring: room for a few percent of overshoot.
+  late final AnimationController _p = AnimationController(vsync: this, upperBound: _pebbleOn ? 1.06 : 1);
 
   /// The screensaver's dim (and night warmth): fades in on sleep, out on wake.
   late final AnimationController _dim = AnimationController(
@@ -385,7 +397,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     final spring = SpringDescription.withDampingRatio(
       mass: 1,
       stiffness: k,
-      ratio: 1,
+      // Pebble: opening bounces a little past full and settles back.
+      ratio: _pebbleOn && to == 1 ? 0.72 : 1,
     );
     final sim = SpringSimulation(
       spring,
@@ -538,7 +551,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                         child: MusicPages(
                           state: widget.state,
                           controller: _musicPages,
-                          p: p,
+                          p: p.clamp(0.0, 1.0),
                           settled: settled,
                           saver: _saver,
                           onPull: (dy) {
@@ -618,8 +631,11 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                 if (_card) {
                   return Positioned.fromRect(
                     rect: r,
-                    child: ClipRSuperellipse(
-                      borderRadius: BorderRadius.circular(radius),
+                    child: _clip(
+                      true,
+                      radius,
+                      open: g,
+                      card: true,
                       // The widget itself, laid out at the card's size as it grows.
                       child: KeyedSubtree(
                         key: widget.content,
@@ -645,6 +661,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                     _clip(
                       widget.look == Look.widget,
                       radius,
+                      open: g,
                       child: _tinted(
                         TweenAnimationBuilder<Offset>(
                           tween: Tween(
@@ -672,8 +689,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                                     look: _kind == widget.kind
                                         ? widget.look
                                         : Look.chip,
-                                    t: g,
-                                    extra: _extra(p),
+                                    // The box overshoots on Pebble's spring; what's in it doesn't.
+                                    t: g.clamp(0.0, 1.0),
+                                    extra: _extra(p.clamp(0.0, 1.0)),
                                     fromSize: from.size,
                                     fullSize: size,
                                     pad: MediaQuery.paddingOf(context),
@@ -754,8 +772,21 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       ? KeyedSubtree(key: widget.content, child: morph)
       : morph;
 
-  Widget _clip(bool squircle, double radius, {required Widget child}) =>
-      squircle
+  Widget _clip(bool squircle, double radius, {required Widget child, double open = 0, bool card = false}) =>
+      // Pebble: the widget's own shape opening out (a card keeps round
+      // corners, as a soft square).
+      squircle && look.pebble
+      ? ClipPath(
+          clipper: ShapeBorderClipper(
+            shape: PebbleBorder(
+              shape: card && const {'cookie', 'clover', 'flower'}.contains(PebbleScope.shapeOf(context)) ? 'soft' : PebbleScope.shapeOf(context),
+              roundness: look.roundness,
+              open: card ? 0.55 * open : open,
+            ),
+          ),
+          child: child,
+        )
+      : squircle
       ? ClipRSuperellipse(
           borderRadius: BorderRadius.circular(radius),
           child: child,
@@ -1503,7 +1534,8 @@ Widget _widgetWeather(
     final shape = resolveShape(PebbleScope.shapeOf(context), F);
     final r = pebbleInset(shape, F).deflateRect(Offset.zero & F);
     if (!medium) {
-      align = Alignment.center;
+      // Centred in the circle; left-aligned like the full view as it opens.
+      align = Alignment.lerp(Alignment.center, Alignment.centerLeft, _smooth(0, 0.6, t))!;
       final cx = r.center.dx;
       iconC = Rect.fromCenter(center: Offset(cx, r.top + r.height * 0.1), width: 17, height: 17);
       tempC = Rect.fromLTWH(r.left, r.top + r.height * 0.2, r.width, r.height * 0.46);
@@ -2084,7 +2116,7 @@ extension on _ClockMorphState {
           lines.first,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, 0.4, t))),
+          style: W.body(13, color: _a(W.ink3, 1 - _smooth(0, look.pebble ? 0.15 : 0.4, t))),
         ),
       ),
     );

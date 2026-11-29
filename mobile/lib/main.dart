@@ -33,7 +33,7 @@ import 'expand.dart'
         widgetAnchors;
 import 'home.dart';
 import 'side_menu.dart';
-import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder;
+import 'pebble.dart' show pebbleShapes, pebbleLooks, PebbleBorder, PebbleTile, mixShape;
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart';
@@ -1712,6 +1712,15 @@ class _DeckGridState extends State<DeckGrid>
   /// long press; controls keep their own touches.
   Widget _widgetGestures(TileDef t, Widget child) {
     if (_controlKinds.contains(t.kind)) return child;
+    final opener = _opener(t, child);
+    // Pebble: the opener is the pebble (its shape, looks and press spring
+    // reach the view that grows out of it).
+    if (!look.pebble) return opener;
+    final shape = widget.state.tileShape(t.id) ?? (look.pebbleShape == 'mix' ? mixShape(t.id) : null);
+    return PebbleTile(shape: shape, tileId: t.id, child: opener);
+  }
+
+  Widget _opener(TileDef t, Widget child) {
     final open = openKind(t.kind);
     // Timers act on a tap: they don't open.
     if (const {'Timer', 'Pomodoro', 'Stopwatch'}.contains(t.kind)) {

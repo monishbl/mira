@@ -246,13 +246,14 @@ class Surface extends StatelessWidget {
       // Neutral (the dark base, black as it opens): the pebble grey going to
       // that; a colour (sky): a dark flat tint of it.
       if (HSLColor.fromColor(c).saturation < 0.25 || c.computeLuminance() < 0.01) return Color.lerp(P.surface, c, open)!;
-      return P.tint(c);
+      // Opening, colour gives way to Pebble's black.
+      return Color.lerp(P.tint(c), P.canvas, open)!;
     }
 
     final fill = bare || image != null
         ? Colors.transparent
         : this.flat != null
-        ? Color.lerp(this.flat, flat(switch (gradient) { LinearGradient g => g.colors.last, _ => W.surface }), open)!
+        ? Color.lerp(this.flat, P.canvas, open)!
         : rich && glow != null && glowStrength > 0.001
         ? Color.lerp(P.tint(glow!), flat(switch (gradient) { LinearGradient g => g.colors.last, _ => W.surface }), open)!
         : switch (gradient) {
