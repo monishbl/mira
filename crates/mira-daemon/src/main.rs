@@ -14,6 +14,7 @@ mod hook;
 mod hub;
 mod integrations;
 mod lyrics;
+mod mcp;
 mod media;
 mod meetings;
 mod net;
@@ -93,6 +94,10 @@ enum Cmd {
     /// Claude Code status line: what this session waits for on the phone
     /// (reads the status line JSON on stdin, prints one line).
     Statusline,
+    /// MCP server (stdio) with the `ask` tool: questions in the terminal
+    /// and on the phone at once. Claude Code starts it; see the admin
+    /// panel's Claude Code section.
+    Mcp,
 }
 
 pub struct AppState {
@@ -102,9 +107,9 @@ pub struct AppState {
 
 fn main() -> anyhow::Result<()> {
     // `mirad hook` runs on every Claude Code tool call (and `mirad
-    // statusline` every second): answer it before
-    // building the runtime, parsing with clap or starting logging (its
-    // stdout is read by Claude Code).
+    // statusline` every second, `mirad mcp` once per session): answer it
+    // before building the runtime, parsing with clap or starting logging
+    // (its stdout is read by Claude Code).
     let argv: Vec<String> = std::env::args().collect();
     if let Some((admin, mode)) = hook::fast_args(&argv) {
         hook::run(admin, mode);
@@ -115,6 +120,7 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
         Some(Cmd::Statusline) => Some(hook::Mode::StatusLine),
+        Some(Cmd::Mcp) => Some(hook::Mode::Mcp),
         _ => None,
     };
     if let Some(mode) = mode {

@@ -102,6 +102,10 @@ const _cleared = 0.82;
       'timeout' when result.isNotEmpty && result != 'Answered' => ('Back in the terminal — the rest is asked there', '$result · $name', Icons.undo_rounded, A.amber),
       'timeout' || 'handoff' => ('Back in the terminal — nothing was decided', name, Icons.undo_rounded, A.amber),
       'gone' => ('${agentName(ask)} stopped asking', name, Icons.close_rounded, A.ink2),
+      // "Both" (the MCP tool): the terminal's form was answered first, or
+      // declined there.
+      'terminal' when result == 'Declined' => ('Declined in the terminal', name, Icons.close_rounded, A.ink2),
+      'terminal' => ('Answered in the terminal', name, Icons.check_rounded, A.green),
       _ => ('Answered on the PC', name, Icons.check_rounded, A.green),
     };
   }

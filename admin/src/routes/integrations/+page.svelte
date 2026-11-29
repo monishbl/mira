@@ -72,7 +72,9 @@
 	// profile without the hooks never asks on the phone. "outdated": Mira's
 	// hooks from an older build or another mirad path; Update replaces them.
 	// statusline: Mira's ("mira"), the user's own ("other", never replaced) or none.
-	type HookProfile = { name: string; path: string; state: 'installed' | 'outdated' | 'not installed'; statusline?: string };
+	// mcp: Mira's MCP server in that profile's .claude.json (what "Both" asks
+	// through); a profile without it reads as "outdated" until Update.
+	type HookProfile = { name: string; path: string; state: 'installed' | 'outdated' | 'not installed'; statusline?: string; mcp?: 'installed' | 'missing' | 'outdated' };
 	let hookProfiles = $state<HookProfile[] | null>(null);
 	async function loadHooks() {
 		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => null);
@@ -82,11 +84,18 @@
 					path: p.path ?? '',
 					// A daemon older than the per-profile state.
 					state: p.state ?? (p.outdated ? 'outdated' : p.installed ? 'installed' : 'not installed'),
-					statusline: p.statusline
+					statusline: p.statusline,
+					mcp: p.mcp
 				}))
 			: null;
 	}
 	onMount(loadHooks);
+	const mcpText = (m?: string) =>
+		m === 'installed'
+			? 'MCP server: installed ("Both" asks in the terminal and on the phone)'
+			: m === 'outdated'
+				? 'MCP server: outdated (another mirad path, or not allowed yet): Update'
+				: 'MCP server: missing ("Both" asks phone first here): Update';
 	const lineText = (l?: string) =>
 		l === 'mira' ? "Mira's status line" : l === 'other' ? "your own status line (kept; Mira's is not added)" : 'no status line';
 	// Adds (or removes) only Mira's entries in that profile's settings.json
@@ -101,7 +110,7 @@
 		msg = r.error
 			? r.error
 			: on
-				? `${which} connected. New sessions ask on the phone (backup saved next to settings.json).`
+				? `${which} connected. New sessions ask on the phone, and with "Both" in the terminal too (backup saved next to settings.json).`
 				: `${which} disconnected. Mira's hooks are gone; your other hooks are untouched.`;
 		await loadHooks();
 	}
@@ -111,7 +120,7 @@
 	const routeNames: Record<string, string> = { both: 'Both', phone_first: 'Phone first', terminal: 'Terminal', phone: 'Phone' };
 	const routeLine = (r: string) =>
 		({
-			both: 'Both: terminal and phone together where supported; otherwise phone first.',
+			both: 'Both: the terminal and the phone at once (answer either). Permission prompts and plans: phone first.',
 			phone_first: 'The phone for 10 s; touching the card keeps it there, 2 min per question.',
 			terminal: 'Only the terminal; the phone shows a short note.',
 			phone: 'The phone, 2 min per question even untouched, then the terminal.'
@@ -572,6 +581,12 @@
 		phone connected, the terminal asks right away. Connecting also adds Mira's status line (what the phone has, and its
 		countdown) to each profile that has none of its own.
 	</p>
+	<p class="muted">
+		With "Both", questions show in the terminal and on the phone at the same time; answer either and the other closes.
+		For that, connecting also registers Mira's MCP server (<code>mirad mcp</code>, user scope, via
+		<code>claude mcp add</code>) and allows its <code>mcp__mira__ask</code> tool in each profile; sessions started
+		before that need a restart. Permission prompts and plans stay phone first.
+	</p>
 	<label class="inline">
 		AI questions go to
 		<select value={routeOf()} onchange={(e) => setRoute((e.currentTarget as HTMLSelectElement).value)}>
@@ -594,8 +609,8 @@
 			<tbody>
 				{#each hookProfiles as p (p.path)}
 					<tr>
-						<td><b>{p.name}</b><br /><code class="small">{p.path}</code>{#if p.statusline}<br /><span class="muted small">{lineText(p.statusline)}</span>{/if}</td>
-						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span></td>
+						<td><b>{p.name}</b><br /><code class="small">{p.path}</code>{#if p.statusline}<br /><span class="muted small">{lineText(p.statusline)}</span>{/if}{#if p.mcp && p.state !== 'not installed'}<br /><span class="muted small">{mcpText(p.mcp)}</span>{/if}</td>
+						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span>{#if p.mcp && p.state !== 'not installed'}<br /><span class="badge" class:off={p.mcp !== 'installed'} title={mcpText(p.mcp)}>MCP {p.mcp}</span>{/if}</td>
 						<td>
 							<select
 								title={routeLine(profileRoute(p.name) || routeOf())}

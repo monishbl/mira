@@ -95,7 +95,10 @@ fn short(s: &str, n: usize) -> String {
 /// (`terminal`: this profile's questions stay in the terminal).
 pub fn text(live: Option<&Live>, link: Link, terminal: bool) -> String {
     match live {
-        Some(Live::Waiting { ask, step, left, armed }) => {
+        // The terminal's form shows the same question, so there's no clock
+        // to tell: say that either place answers it.
+        Some(Live::Waiting { both: true, .. }) => format!("{AMBER}📱 Mira · in the terminal and on your phone{RESET}"),
+        Some(Live::Waiting { ask, step, left, armed, .. }) => {
             let a = &ask.ask;
             // Untouched, the card only has its glance: say what follows.
             let left = if *armed { format!("{} left", mmss(*left)) } else { format!("{} left, then the terminal", mmss(*left)) };
@@ -174,6 +177,7 @@ mod tests {
             step,
             left,
             armed,
+            both: false,
         }
     }
 
@@ -223,6 +227,18 @@ mod tests {
         // An ask still on the phone (a route changed meanwhile) shows as such.
         assert!(plain(text(Some(&p), Link::Usb, true)).starts_with("📱 Mira · Allow Bash"));
         assert!(is_line(&text(None, Link::Usb, true)));
+    }
+
+    /// A "both" ask (the MCP tool): the terminal shows the form too.
+    #[test]
+    fn both_says_either_place() {
+        let mut q = waiting("question", "AskUserQuestion", Some(AgentStep::default()), 1700);
+        if let Live::Waiting { both, .. } = &mut q {
+            *both = true;
+        }
+        assert_eq!(plain(text(Some(&q), Link::Usb, false)), "📱 Mira · in the terminal and on your phone");
+        assert!(text(Some(&q), Link::Usb, false).starts_with(AMBER));
+        assert!(is_line(&text(Some(&q), Link::Usb, false)));
     }
 
     #[test]

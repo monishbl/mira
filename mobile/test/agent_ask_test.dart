@@ -280,9 +280,33 @@ void main() {
     final q = _ask('question', questions: [_q('Which music source should play?', header: 'Music source')]);
     final flat = {...q['ask'] as Map<String, dynamic>, ...q}..remove('ask');
     final (title, sub, _, _) = endText({'how': 'terminal', 'result': 'Allowed'}, flat);
-    expect(title, 'Answered on the PC');
+    expect(title, 'Answered in the terminal');
     expect(sub, 'Music source');
+    // "Both": the terminal's form won, or was declined there.
+    expect(endText({'how': 'terminal', 'result': 'Answered'}, flat).$1, 'Answered in the terminal');
+    expect(endText({'how': 'terminal', 'result': 'Declined'}, flat).$1, 'Declined in the terminal');
+    // A permission prompt answered at the PC keeps its wording.
+    final bash = _ask('permission', preview: 'npm run build');
+    expect(endText({'how': 'terminal', 'result': 'Allowed'}, {...bash['ask'] as Map<String, dynamic>, ...bash}..remove('ask')).$1, 'Answered on the PC');
   });
+
+  for (final (result, text) in [('Answered', 'Answered in the terminal'), ('Declined', 'Declined in the terminal')]) {
+    testWidgets('a question answered in the terminal first ($result) says so and folds', (tester) async {
+      final sent = <String>[];
+      final s = _state(sent, [_ask('question', questions: [_q('Which music source should play?', header: 'Music source')])]);
+      await _layer(tester, s);
+      await _run(tester);
+      expect(find.byKey(const ValueKey('ask-card')), findsOneWidget);
+      s.applyMessage({'AgentQueue': {'asks': [], 'ended': [{'id': 'a1', 'how': 'terminal', 'result': result, 'at': 1}]}});
+      await _run(tester, 900);
+      expect(find.text(text), findsOneWidget);
+      expect(find.text('Music source'), findsOneWidget, reason: 'named by its header');
+      await _run(tester, 1200);
+      expect(find.text(text), findsNothing, reason: 'folded away');
+      expect(askShowing.value, isFalse);
+      expect(_answers(sent), isEmpty, reason: 'the phone sent nothing');
+    });
+  }
 
   group('permission', () {
     testWidgets('Allow, and the header', (tester) async {

@@ -24,11 +24,16 @@ pub enum Mode {
     Observe,
     /// `mirad statusline`: Claude Code's status line (see [`crate::statusline`]).
     StatusLine,
+    /// `mirad mcp`: the MCP server (see [`crate::mcp`]). Long-running, but
+    /// one per Claude Code session, so it skips tokio and clap the same way.
+    Mcp,
 }
 
-/// The `hook` and `statusline` subcommands, found without clap: `mirad
-/// [--admin ADDR] hook [--observe]` or `mirad [--admin ADDR] statusline`. `None` when this isn't a hook call (or has something we
-/// don't parse here), so the normal startup and clap handle it.
+/// The `hook`, `statusline` and `mcp` subcommands, found without clap:
+/// `mirad [--admin ADDR] hook [--observe]`, `mirad [--admin ADDR]
+/// statusline` or `mirad [--admin ADDR] mcp`. `None` when this isn't one
+/// (or has something we don't parse here), so the normal startup and clap
+/// handle it.
 pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
     let mut admin: SocketAddr = ([127, 0, 0, 1], 7700).into();
     let mut it = args.iter().skip(1);
@@ -41,6 +46,7 @@ pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
             "hook" if !hook => hook = true,
             "--observe" if hook && mode == Mode::Ask => mode = Mode::Observe,
             "statusline" if !hook => (hook, mode) = (true, Mode::StatusLine),
+            "mcp" if !hook => (hook, mode) = (true, Mode::Mcp),
             _ => return None,
         }
     }
@@ -48,6 +54,9 @@ pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
 }
 
 pub fn run(admin: SocketAddr, mode: Mode) {
+    if mode == Mode::Mcp {
+        return crate::mcp::run(admin);
+    }
     let mut input = Vec::new();
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return;
@@ -56,6 +65,7 @@ pub fn run(admin: SocketAddr, mode: Mode) {
         // Sent as is, like curl did: the daemon parses it.
         Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
         Mode::StatusLine => return crate::statusline::run(admin, &input),
+        Mode::Mcp => return,
         Mode::Ask => {
             let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&input) else {
                 return;
@@ -209,6 +219,10 @@ mod tests {
         assert_eq!(fast_args(&args(&["mirad", "--admin=127.0.0.1:17700", "statusline"])), Some((a, Mode::StatusLine)));
         assert_eq!(fast_args(&args(&["mirad", "statusline", "--observe"])), None);
         assert_eq!(fast_args(&args(&["mirad", "hook", "statusline"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "mcp"])), Some((def, Mode::Mcp)));
+        assert_eq!(fast_args(&args(&["mirad", "--admin", "127.0.0.1:17700", "mcp"])), Some((a, Mode::Mcp)));
+        assert_eq!(fast_args(&args(&["mirad", "mcp", "--observe"])), None);
+        assert_eq!(fast_args(&args(&["mirad", "hook", "mcp"])), None);
     }
 
     #[test]
