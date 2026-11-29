@@ -209,6 +209,14 @@ void main() {
     expect(endText({'how': 'terminal', 'result': 'Denied'}, {...edit, 'tool': 'Write', 'file': r'C:\src\Settings.tsx'}).$2, 'Denied · Settings.tsx');
   });
 
+  test("a question's goodbye names it by its header, with no Allowed", () {
+    final q = _ask('question', questions: [_q('Which music source should play?', header: 'Music source')]);
+    final flat = {...q['ask'] as Map<String, dynamic>, ...q}..remove('ask');
+    final (title, sub, _, _) = endText({'how': 'terminal', 'result': 'Allowed'}, flat);
+    expect(title, 'Answered on the PC');
+    expect(sub, 'Music source');
+  });
+
   group('permission', () {
     testWidgets('Allow, and the header', (tester) async {
       final sent = <String>[];
@@ -278,6 +286,53 @@ void main() {
       s = _state([], [_ask('permission', always: false)]);
       await _card(tester, s);
       expect(find.byKey(const ValueKey('ask-always')), findsNothing, reason: 'no rule to add');
+    });
+
+    testWidgets('Always allow shows its whole scope; a long one gives way in the middle', (tester) async {
+      Future<String> picked(List<Map<String, dynamic>> scopes, {int pick = 1, String risk = 'safe'}) async {
+        await _card(tester, _state([], [_ask('permission', scopes: scopes, risk: risk)]));
+        if (pick > 0) {
+          await tester.tap(find.byKey(const ValueKey('ask-scopes')));
+          await tester.pump();
+          await tester.tap(find.byKey(ValueKey('ask-scope-$pick')));
+          await tester.pump();
+        }
+        final text = find.descendant(of: find.byKey(const ValueKey('ask-always')), matching: find.byType(Text));
+        expect(tester.renderObject<RenderParagraph>(text).didExceedMaxLines, isFalse, reason: 'never cut at the end');
+        return tester.widget<Text>(text).data!;
+      }
+
+      expect(await picked(_scopes), 'Always allow cargo build:*');
+      expect(await picked([{'index': 1, 'label': 'cargo test:*', 'detail': 'Any cargo test'}], pick: 0), 'Always allow cargo test:*');
+      expect(await picked([{'index': 1, 'label': 'rm:*', 'detail': 'Any rm'}], pick: 0, risk: 'danger'), 'Always allow rm:*');
+      expect(find.text('Open on PC'), findsOneWidget, reason: 'room enough: spelled out');
+      const dir = '/home/user/Projects/Personal/mira/crates/mira-daemon/src/integrations/ask';
+      final t = await picked([_scopes.first, {'index': 3, 'label': 'Allow access to $dir', 'detail': 'Read and edit there in this project'}]);
+      expect(t, startsWith('Allow access to /home'));
+      expect(t, contains('…'));
+      expect(t, endsWith('/ask'), reason: 'the last folder stays');
+      expect(find.text('Open on PC'), findsNothing, reason: 'short of room: Open on PC is only its icon');
+      expect(find.byKey(const ValueKey('ask-pc')), findsOneWidget);
+    });
+
+    testWidgets('a long scope list stays inside the card, under the ring', (tester) async {
+      const dirs = '/home/user/Projects/Personal/mira/crates/mira-daemon/src, /home/user/Projects/Personal/mira/mobile/lib/widgets, /home/user/Projects/Personal/website/src/pages';
+      await _card(tester, _state([], [_ask('permission', scopes: [_scopes.first, {'index': 3, 'label': 'Allow access to $dirs', 'detail': 'Read and edit there in this project, $dirs'}])]));
+      await tester.tap(find.byKey(const ValueKey('ask-scopes')));
+      await tester.pump();
+      final menu = tester.getRect(find.byKey(const ValueKey('ask-scope-menu')));
+      final card = tester.getRect(find.byKey(const ValueKey('ask-card')));
+      expect(menu.top, greaterThanOrEqualTo(tester.getRect(find.byKey(const ValueKey('ask-timer'))).bottom), reason: 'the ring and ✕ stay in sight');
+      expect(menu.bottom, lessThanOrEqualTo(card.bottom));
+      expect(menu.left, greaterThanOrEqualTo(card.left));
+      for (final p in tester.widgetList<RichText>(find.descendant(of: find.byKey(const ValueKey('ask-scope-1')), matching: find.byType(RichText)))) {
+        expect(p.maxLines, 2, reason: 'a row is at most two lines');
+      }
+      await tester.drag(find.byKey(const ValueKey('ask-scope-menu')), const Offset(0, -300));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('ask-scope-1')), warnIfMissed: false);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('ask-scope-menu')), findsNothing, reason: 'its last row scrolls into reach');
     });
 
     testWidgets('Open on PC without the layer hands over at once', (tester) async {
@@ -444,6 +499,38 @@ void main() {
     expect(out, greaterThan(8), reason: 'Back: it leaves to the right');
     expect(inc, lessThan(0));
     expect(out - inc, greaterThan(16));
+  });
+
+  testWidgets('steps never cross-fade, and a step chip never blinks empty', (tester) async {
+    final s = _state([], [
+      _ask('question', questions: [_q('Where should the undo history live?', header: 'Storage'), _q('What should one undo step cover?', header: 'Scope')]),
+    ]);
+    await _card(tester, s, width: 680);
+    const one = 'Where should the undo history live?', two = 'What should one undo step cover?';
+    double op(String t) => tester.widget<Opacity>(find.ancestor(of: find.text(t), matching: find.byType(Opacity)).first).opacity;
+    double contrast(Color a, Color b) {
+      final (x, y) = (a.computeLuminance(), b.computeLuminance());
+      return x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05);
+    }
+
+    await tester.tap(find.byKey(const ValueKey('ask-opt-React')));
+    await tester.pump(const Duration(milliseconds: 250));
+    var both = 0;
+    for (var f = 0; f < 24; f++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (find.text(one).evaluate().isNotEmpty && find.text(two).evaluate().isNotEmpty) {
+        both++;
+        expect(op(one) == 0 || op(two) == 0, isTrue, reason: 'frame $f: ${op(one)} / ${op(two)}');
+      }
+      for (final i in [0, 1]) {
+        final chip = find.byKey(ValueKey('ask-stepchip-$i'));
+        final bg = (tester.widget<DecoratedBox>(find.descendant(of: chip, matching: find.byType(DecoratedBox)).first).decoration as BoxDecoration).color!;
+        final fg = tester.widget<RichText>(find.descendant(of: chip, matching: find.byType(RichText))).text.style!.color!;
+        expect(contrast(Color.alphaBlend(fg, bg), bg), greaterThan(2.5), reason: 'chip $i readable at frame $f');
+      }
+    }
+    expect(both, greaterThan(5), reason: 'the switch was seen');
+    expect(op(two), 1);
   });
 
   testWidgets('plan approval', (tester) async {
@@ -625,6 +712,48 @@ void main() {
       final card = tester.getRect(find.byKey(const ValueKey('ask-card')));
       final allow = tester.getRect(find.byKey(const ValueKey('ask-allow')));
       expect(card.bottom - allow.bottom, closeTo(14, 1), reason: 'no empty space under the buttons');
+    });
+
+    testWidgets('a preview opens to see all on a short spring', (tester) async {
+      final a = _ask('permission', tool: 'Write', preview: '@@ 41 41\n- old\n+ new\n+ more', risk: '', riskLabel: '');
+      a['file'] = 'admin/src/Settings.tsx';
+      await _layer(tester, _state([], [a]));
+      await _run(tester);
+      await tester.tap(find.byKey(const ValueKey('ask-diff')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      final w = tester.getSize(find.byKey(const ValueKey('ask-card'))).width;
+      expect(w, greaterThan(601));
+      expect(w, lessThan(779), reason: 'on its way, not snapped');
+      await _run(tester, 400);
+      expect(tester.getSize(find.byKey(const ValueKey('ask-card'))).width, closeTo(780, 0.5));
+    });
+
+    testWidgets('an ask ended on the PC folds exactly as it stood', (tester) async {
+      final edit = _ask('permission', id: 'a', since: 100, tool: 'Edit', preview: '@@ 1 1\n- a\n+ b\n+ c\n+ d\n+ e\n+ f\n+ g', risk: '', riskLabel: '');
+      edit['file'] = 'lib/x.dart';
+      final b = _ask('permission', id: 'b', since: 101, project: 'website', agent: 'codex');
+      final c = _ask('permission', id: 'c', since: 102, project: 'notes', agent: 'opencode');
+      final s = _state([], [edit, b, c]);
+      await _layer(tester, s);
+      await _run(tester);
+      await tester.tap(find.byKey(const ValueKey('ask-diff')));
+      await _run(tester, 600);
+      expect(find.text('3 waiting'), findsOneWidget);
+      s.applyMessage({'AgentQueue': {'asks': [b, c], 'ended': [{'id': 'a', 'how': 'terminal', 'result': 'Allowed', 'at': 1}]}});
+      for (var ms = 50; ms <= 1100; ms += 50) {
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(find.text('3 waiting'), findsOneWidget, reason: 'the count holds until the fold is done ($ms ms)');
+        expect(find.text('2 waiting'), findsNothing);
+        if (ms < 500) {
+          final gone = find.byKey(const ValueKey('l-leaving'));
+          expect(find.descendant(of: gone, matching: find.byKey(const ValueKey('ask-later'))), findsOneWidget, reason: 'its ✕ stays ($ms ms)');
+          expect(find.descendant(of: gone, matching: find.textContaining('tap to shrink', findRichText: true)), findsOneWidget, reason: 'still opened ($ms ms)');
+        }
+      }
+      await _run(tester, 1500);
+      expect(find.text('2 waiting'), findsOneWidget, reason: 'then the stack advances');
+      expect(find.text('Codex · website'), findsOneWidget);
     });
 
     testWidgets('from the AI widget: it lights up first, then grows into the card', (tester) async {

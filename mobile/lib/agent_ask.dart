@@ -10,6 +10,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -50,6 +51,51 @@ abstract final class A {
     border: Border.all(color: edge),
     boxShadow: const [BoxShadow(color: Color(0x8C000000), blurRadius: 60, offset: Offset(0, 24))],
   );
+}
+
+/// A short spring as a curve (stiffness 520, damping ratio 0.86: settled
+/// in about 0.3 s), so a size change (a preview opened to see all, or
+/// shrunk) moves like the card's other springs instead of snapping.
+class AskSpring extends Curve {
+  const AskSpring();
+  static const duration = Duration(milliseconds: 300);
+  static final _sim = SpringSimulation(SpringDescription.withDampingRatio(mass: 1, stiffness: 520, ratio: 0.86), 0, 1, 0);
+
+  @override
+  double transformInternal(double t) => _sim.x(t * duration.inMilliseconds / 1000);
+}
+
+/// [body] after [head] in one line of [maxWidth]: whole if it fits, else
+/// with its middle cut ("Allow access to /home/…/mira/src"). A scope's
+/// start and end say which it is (the tool, the last folders); the head
+/// ("Always allow") always shows.
+String fitMiddle(String head, String body, double maxWidth, TextStyle style, {TextScaler scaler = TextScaler.noScaling}) {
+  final p = TextPainter(textDirection: TextDirection.ltr, textScaler: scaler, maxLines: 1);
+  bool fits(String t) {
+    p
+      ..text = TextSpan(text: t, style: style)
+      ..layout();
+    return p.width <= maxWidth;
+  }
+
+  // More of the end than the start: a path's last folders, a rule's ":*".
+  String cut(int keep) {
+    final front = (keep * 0.4).floor();
+    return '$head${body.substring(0, front)}…${body.substring(body.length - (keep - front))}';
+  }
+
+  try {
+    if (body.isEmpty || fits('$head$body')) return '$head$body';
+    if (!fits(cut(0))) return cut(0);
+    var (lo, hi) = (0, body.length - 1);
+    while (lo < hi) {
+      final mid = (lo + hi + 1) ~/ 2;
+      fits(cut(mid)) ? lo = mid : hi = mid - 1;
+    }
+    return cut(lo);
+  } finally {
+    p.dispose();
+  }
 }
 
 String agentName(Map a) => switch ('${a['agent'] ?? 'claude'}') {
@@ -429,12 +475,16 @@ class _AgentAskCardState extends State<AgentAskCard> {
     child: Row(children: [for (final (i, w) in children.indexed) ...[if (i > 0 && w is! Spacer) const SizedBox(width: 8), w]]),
   );
 
-  Widget _pcButton() => _Btn(
-    key: const ValueKey('ask-pc'),
-    label: 'Open on PC',
-    icon: Icons.desktop_windows_outlined,
-    style: _B.ghost,
-    onTap: _openOnPc,
+  /// [compact]: only its icon, to leave the row's room to the scope.
+  Widget _pcButton({bool compact = false}) => Semantics(
+    label: compact ? 'Open on PC' : null,
+    child: _Btn(
+      key: const ValueKey('ask-pc'),
+      label: compact ? '' : 'Open on PC',
+      icon: Icons.desktop_windows_outlined,
+      style: _B.ghost,
+      onTap: _openOnPc,
+    ),
   );
 
   /// The text field of [e], with the mic when the phone can dictate.
@@ -619,10 +669,12 @@ class _AgentAskCardState extends State<AgentAskCard> {
                 ),
               ])
             else
-              // The right group packs to the right; "Always allow …" gives
-              // way (ellipsis) when a scope's name is long.
-              _actions([
-                _pcButton(),
+              // The right group packs to the right. "Always allow …" takes
+              // the room it needs: when the row is short, Open on PC shrinks
+              // to its icon first, then the scope gives way in its middle.
+              LayoutBuilder(
+                builder: (context, c) => _actions([
+                _pcButton(compact: !_actionsFit(context, c.maxWidth - 32, scopes, risky)),
                 Expanded(
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -652,21 +704,52 @@ class _AgentAskCardState extends State<AgentAskCard> {
                   ),
                 ),
               ]),
+              ),
           ],
         ),
+        // Above the split button, kept inside the card between the header
+        // (the ring and ✕ end 43 dp down and stay in sight) and the top of
+        // the buttons (58 dp up); a long list scrolls. The card clips:
+        // anything outside it would be cut off.
         if (_scopesOpen)
-          Positioned(right: 16, bottom: 64, child: _scopeMenu(scopes)),
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 46, 16, 58),
+              child: Align(alignment: Alignment.bottomRight, child: _scopeMenu(scopes)),
+            ),
+          ),
       ],
     );
+  }
+
+  /// Whether the permission buttons fit in [room] with "Open on PC" spelled
+  /// out and the chosen scope whole.
+  bool _actionsFit(BuildContext context, double room, List<Map<String, dynamic>> scopes, bool risky) {
+    double w(String label, {IconData? icon, _B style = _B.plain, _Split? split}) => _Btn.widthOf(context, label, icon: icon, style: style, split: split);
+    var need = w('Open on PC', icon: Icons.desktop_windows_outlined, style: _B.ghost) + 8 + w('Deny…') + 8 + w(risky ? 'Allow once' : 'Allow');
+    if (scopes.isNotEmpty || a['can_always'] == true) {
+      final label = scopes.isEmpty ? 'Always allow' : alwaysLabel('${scopes[_scope.clamp(0, scopes.length - 1)]['label'] ?? ''}');
+      need += 8 + (scopes.length > 1 ? w(label, split: _Split.left) + 1 + w('', icon: Icons.keyboard_arrow_down_rounded, split: _Split.right) : w(label));
+    }
+    return need <= room;
   }
 
   /// What "Always allow" says for a scope: plain for the narrowest (this
   /// exact command), else the rule it adds ("Always allow rm:*").
   static String alwaysLabel(String scope) {
-    if (scope.isEmpty || scope.startsWith('This exact') || scope.startsWith('These ')) return 'Always allow';
-    if (scope.startsWith('Allow ') || scope.startsWith('Switch to ')) return scope;
-    if (scope.startsWith('Every ')) return 'Always allow every ${scope.substring(6)}';
-    return 'Always allow $scope';
+    final (head, body) = alwaysParts(scope);
+    return '$head$body';
+  }
+
+  /// [alwaysLabel] as the words that always show and the scope that may
+  /// give way in its middle when the button is short of room.
+  static (String, String) alwaysParts(String scope) {
+    if (scope.isEmpty || scope.startsWith('This exact') || scope.startsWith('These ')) return ('Always allow', '');
+    for (final h in const ['Allow access to ', 'Allow ', 'Switch to ']) {
+      if (scope.startsWith(h)) return (h, scope.substring(h.length));
+    }
+    if (scope.startsWith('Every ')) return ('Always allow every ', scope.substring(6));
+    return ('Always allow ', scope);
   }
 
   /// "Always allow ▾": the narrowest of the agent's suggestions; the arrow
@@ -674,10 +757,11 @@ class _AgentAskCardState extends State<AgentAskCard> {
   Widget _always(List<Map<String, dynamic>> scopes) {
     if (scopes.isEmpty) return _Btn(key: const ValueKey('ask-always'), label: 'Always allow', onTap: () => _send('AlwaysAllow'));
     final s = scopes[_scope.clamp(0, scopes.length - 1)];
-    final label = alwaysLabel('${s['label'] ?? ''}');
+    final (head, body) = alwaysParts('${s['label'] ?? ''}');
     final main = _Btn(
       key: const ValueKey('ask-always'),
-      label: label,
+      label: '$head$body',
+      keep: head.length,
       split: scopes.length > 1 ? _Split.left : null,
       onTap: () => _send({'AlwaysAllowAt': s['index']}),
     );
@@ -704,14 +788,16 @@ class _AgentAskCardState extends State<AgentAskCard> {
   Widget _scopeMenu(List<Map<String, dynamic>> scopes) => Container(
     key: const ValueKey('ask-scope-menu'),
     width: 290,
-    padding: const EdgeInsets.all(6),
+    clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
       color: const Color(0xFF2C2C30),
       borderRadius: BorderRadius.circular(18),
       border: Border.all(color: A.hair),
       boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 34, offset: Offset(0, 14))],
     ),
-    child: Column(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.all(6),
+      child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final (i, s) in scopes.indexed)
@@ -721,6 +807,8 @@ class _AgentAskCardState extends State<AgentAskCard> {
             sub: '${s['detail']}',
             on: i == _scope,
             flat: true,
+            // A long path stays a row, not a wall of text.
+            lines: 2,
             // Only picks: the split button sends it.
             onTap: () {
               Fb.tick();
@@ -731,6 +819,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
             },
           ),
       ],
+      ),
     ),
   );
 
@@ -810,15 +899,19 @@ class _AgentAskCardState extends State<AgentAskCard> {
                 // 24 dp each. Linear switcher curves and the ease applied
                 // here per side: a front-loaded curve run in reverse kept
                 // the outgoing step still until the end, so both titles sat
-                // at one x. The fades overlap only in the middle.
+                // at one x. Staggered, never crossed: the outgoing step is
+                // gone (opacity 0) by 40 %, only then the incoming rises;
+                // two half-faded titles over each other read as a smudge.
                 final incoming = child.key == ValueKey('ask-step-$_step');
+                const gap = 0.4;
                 return AnimatedBuilder(
                   animation: t,
                   builder: (context, c) {
                     final p = incoming ? t.value : 1 - t.value;
-                    final k = const Cubic(0.25, 0.8, 0.25, 1).transform(p);
+                    final q = incoming ? ((p - gap) / (1 - gap)).clamp(0.0, 1.0) : (p / gap).clamp(0.0, 1.0);
+                    final k = const Cubic(0.25, 0.8, 0.25, 1).transform(q);
                     final dx = incoming ? 24 * _dir * (1 - k) : -24 * _dir * k;
-                    final o = incoming ? ((p - 0.3) / 0.7).clamp(0.0, 1.0) : 1 - (p / 0.6).clamp(0.0, 1.0);
+                    final o = incoming ? Curves.easeOut.transform(q) : 1 - q;
                     return Opacity(opacity: o, child: Transform.translate(offset: Offset(dx, 0), child: c));
                   },
                   child: child,
@@ -1143,8 +1236,42 @@ enum _Split { left, right }
 
 /// A 44 dp pill button.
 class _Btn extends StatefulWidget {
-  const _Btn({super.key, required this.label, this.icon, required this.onTap, this.style = _B.plain, this.grow = false, this.split});
+  const _Btn({super.key, required this.label, this.icon, required this.onTap, this.style = _B.plain, this.grow = false, this.split, this.keep});
   final String label;
+
+  /// Set: the first [keep] characters always show, the rest gives way in
+  /// its middle (see [fitMiddle]) instead of being cut at the end.
+  final int? keep;
+
+  static const textStyle = TextStyle(fontFamily: W.sans, fontSize: 14.5, fontWeight: FontWeight.w600);
+
+  static (double, double) _pads(_B style, _Split? split) {
+    if (split == _Split.left) return (18, 14);
+    final pad = switch ((style, split)) {
+      (_, _Split.right) => 12.0,
+      (_B.ghost, _) => 10.0,
+      _ => 18.0,
+    };
+    return (pad, pad);
+  }
+
+  /// The width a button needs to show all of [label].
+  static double widthOf(BuildContext context, String label, {IconData? icon, _B style = _B.plain, _Split? split}) {
+    final (l, r) = _pads(style, split);
+    var w = l + r;
+    if (icon != null) w += label.isEmpty ? 20 : 16 + 6;
+    if (label.isNotEmpty) {
+      final p = TextPainter(
+        text: TextSpan(text: label, style: DefaultTextStyle.of(context).style.merge(textStyle)),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      w += p.width.ceilToDouble() + 1;
+      p.dispose();
+    }
+    return w;
+  }
   final IconData? icon;
   final VoidCallback? onTap;
   final _B style;
@@ -1172,11 +1299,9 @@ class _BtnState extends State<_Btn> {
       _Split.right => BorderRadius.horizontal(right: r),
       null => BorderRadius.all(r),
     };
-    final pad = switch ((widget.style, widget.split)) {
-      (_, _Split.right) => 12.0,
-      (_B.ghost, _) => 10.0,
-      _ => 18.0,
-    };
+    final (padL, padR) = _Btn._pads(widget.style, widget.split);
+    final style = _Btn.textStyle.copyWith(color: fg);
+    final keep = widget.keep;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapDown: widget.onTap == null ? null : (_) => setState(() => _down = true),
@@ -1191,7 +1316,7 @@ class _BtnState extends State<_Btn> {
           opacity: widget.onTap == null ? 0.4 : 1,
           child: Container(
             height: 44,
-            padding: EdgeInsets.only(left: widget.split == _Split.left ? 18 : pad, right: widget.split == _Split.left ? 14 : pad),
+            padding: EdgeInsets.only(left: padL, right: padR),
             decoration: BoxDecoration(color: bg, borderRadius: radius),
             child: Row(
               mainAxisSize: widget.grow ? MainAxisSize.max : MainAxisSize.min,
@@ -1199,14 +1324,24 @@ class _BtnState extends State<_Btn> {
               children: [
                 if (widget.icon != null) ...[Icon(widget.icon, size: widget.label.isEmpty ? 20 : 16, color: fg), if (widget.label.isNotEmpty) const SizedBox(width: 6)],
                 if (widget.label.isNotEmpty)
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontFamily: W.sans, fontSize: 14.5, fontWeight: FontWeight.w600, color: fg),
+                  Flexible(
+                    child: keep == null || keep >= widget.label.length
+                        ? Text(widget.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style)
+                        : LayoutBuilder(
+                            builder: (context, c) => Text(
+                              fitMiddle(
+                                widget.label.substring(0, keep),
+                                widget.label.substring(keep),
+                                c.maxWidth,
+                                DefaultTextStyle.of(context).style.merge(style),
+                                scaler: MediaQuery.textScalerOf(context),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: style,
+                            ),
+                          ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1265,18 +1400,35 @@ class _StepChip extends StatelessWidget {
   final String label;
   final bool on, done;
 
+  static double _contrast(Color a, Color b) {
+    final (x, y) = (a.computeLuminance(), b.computeLuminance());
+    return x > y ? (x + 0.05) / (y + 0.05) : (y + 0.05) / (x + 0.05);
+  }
+
+  // The fill fades between dark and white; the words take whichever of
+  // their two colours stands out more from the fill at that moment, so
+  // they always read (switched at once, black on a still-dark pill or
+  // light on a still-white one, the chip blinked empty for a few frames).
   @override
-  Widget build(BuildContext context) => AnimatedContainer(
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(end: on ? 1 : 0),
     duration: W.quick,
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-    decoration: BoxDecoration(color: on ? Colors.white : A.raised, borderRadius: BorderRadius.circular(999)),
-    child: Text.rich(
-      TextSpan(children: [
-        if (done) const TextSpan(text: '✓ ', style: TextStyle(color: A.green)),
-        TextSpan(text: label),
-      ]),
-      style: W.body(11.5, color: on ? Colors.black : (done ? W.ink : A.ink3), weight: on ? FontWeight.w600 : FontWeight.w400),
-    ),
+    builder: (context, v, _) {
+      final bg = Color.lerp(A.raised, Colors.white, v)!;
+      final off = done ? W.ink : A.ink3;
+      final light = _contrast(Colors.black, bg) >= _contrast(Color.alphaBlend(off, bg), bg);
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
+        child: Text.rich(
+          TextSpan(children: [
+            if (done) const TextSpan(text: '✓ ', style: TextStyle(color: A.green)),
+            TextSpan(text: label),
+          ]),
+          style: W.body(11.5, color: light ? Colors.black : off, weight: light ? FontWeight.w600 : FontWeight.w400),
+        ),
+      );
+    },
   );
 }
 
@@ -1317,9 +1469,12 @@ class _RingPainter extends CustomPainter {
 
 /// An answer to pick: tick (or checkbox), label, description.
 class _Option extends StatefulWidget {
-  const _Option({super.key, required this.label, required this.sub, required this.on, required this.onTap, this.multi = false, this.recommended = false, this.flat = false});
+  const _Option({super.key, required this.label, required this.sub, required this.on, required this.onTap, this.multi = false, this.recommended = false, this.flat = false, this.lines});
   final String label, sub;
   final bool on, multi, recommended, flat;
+
+  /// Most lines for the label and for the description (null: all).
+  final int? lines;
   final VoidCallback onTap;
 
   @override
@@ -1379,9 +1534,15 @@ class _OptionState extends State<_Option> {
                             style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600, letterSpacing: 0.4, color: A.amber),
                           ),
                       ]),
+                      maxLines: widget.lines,
+                      overflow: widget.lines == null ? null : TextOverflow.ellipsis,
                       style: W.body(14, color: W.ink, weight: FontWeight.w600),
                     ),
-                    if (widget.sub.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 1), child: Text(widget.sub, style: W.body(12, color: A.ink3))),
+                    if (widget.sub.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Text(widget.sub, maxLines: widget.lines, overflow: widget.lines == null ? null : TextOverflow.ellipsis, style: W.body(12, color: A.ink3)),
+                      ),
                   ],
                 ),
               ),
@@ -1439,7 +1600,12 @@ class _CmdBlock extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(16), border: Border.all(color: A.hair)),
-      child: full
+      // Opening and shrinking move on the card's short spring.
+      child: AnimatedSize(
+        duration: AskSpring.duration,
+        curve: const AskSpring(),
+        alignment: Alignment.topCenter,
+        child: full
           ? body
           : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 6 * 12.5 * 1.55),
@@ -1454,6 +1620,7 @@ class _CmdBlock extends StatelessWidget {
                 child: SingleChildScrollView(child: body),
               ),
             ),
+      ),
     );
   }
 }
@@ -1527,10 +1694,15 @@ class AskDiff extends StatelessWidget {
               ],
             ),
           ),
-          if (full)
-            Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows))
-          else
-            ConstrainedBox(
+          // "Tap to see all" / "tap to shrink" move on the card's short
+          // spring instead of snapping.
+          AnimatedSize(
+            duration: AskSpring.duration,
+            curve: const AskSpring(),
+            alignment: Alignment.topCenter,
+            child: full
+                ? Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows))
+                : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 4 * 12 * 1.6 + 8),
               child: ClipRect(
                 child: SingleChildScrollView(
@@ -1540,6 +1712,7 @@ class AskDiff extends StatelessWidget {
                 ),
               ),
             ),
+          ),
         ],
       ),
     );

@@ -452,6 +452,12 @@ class WControl extends StatelessWidget {
       final d = math.min(c.maxWidth, c.maxHeight);
       final round = this.round ?? (c.maxWidth - c.maxHeight).abs() < 4;
       final fg = on ? onColor : Colors.white;
+      // A tall pill (e.g. 1x2 cells) is too narrow for icon + text side by
+      // side: the label got squeezed to one letter. Stack them instead; the
+      // 1.3 margin keeps near-square and wide shapes on the row layout.
+      final tall = !round && c.maxHeight > c.maxWidth * 1.3;
+      final labelColor = on ? Colors.black : W.ink;
+      final subColor = on ? Colors.black54 : W.ink3;
       final body = AnimatedContainer(
         duration: W.medium,
         curve: W.ease,
@@ -464,6 +470,20 @@ class WControl extends StatelessWidget {
         ),
         child: round
             ? Center(child: Icon(icon, color: fg, size: (d * 0.4).clamp(18, 40)))
+            : tall
+            ? Padding(
+                padding: EdgeInsets.symmetric(horizontal: d * 0.12, vertical: d * 0.18),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, color: fg, size: (d * 0.38).clamp(18, 34)),
+                    SizedBox(height: d * 0.12),
+                    // Two lines so "Push to talk"-style names wrap rather than vanish.
+                    Text(label, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: W.title(14, color: labelColor)),
+                    if (sub != null) Text(sub!, maxLines: 1, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis, style: W.body(12, color: subColor)),
+                  ],
+                ),
+              )
             : Padding(
                 padding: EdgeInsets.symmetric(horizontal: d * 0.18),
                 child: Row(
@@ -475,8 +495,8 @@ class WControl extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14, color: on ? Colors.black : W.ink)),
-                          if (sub != null) Text(sub!, maxLines: 1, style: W.body(12, color: on ? Colors.black54 : W.ink3)),
+                          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(14, color: labelColor)),
+                          if (sub != null) Text(sub!, maxLines: 1, style: W.body(12, color: subColor)),
                         ],
                       ),
                     ),

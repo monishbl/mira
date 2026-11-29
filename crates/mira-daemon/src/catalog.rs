@@ -397,10 +397,12 @@ pub fn items() -> Vec<Item> {
             button("Copy", "copy", hotkey("ctrl+c")),
         ),
         // Discord's own default keybinds (change them in the action builder
-        // if you set global keybinds in Discord).
+        // if you set global keybinds in Discord). Named "(keybind)" so they
+        // are not confused with the live discord:mute/deafen toggles below;
+        // the ids stay as they are because saved layouts reference them.
         item(
             "discord_mute",
-            "Discord mute",
+            "Discord mute (keybind)",
             "Discord",
             1,
             1,
@@ -408,7 +410,7 @@ pub fn items() -> Vec<Item> {
         ),
         item(
             "discord_deafen",
-            "Discord deafen",
+            "Discord deafen (keybind)",
             "Discord",
             1,
             1,

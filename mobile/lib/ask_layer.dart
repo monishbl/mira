@@ -51,16 +51,22 @@ enum _Phase { none, capsule, beat, card, leaving, chip, waiting }
 
 /// An ask that ended elsewhere while its card was in front, folding to its
 /// one-line result: frozen as it last stood (header, clock, place in the
-/// stack, the cards peeking behind it).
+/// stack, the cards peeking behind it, a preview opened to see all).
 class _Gone {
-  _Gone({required this.ask, required this.end, required this.from, required this.pos, required this.total, required this.behind, required this.clock});
+  _Gone({required this.ask, required this.end, required this.from, required this.pos, required this.total, required this.behind, required this.clock, required this.expanded});
   final Map<String, dynamic> ask;
   final Map<String, dynamic>? end;
   final Rect from;
   final int pos, total;
   final List<Map<String, dynamic>> behind;
   final (int, int, int) clock;
+  final bool expanded;
 }
+
+/// When in the goodbye (0..1 of its 1.8 s) the card has folded to its
+/// line: until then everything stays as it stood, then the next card
+/// slides in.
+const _folded = 0.65;
 
 /// How an ask that was on screen ended, for its one-line goodbye.
 /// It names the action as the card did: the command, or for an edit the
@@ -76,6 +82,19 @@ class _Gone {
     _ => '${ask['title'] ?? ''}',
   };
   final short = what.length > 44 ? '${what.substring(0, 43)}…' : what;
+  // A question has no allow or deny (the PC reports its answer as
+  // "Allowed"): it is named by its headers ("Music source"), as its step
+  // chips were, else by its first question.
+  if (ask['kind'] == 'question') {
+    final heads = [for (final q in (ask['questions'] as List? ?? const [])) '${q['header'] ?? ''}'.trim()]..removeWhere((h) => h.isEmpty);
+    final name = heads.isEmpty ? short : heads.join(' · ');
+    return switch ('${end?['how'] ?? 'terminal'}') {
+      'answered' => ('Answered on another phone', name, Icons.check_rounded, A.green),
+      'timeout' || 'handoff' => ('Back in the terminal — nothing was decided', name, Icons.undo_rounded, A.amber),
+      'gone' => ('${agentName(ask)} stopped asking', name, Icons.close_rounded, A.ink2),
+      _ => ('Answered on the PC', name, Icons.check_rounded, A.green),
+    };
+  }
   final result = '${end?['result'] ?? ''}';
   String sub(String r) => r.isEmpty ? short : '$r · $short';
   return switch ('${end?['how'] ?? 'terminal'}') {
@@ -298,6 +317,10 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
   late final _goneT = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800));
   late final _chipFade = AnimationController(vsync: this, duration: const Duration(milliseconds: 250), value: 1);
   late final _dragBack = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+
+  /// 0..1: the card widening to the screen for a preview shown whole (on
+  /// the same short spring as the preview's height).
+  late final _grow = AnimationController(vsync: this, duration: AskSpring.duration);
   double _drag = 0, _dragFrom = 0;
   int _slideDir = 1;
   Timer? _hold, _chipTimer, _slideDelay;
@@ -337,7 +360,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
     _hold?.cancel();
     _chipTimer?.cancel();
     _slideDelay?.cancel();
-    for (final c in [_cap, _frame, _content, _dim, _slide, _leave, _goneT, _chipFade, _dragBack]) {
+    for (final c in [_cap, _frame, _content, _dim, _slide, _leave, _goneT, _chipFade, _dragBack, _grow]) {
       c.dispose();
     }
     _typing.dispose();
@@ -373,6 +396,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
       _opened = false;
       _front = null;
       _expanded = false;
+      _grow.value = 0;
       _gone = null;
       _keys.removeWhere((id, _) => !_has(id));
     }
@@ -477,6 +501,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
     _snap = vis.first;
     _closing = false;
     _expanded = false;
+    _grow.value = 0;
     _content.value = 0;
     _slide.value = 1;
     _drag = 0;
@@ -607,6 +632,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
       total: _shownTotal,
       behind: _shownBehind,
       clock: askClock(s, a, got: _gotAt[id], now: askNow()),
+      expanded: _expanded,
     );
     Fb.tick();
     if (next == null) {
@@ -615,8 +641,9 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
         ..removeListener(_leaveDim)
         ..addListener(_leaveDim);
     } else {
-      // Once the old card has shrunk to its line.
-      _next(next.$1, next.$2, delay: const Duration(milliseconds: 600), quiet: true);
+      // Once the old card has folded to its line: till then its badge
+      // count and pager stay as they stood (see _layers).
+      _next(next.$1, next.$2, delay: _goneT.duration! * _folded, quiet: true);
     }
     final gone = _gone;
     _goneT.forward(from: 0).whenComplete(() {
@@ -646,6 +673,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
     _slideDir = dir;
     _drag = 0;
     _expanded = false;
+    _grow.value = 0;
     _content.value = 1;
     _slide.value = 0;
     _slideDelay?.cancel();
@@ -730,7 +758,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
           builder: (context, c) {
             _screen = c.biggest;
             return AnimatedBuilder(
-              animation: Listenable.merge([_cap, _frame, _content, _dim, _slide, _leave, _goneT, _chipFade]),
+              animation: Listenable.merge([_cap, _frame, _content, _dim, _slide, _leave, _goneT, _chipFade, _grow]),
               builder: (context, _) => Stack(children: _layers(context, s)),
             );
           },
@@ -743,6 +771,12 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
     final mq = MediaQuery.of(context);
     final vis = _visible;
     final d = _dim.value;
+    // A front card that ended folds as it stood: until the next one slides
+    // in, the badge and pager still count it.
+    final g = _gone;
+    final held = g != null && (_slideDelay?.isActive ?? false);
+    final n = held ? g.total : vis.length;
+    bool on(int j) => held ? j == g.pos : vis[j]['id'] == _front;
     return [
       // Home dims to ~38 % under the scrim (the app scales it back).
       if (d > 0) Positioned.fill(key: const ValueKey('l-dim'), child: IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: 0.715 * d.clamp(0, 1))))),
@@ -754,14 +788,14 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
       if (_phase == _Phase.card && _fromCapsule && !_closing && _frame.value < 0.3) _capsule(s, fade: 1 - _frame.value / 0.3, bare: true),
       if (_gone != null && (_phase == _Phase.card || _phase == _Phase.leaving)) ..._leaving(context, mq),
       if (_phase == _Phase.chip) ..._chip(),
-      if (_phase == _Phase.card && !_closing && vis.length > 1) ...[
+      if (_phase == _Phase.card && !_closing && n > 1) ...[
         Positioned(
           key: const ValueKey('l-badge'),
           top: 10,
           right: 12 + mq.padding.right,
           child: Opacity(
             opacity: _content.value.clamp(0, 1),
-            child: _Badge(vis.length),
+            child: _Badge(n),
           ),
         ),
         if (!_docked(mq))
@@ -776,13 +810,13 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
                 key: const ValueKey('ask-pager'),
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  for (final a in vis)
+                  for (var j = 0; j < n; j++)
                     AnimatedContainer(
                       duration: W.quick,
                       margin: const EdgeInsets.symmetric(horizontal: 3),
-                      width: a['id'] == _front ? 18 : 6,
+                      width: on(j) ? 18 : 6,
                       height: 6,
-                      decoration: BoxDecoration(color: a['id'] == _front ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
+                      decoration: BoxDecoration(color: on(j) ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(3)),
                     ),
                 ],
               ),
@@ -843,16 +877,14 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
   double _width(Map<String, dynamic> a, MediaQueryData mq, {required bool docked}) {
     final room = _screen.width - mq.padding.left - mq.padding.right - 20;
     final kind = a['kind'];
-    final w = _expanded
-        ? room
-        : docked
+    final w = docked
         ? A.wide
         : kind == 'plan'
         ? A.plan
         : kind == 'question' && ((a['questions'] as List?)?.length ?? 0) > 1
         ? A.wide
         : A.width;
-    return w.clamp(0, room).toDouble();
+    return lerpDouble(w.clamp(0, room).toDouble(), room, _grow.value)!;
   }
 
   List<Widget> _card(BuildContext context, DeckState s, MediaQueryData mq, List<Map<String, dynamic>> vis) {
@@ -891,7 +923,11 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
       docked: docked,
       typing: _typing,
       expanded: _expanded,
-      onExpand: (v) => setState(() => _expanded = v),
+      onExpand: (v) {
+        _expanded = v;
+        _grow.animateTo(v ? 1 : 0, curve: const AskSpring());
+        setState(() {});
+      },
       onLater: _later,
       onOpenOnPc: _toPc,
     );
@@ -1055,7 +1091,19 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
                       height: from.height,
                       child: Opacity(
                         opacity: before,
-                        child: AgentAskCard(key: _keyOf(a['id'] as String), state: _s!, ask: a, framed: true, pos: g.pos, total: g.total, frozen: g.clock),
+                        // Its ✕ stays drawn (the layer above takes no
+                        // taps), and a preview opened to see all stays so.
+                        child: AgentAskCard(
+                          key: _keyOf(a['id'] as String),
+                          state: _s!,
+                          ask: a,
+                          framed: true,
+                          pos: g.pos,
+                          total: g.total,
+                          frozen: g.clock,
+                          expanded: g.expanded,
+                          onLater: () {},
+                        ),
                       ),
                     ),
                   if (after > 0)
