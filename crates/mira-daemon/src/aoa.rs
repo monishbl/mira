@@ -199,11 +199,19 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
             Duration::from_secs(60) // a backstop; plugging in wakes this
         };
         rx.borrow_and_update();
-        let woke = rt.block_on(async { tokio::time::timeout(wait, rx.changed()).await });
-        match woke {
-            Ok(Ok(())) => busy_until = Instant::now() + Duration::from_secs(3),
-            Ok(Err(_)) => plugged = None, // the event thread died: poll
-            Err(_) => {}
+        // Wait on the runtime but time out here, with a std channel: a tokio
+        // timer used from this thread panics once the runtime shuts down.
+        let (tx, woke) = std::sync::mpsc::sync_channel(1);
+        let mut rx2 = rx.clone();
+        let task = rt.spawn(async move {
+            let _ = tx.send(rx2.changed().await.is_ok());
+        });
+        match woke.recv_timeout(wait) {
+            Ok(true) => busy_until = Instant::now() + Duration::from_secs(3),
+            Ok(false) => plugged = None, // the event thread died: poll
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => task.abort(),
+            // The task was dropped unrun: the runtime is shutting down.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }
