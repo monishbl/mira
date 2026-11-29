@@ -155,6 +155,53 @@ class DeckState extends ChangeNotifier {
   /// AI coding sessions + usage.
   Map<String, dynamic>? ai;
 
+  /// AI agents waiting for an answer (permission, question, plan), oldest
+  /// first; [askSeq] counts new ones. [askGot]: when each arrived here (ms),
+  /// for the countdown to the terminal taking over.
+  List<Map<String, dynamic>> agentAsks = [];
+  final Map<String, int> askGot = {};
+  int askSeq = 0;
+
+  /// Asks put away on the pop-up (still answerable from the AI widget).
+  final Set<String> asksHidden = {};
+
+  /// Settings → Widgets → AI agent questions: 'popup' (a card over
+  /// everything, screensaver too) or 'widget' (only in the AI widget, which
+  /// shows it needs attention). [askSound]: a soft chime with the pop-up.
+  String askMode = 'popup';
+  bool askSound = true;
+
+  /// Some screen has the AI sessions widget (else asks always pop up).
+  bool get hasAiWidget => layout?.pages.any((p) => p.tiles.any((t) => t.kind == 'AiSessions')) ?? false;
+  bool get asksPopUp => askMode == 'popup' || !hasAiWidget;
+
+  /// Answers ask [id]: 'Allow', 'Deny', 'AlwaysAllow', 'Approve',
+  /// 'KeepPlanning', 'OpenOnPc', or {'Answers': [[question, answer], …]}.
+  void answerAsk(String id, Object answer) {
+    _sendMsg({'AgentAnswer': {'id': id, 'answer': answer}});
+    // Gone here at once; the PC's next list agrees.
+    agentAsks = [for (final a in agentAsks) if (a['id'] != id) a];
+    notifyListeners();
+  }
+
+  /// Puts the pop-up away (the AI widget still has it).
+  void hideAsk(String id) {
+    asksHidden.add(id);
+    notifyListeners();
+  }
+
+  Future<void> setAskMode(String mode) async {
+    askMode = mode;
+    notifyListeners();
+    await _prefs?.setString('ask_mode', mode);
+  }
+
+  Future<void> setAskSound(bool on) async {
+    askSound = on;
+    notifyListeners();
+    await _prefs?.setBool('ask_sound', on);
+  }
+
   /// Recent PC notifications (newest first) and the latest one as a banner.
   List<Map<String, dynamic>> notifications = [];
   Map<String, dynamic>? banner;
@@ -634,6 +681,8 @@ class DeckState extends ChangeNotifier {
       tileStyles = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_styles') ?? '{}') as Map);
     } catch (_) {}
     clockFace = _prefs!.getInt('clock_face') ?? 0;
+    askMode = _prefs!.getString('ask_mode') ?? 'popup';
+    askSound = _prefs!.getBool('ask_sound') ?? true;
   }
 
   Future<void> setAllowPortrait(bool on) async {
@@ -991,6 +1040,21 @@ class DeckState extends ChangeNotifier {
       case 'Levels':
         levels.value = [for (final b in body['bands'] as List) (b as num) / 255];
         return false;
+      case 'AgentAsks':
+        final list = [for (final a in body as List) Map<String, dynamic>.from(a)];
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final fresh = list.where((a) => !askGot.containsKey(a['id'])).toList();
+        for (final a in fresh) {
+          askGot[a['id'] as String] = now;
+        }
+        final ids = {for (final a in list) a['id']};
+        askGot.removeWhere((id, _) => !ids.contains(id));
+        asksHidden.removeWhere((id) => !ids.contains(id));
+        agentAsks = list;
+        if (fresh.isNotEmpty) {
+          askSeq++;
+          if (asksPopUp) Fb.chime(sound: askSound);
+        }
       case 'PageParents':
         pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
       case 'Forecast':

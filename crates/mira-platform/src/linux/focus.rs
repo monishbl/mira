@@ -62,3 +62,35 @@ async fn active_window(dir: &std::path::Path) -> Option<FocusInfo> {
         title: v["title"].as_str().unwrap_or_default().to_string(),
     })
 }
+
+/// The parent of `pid` (from /proc).
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (comm) state ppid ...": comm may hold spaces and parens.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `hyprctl dispatch focuswindow pid:N` for `pid` and its parents, nearest
+/// first, until one owns a window.
+pub fn focus_process(pid: u32) -> bool {
+    use std::io::{Read, Write};
+    let Some(dir) = hypr_dir() else {
+        return false;
+    };
+    let mut p = Some(pid);
+    for _ in 0..16 {
+        let Some(cur) = p.filter(|&x| x > 1) else { break };
+        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(dir.join(".socket.sock")) {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut reply = String::new();
+            if s.write_all(format!("dispatch focuswindow pid:{cur}").as_bytes()).is_ok()
+                && s.read_to_string(&mut reply).is_ok()
+                && reply.trim() == "ok"
+            {
+                return true;
+            }
+        }
+        p = parent_of(cur);
+    }
+    false
+}

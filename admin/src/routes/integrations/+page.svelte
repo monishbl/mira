@@ -71,11 +71,18 @@
 	onMount(async () => {
 		hooksInstalled = (await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => ({ installed: null }))).installed;
 	});
-	async function installHooks() {
-		if (!confirm('Add Mira hooks to every Claude Code profile (~/.claude and ~/.claude-*)? A backup is saved next to each settings.json. Claude Code then reports permission prompts to Mira instantly.')) return;
-		const r = await fetch('/api/claude-hooks', { method: 'POST' }).then((r) => r.json());
-		msg = r.error ? r.error : 'Hooks installed. New Claude Code sessions report to Mira.';
-		hooksInstalled = !r.error;
+	// Adds (or removes) only Mira's entries in every profile's settings.json;
+	// the daemon backs each file up first (settings.json.mira-backup).
+	async function connectClaude(on: boolean) {
+		const r = await fetch('/api/claude-hooks', { method: on ? 'POST' : 'DELETE' })
+			.then((r) => r.json())
+			.catch((e) => ({ error: String(e) }));
+		msg = r.error
+			? r.error
+			: on
+				? 'Claude Code connected. New sessions ask on the phone (backup saved next to each settings.json).'
+				: "Claude Code disconnected. Mira's hooks are gone; your other hooks are untouched.";
+		if (!r.error) hooksInstalled = on;
 	}
 
 	// OBS & Home Assistant
@@ -367,7 +374,8 @@
 	<div class="row"><h2>AI sessions (Claude Code)</h2><span class="grow"></span><span class="badge">on</span></div>
 	<p class="muted">
 		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
-		Optional hooks make "needs your permission" instant and exact.
+		Connect Claude Code to answer its permission prompts, questions and plans on the phone; it also makes
+		"needs your permission" instant and exact. Unanswered for 2 minutes, or with no phone, the terminal asks as usual.
 	</p>
 	<label class="inline quota">
 		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />
@@ -380,9 +388,9 @@
 		{#if feedStatus && ints.claude_quota}<br />{/if}
 	</p>
 	{#if hooksInstalled}
-		<p class="ok">Claude Code hooks installed.</p>
+		<div class="row"><p class="ok">Claude Code connected.</p><button onclick={() => connectClaude(false)}>Disconnect</button></div>
 	{:else if hooksInstalled === false}
-		<button onclick={installHooks}>Install Claude Code hooks</button>
+		<button onclick={() => connectClaude(true)}>Connect Claude Code</button>
 	{/if}
 </section>
 

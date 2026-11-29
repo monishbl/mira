@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'agent_ask.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
 import 'glance.dart';
@@ -636,6 +637,8 @@ class AiSessionsTile extends StatelessWidget {
             trailing: ai == null ? null : '${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
           ),
           const SizedBox(height: 10),
+          // An agent waits for an answer: tap to answer it.
+          ListenableBuilder(listenable: state, builder: (context, _) => AskStrip(state: state)),
           Expanded(
             child: sessions.isEmpty
                 ? const Center(child: Text('No recent Claude Code sessions', style: TextStyle(color: kMuted)))

@@ -21,6 +21,19 @@ pub fn watch() -> watch::Receiver<Option<FocusInfo>> {
     rx
 }
 
+/// Brings the window that runs process `pid` (or its nearest parent with a
+/// window, e.g. the terminal a CLI runs in) to the front. False when it
+/// can't: only Hyprland can do this so far.
+pub fn focus_process(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::focus_process(pid);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Does `info` match any of the page's app patterns? Case-insensitive
 /// substring on the app id, so "code" matches "code-oss".
 pub fn matches(info: &FocusInfo, apps: &[String]) -> bool {

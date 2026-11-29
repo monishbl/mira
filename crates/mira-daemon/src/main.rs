@@ -3,6 +3,7 @@ mod adb;
 mod aoa;
 mod admin;
 mod ai;
+mod asks;
 mod autostart;
 mod catalog;
 mod config;
@@ -75,6 +76,9 @@ enum Cmd {
         #[arg(value_parser = ["on", "off", "status"])]
         state: String,
     },
+    /// Claude Code decision hook: forwards the request on stdin to the
+    /// running daemon and prints its answer (nothing = ask in the terminal).
+    Hook,
 }
 
 pub struct AppState {
@@ -84,13 +88,18 @@ pub struct AppState {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    // Before logging starts: Claude Code reads this command's stdout.
+    if let Some(Cmd::Hook) = &args.cmd {
+        hook(args.admin).await;
+        return Ok(());
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,mira_link=info".into()),
         )
         .init();
-    let args = Args::parse();
 
     if let Some(Cmd::Autostart { state }) = &args.cmd {
         match state.as_str() {
@@ -321,4 +330,44 @@ async fn bind_retry(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener
             r => return r,
         }
     }
+}
+
+/// `mirad hook`: never fails or blocks Claude Code for long. Any problem
+/// (daemon not running, bad input) prints nothing, which leaves the
+/// decision to the terminal.
+async fn hook(admin: SocketAddr) {
+    use std::io::Read;
+    let mut input = String::new();
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return;
+    }
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&input) else {
+        return;
+    };
+    // Our parent is Claude Code (or a shell it started): its terminal is
+    // what "Open on PC" brings forward.
+    #[cfg(unix)]
+    {
+        v["mira_pid"] = std::os::unix::process::parent_id().into();
+    }
+    let Ok(http) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(ai_hook_wait())
+        .build()
+    else {
+        return;
+    };
+    let url = format!("http://{admin}/api/claude-ask");
+    if let Ok(r) = http.post(url).json(&v).send().await
+        && r.status().is_success()
+        && let Ok(body) = r.text().await
+    {
+        print!("{body}");
+    }
+}
+
+/// A little longer than the daemon waits, and shorter than Claude Code's
+/// timeout for the hook.
+fn ai_hook_wait() -> std::time::Duration {
+    asks::WAIT + std::time::Duration::from_secs(5)
 }

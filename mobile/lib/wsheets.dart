@@ -1074,6 +1074,22 @@ class _SettingsState extends State<_Settings> {
       ],
       'widgets' => [
           WGroup(
+            title: 'AI agent questions',
+            footer: 'When Claude Code asks for permission, asks a question or has a plan ready (connect it in the PC’s admin panel, Integrations). With no AI widget on any screen, questions always pop up.',
+            children: [
+              WChoiceRow<String>(
+                icon: Icons.auto_awesome_rounded,
+                iconColor: W.orange,
+                title: 'Show them',
+                value: s.askMode,
+                options: const {'popup': 'Pop-up card', 'widget': 'In the AI widget'},
+                onChanged: s.setAskMode,
+              ),
+              if (s.askMode == 'popup')
+                WRow(icon: Icons.volume_up_rounded, iconColor: W.red, title: 'Soft sound', trailing: wSwitch(s.askSound, s.setAskSound)),
+            ],
+          ),
+          WGroup(
             title: 'World clocks',
             footer: 'Shown on the clock’s world face.',
             children: [

@@ -13,7 +13,7 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * Touch feedback: a vibration and/or a soft sound per interaction.
  *
- * Channel "mira/feedback": play {kind: "tick"|"click"|"bump", haptic: 0..1, sound: 0..1}.
+ * Channel "mira/feedback": play {kind: "tick"|"click"|"bump"|"chime", haptic: 0..1, sound: 0..1}.
  * Haptic strength scales the motor's amplitude (when the phone supports it);
  * sound plays a short UI click at that volume (SoundPool, low latency).
  */
@@ -35,6 +35,7 @@ class Feedback(context: Context, messenger: BinaryMessenger) {
         "tick" to pool.load(context, R.raw.fb_tick, 1),
         "click" to pool.load(context, R.raw.fb_click, 1),
         "bump" to pool.load(context, R.raw.fb_bump, 1),
+        "chime" to pool.load(context, R.raw.fb_chime, 1),
     )
 
     init {
@@ -61,6 +62,7 @@ class Feedback(context: Context, messenger: BinaryMessenger) {
         val (ms, base) = when (kind) {
             "tick" -> 10L to 0.75f
             "bump" -> 22L to 1f
+            "chime" -> 40L to 0.8f
             else -> 14L to 0.9f
         }
         if (Build.VERSION.SDK_INT >= 26 && v.hasAmplitudeControl()) {

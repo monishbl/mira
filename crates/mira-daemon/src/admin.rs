@@ -34,9 +34,12 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/tile", axum::routing::put(put_tile))
         .route("/hooks/{name}", post(incoming_hook))
         .route("/api/claude-hook", post(claude_hook))
+        .route("/api/claude-ask", post(claude_ask))
         .route(
             "/api/claude-hooks",
-            get(claude_hooks_status).post(install_claude_hooks),
+            get(claude_hooks_status)
+                .post(install_claude_hooks)
+                .delete(remove_claude_hooks),
         )
         .route("/api/ai", get(ai_overview))
         .route("/api/ai/{session}", get(ai_detail))
@@ -480,7 +483,33 @@ async fn put_notes(State(st): St, Json(notes): Json<Vec<mira_proto::Note>>) -> R
 /// Claude Code hook events (installed via the admin panel, opt-in).
 async fn claude_hook(State(st): St, Json(v): Json<serde_json::Value>) -> Json<serde_json::Value> {
     st.hub.ai.hook(&v);
+    st.hub.asks.on_event(&v);
     Json(json!({}))
+}
+
+/// A Claude Code decision hook (forwarded by `mirad hook`): shows it on the
+/// phone and waits for the answer. `{}` = no decision, the terminal asks.
+async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json<serde_json::Value> {
+    let pid = v["mira_pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+    if let Some(o) = v.as_object_mut() {
+        o.remove("mira_pid");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let asks = st.hub.asks.clone();
+    let Some(ask) = crate::asks::ask_of(&v, now).filter(|_| asks.has_phone()) else {
+        return Json(json!({}));
+    };
+    // The AI widget shows the session as waiting meanwhile.
+    st.hub.ai.hook(&json!({
+        "session_id": ask.session, "hook_event_name": "Notification", "message": ask.title,
+    }));
+    let input = v["tool_input"].clone();
+    match asks.wait(ask, input, pid, crate::asks::WAIT).await {
+        Some(a) => Json(crate::asks::reply(&v, &a)),
+        None => Json(json!({})),
+    }
 }
 
 async fn ai_overview(State(st): St) -> Json<mira_proto::AiOverview> {
@@ -520,10 +549,29 @@ fn claude_settings() -> Vec<std::path::PathBuf> {
     dirs.into_iter().map(|d| d.join("settings.json")).collect()
 }
 
+/// The decision hook: this mirad, so Claude Code waits on the phone.
+fn ask_cmd() -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string().replace('\\', "/"))
+        .unwrap_or_else(|_| "mirad".into());
+    format!("\"{exe}\" hook")
+}
+
+/// One of Mira's handlers (the observer or the decision hook)?
+fn is_mira(h: &serde_json::Value) -> bool {
+    let c = h["command"].as_str().unwrap_or_default();
+    c.contains("/api/claude-hook") || (c.contains("mirad") && c.ends_with("\" hook"))
+}
+
+fn has_handler(v: &serde_json::Value, event: &str, f: impl Fn(&str) -> bool) -> bool {
+    v["hooks"][event].as_array().into_iter().flatten().any(|g| {
+        g["hooks"].as_array().into_iter().flatten().any(|h| is_mira(h) && f(h["command"].as_str().unwrap_or_default()))
+    })
+}
+
 fn hooks_installed(v: &serde_json::Value) -> bool {
-    v["hooks"]["Notification"]
-        .to_string()
-        .contains("/api/claude-hook")
+    has_handler(v, "Notification", |c| c.contains("/api/claude-hook"))
+        && has_handler(v, "PermissionRequest", |c| c.ends_with("\" hook"))
 }
 
 async fn claude_hooks_status() -> Json<serde_json::Value> {
@@ -545,13 +593,22 @@ async fn claude_hooks_status() -> Json<serde_json::Value> {
 /// everything else, writes a backup). Only runs when the user clicks it in
 /// the admin panel.
 async fn install_claude_hooks() -> Response {
+    edit_claude_settings(|v| add_hooks(v, &ask_cmd()))
+}
+
+/// Takes only Mira's hooks out again.
+async fn remove_claude_hooks() -> Response {
+    edit_claude_settings(strip_hooks)
+}
+
+fn edit_claude_settings(f: impl Fn(&mut serde_json::Value)) -> Response {
     let paths = claude_settings();
     if paths.is_empty() {
         return err(StatusCode::NOT_FOUND, "no home directory");
     }
     let mut done = Vec::new();
     for path in paths {
-        match install_hooks_in(&path) {
+        match edit_settings_in(&path, &f) {
             Ok(()) => done.push(path.display().to_string()),
             Err(e) => return err(StatusCode::BAD_REQUEST, e),
         }
@@ -559,29 +616,112 @@ async fn install_claude_hooks() -> Response {
     Json(json!({ "ok": true, "paths": done })).into_response()
 }
 
-fn install_hooks_in(path: &std::path::Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
-    let mut v: serde_json::Value = serde_json::from_str(&text)
+/// Changes one settings.json, backing it up first (next to it, as
+/// `settings.json.mira-backup`). Left alone when nothing changes.
+fn edit_settings_in(path: &std::path::Path, f: impl Fn(&mut serde_json::Value)) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).ok();
+    let mut v: serde_json::Value = serde_json::from_str(text.as_deref().unwrap_or("{}"))
         .map_err(|e| format!("{} isn't valid JSON: {e}", path.display()))?;
-    if hooks_installed(&v) {
+    let before = v.clone();
+    f(&mut v);
+    if v == before {
         return Ok(());
     }
-    let _ = std::fs::write(path.with_extension("json.mira-backup"), &text);
-    if !v["hooks"].is_object() {
-        v["hooks"] = json!({});
-    }
-    for ev in HOOK_EVENTS {
-        let entry = json!({ "matcher": "", "hooks": [{ "type": "command", "command": HOOK_CMD }] });
-        match v["hooks"][*ev].as_array_mut() {
-            Some(a) => a.push(entry),
-            None => v["hooks"][*ev] = json!([entry]),
-        }
+    if let Some(t) = &text {
+        std::fs::write(path.with_extension("json.mira-backup"), t)
+            .map_err(|e| format!("backing up {}: {e}", path.display()))?;
     }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default())
         .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Removes Mira's handlers, and groups and events left empty by that.
+fn strip_hooks(v: &mut serde_json::Value) {
+    let Some(hooks) = v["hooks"].as_object_mut() else {
+        return;
+    };
+    for groups in hooks.values_mut() {
+        let Some(gs) = groups.as_array_mut() else { continue };
+        gs.retain_mut(|g| match g["hooks"].as_array_mut() {
+            Some(hs) if hs.iter().any(is_mira) => {
+                hs.retain(|h| !is_mira(h));
+                !hs.is_empty()
+            }
+            _ => true,
+        });
+    }
+    hooks.retain(|_, g| g.as_array().is_none_or(|a| !a.is_empty()));
+    if hooks.is_empty() {
+        v.as_object_mut().map(|o| o.remove("hooks"));
+    }
+}
+
+/// Mira's hooks, fresh (an older install or another mirad path is replaced).
+fn add_hooks(v: &mut serde_json::Value, ask: &str) {
+    strip_hooks(v);
+    if !v.is_object() {
+        *v = json!({});
+    }
+    if !v["hooks"].is_object() {
+        v["hooks"] = json!({});
+    }
+    let decide = |matcher: &str| {
+        json!({ "matcher": matcher, "hooks": [{ "type": "command", "command": ask, "timeout": crate::asks::HOOK_TIMEOUT }] })
+    };
+    let mut add = |ev: &str, entry: serde_json::Value| match v["hooks"][ev].as_array_mut() {
+        Some(a) => a.push(entry),
+        None => v["hooks"][ev] = json!([entry]),
+    };
+    for ev in HOOK_EVENTS {
+        add(ev, json!({ "matcher": "", "hooks": [{ "type": "command", "command": HOOK_CMD }] }));
+    }
+    add("PermissionRequest", decide(""));
+    add("PreToolUse", decide("AskUserQuestion|ExitPlanMode"));
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn connect_and_disconnect_keep_other_hooks() {
+        let mine = json!({ "matcher": "Bash", "hooks": [{ "type": "command", "command": "~/lint.sh" }] });
+        let mut v = json!({ "model": "x", "hooks": { "PreToolUse": [mine.clone()] } });
+        add_hooks(&mut v, "\"/usr/bin/mirad\" hook");
+        assert!(hooks_installed(&v));
+        assert_eq!(v["hooks"]["PreToolUse"][0], mine);
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 120);
+        // Again (e.g. mirad moved): replaced, not doubled.
+        add_hooks(&mut v, "\"/opt/mirad\" hook");
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 3);
+        assert_eq!(v["hooks"]["PermissionRequest"].as_array().unwrap().len(), 1);
+        strip_hooks(&mut v);
+        assert_eq!(v, json!({ "model": "x", "hooks": { "PreToolUse": [mine] } }));
+        let mut only = json!({});
+        add_hooks(&mut only, "\"mirad\" hook");
+        strip_hooks(&mut only);
+        assert_eq!(only, json!({}));
+    }
+
+    #[test]
+    fn settings_file_is_backed_up() {
+        let dir = std::env::temp_dir().join(format!("mira-hooks-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("settings.json");
+        std::fs::write(&p, r#"{"theme":"dark"}"#).unwrap();
+        edit_settings_in(&p, |v| add_hooks(v, "\"mirad\" hook")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json.mira-backup")).unwrap(), r#"{"theme":"dark"}"#);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(hooks_installed(&v) && v["theme"] == "dark");
+        edit_settings_in(&p, strip_hooks).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v, json!({ "theme": "dark" }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 async fn save_integration(

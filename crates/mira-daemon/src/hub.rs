@@ -79,6 +79,8 @@ pub struct Hub {
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
     pub ai: Arc<crate::ai::Ai>,
+    /// AI agents waiting for the user's answer.
+    pub asks: Arc<crate::asks::Asks>,
     pub obs: Arc<crate::integrations::Obs>,
     pub ha: Arc<crate::integrations::HomeAssistant>,
     pub radio: Arc<crate::radio::Radio>,
@@ -218,6 +220,7 @@ impl Hub {
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
+            asks: Default::default(),
             obs: Arc::new(crate::integrations::Obs::new()),
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
             radio: Arc::new(crate::radio::Radio::new()),

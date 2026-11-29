@@ -123,6 +123,29 @@ pub enum ClientMsg {
     WatchQuota {
         on: bool,
     },
+    /// The phone's answer to an [`AgentAsk`] (by its `id`). Only taken from
+    /// a paired phone's link.
+    AgentAnswer {
+        id: String,
+        answer: AgentAnswer,
+    },
+}
+
+/// How the phone answered an AI agent's question.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum AgentAnswer {
+    Allow,
+    Deny,
+    /// Allow, and keep allowing this kind of call (the agent's own
+    /// suggestion, e.g. a permission rule).
+    AlwaysAllow,
+    /// Picked labels or typed text, per question text.
+    Answers(Vec<(String, String)>),
+    /// Plan approval.
+    Approve,
+    KeepPlanning,
+    /// Show the question in the terminal instead (and focus it if we can).
+    OpenOnPc,
 }
 
 /// Datagram stream ids.
@@ -432,6 +455,49 @@ pub enum ServerMsg {
     PageParents {
         links: Vec<(String, String)>,
     },
+    /// AI agents waiting for an answer right now (the whole list: an ask
+    /// answered anywhere, or given up on, just drops out of it).
+    AgentAsks(Vec<AgentAsk>),
+}
+
+/// An AI coding agent (Claude Code…) asks something and waits.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentAsk {
+    pub id: String,
+    /// "claude"
+    pub agent: String,
+    pub session: String,
+    /// Project folder name.
+    pub project: String,
+    /// "permission" | "question" | "plan"
+    pub kind: String,
+    pub tool: String,
+    /// One line: "Run a command", "Edit main.rs"…
+    pub title: String,
+    /// The command, diff, plan or other input, readable and trimmed.
+    pub preview: String,
+    /// For "question".
+    pub questions: Vec<AgentQuestion>,
+    /// "Always allow" makes sense (the agent offered a rule).
+    pub can_always: bool,
+    /// Unix seconds.
+    pub since: u64,
+    /// Unix seconds when the PC stops waiting (then the terminal asks).
+    pub until: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentQuestion {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<AgentOption>,
+    pub multi: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AgentOption {
+    pub label: String,
+    pub description: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -957,7 +1023,7 @@ mod wire_order {
                 "Hello", "Echo", "Press", "Release", "Slider", "Media", "SetVolume", "SetMute", "Input", "Edit", "Note",
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
-                "WatchQuota",
+                "WatchQuota", "AgentAnswer",
             ]
         );
     }
@@ -971,6 +1037,7 @@ mod wire_order {
                 "Catalog", "MediaStatus", "PcAudioFormat", "EditRejected", "Ai", "AiDetail", "Notification", "Notifications",
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
+                "AgentAsks",
             ]
         );
     }

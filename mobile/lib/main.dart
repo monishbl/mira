@@ -9,6 +9,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'agent_ask.dart';
 import 'context_menu.dart';
 import 'controls.dart' show kRoundControl, showToggleChooser;
 import 'deck_state.dart';
@@ -79,6 +80,8 @@ class MiraApp extends StatelessWidget {
     builder: (context, child) => Stack(
       children: [
         if (child != null) _StableInsets(child: child),
+        // AI agents' questions pop up over everything, the screensaver too.
+        const Positioned.fill(child: AgentAskLayer()),
         ValueListenableBuilder<bool>(
           valueListenable: layoutBorders,
           builder: (context, on, _) => on
@@ -632,6 +635,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     carry.edgeOf = _edgeOf;
     carry.addListener(_onCarry);
+    WidgetsBinding.instance.addPostFrameCallback((_) => askHost.value = state);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await state.loadPrefs();
@@ -649,6 +653,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    // (Later: the tree is locked while this runs.)
+    scheduleMicrotask(() {
+      if (askHost.value == state) askHost.value = null;
+    });
     _idle?.cancel();
     _life.dispose();
     _ambient?.cancel();
@@ -681,7 +689,15 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (_precached.length > 400) _precached.clear();
   }
 
+  // An ask pops up over the screensaver: light the screen while it shows.
+  bool _askLit = false;
+
   void _onState() {
+    final asking = state.asksPopUp && state.agentAsks.any((a) => !state.asksHidden.contains(a['id']));
+    if (asking != _askLit) {
+      _askLit = asking;
+      if (saverState.value) state.saverBacklight(!asking);
+    }
     _syncAmbient();
     if (mounted) _precacheQueue();
     if (state.errorSeq != _errorSeen && mounted) {

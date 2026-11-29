@@ -41,6 +41,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut sent_feeds: HashMap<String, mira_proto::Feed> = HashMap::new();
     let mut notify_rx = hub.notify_tx.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
+    let mut asks_rx = hub.asks.list.subscribe();
     let mut obs_rx = hub.obs.state.subscribe();
     let mut dnd_rx = hub.dnd.subscribe();
     let mut apk_rx = hub.apk.subscribe();
@@ -103,6 +104,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     send(ServerMsg::Notifications(recent)).await;
     let ai = ai_rx.borrow_and_update().clone();
     send(ServerMsg::Ai(ai)).await;
+    let asks = asks_rx.borrow_and_update().clone();
+    send(ServerMsg::AgentAsks(asks)).await;
     push_states(&hub, &send, &mut sent_states).await;
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
@@ -242,6 +245,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Forecast(f)).await;
                 }
                 send(ServerMsg::Weather(w)).await;
+            }
+            Ok(()) = asks_rx.changed() => {
+                let asks = asks_rx.borrow_and_update().clone();
+                send(ServerMsg::AgentAsks(asks)).await;
             }
             Ok(()) = hooks_rx.changed() => {
                 hooks_rx.borrow_and_update();
@@ -487,6 +494,17 @@ async fn handle<F, Fut>(
             if on != media.levels.is_some() {
                 media.levels = on.then(|| StatsWatch::new(&hub.levels_watchers));
             }
+        }
+        // Only reaches us over a paired (or USB) phone link.
+        ClientMsg::AgentAnswer { id, answer } => {
+            if answer == mira_proto::AgentAnswer::OpenOnPc {
+                let pid = hub.asks.pid(&id);
+                let focused = pid.is_some_and(mira_platform::focus::focus_process);
+                if !focused {
+                    send(ServerMsg::Toast { text: "Answer it in the terminal on the PC".into() }).await;
+                }
+            }
+            hub.asks.answer(&id, answer);
         }
         ClientMsg::WatchQuota { on } => {
             if on != media.quota.is_some() {

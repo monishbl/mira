@@ -17,6 +17,12 @@ abstract final class Fb {
   /// Firm: limits (a slider's ends), refusals, removing things.
   static void bump() => _play('bump');
 
+  /// Something wants you (an AI agent's question): a soft chime and a
+  /// nudge, even with tap sounds off ([sound] = the pop-up's own switch).
+  static void chime({required bool sound}) => _ch
+      .invokeMethod('play', {'kind': 'chime', 'haptic': haptic > 0 ? 0.7 : 0.0, 'sound': sound ? 0.45 : 0.0})
+      .catchError((_) => null);
+
   static void _play(String kind) {
     if (haptic <= 0 && sound <= 0) return;
     _ch.invokeMethod('play', {'kind': kind, 'haptic': haptic, 'sound': sound}).catchError((_) => null);
