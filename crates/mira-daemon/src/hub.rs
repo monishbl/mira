@@ -300,18 +300,29 @@ impl Hub {
     fn spawn_offline_sync(self: &Arc<Self>) {
         let hub = Arc::downgrade(self);
         let mut rx = self.config.subscribe();
+        // What the switch said last (the guard may already have moved:
+        // set_offline flips it before the config goes out).
+        let mut was = self.http.offline();
         tokio::spawn(async move {
             while rx.changed().await.is_ok() {
                 let on = rx.borrow_and_update().offline;
                 let Some(hub) = hub.upgrade() else { return };
                 if hub.http.offline() != on {
                     hub.http.set_offline(on);
+                }
+                if was != on {
+                    was = on;
                     info!(on, "offline switch");
                     // mpv streams on its own: stop an internet station.
                     if on && hub.radio.playing_url().is_some_and(|u| !crate::radio::is_local_url(&u)) {
                         let _ = hub.radio.toggle(None);
                     }
+                    // Every feed showing "Offline" (or about to) looks again
+                    // now, not at its next period: the plugins' reload nudges
+                    // the config, which each feed loop wakes on, now that the
+                    // guard agrees; the limits have their own wake.
                     hub.reload_plugins();
+                    hub.quota_wake.notify_one();
                 }
             }
         });
@@ -1353,11 +1364,11 @@ fn set_offline_in(
             return false;
         }
         cfg.offline = on;
-        // Set the guard before anyone sees the new config, so no request
-        // slips out in between.
-        if on {
-            net.set_offline(true);
-        }
+        // Set the guard before anyone sees the new config: going offline, no
+        // request slips out in between; coming back, every feed that wakes
+        // on the change already finds the way open (and fetches at once
+        // instead of saying "Offline" until its next period).
+        net.set_offline(on);
         true
     });
     if r.is_err() {
@@ -1485,6 +1496,27 @@ mod config_write_tests {
         assert!(set_offline_in(&net, &lock, &tx, &path, true).is_err());
         assert!(!net.offline(), "guard rolled back");
         assert!(!tx.borrow().offline);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Offline going off opens the guard before the config goes out: a
+    /// feed that wakes on the change fetches at once instead of finding it
+    /// still offline and saying so until its next period.
+    #[test]
+    fn coming_online_opens_the_guard_before_feeds_wake() {
+        let d = tmp("online");
+        let path = d.join("config.json");
+        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
+        let tx = watch::Sender::new(Arc::new(Config::starter()));
+        let lock = std::sync::Mutex::new(());
+        set_offline_in(&net, &lock, &tx, &path, true).unwrap();
+        assert!(net.offline());
+        let mut rx = tx.subscribe();
+        rx.mark_unchanged();
+        set_offline_in(&net, &lock, &tx, &path, false).unwrap();
+        assert!(rx.has_changed().unwrap(), "feeds are woken");
+        assert!(!rx.borrow_and_update().offline);
+        assert!(!net.offline(), "and find the way open");
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -53,7 +53,7 @@ enum _Phase { none, capsule, beat, card, leaving, chip, waiting }
 /// one-line result: frozen as it last stood (header, clock, place in the
 /// stack, the cards peeking behind it, a preview opened to see all).
 class _Gone {
-  _Gone({required this.ask, required this.end, required this.from, required this.pos, required this.total, required this.behind, required this.clock, required this.expanded});
+  _Gone({required this.ask, required this.end, required this.from, required this.pos, required this.total, required this.behind, required this.clock, required this.expanded, this.queued = false});
   final Map<String, dynamic> ask;
   final Map<String, dynamic>? end;
   final Rect from;
@@ -61,12 +61,18 @@ class _Gone {
   final List<Map<String, dynamic>> behind;
   final (int, int, int) clock;
   final bool expanded;
+
+  /// Another card comes in after it: its line lifts and fades out before
+  /// that one slides in (never over it).
+  final bool queued;
 }
 
-/// When in the goodbye (0..1 of its 1.8 s) the card has folded to its
-/// line: until then everything stays as it stood, then the next card
-/// slides in.
-const _folded = 0.65;
+/// With more waiting, when in the goodbye (0..1 of its 1.8 s) the line
+/// has lifted and faded out: the card folds to its line by 0.65 (till
+/// then everything stays as it stood), the line rises toward the capsule
+/// fading, and only then does the next card slide in, so the line never
+/// floats over its header.
+const _cleared = 0.82;
 
 /// How an ask that was on screen ended, for its one-line goodbye.
 /// It names the action as the card did: the command, or for an edit the
@@ -633,6 +639,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
       behind: _shownBehind,
       clock: askClock(s, a, got: _gotAt[id], now: askNow()),
       expanded: _expanded,
+      queued: next != null,
     );
     Fb.tick();
     if (next == null) {
@@ -643,7 +650,7 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
     } else {
       // Once the old card has folded to its line: till then its badge
       // count and pager stay as they stood (see _layers).
-      _next(next.$1, next.$2, delay: _goneT.duration! * _folded, quiet: true);
+      _next(next.$1, next.$2, delay: _goneT.duration! * _cleared, quiet: true);
     }
     final gone = _gone;
     _goneT.forward(from: 0).whenComplete(() {
@@ -1077,7 +1084,8 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
         rect: r,
         child: IgnorePointer(
           child: Opacity(
-            opacity: t < 0.85 ? 1 : 1 - _seg(t, 0.85, 1),
+            // With a card coming in, the line is gone before it moves.
+            opacity: g.queued ? 1 - _seg(t, 0.68, _cleared) : (t < 0.85 ? 1 : 1 - _seg(t, 0.85, 1)),
             child: Container(
               clipBehavior: Clip.antiAlias,
               decoration: A.decoration.copyWith(borderRadius: BorderRadius.circular(radius)),

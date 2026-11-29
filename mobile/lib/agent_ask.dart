@@ -11,6 +11,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
@@ -1444,7 +1445,25 @@ class _Ring extends StatelessWidget {
     height: 30,
     child: CustomPaint(
       painter: _RingPainter(left / total),
-      child: Center(child: Text(left >= 60 ? _mmss(left) : '$left', style: A.mono(8, color: A.ink3, height: 1).copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.6))),
+      // "1:56" as the design has it (mono), on one line inside the ring's
+      // hole (19 of its 21.5 dp, for air): with a large system font it
+      // shrinks to fit rather than wrapping or losing its minutes.
+      child: Center(
+        child: SizedBox(
+          width: 19,
+          height: 19,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              left >= 60 ? _mmss(left) : '$left',
+              key: const ValueKey('ask-timer-label'),
+              maxLines: 1,
+              softWrap: false,
+              style: A.mono(9, color: A.ink3, height: 1).copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.5),
+            ),
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -1601,25 +1620,24 @@ class _CmdBlock extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(16), border: Border.all(color: A.hair)),
       // Opening and shrinking move on the card's short spring.
-      child: AnimatedSize(
-        duration: AskSpring.duration,
-        curve: const AskSpring(),
-        alignment: Alignment.topCenter,
-        child: full
-          ? body
-          : ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 6 * 12.5 * 1.55),
-              child: ShaderMask(
-                shaderCallback: (r) => const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.white, Colors.white, Colors.transparent],
-                  stops: [0, 0.8, 1],
-                ).createShader(r),
-                blendMode: BlendMode.dstIn,
-                child: SingleChildScrollView(child: body),
-              ),
-            ),
+      child: AskReveal(
+        full: full,
+        folded: 6 * 12.5 * 1.55,
+        // Settled shut, it scrolls.
+        shut: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 6 * 12.5 * 1.55),
+          child: ShaderMask(
+            shaderCallback: (r) => const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Colors.white, Colors.white, Colors.transparent],
+              stops: [0, 0.8, 1],
+            ).createShader(r),
+            blendMode: BlendMode.dstIn,
+            child: SingleChildScrollView(child: body),
+          ),
+        ),
+        child: body,
       ),
     );
   }
@@ -1696,22 +1714,12 @@ class AskDiff extends StatelessWidget {
           ),
           // "Tap to see all" / "tap to shrink" move on the card's short
           // spring instead of snapping.
-          AnimatedSize(
-            duration: AskSpring.duration,
-            curve: const AskSpring(),
-            alignment: Alignment.topCenter,
-            child: full
-                ? Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows))
-                : ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 4 * 12 * 1.6 + 8),
-              child: ClipRect(
-                child: SingleChildScrollView(
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows),
-                ),
-              ),
-            ),
+          // (Its height alone springs: the card's width springs with it,
+          // and the rows follow that at once.)
+          AskReveal(
+            full: full,
+            folded: 4 * 12 * 1.6 + 8,
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows)),
           ),
         ],
       ),
@@ -1797,5 +1805,130 @@ class PlanMarkdown extends StatelessWidget {
     }
     if (code.isNotEmpty) out.add(Text(code.join('\n'), style: A.mono(11.5)));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: out);
+  }
+}
+
+/// Opens [child] from its first [folded] dp to all of it, and back, on the
+/// card's short spring. Only the height moves: AnimatedSize would also
+/// chase the width, and while the card widens (to see all) it gives up and
+/// snaps. Settled shut, [shut] stands in if given (a block that scrolls).
+class AskReveal extends StatefulWidget {
+  const AskReveal({super.key, required this.full, required this.folded, required this.child, this.shut});
+  final bool full;
+  final double folded;
+  final Widget child;
+  final Widget? shut;
+
+  @override
+  State<AskReveal> createState() => _AskRevealState();
+}
+
+class _AskRevealState extends State<AskReveal> with SingleTickerProviderStateMixin {
+  late final _t = AnimationController(vsync: this, duration: AskSpring.duration, value: widget.full ? 1 : 0);
+
+  @override
+  void didUpdateWidget(AskReveal old) {
+    super.didUpdateWidget(old);
+    if (old.full != widget.full) _t.animateTo(widget.full ? 1 : 0, curve: const AskSpring());
+  }
+
+  @override
+  void dispose() {
+    _t.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _t,
+    builder: (context, _) {
+      if (widget.shut != null && !widget.full && !_t.isAnimating && _t.value == 0) return widget.shut!;
+      // A preview taller than the screen springs toward the screen's
+      // height (the card stops there), so the move takes the whole spring.
+      return _Reveal(t: _t.value, folded: widget.folded, cap: _t.isAnimating ? MediaQuery.sizeOf(context).height : double.infinity, child: widget.child);
+    },
+  );
+}
+
+class _Reveal extends SingleChildRenderObjectWidget {
+  const _Reveal({required this.t, required this.folded, required this.cap, super.child});
+  final double t, folded, cap;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderReveal(t, folded, cap);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderReveal r) => r
+    ..t = t
+    ..folded = folded
+    ..cap = cap;
+}
+
+class _RenderReveal extends RenderProxyBox {
+  _RenderReveal(this._t, this._folded, this._cap);
+  double _t, _folded, _cap;
+  double _full = 0;
+
+  set cap(double v) {
+    if (v == _cap) return;
+    _cap = v;
+    markNeedsLayout();
+  }
+
+  set t(double v) {
+    if (v == _t) return;
+    _t = v;
+    markNeedsLayout();
+  }
+
+  set folded(double v) {
+    if (v == _folded) return;
+    _folded = v;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+    c.layout(constraints.copyWith(minHeight: 0, maxHeight: double.infinity), parentUsesSize: true);
+    _full = c.size.height;
+    final shut = _full < _folded ? _full : _folded;
+    final to = _full < _cap ? _full : (_cap < shut ? shut : _cap);
+    final h = shut + (to - shut) * _t;
+    size = constraints.constrain(Size(c.size.width, h < 0 ? 0 : h));
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) => _h(super.computeMinIntrinsicHeight(width));
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => _h(super.computeMaxIntrinsicHeight(width));
+
+  double _h(double full) {
+    final shut = full < _folded ? full : _folded;
+    return shut + (full - shut) * _t.clamp(0, 1);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null) return;
+    if (size.height < _full) {
+      _clip.layer = context.pushClipRect(needsCompositing, offset, Offset.zero & size, super.paint, oldLayer: _clip.layer);
+    } else {
+      _clip.layer = null;
+      super.paint(context, offset);
+    }
+  }
+
+  final _clip = LayerHandle<ClipRectLayer>();
+
+  @override
+  void dispose() {
+    _clip.layer = null;
+    super.dispose();
   }
 }

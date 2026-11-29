@@ -669,8 +669,15 @@ where
 const AI_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// What makes an AI overview update urgent: sessions and their status.
+/// What goes to the phone at once when it changes: statuses, and the
+/// live limits ("Offline" must not linger after the switch goes off).
 fn ai_key(a: &mira_proto::AiOverview) -> String {
-    a.sessions.iter().map(|s| format!("{}:{}:{}|", s.id, s.status, s.detail)).collect()
+    let mut k: String = a.sessions.iter().map(|s| format!("{}:{}:{}|", s.id, s.status, s.detail)).collect();
+    k.push_str(&a.usage.quota_note);
+    for q in &a.usage.quota {
+        k.push_str(&format!("|{}:{}:{}", q.profile, q.label, q.used_pct));
+    }
+    k
 }
 
 /// What the phone last got for "now playing", to skip position-only updates.
@@ -906,4 +913,27 @@ where
 {
     send(ServerMsg::AgentAsks(q.asks.iter().map(|a| a.ask.clone()).collect())).await;
     send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
+}
+
+#[cfg(test)]
+mod ai_key_tests {
+    use super::ai_key;
+    use mira_proto::{AiOverview, AiQuota};
+
+    /// The limits changing (Offline going off, fresh numbers) is sent at
+    /// once, not held back with the token counts.
+    #[test]
+    fn limits_changing_goes_out_at_once() {
+        let mut a = AiOverview::default();
+        a.usage.quota_note = crate::hub::OFFLINE.into();
+        let offline = ai_key(&a);
+        a.usage.quota_note.clear();
+        assert_ne!(ai_key(&a), offline);
+        let empty = ai_key(&a);
+        a.usage.quota.push(AiQuota { label: "5h".into(), used_pct: 40.0, ..Default::default() });
+        assert_ne!(ai_key(&a), empty);
+        let at40 = ai_key(&a);
+        a.tokens_today += 1;
+        assert_eq!(ai_key(&a), at40, "token counts still wait");
+    }
 }

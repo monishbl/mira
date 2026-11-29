@@ -533,6 +533,33 @@ void main() {
     expect(op(two), 1);
   });
 
+  testWidgets('the ring\'s label fits, minutes and all, with a large system font', (tester) async {
+    tester.view.physicalSize = const Size(800, 360) * 3;
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    for (final (now, label) in [(12000, '1:48'), (5000, '1:55'), (100000, '20')]) {
+      askNow = () => _t0 + now;
+      final s = _state([], [_ask('permission')]);
+      for (final scale in [1.0, 1.15, 1.3]) {
+        await tester.pumpWidget(MaterialApp(
+          builder: (c, child) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(scale)), child: child!),
+          home: Scaffold(body: Center(child: SizedBox(width: 600, child: AgentAskCard(key: UniqueKey(), state: s, ask: s.agentAsks.first)))),
+        ));
+        await tester.pump();
+        expect(find.text(label), findsOneWidget, reason: 'at $scale');
+        final ring = tester.getRect(find.byKey(const ValueKey('ask-timer')));
+        final text = tester.getRect(find.byKey(const ValueKey('ask-timer-label')));
+        final p = tester.renderObject<RenderParagraph>(find.descendant(of: find.byKey(const ValueKey('ask-timer-label')), matching: find.byType(RichText)));
+        expect(p.didExceedMaxLines, isFalse);
+        expect(p.getMaxIntrinsicWidth(double.infinity) * 1.0, lessThanOrEqualTo(p.size.width + 0.5), reason: 'one line, nothing cut ($label at $scale)');
+        expect(text.width, lessThanOrEqualTo(19.5), reason: 'inside the ring\'s hole ($label at $scale)');
+        expect(ring.deflate(4).contains(text.center), isTrue);
+        expect(text.left, greaterThanOrEqualTo(ring.left + 4));
+        expect(text.right, lessThanOrEqualTo(ring.right - 4));
+      }
+    }
+  });
+
   testWidgets('plan approval', (tester) async {
     for (final (key, typed, answer) in [
       ('ask-approve-auto', '', 'ApproveAcceptEdits'),
@@ -727,6 +754,58 @@ void main() {
       expect(w, lessThan(779), reason: 'on its way, not snapped');
       await _run(tester, 400);
       expect(tester.getSize(find.byKey(const ValueKey('ask-card'))).width, closeTo(780, 0.5));
+    });
+
+    testWidgets('a diff opening to see all springs its height too, both ways', (tester) async {
+      final a = _ask('permission', tool: 'Edit', preview: ['@@ 1 1', for (var i = 0; i < 12; i++) '+ line $i'].join('\n'), risk: '', riskLabel: '');
+      a['file'] = 'lib/x.dart';
+      await _layer(tester, _state([], [a]));
+      await _run(tester);
+      double h() => tester.getSize(find.byKey(const ValueKey('ask-diff'))).height;
+      final shut = h();
+      await tester.tap(find.byKey(const ValueKey('ask-diff')));
+      await _run(tester, 600);
+      final open = h();
+      expect(open, greaterThan(shut + 100));
+      for (final (from, to) in [(open, shut), (shut, open)]) {
+        await tester.tap(find.byKey(const ValueKey('ask-diff')));
+        await tester.pump();
+        final seen = <double>[];
+        for (var ms = 0; ms < 300; ms += 16) {
+          await tester.pump(const Duration(milliseconds: 16));
+          seen.add(h());
+        }
+        final between = seen.where((x) => (x - from).abs() > 4 && (x - to).abs() > 4).length;
+        expect(between, greaterThanOrEqualTo(4), reason: 'it moves through in-between heights ($from → $to): $seen');
+        await _run(tester, 400);
+        expect(h(), closeTo(to, 0.5));
+      }
+    });
+
+    testWidgets('an ended ask\'s line is gone before the next card shows', (tester) async {
+      final s = _state([], [
+        _ask('permission', id: 'a', since: 100),
+        _ask('permission', id: 'b', since: 101, project: 'website', agent: 'codex'),
+      ]);
+      await _layer(tester, s);
+      await _run(tester);
+      s.applyMessage({'AgentQueue': {'asks': [_ask('permission', id: 'b', since: 101, project: 'website', agent: 'codex')], 'ended': [{'id': 'a', 'how': 'terminal', 'result': 'Allowed', 'at': 1}]}});
+      double opacityIn(Key k) {
+        final f = find.byKey(k);
+        if (f.evaluate().isEmpty) return 0;
+        return tester.widget<Opacity>(find.descendant(of: f, matching: find.byType(Opacity)).first).opacity;
+      }
+      var line = false, card = false;
+      for (var ms = 0; ms < 3000; ms += 16) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final l = opacityIn(const ValueKey('l-leaving'));
+        final c = opacityIn(const ValueKey('l-front'));
+        line |= l > 0.5;
+        card |= c > 0.5;
+        expect(l > 0.01 && c > 0.01, isFalse, reason: 'the line ($l) and the next card ($c) never share the screen ($ms ms)');
+      }
+      expect(line && card, isTrue, reason: 'both were seen');
+      expect(find.text('Codex · website'), findsOneWidget);
     });
 
     testWidgets('an ask ended on the PC folds exactly as it stood', (tester) async {

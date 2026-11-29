@@ -1152,6 +1152,14 @@ impl Ai {
                 (a, b, usage)
             }
         };
+        drop(totals);
+        // The limits are not part of the cached totals: they change on their
+        // own (Offline going off, a fetch) and show as soon as they do.
+        let mut usage = usage;
+        let (q, shares, note) = self.quota.lock().unwrap().clone();
+        usage.quota = q;
+        usage.shares = shares;
+        usage.quota_note = note;
         AiOverview {
             sessions,
             tokens_today: today,
@@ -1233,11 +1241,24 @@ impl Ai {
             .collect();
         u.profiles
             .sort_by(|a, b| b.cost_today.total_cmp(&a.cost_today));
-        let (q, shares, note) = self.quota.lock().unwrap().clone();
-        u.quota = q;
-        u.shares = shares;
-        u.quota_note = note;
         u
+    }
+
+    /// Sets the live limits and their note; true if they changed (then
+    /// [`Ai::republish`] puts them on screen at once).
+    pub fn set_quota(&self, v: (Vec<AiQuota>, Vec<AiShare>, String)) -> bool {
+        let mut q = self.quota.lock().unwrap();
+        if *q == v {
+            return false;
+        }
+        *q = v;
+        true
+    }
+
+    /// Rebuilds the overview now (the limits changed: "Offline" must not
+    /// wait for the next scan).
+    pub fn republish(&self) {
+        self.publish();
     }
 
     /// Everything about one session: activity, agents, worktrees, tasks.
@@ -1527,12 +1548,13 @@ pub fn spawn_quota(hub: std::sync::Arc<crate::hub::Hub>) {
             }
             let watching = hub.quota_watchers.load(Ordering::Relaxed) > 0;
             let due = last.is_none_or(|t| t.elapsed() >= EVERY) && wait_until.is_none_or(|t| Instant::now() >= t);
+            let mut changed = false;
             if !on {
-                *hub.ai.quota.lock().unwrap() = (vec![], vec![], "off".into());
+                changed = hub.ai.set_quota((vec![], vec![], "off".into()));
             } else if hub.offline() {
                 // Limits only come from Anthropic: a calm note, fetched again
                 // the moment the switch goes off.
-                *hub.ai.quota.lock().unwrap() = (vec![], vec![], crate::hub::OFFLINE.into());
+                changed = hub.ai.set_quota((vec![], vec![], crate::hub::OFFLINE.into()));
                 last = None;
             } else if watching && due {
                 last = Some(Instant::now());
@@ -1559,17 +1581,25 @@ pub fn spawn_quota(hub: std::sync::Arc<crate::hub::Hub>) {
                         },
                     }
                 }
-                let mut q = hub.ai.quota.lock().unwrap();
                 if let Some(secs) = limited {
                     // Keep showing the last numbers; try again when allowed.
                     wait_until = Some(Instant::now() + Duration::from_secs(secs));
                     notes.push(format!("Anthropic asked to wait — next update in {} min", secs.div_ceil(60)));
                     if all.is_empty() {
+                        let q = hub.ai.quota.lock().unwrap();
                         all = q.0.clone();
                         shares = q.1.clone();
                     }
                 }
-                *q = (all, shares, notes.join(" · "));
+                changed = hub.ai.set_quota((all, shares, notes.join(" · ")));
+            } else if hub.ai.quota.lock().unwrap().2 == crate::hub::OFFLINE {
+                // Back online but no phone shows the limits: drop the
+                // "Offline" note now, the numbers come when one looks.
+                changed = hub.ai.set_quota((vec![], vec![], String::new()));
+            }
+            if changed {
+                let ai = hub.ai.clone();
+                let _ = tokio::task::spawn_blocking(move || ai.republish()).await;
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(20)) => {}
@@ -2824,6 +2854,26 @@ mod tests {
 
     fn state_of(ai: &Ai, p: &Path) -> Value {
         said(&ai.files.lock().unwrap()[p])
+    }
+
+    /// The limits are not cached with the totals: "Offline" goes the
+    /// moment the quota loop says so, not when the minute turns.
+    #[test]
+    fn limits_show_at_once_not_with_the_cached_totals() {
+        let sb = Sandbox::new("quota");
+        append(&sb.log(), &fixture("s1", now() - 7200, 4));
+        let ai = sb.ai();
+        ai.scan(walk());
+        assert!(ai.set_quota((vec![], vec![], crate::hub::OFFLINE.into())));
+        ai.republish();
+        assert_eq!(ai.overview.borrow().usage.quota_note, crate::hub::OFFLINE);
+        assert!(!ai.set_quota((vec![], vec![], crate::hub::OFFLINE.into())), "unchanged");
+        // Back online (same usage, same minute: the totals are reused).
+        assert!(ai.set_quota((vec![AiQuota { label: "5h".into(), ..Default::default() }], vec![], String::new())));
+        ai.republish();
+        let u = ai.overview.borrow().usage.clone();
+        assert_eq!(u.quota_note, "");
+        assert_eq!(u.quota.len(), 1);
     }
 
     #[test]
