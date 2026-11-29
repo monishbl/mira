@@ -196,8 +196,11 @@ pub async fn probe_cider(hub: &Hub, token: &str) -> Probe {
     probe_http(hub, &format!("{CIDER_RPC}/api/v1/playback/active"), auth).await
 }
 
-async fn probe_mpd(addr: &str) -> bool {
+async fn probe_mpd(addr: &str, offline: bool) -> bool {
     use tokio::io::AsyncReadExt;
+    if !crate::feeds::music::mpd_allowed(offline, addr).await {
+        return false;
+    }
     let Ok(Ok(mut s)) = tokio::time::timeout(Duration::from_millis(800), tokio::net::TcpStream::connect(addr)).await else {
         return false;
     };
@@ -289,17 +292,26 @@ fn svc(id: &str, name: &str, state: &str, detail: &str, can_connect: bool, guide
 /// Cider's row, from what's stored and what Cider says right now.
 pub fn cider_state(stored: Option<&str>, live: Probe, file_token: Option<&str>, running: bool) -> MusicService {
     let s = |state, detail, connect, guide| svc("cider", "Cider", state, detail, connect, guide);
+    // An empty token (saved by older builds) is no token.
+    let stored = stored.filter(|t| !t.is_empty());
+    let file_token = file_token.filter(|t| !t.is_empty());
     match (stored, live) {
         (Some(_), Probe::Ok) => s("connected", "Apple Music via Cider", false, ""),
         // A new token in Cider: Connect picks it up again.
         (Some(t), Probe::Denied) if file_token.is_some_and(|f| f != t) => s("found", "Cider has a new API token", true, ""),
         (_, Probe::Denied) if stored.is_none() && file_token.is_some() => s("found", "Cider is running", true, ""),
         (_, Probe::Denied) => s("setup", "Cider wants an API token", false, CIDER_GUIDE),
-        (None, Probe::Ok) => s("found", "Cider is running", true, ""),
-        (Some(_), Probe::Down) if !running => s("connected", "Cider isn't open right now", false, ""),
+        // Connect saves only a token from Cider's settings file. Without
+        // one it can't help (the probe may answer tokenless either way), so
+        // show the steps instead of a Connect that fails.
+        (None, Probe::Ok) if file_token.is_some() => s("found", "Cider is running", true, ""),
+        (None, Probe::Ok) => s("setup", "Cider wants an API token", false, CIDER_GUIDE),
+        // Not "connected": nothing answers, so no green tick. The token is
+        // kept for when Cider opens again.
+        (Some(_), Probe::Down) if !running => s("closed", "Cider closed · token saved", false, ""),
         (_, Probe::Down) if running => s("setup", "Cider's API is off", false, CIDER_GUIDE),
         (None, Probe::Down) => s("absent", "Not running", false, ""),
-        (Some(_), Probe::Down) => s("connected", "Cider isn't open right now", false, ""),
+        (Some(_), Probe::Down) => s("closed", "Cider closed · token saved", false, ""),
     }
 }
 
@@ -342,7 +354,7 @@ pub async fn status(hub: &Hub) -> Vec<MusicService> {
     });
 
     let addr = cfg.mpd.clone().unwrap_or_else(|| MPD_DEFAULT.into());
-    let up = probe_mpd(&addr).await;
+    let up = probe_mpd(&addr, offline).await;
     out.push(match (cfg.mpd.is_some(), up) {
         (true, true) => svc("mpd", "MPD", "connected", &addr, false, ""),
         (true, false) => svc("mpd", "MPD", "connected", &format!("{addr} isn't answering"), false, MPD_GUIDE),
@@ -353,59 +365,68 @@ pub async fn status(hub: &Hub) -> Vec<MusicService> {
 }
 
 /// Settings → Connect. Returns a line for a toast.
+///
+/// Probing first and then changing only `integrations.music` inside a fresh
+/// read-modify-write: probing Cider takes up to a few seconds, and saving a
+/// copy taken before it would undo whatever changed meanwhile (an Offline
+/// toggle, say).
 pub async fn connect(hub: &Arc<Hub>, id: &str) -> Result<String> {
-    let mut cfg = (**hub.config.borrow()).clone();
-    let music = cfg.integrations.music.get_or_insert_default();
-    let msg = match id {
+    type Change = Box<dyn FnOnce(&mut crate::feeds::music::MusicCfg) + Send>;
+    let (msg, change): (&str, Change) = match id {
         "cider" => {
-            let file = tokio::task::spawn_blocking(read_settings).await.ok().flatten();
-            let token = file.as_ref().and_then(|(_, s)| s.token()).map(String::from);
-            // Try the file's token, then none (auth may be off).
-            let mut chosen = None;
-            for t in token.iter().map(String::as_str).chain([""]) {
-                match probe_cider(hub, t).await {
-                    Probe::Ok => {
-                        chosen = Some(t.to_string());
-                        break;
-                    }
-                    Probe::Down => bail!("Cider isn't answering: open it and turn on its API (Settings → Connectivity)"),
-                    Probe::Denied => {}
-                }
-            }
-            let Some(t) = chosen else {
-                bail!("Couldn't read Cider's API token: in Cider, Settings → Connectivity → API, copy the token into the admin panel");
-            };
-            if let Some((p, _)) = &file {
-                info!(file = %p.display(), "Cider token read");
-            }
-            music.cider = Some(t);
-            "Cider connected"
+            let t = cider_token(hub).await?;
+            ("Cider connected", Box::new(move |m| m.cider = Some(t)))
         }
-        "ytmusic" => {
-            music.ytmusic.get_or_insert_default();
-            "YouTube Music connected"
-        }
-        "mpd" => {
-            music.mpd.get_or_insert_with(|| MPD_DEFAULT.into());
-            "MPD connected"
-        }
+        "ytmusic" => ("YouTube Music connected", Box::new(|m| {
+            m.ytmusic.get_or_insert_default();
+        })),
+        "mpd" => ("MPD connected", Box::new(|m| {
+            m.mpd.get_or_insert_with(|| MPD_DEFAULT.into());
+        })),
         "spotify" => {
             if hub.offline() {
                 bail!("Spotify needs the internet");
             }
-            if music.spotify_client_id.is_empty() {
+            let has_id = hub.config.borrow().integrations.music.as_ref().is_some_and(|m| !m.spotify_client_id.is_empty());
+            if !has_id {
                 bail!("Add your Spotify client id in the admin panel first");
             }
-            // The sign-in is a browser page on the PC.
-            let url = crate::feeds::music::SPOTIFY_REDIRECT.replace("/callback", "/login");
+            // The sign-in is a browser page on the PC, served by the admin
+            // panel wherever it listens.
+            let url = crate::feeds::music::spotify_url_here("login");
             mira_platform::launch::launch(&url, &[])?;
             return Ok("Finish the Spotify sign-in on the PC".into());
         }
         _ => bail!("unknown music service `{id}`"),
     };
-    hub.replace_config(cfg)?;
+    hub.update_config(|c| {
+        change(c.integrations.music.get_or_insert_default());
+        true
+    })?;
     refresh().notify_one();
     Ok(msg.into())
+}
+
+/// The token Connect saves for Cider: the one in Cider's settings file,
+/// once Cider accepts it. Never an empty one: whether Cider's API works
+/// without a token can't be told from here (the probe endpoint may answer
+/// either way), and an empty token saved as "connected" would leave the
+/// phone with a dead Cider and no guide.
+async fn cider_token(hub: &Hub) -> Result<String> {
+    let file = tokio::task::spawn_blocking(read_settings).await.ok().flatten();
+    let token = file.as_ref().and_then(|(_, s)| s.token()).filter(|t| !t.is_empty()).map(String::from);
+    let Some(t) = token else {
+        bail!("Couldn't read Cider's API token: in Cider, Settings → Connectivity → API, create a token, or paste one into the admin panel");
+    };
+    match probe_cider(hub, &t).await {
+        Probe::Ok => {}
+        Probe::Down => bail!("Cider isn't answering: open it and turn on its API (Settings → Connectivity)"),
+        Probe::Denied => bail!("Cider refused its own token: in Cider, Settings → Connectivity → API, create a new one"),
+    }
+    if let Some((p, _)) = &file {
+        info!(file = %p.display(), "Cider token read");
+    }
+    Ok(t)
 }
 
 /// Nudges the poller (after a Connect).
@@ -499,11 +520,18 @@ mod tests {
         };
         let r = |a: &str, b, c| (a.to_string(), b, c);
         assert_eq!(st(None, Probe::Denied, Some("t"), true), r("found", true, false));
-        assert_eq!(st(None, Probe::Ok, None, true), r("found", true, false)); // auth off
+        assert_eq!(st(None, Probe::Ok, Some("t"), true), r("found", true, false));
+        // No token anywhere: the guide, not a Connect that would save none.
+        assert_eq!(st(None, Probe::Ok, None, true), r("setup", false, true));
+        assert_eq!(st(Some(""), Probe::Ok, None, true), r("setup", false, true));
+        assert_eq!(st(None, Probe::Ok, Some(""), true), r("setup", false, true));
         assert_eq!(st(None, Probe::Denied, None, true), r("setup", false, true)); // token unreadable
         assert_eq!(st(None, Probe::Down, None, true), r("setup", false, true)); // API off
         assert_eq!(st(None, Probe::Down, None, false), r("absent", false, false));
         assert_eq!(st(Some("t"), Probe::Ok, Some("t"), true), r("connected", false, false));
         assert_eq!(st(Some("old"), Probe::Denied, Some("new"), true), r("found", true, false));
+        // Closed with a token saved: neutral, not a green "Connected".
+        assert_eq!(st(Some("t"), Probe::Down, Some("t"), false), r("closed", false, false));
+        assert_eq!(cider_state(Some("t"), Probe::Down, None, false).detail, "Cider closed · token saved");
     }
 }

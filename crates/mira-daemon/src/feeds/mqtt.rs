@@ -108,6 +108,18 @@ pub fn spawn(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             };
+            // MQTT is a raw socket, outside the HTTP guard: offline, only a
+            // broker whose address is on the LAN.
+            // (The config, not hub.offline(): the guard follows the config a
+            // moment later, and the cut below fires on the config.)
+            let offline = hub.config.borrow().offline || hub.offline();
+            if offline && !crate::net::socket_host_ok(&cfg.host).await {
+                info!(host = %cfg.host, "offline: MQTT broker is on the internet");
+                *hub.mqtt.client.lock().unwrap() = None;
+                hub.mqtt.connected.send_replace(false);
+                let _ = cfg_rx.changed().await;
+                continue;
+            }
             let id = format!("mira-{}", std::process::id());
             let mut opts = MqttOptions::new(id, cfg.host.clone(), cfg.port);
             opts.set_keep_alive(Duration::from_secs(30));
@@ -116,8 +128,12 @@ pub fn spawn(hub: Arc<Hub>) {
             }
             let (client, mut ev) = AsyncClient::new(opts, 64);
             *hub.mqtt.client.lock().unwrap() = Some(client.clone());
+            // Offline turning on ends a session to an internet broker.
+            let cut = crate::net::offline_cut(hub.config.subscribe(), &cfg.host);
+            tokio::pin!(cut);
             let reconnect = loop {
                 tokio::select! {
+                    _ = &mut cut => break true,
                     r = ev.poll() => match r {
                         Ok(Event::Incoming(Packet::ConnAck(_))) => {
                             info!(host = %cfg.host, topics = topics.len(), "MQTT connected");

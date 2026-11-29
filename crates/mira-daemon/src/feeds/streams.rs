@@ -71,10 +71,12 @@ pub fn parse_privmsg(line: &str) -> Option<(String, String)> {
     Some((display, text.trim_end().to_string()))
 }
 
+const TWITCH_IRC: &str = "irc.chat.twitch.tv";
+
 async fn chat_session(hub: &Hub, channel: &str, log: &mut VecDeque<FeedItem>) -> Result<()> {
     let s = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::net::TcpStream::connect("irc.chat.twitch.tv:6667"),
+        tokio::net::TcpStream::connect((TWITCH_IRC, 6667)),
     )
     .await??;
     let (r, mut w) = s.into_split();
@@ -166,8 +168,10 @@ fn spawn_chat(hub: Arc<Hub>) {
                 let _ = cfg_rx.changed().await;
                 continue;
             }
-            // Chat is a raw TCP link to Twitch, outside the HTTP guard.
-            if hub.offline() {
+            // Chat is a raw TCP link to Twitch, outside the HTTP guard. The
+            // config is read too: the guard follows it a moment later, and
+            // the cut below fires on the config.
+            if hub.offline() || hub.config.borrow().offline {
                 hub.set_feed_offline("twitch:chat", &format!("#{ch} chat"), false);
                 let _ = cfg_rx.changed().await;
                 continue;
@@ -181,7 +185,16 @@ fn spawn_chat(hub: Arc<Hub>) {
                     items: vec![],
                 },
             );
-            if let Err(e) = chat_session(&hub, &ch, &mut log).await {
+            // An open session only notices a channel change on its next
+            // line, so Offline turning on has to cut it from outside.
+            let r = tokio::select! {
+                r = chat_session(&hub, &ch, &mut log) => r,
+                _ = crate::net::offline_cut(hub.config.subscribe(), TWITCH_IRC) => {
+                    info!("offline: Twitch chat closed");
+                    continue;
+                }
+            };
+            if let Err(e) = r {
                 warn!("Twitch chat: {e:#}");
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }

@@ -915,7 +915,9 @@ class _MusicService extends StatelessWidget {
             )
           : (state == 'connected' ? const Icon(Icons.check_rounded, color: W.green) : null),
     );
-    if (state != 'setup' || guide.isEmpty) return row;
+    // The PC sends a guide whenever there's something to do first (an app
+    // setting, Spotify's client id while "absent"): show it in any state.
+    if (guide.isEmpty) return row;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

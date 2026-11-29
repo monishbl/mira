@@ -435,10 +435,15 @@ impl Obs {
         cfg_rx: &mut watch::Receiver<Arc<crate::config::Config>>,
     ) -> Result<()> {
         let url = format!("ws://{}:{}", cfg.host, cfg.port);
-        // A websocket, outside the HTTP guard: offline, only a LAN OBS.
-        if cfg_rx.borrow().offline && !crate::net::local_name(&cfg.host) {
+        // A websocket, outside the HTTP guard: offline, only an OBS whose
+        // address is on the LAN (by its DNS answers, so split-horizon names
+        // work).
+        if cfg_rx.borrow().offline && !crate::net::socket_host_ok(&cfg.host).await {
             anyhow::bail!("Offline: OBS at {} is on the internet", cfg.host);
         }
+        // Offline turning on later ends the session (checked in the loop).
+        let cut = crate::net::offline_cut(cfg_rx.clone(), &cfg.host);
+        tokio::pin!(cut);
         let (ws, _) = tokio_tungstenite::connect_async(&url)
             .await
             .context("connecting")?;
@@ -519,6 +524,7 @@ impl Obs {
                         return Ok(()); // settings changed: reconnect
                     }
                 }
+                _ = &mut cut => bail!("Offline: OBS at {} is on the internet", cfg.host),
             }
         }
     }
