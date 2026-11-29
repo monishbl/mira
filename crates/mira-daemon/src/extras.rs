@@ -23,18 +23,29 @@ pub fn spawn(hub: Arc<Hub>) {
     let h = hub.clone();
     tokio::spawn(async move {
         let mut last_key = String::new();
+        let mut lookup: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             let np = np_rx.borrow_and_update().clone();
             refresh_extras(&h).await;
-            let key = np.as_ref().map(|n| format!("{}\u{1f}{}", n.title, n.artist)).unwrap_or_default();
+            let key = song_key(np.as_ref());
             if key != last_key && np.as_ref().is_some_and(|n| !n.title.is_empty()) {
                 last_key = key.clone();
+                // A slow lookup (LRCLIB, a big file) for the song before
+                // must not land after this one's; stop it outright.
+                if let Some(old) = lookup.take() {
+                    old.abort();
+                }
                 let n = np.clone().unwrap();
+                // The file is fixed now, for this song: asked later, MPRIS
+                // might already be on the next one.
+                let m = h.media.as_ref().expect("checked at spawn");
+                let url = m.track_url().await;
+                let now = m.now_playing();
                 let hh = h.clone();
-                tokio::spawn(async move {
-                    let (synced, lines) = find_lyrics(&hh, &n).await;
-                    hh.lyrics.send_replace(Some((key, synced, lines)));
-                });
+                lookup = Some(tokio::spawn(async move {
+                    let (synced, lines) = find_lyrics(&hh, &n, url.as_deref()).await;
+                    publish_if_current(&hh.lyrics, &now, (key, synced, lines));
+                }));
             }
             tokio::select! {
                 r = np_rx.changed() => if r.is_err() { return },
@@ -73,16 +84,31 @@ pub async fn refresh_extras(hub: &Hub) {
 
 // ---- lyrics -------------------------------------------------------------------------------
 
+fn song_key(np: Option<&mira_proto::NowPlaying>) -> String {
+    np.map(|n| format!("{}\u{1f}{}", n.title, n.artist)).unwrap_or_default()
+}
+
+/// Publishes lyrics only if their song is still the one playing: the check
+/// runs inside the send so nothing slips between it and the write. Abort
+/// alone isn't enough, since a lookup can finish just as the song changes.
+fn publish_if_current(tx: &tokio::sync::watch::Sender<Option<Lyrics>>, now: &tokio::sync::watch::Receiver<Option<mira_proto::NowPlaying>>, lyrics: Lyrics) -> bool {
+    tx.send_if_modified(|cur| {
+        if song_key(now.borrow().as_ref()) != lyrics.0 {
+            return false;
+        }
+        *cur = Some(lyrics);
+        true
+    })
+}
+
 /// Local first (see crate::lyrics): Cider's own, a file beside the song,
-/// then LRCLIB unless offline.
-async fn find_lyrics(hub: &Hub, n: &mira_proto::NowPlaying) -> (bool, Vec<LyricLine>) {
+/// then LRCLIB unless offline. `url` is the song's file as captured when the
+/// lookup started.
+async fn find_lyrics(hub: &Hub, n: &mira_proto::NowPlaying, url: Option<&str>) -> (bool, Vec<LyricLine>) {
     use crate::lyrics::Source;
     use futures::FutureExt;
     let cider = n.player.to_ascii_lowercase().contains("cider");
-    let file = match hub.media.as_ref() {
-        Some(m) => m.track_url().await.and_then(|u| crate::lyrics::file_of(&u)).filter(|p| p.is_file()),
-        None => None,
-    };
+    let file = url.and_then(crate::lyrics::file_of).filter(|p| p.is_file());
     let order = crate::lyrics::order(cider, file.is_some(), hub.offline());
     let token = hub.config.borrow().integrations.music.as_ref().and_then(|m| m.cider.clone()).unwrap_or_default();
     let found = crate::lyrics::first(&order, |s| match s {
@@ -187,6 +213,26 @@ fn goertzel(x: &[f32], f: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// Lyrics found for a song that's no longer playing are dropped, not
+    /// written over the current song's.
+    #[test]
+    fn stale_lyrics_are_ignored() {
+        use mira_proto::{LyricLine, NowPlaying};
+        use tokio::sync::watch;
+        let song = |t: &str| NowPlaying { title: t.into(), artist: "A".into(), ..Default::default() };
+        let (np_tx, np_rx) = watch::channel(Some(song("Old")));
+        let lyrics = watch::Sender::new(None);
+        let line = |t: &str| vec![LyricLine { ms: 0, text: t.into() }];
+        let old_key = super::song_key(Some(&song("Old")));
+        np_tx.send_replace(Some(song("New")));
+        let new_key = super::song_key(Some(&song("New")));
+        assert!(super::publish_if_current(&lyrics, &np_rx, (new_key.clone(), false, line("new"))));
+        // The old song's lookup finishes late.
+        assert!(!super::publish_if_current(&lyrics, &np_rx, (old_key, false, line("old"))));
+        assert_eq!(lyrics.borrow().as_ref().unwrap().0, new_key);
+        assert_eq!(lyrics.borrow().as_ref().unwrap().2[0].text, "new");
+    }
+
     #[test]
     fn goertzel_finds_the_tone() {
         let x: Vec<f32> = (0..735).map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 22050.0).sin()).collect();

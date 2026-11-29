@@ -24,7 +24,8 @@ use tracing::warn;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct MusicCfg {
     /// Spotify app client id (developer.spotify.com → Create app, redirect
-    /// URI http://127.0.0.1:7700/api/spotify/callback).
+    /// URI http://<admin address>/api/spotify/callback, by default
+    /// http://127.0.0.1:7700/api/spotify/callback).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub spotify_client_id: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -40,7 +41,36 @@ pub struct MusicCfg {
     pub mpd: Option<String>,
 }
 
-pub const SPOTIFY_REDIRECT: &str = "http://127.0.0.1:7700/api/spotify/callback";
+/// The admin panel's address (`--admin`), set once at startup, so the Spotify
+/// sign-in comes back to where mirad actually listens.
+static ADMIN: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+
+pub fn set_admin_addr(a: std::net::SocketAddr) {
+    let _ = ADMIN.set(a);
+}
+
+/// `http://<admin>/api/spotify/<path>`. A wildcard bind (0.0.0.0, [::]) is
+/// reached on loopback, which is also the only plain-http redirect host
+/// Spotify accepts.
+pub fn spotify_url(admin: std::net::SocketAddr, path: &str) -> String {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let ip = match admin.ip() {
+        IpAddr::V4(v) if v.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v) if v.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}/api/spotify/{path}", std::net::SocketAddr::new(ip, admin.port()))
+}
+
+/// `spotify_url` for this mirad's admin address.
+pub fn spotify_url_here(path: &str) -> String {
+    spotify_url(*ADMIN.get().unwrap_or(&([127, 0, 0, 1], 7700).into()), path)
+}
+
+/// The OAuth redirect URI (register this one in the Spotify app).
+pub fn spotify_redirect() -> String {
+    spotify_url_here("callback")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
@@ -183,7 +213,7 @@ impl Spotify {
         u.query_pairs_mut()
             .append_pair("client_id", client_id)
             .append_pair("response_type", "code")
-            .append_pair("redirect_uri", SPOTIFY_REDIRECT)
+            .append_pair("redirect_uri", &spotify_redirect())
             .append_pair("code_challenge_method", "S256")
             .append_pair("code_challenge", &challenge)
             .append_pair(
@@ -206,12 +236,13 @@ impl Spotify {
             .unwrap()
             .take()
             .ok_or_else(|| anyhow!("no login in progress"))?;
+        let redirect = spotify_redirect();
         let v: Value = http
             .post("https://accounts.spotify.com/api/token")
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
-                ("redirect_uri", SPOTIFY_REDIRECT),
+                ("redirect_uri", redirect.as_str()),
                 ("client_id", client_id),
                 ("code_verifier", &verifier),
             ])
@@ -569,7 +600,17 @@ fn ytm_req(
 
 // ---- MPD -----------------------------------------------------------------------
 
-async fn mpd(addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
+/// MPD is a raw socket, outside the HTTP guard: offline, only an MPD whose
+/// address is on the LAN.
+pub async fn mpd_allowed(offline: bool, addr: &str) -> bool {
+    !offline || crate::net::socket_host_ok(crate::net::addr_host(addr)).await
+}
+
+async fn mpd(hub: &Hub, addr: &str, cmd: &str) -> Result<Vec<(String, String)>> {
+    // The config too: the guard follows it a moment later.
+    if !mpd_allowed(hub.offline() || hub.config.borrow().offline, addr).await {
+        bail!("Offline: MPD at {addr} is on the internet");
+    }
     let stream = tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect(addr))
         .await??;
     let (r, mut w) = stream.into_split();
@@ -681,12 +722,12 @@ async fn read(hub: &Hub, spotify: &Spotify, cfg: &MusicCfg, src: Source) -> Resu
         }
         Source::Mpd => {
             let addr = cfg.mpd.clone().unwrap_or_else(|| "127.0.0.1:6600".into());
-            let cur = mpd(&addr, "status")
+            let cur = mpd(hub, &addr, "status")
                 .await?
                 .into_iter()
                 .find(|(k, _)| k == "song")
                 .and_then(|(_, v)| v.parse().ok());
-            Ok(parse_mpd(&mpd(&addr, "playlistinfo").await?, cur))
+            Ok(parse_mpd(&mpd(hub, &addr, "playlistinfo").await?, cur))
         }
     }
 }
@@ -771,6 +812,7 @@ async fn jump_inner(hub: Arc<Hub>, spotify_upcoming: usize, tap: String) -> Resu
         }
         Source::Mpd => {
             mpd(
+                &hub,
                 cfg.mpd.as_deref().unwrap_or("127.0.0.1:6600"),
                 &format!("play {idx}"),
             )
@@ -890,6 +932,26 @@ pub fn spawn(hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_urls_follow_the_admin_address() {
+        let a = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+        assert_eq!(spotify_url(a("127.0.0.1:7700"), "callback"), "http://127.0.0.1:7700/api/spotify/callback");
+        assert_eq!(spotify_url(a("127.0.0.1:8800"), "login"), "http://127.0.0.1:8800/api/spotify/login");
+        assert_eq!(spotify_url(a("0.0.0.0:9000"), "callback"), "http://127.0.0.1:9000/api/spotify/callback");
+        assert_eq!(spotify_url(a("[::]:9000"), "callback"), "http://[::1]:9000/api/spotify/callback");
+        assert_eq!(spotify_url(a("100.64.1.2:7700"), "login"), "http://100.64.1.2:7700/api/spotify/login");
+    }
+
+    #[tokio::test]
+    async fn mpd_offline_only_on_the_lan() {
+        assert!(mpd_allowed(true, "127.0.0.1:6600").await);
+        assert!(mpd_allowed(true, "192.168.1.9:6600").await);
+        assert!(mpd_allowed(true, "[fd00::9]:6600").await);
+        assert!(!mpd_allowed(true, "8.8.8.8:6600").await);
+        assert!(!mpd_allowed(true, "[2606:4700::1111]:6600").await);
+        assert!(mpd_allowed(false, "8.8.8.8:6600").await);
+    }
 
     #[test]
     fn spotify_queue() {

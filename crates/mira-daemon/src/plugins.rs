@@ -221,6 +221,20 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
     serde_json::from_str(&text).context("parsing mira-plugin.json")
 }
 
+/// The hosts a plugin may reach. Offline, only LAN names, judged by the name
+/// alone because Extism resolves and dials by itself (our DNS filter never
+/// sees it). Extism matches these as globs, so any pattern with a glob
+/// character is dropped: `*` or `api*` is dot-less and so looks "local", yet
+/// matches api.github.com.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+fn allowed_hosts(hosts: &[String], offline: bool) -> Vec<String> {
+    hosts
+        .iter()
+        .filter(|h| !offline || (!h.contains(['*', '?', '[']) && crate::net::local_name(h)))
+        .cloned()
+        .collect()
+}
+
 fn load_one(dir: &Path, offline: bool) -> Result<Loaded> {
     let manifest = read_manifest(dir)?;
     if manifest.id.is_empty()
@@ -243,7 +257,7 @@ fn load_one(dir: &Path, offline: bool) -> Result<Loaded> {
     #[cfg(feature = "plugins")]
     {
         let m = extism::Manifest::new([extism::Wasm::file(wasm)])
-            .with_allowed_hosts(manifest.hosts.clone().into_iter().filter(|h| !offline || crate::net::local_name(h)))
+            .with_allowed_hosts(allowed_hosts(&manifest.hosts, offline).into_iter())
             .with_memory_max(1024) // 64 KiB pages -> 64 MiB
             .with_timeout(std::time::Duration::from_secs(10));
         let plugin = extism::Plugin::new(&m, [], true).context("instantiating plugin")?;
@@ -350,4 +364,18 @@ fn readable(e: &extism::Error) -> String {
         .chars()
         .take(160)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_drops_glob_hosts() {
+        let hosts: Vec<String> = ["*", "api*", "api.github.com", "nas", "nas.lan", "192.168.1.?", "[a-z]*", "homeassistant.local"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(allowed_hosts(&hosts, false), hosts);
+        assert_eq!(allowed_hosts(&hosts, true), ["nas", "nas.lan", "homeassistant.local"]);
+    }
 }

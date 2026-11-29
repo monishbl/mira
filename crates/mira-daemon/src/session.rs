@@ -542,11 +542,16 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::MusicConnect { id } => {
-            let text = match crate::feeds::services::connect(hub, &id).await {
-                Ok(m) => m,
-                Err(e) => format!("{e:#}"),
-            };
-            send(ServerMsg::Toast { text }).await;
+            // Connect probes for seconds; the session keeps handling taps
+            // meanwhile and the toast follows when it's done.
+            let (hub, session) = (hub.clone(), media.session.clone());
+            tokio::spawn(async move {
+                let text = match crate::feeds::services::connect(&hub, &id).await {
+                    Ok(m) => m,
+                    Err(e) => format!("{e:#}"),
+                };
+                let _ = session.send(encode(&ServerMsg::Toast { text })).await;
+            });
         }
         ClientMsg::WatchQuota { on } => {
             if on != media.quota.is_some() {

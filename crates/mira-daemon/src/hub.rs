@@ -25,6 +25,9 @@ pub type FeedTapFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>
 pub struct Hub {
     pub config: watch::Sender<Arc<Config>>,
     pub config_path: PathBuf,
+    /// Held across a config read-modify-write ([`Hub::update_config`]) so
+    /// two writers can't each save their own stale copy.
+    pub config_lock: std::sync::Mutex<()>,
     pub audio: Option<Audio>,
     pub media: Option<Media>,
     pub stats: watch::Receiver<SysStats>,
@@ -191,6 +194,7 @@ impl Hub {
         let hub = Arc::new(Self {
             config: watch::Sender::new(Arc::new(cfg)),
             config_path,
+            config_lock: Default::default(),
             audio,
             media,
             stats: stats_rx,
@@ -276,17 +280,14 @@ impl Hub {
 
     /// Flips the offline switch (saved in the config).
     pub fn set_offline(&self, on: bool) -> anyhow::Result<()> {
-        let mut cfg = (**self.config.borrow()).clone();
-        if cfg.offline == on {
-            return Ok(());
-        }
-        cfg.offline = on;
-        // Set the guard before anyone sees the new config, so no request
-        // slips out in between.
-        if on {
-            self.http.set_offline(true);
-        }
-        self.replace_config(cfg)
+        set_offline_in(&self.http, &self.config_lock, &self.config, &self.config_path, on)
+    }
+
+    /// Changes the current config in place: `f` sees the config as it is
+    /// now (not a copy taken before some slow probe) and returns whether it
+    /// changed anything; the result is validated, saved and broadcast.
+    pub fn update_config(&self, f: impl FnOnce(&mut Config) -> bool) -> anyhow::Result<()> {
+        update_config_in(&self.config_lock, &self.config, &self.config_path, f)
     }
 
     pub fn plugins(&self) -> Arc<crate::plugins::PluginHost> {
@@ -457,11 +458,8 @@ impl Hub {
 
     /// Validates, saves and broadcasts a new config.
     pub fn replace_config(&self, cfg: Config) -> anyhow::Result<()> {
-        cfg.validate().map_err(anyhow::Error::msg)?;
-        cfg.save(&self.config_path)?;
-        self.config.send_replace(Arc::new(cfg));
-        info!("config updated");
-        Ok(())
+        let _g = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
+        commit_config(&self.config, &self.config_path, cfg)
     }
 
     /// Applies a checklist change and broadcasts it.
@@ -1262,6 +1260,57 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// A toggle bound to a mute (`mute:…`) whose press toggles it: tap toggles,
 /// holding flips it only while held.
+fn commit_config(tx: &watch::Sender<Arc<Config>>, path: &std::path::Path, cfg: Config) -> anyhow::Result<()> {
+    cfg.validate().map_err(anyhow::Error::msg)?;
+    cfg.save(path)?;
+    tx.send_replace(Arc::new(cfg));
+    info!("config updated");
+    Ok(())
+}
+
+/// [`Hub::update_config`], on its parts (so tests need no Hub).
+fn update_config_in(
+    lock: &std::sync::Mutex<()>,
+    tx: &watch::Sender<Arc<Config>>,
+    path: &std::path::Path,
+    f: impl FnOnce(&mut Config) -> bool,
+) -> anyhow::Result<()> {
+    let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = (**tx.borrow()).clone();
+    if !f(&mut cfg) {
+        return Ok(());
+    }
+    commit_config(tx, path, cfg)
+}
+
+/// [`Hub::set_offline`], on its parts.
+fn set_offline_in(
+    net: &crate::net::Net,
+    lock: &std::sync::Mutex<()>,
+    tx: &watch::Sender<Arc<Config>>,
+    path: &std::path::Path,
+    on: bool,
+) -> anyhow::Result<()> {
+    let r = update_config_in(lock, tx, path, |cfg| {
+        if cfg.offline == on {
+            return false;
+        }
+        cfg.offline = on;
+        // Set the guard before anyone sees the new config, so no request
+        // slips out in between.
+        if on {
+            net.set_offline(true);
+        }
+        true
+    });
+    if r.is_err() {
+        // The save failed, so the config still says what it said: the guard
+        // must agree, or mirad is offline while every screen says online.
+        net.set_offline(tx.borrow().offline);
+    }
+    r
+}
+
 fn is_mute_toggle(t: &crate::config::TileCfg) -> bool {
     t.kind == TileKind::Toggle
         && t.bind.as_deref().is_some_and(|b| b.starts_with("mute:"))
@@ -1349,5 +1398,57 @@ mod edit_tests {
         h.record(l, true);
         assert_eq!(h.undo.len(), 1);
         assert!(h.redo.is_empty(), "a change clears redo");
+    }
+}
+
+#[cfg(test)]
+mod config_write_tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mira-cfg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A save that fails after the guard went up puts the guard back, so
+    /// it matches the config that's still saved.
+    #[test]
+    fn failed_offline_save_rolls_back_the_guard() {
+        let d = tmp("rollback");
+        // A file where the config's folder should be: create_dir_all fails.
+        std::fs::write(d.join("blocker"), "").unwrap();
+        let path = d.join("blocker").join("config.json");
+        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
+        let tx = watch::Sender::new(Arc::new(Config::starter()));
+        let lock = std::sync::Mutex::new(());
+        assert!(set_offline_in(&net, &lock, &tx, &path, true).is_err());
+        assert!(!net.offline(), "guard rolled back");
+        assert!(!tx.borrow().offline);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An update works on the config as it is when it's applied, so an
+    /// Offline toggle made while a Connect was probing survives it.
+    #[test]
+    fn update_keeps_a_concurrent_offline_toggle() {
+        let d = tmp("update");
+        let path = d.join("config.json");
+        let net = crate::net::Net::new(reqwest::Client::builder()).unwrap();
+        let tx = watch::Sender::new(Arc::new(Config::starter()));
+        let lock = std::sync::Mutex::new(());
+        // (Connect starts probing here.) Meanwhile, Offline goes on.
+        set_offline_in(&net, &lock, &tx, &path, true).unwrap();
+        // The probe ends; only the music settings change.
+        update_config_in(&lock, &tx, &path, |c| {
+            c.integrations.music.get_or_insert_default().cider = Some("tok".into());
+            true
+        })
+        .unwrap();
+        let saved = Config::load_or_init(&path).unwrap();
+        assert!(saved.offline && tx.borrow().offline, "the toggle survived");
+        assert_eq!(saved.integrations.music.unwrap().cider.as_deref(), Some("tok"));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

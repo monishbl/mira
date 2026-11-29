@@ -93,6 +93,8 @@ pub struct AppState {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    // The Spotify sign-in redirects back to the admin panel, wherever it is.
+    feeds::music::set_admin_addr(args.admin);
     // Before logging starts: Claude Code reads this command's stdout.
     if let Some(Cmd::Hook) = &args.cmd {
         hook(args.admin).await;

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
+import 'package:mira/side_menu.dart';
 import 'package:mira/wsheets.dart';
 import 'package:mira/wweather.dart';
 
@@ -32,6 +33,13 @@ Future<void> _openSettings(WidgetTester tester, DeckState s, String cat) async {
 }
 
 void main() {
+  test('side menu chip says Offline while the PC is offline', () {
+    expect(linkChipText(LinkPath.usb, wifiUp: true, pcOffline: false), 'USB · Wi‑Fi ready');
+    expect(linkChipText(LinkPath.usb, wifiUp: true, pcOffline: true), 'USB · Wi‑Fi ready · Offline');
+    expect(linkChipText(LinkPath.wifi, wifiUp: false, pcOffline: true), 'Wi‑Fi · Offline');
+    expect(linkChipText(LinkPath.offline, wifiUp: false, pcOffline: true), 'Offline');
+  });
+
   test('Offline and MusicServices from the PC; setOffline and musicConnect to it', () {
     final sent = <String>[];
     final s = DeckState()..pressSink = sent.add;
@@ -60,6 +68,18 @@ void main() {
     expect(_msgs(sent), [
       {'MusicConnect': {'id': 'cider'}},
     ]);
+  });
+
+  testWidgets('Music services: an absent Spotify shows its set-up steps', (tester) async {
+    final s = DeckState();
+    s.applyMessage({
+      'MusicServices': [
+        {'id': 'spotify', 'name': 'Spotify', 'state': 'absent', 'detail': 'Not set up', 'can_connect': false, 'guide': 'Admin panel → Integrations → Music services\nAdd your Spotify app\'s client id, then Connect'},
+      ],
+    });
+    await _openSettings(tester, s, 'Widgets');
+    await tester.scrollUntilVisible(find.text('Spotify'), 200, scrollable: find.byType(Scrollable).last);
+    expect(find.text('Admin panel → Integrations → Music services\nAdd your Spotify app\'s client id, then Connect'), findsOneWidget);
   });
 
   testWidgets('Connection: the Offline switch sends SetOffline', (tester) async {

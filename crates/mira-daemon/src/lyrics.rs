@@ -4,6 +4,7 @@
 
 use mira_proto::LyricLine;
 use std::future::Future;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +67,10 @@ pub fn parse_lrc(s: &str) -> Vec<LyricLine> {
             let Some((stamp, after)) = r.split_once(']') else { break };
             let Some((m, sec)) = stamp.split_once(':') else { break };
             let (Ok(m), Ok(sec)) = (m.trim().parse::<u64>(), sec.trim().parse::<f64>()) else { break };
-            stamps.push(m * 60_000 + (sec * 1000.0).round() as u64);
+            // A crafted "[99999999999999999:00]" would overflow (a panic in
+            // debug builds); such a stamp ends the line's stamps instead.
+            let Some(ms) = m.checked_mul(60_000).and_then(|x| x.checked_add((sec * 1000.0).round() as u64)) else { break };
+            stamps.push(ms);
             rest = after;
         }
         for ms in stamps {
@@ -79,10 +83,20 @@ pub fn parse_lrc(s: &str) -> Vec<LyricLine> {
 
 /// A local audio file from an MPRIS `xesam:url`.
 pub fn file_of(url: &str) -> Option<PathBuf> {
-    let p = url.strip_prefix("file://")?;
-    // file://localhost/… is legal too.
-    let p = p.strip_prefix("localhost").unwrap_or(p);
-    let p = mira_platform::media::percent_decode(p);
+    let rest = url.strip_prefix("file://")?;
+    // The part before the first '/' is a host: empty or "localhost" means
+    // this machine. Any other host is a share elsewhere, and stripping it
+    // would turn "file://nas/x" into the relative path "nas/x".
+    let (host, path) = rest.split_at(rest.find('/')?);
+    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+        // Windows can still open it as a UNC path; elsewhere there's no
+        // local file to read.
+        #[cfg(windows)]
+        return Some(PathBuf::from(format!(r"\\{host}{}", mira_platform::media::percent_decode(path).replace('/', "\\"))));
+        #[cfg(not(windows))]
+        return None;
+    }
+    let p = mira_platform::media::percent_decode(path);
     #[cfg(windows)]
     let p = p.trim_start_matches('/').to_string();
     Some(PathBuf::from(p))
@@ -98,17 +112,65 @@ pub fn local(audio: &Path) -> Option<(bool, Vec<LyricLine>)> {
             }
         }
     }
-    let ext = audio.extension()?.to_str()?.to_ascii_lowercase();
-    // Tags sit at the start (ID3, FLAC, Ogg); MP4 may keep them at the end.
-    let limit: u64 = if matches!(ext.as_str(), "m4a" | "mp4" | "m4b" | "aac" | "alac") { 256 << 20 } else { 16 << 20 };
+    let mut f = std::fs::File::open(audio).ok()?;
+    let len = f.metadata().ok()?.len();
+    embedded_from(&mut f, len)
+}
+
+/// Tags can carry cover art, so a few MB is normal; past this a declared
+/// size is junk and not worth the memory.
+const TAG_MAX: u64 = 64 << 20;
+/// The Ogg comment header comes right after the ident header, but its size
+/// is only known by walking pages, so just the start of the file is read.
+const OGG_MAX: u64 = 16 << 20;
+
+/// Like [embedded], but reads only the tag itself from a file instead of the
+/// whole song: the ID3 tag its header declares, FLAC's comment block, the
+/// start of an Ogg file, or MP4's moov/udta/meta found by seeking past the
+/// (possibly huge) media data.
+fn embedded_from<R: Read + Seek>(r: &mut R, len: u64) -> Option<(bool, Vec<LyricLine>)> {
+    let mut head = [0u8; 10];
+    let n = read_up_to(r, &mut head)?;
+    let head = &head[..n];
+    let found = if head.starts_with(b"ID3") && n == 10 {
+        let size = 10 + syncsafe(&head[6..10]) as u64;
+        id3(&read_at(r, 0, size.min(TAG_MAX))?)
+    } else if head.starts_with(b"fLaC") {
+        flac_file(r)
+    } else if head.starts_with(b"OggS") {
+        ogg(&read_at(r, 0, len.min(OGG_MAX))?)
+    } else if head.get(4..8) == Some(b"ftyp") {
+        mp4_file(r, len)
+    } else {
+        None
+    };
+    found.filter(|(_, l)| !l.is_empty())
+}
+
+fn read_up_to<R: Read>(r: &mut R, buf: &mut [u8]) -> Option<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]).ok()? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Some(n)
+}
+
+/// Up to `n` bytes from `at` (fewer at the end of the file).
+fn read_at<R: Read + Seek>(r: &mut R, at: u64, n: u64) -> Option<Vec<u8>> {
+    r.seek(SeekFrom::Start(at)).ok()?;
     let mut b = Vec::new();
-    use std::io::Read;
-    std::fs::File::open(audio).ok()?.take(limit).read_to_end(&mut b).ok()?;
-    embedded(&b)
+    r.take(n).read_to_end(&mut b).ok()?;
+    Some(b)
 }
 
 /// Lyrics embedded in an audio file's bytes (ID3v2 SYLT/USLT, FLAC or Ogg
-/// LYRICS / UNSYNCEDLYRICS comments, MP4 ©lyr).
+/// LYRICS / UNSYNCEDLYRICS comments, MP4 ©lyr). Files go through
+/// [embedded_from], which reads only the tag; this whole-buffer form stays
+/// for building test files.
+#[cfg(test)]
 pub fn embedded(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
     let found = if b.starts_with(b"ID3") {
         id3(b)
@@ -173,15 +235,30 @@ fn id3(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
         let n = if ver >= 4 { syncsafe(b.get(10..14)?) } else { be32(b.get(10..14)?) + 4 };
         i += n;
     }
+    if ver == 2 && flags & 0x40 != 0 {
+        return None; // v2.2 used this bit for compression, never specified
+    }
+    // v2.2 frames have a 3-letter ID and a 3-byte size (6-byte header);
+    // read with the v2.3 layout they come out as garbage sizes.
+    let hdr = if ver == 2 { 6 } else { 10 };
     let mut uslt = None;
-    while i + 10 <= end {
-        let id = &b[i..i + 4];
+    while i + hdr <= end {
+        let (id, size) = if ver == 2 {
+            let id: &[u8] = match &b[i..i + 3] {
+                b"SLT" => b"SYLT",
+                b"ULT" => b"USLT",
+                x => x,
+            };
+            (id, be32(&[0, b[i + 3], b[i + 4], b[i + 5]]))
+        } else {
+            let size = if ver >= 4 { syncsafe(&b[i + 4..i + 8]) } else { be32(&b[i + 4..i + 8]) };
+            (&b[i..i + 4], size)
+        };
         if id[0] == 0 {
             break; // padding
         }
-        let size = if ver >= 4 { syncsafe(&b[i + 4..i + 8]) } else { be32(&b[i + 4..i + 8]) };
-        let body = b.get(i + 10..(i + 10 + size).min(end))?;
-        i += 10 + size;
+        let body = b.get(i + hdr..(i + hdr + size).min(end))?;
+        i += hdr + size;
         match id {
             b"SYLT" if body.len() > 6 => {
                 let enc = body[0];
@@ -243,6 +320,27 @@ fn vorbis_comments(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
     synced.or(plain).map(|t| from_text(&t))
 }
 
+/// FLAC's comment block, read by seeking over the other metadata blocks
+/// (pictures can be big) rather than loading them.
+fn flac_file<R: Read + Seek>(r: &mut R) -> Option<(bool, Vec<LyricLine>)> {
+    let mut at = 4u64;
+    loop {
+        r.seek(SeekFrom::Start(at)).ok()?;
+        let mut h = [0u8; 4];
+        r.read_exact(&mut h).ok()?;
+        let (last, kind, len) = (h[0] & 0x80 != 0, h[0] & 0x7f, be32(&[0, h[1], h[2], h[3]]) as u64);
+        if kind == 4 {
+            // 24-bit length: at most 16 MB.
+            return vorbis_comments(&read_at(r, at + 4, len)?);
+        }
+        if last {
+            return None;
+        }
+        at += 4 + len;
+    }
+}
+
+#[cfg(test)]
 fn flac(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
     let mut i = 4;
     loop {
@@ -296,29 +394,75 @@ fn ogg(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
 
 /// The body of the first child atom `name` among `b`'s atoms.
 fn atom<'a>(b: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
-    let mut i = 0;
+    let mut i = 0usize;
     while i + 8 <= b.len() {
-        let mut size = be32(&b[i..i + 4]);
+        let rest = (b.len() - i) as u64;
+        let mut size = be32(&b[i..i + 4]) as u64;
         let mut head = 8;
         if size == 1 {
-            size = u64::from_be_bytes(b.get(i + 8..i + 16)?.try_into().ok()?) as usize;
+            size = u64::from_be_bytes(b.get(i + 8..i + 16)?.try_into().ok()?);
             head = 16;
         } else if size == 0 {
-            size = b.len() - i;
+            size = rest;
         }
-        if size < head {
+        // The size is the file's word: a crafted 64-bit one could wrap `i`
+        // back to the start and loop forever, so it must fit what's left.
+        if size < head || size > rest {
             return None;
         }
         if &b[i + 4..i + 8] == name {
-            return b.get(i + head..(i + size).min(b.len()));
+            return b.get(i + head as usize..i + size as usize);
         }
-        i += size;
+        i = i.checked_add(size as usize)?;
     }
     None
 }
 
+/// The body (start, end) of the first atom `name` in `start..end` of a file,
+/// found by reading only atom headers and seeking past the rest.
+fn find_atom<R: Read + Seek>(r: &mut R, start: u64, end: u64, name: &[u8; 4]) -> Option<(u64, u64)> {
+    let mut i = start;
+    while i.checked_add(8)? <= end {
+        r.seek(SeekFrom::Start(i)).ok()?;
+        let mut h = [0u8; 8];
+        r.read_exact(&mut h).ok()?;
+        let mut size = be32(&h[..4]) as u64;
+        let mut head = 8;
+        if size == 1 {
+            let mut x = [0u8; 8];
+            r.read_exact(&mut x).ok()?;
+            size = u64::from_be_bytes(x);
+            head = 16;
+        } else if size == 0 {
+            size = end - i;
+        }
+        // Same rule as `atom`: a size past the parent's end is a lie.
+        if size < head || size > end - i {
+            return None;
+        }
+        if &h[4..8] == name {
+            return Some((i + head, i + size));
+        }
+        i = i.checked_add(size)?;
+    }
+    None
+}
+
+/// moov sits before or after the media data (mdat, most of the file); only
+/// its meta atom is loaded.
+fn mp4_file<R: Read + Seek>(r: &mut R, len: u64) -> Option<(bool, Vec<LyricLine>)> {
+    let (s, e) = find_atom(r, 0, len, b"moov")?;
+    let (s, e) = find_atom(r, s, e, b"udta")?;
+    let (s, e) = find_atom(r, s, e, b"meta")?;
+    mp4_meta(&read_at(r, s, (e - s).min(TAG_MAX))?)
+}
+
+#[cfg(test)]
 fn mp4(b: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
-    let meta = atom(atom(atom(b, b"moov")?, b"udta")?, b"meta")?;
+    mp4_meta(atom(atom(atom(b, b"moov")?, b"udta")?, b"meta")?)
+}
+
+fn mp4_meta(meta: &[u8]) -> Option<(bool, Vec<LyricLine>)> {
     // `meta` is a full atom: version and flags come first.
     let lyr = atom(atom(meta.get(4..)?, b"ilst")?, b"\xa9lyr")?;
     let data = atom(lyr, b"data")?;
@@ -494,5 +638,115 @@ mod tests {
         let (synced, l) = embedded(&file).unwrap();
         assert!(synced);
         assert_eq!((texts(&l), l[0].ms), (vec!["Hey"], 2000));
+    }
+
+    /// A 64-bit atom size that wraps the cursor back to the start used to
+    /// loop forever in release (and panic in debug).
+    #[test]
+    fn mp4_wrapping_atom_size_terminates() {
+        let mut f = 16u32.to_be_bytes().to_vec();
+        f.extend(b"ftypM4A \0\0\0\0");
+        f.extend(1u32.to_be_bytes());
+        f.extend(b"free");
+        f.extend((u64::MAX - 15).to_be_bytes()); // 16 + this wraps to 0
+        assert!(embedded(&f).is_none());
+        let len = f.len() as u64;
+        assert!(embedded_from(&mut std::io::Cursor::new(f), len).is_none());
+    }
+
+    /// A size claiming more than is left is refused rather than trusted.
+    #[test]
+    fn mp4_atom_larger_than_its_parent_is_refused() {
+        let mut b = 1000u32.to_be_bytes().to_vec();
+        b.extend(b"moov");
+        b.extend([0u8; 16]);
+        assert!(atom(&b, b"moov").is_none());
+    }
+
+    /// moov after a big mdat: found by seeking, not by reading the file
+    /// (the old code read the first 256 MB and gave up).
+    #[test]
+    fn m4a_moov_after_big_mdat_is_found_by_seeking() {
+        let a = |name: &[u8], body: &[u8]| {
+            let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend(name);
+            v.extend(body);
+            v
+        };
+        let data = a(b"data", &[&[0u8, 0, 0, 1, 0, 0, 0, 0][..], b"[00:02.00]Late"].concat());
+        let meta = a(b"meta", &[&[0u8; 4][..], &a(b"ilst", &a(b"\xa9lyr", &data))].concat());
+        let moov = a(b"moov", &a(b"udta", &meta));
+        let mdat_len: u64 = 300 << 20;
+        let d = std::env::temp_dir().join(format!("mira-m4a-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let song = d.join("big.m4a");
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&song).unwrap();
+            f.write_all(&a(b"ftyp", b"M4A ")).unwrap();
+            f.write_all(&1u32.to_be_bytes()).unwrap();
+            f.write_all(b"mdat").unwrap();
+            f.write_all(&mdat_len.to_be_bytes()).unwrap();
+            // Sparse: skips the media data without writing 300 MB.
+            f.seek(SeekFrom::Current(mdat_len as i64 - 16)).unwrap();
+            f.write_all(&moov).unwrap();
+        }
+        let got = local(&song);
+        let _ = std::fs::remove_dir_all(d);
+        let (synced, l) = got.unwrap();
+        assert!(synced);
+        assert_eq!(texts(&l), ["Late"]);
+    }
+
+    /// Only the tag the ID3 header declares is read.
+    #[test]
+    fn id3_reads_declared_size_from_file() {
+        let mut uslt = vec![3];
+        uslt.extend(b"eng\0Just this");
+        let mut f = id3_tag(&[(b"USLT", uslt)]);
+        f.extend(std::iter::repeat_n(0xffu8, 4096)); // audio
+        let len = f.len() as u64;
+        let (_, l) = embedded_from(&mut std::io::Cursor::new(f), len).unwrap();
+        assert_eq!(texts(&l), ["Just this"]);
+    }
+
+    /// Minutes big enough to overflow `m * 60_000` used to panic.
+    #[test]
+    fn lrc_huge_minutes_do_not_overflow() {
+        let l = parse_lrc("[1000000000000000:00.00] boom\n[99:1e300] big\n[00:01.00] ok");
+        assert_eq!(texts(&l), ["ok"]);
+    }
+
+    /// ID3v2.2: 3-letter frame IDs and 3-byte sizes.
+    #[test]
+    fn id3v22_ult_frame() {
+        let mut ult = vec![0];
+        ult.extend(b"eng\0[00:04.00] Old tag");
+        let mut body = b"TT2".to_vec();
+        body.extend([0, 0, 3]);
+        body.extend(b"\0Hi");
+        body.extend(b"ULT");
+        body.extend(&(ult.len() as u32).to_be_bytes()[1..]);
+        body.extend(ult);
+        let n = body.len();
+        let mut b = b"ID3\x02\0\0".to_vec();
+        b.extend([0, 0, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f]);
+        b.extend(body);
+        let (synced, l) = embedded(&b).unwrap();
+        assert!(synced);
+        assert_eq!((texts(&l), l[0].ms), (vec!["Old tag"], 4000));
+    }
+
+    /// file://host/path is not a local file and must not become "host/path".
+    #[test]
+    fn file_urls_with_hosts() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(file_of("file://localhost/x/a%20b.mp3").as_deref(), Some(Path::new("/x/a b.mp3")));
+            assert_eq!(file_of("file://LOCALHOST/x").as_deref(), Some(Path::new("/x")));
+            assert_eq!(file_of("file://nas/music/a.flac"), None);
+            assert_eq!(file_of("file://localhostish/x"), None);
+            assert_eq!(file_of("file://nas"), None);
+        }
     }
 }
