@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'src/rust/api/client.dart' as link;
 import 'keyboard.dart';
 import 'tiles.dart';
+import 'feedback.dart';
 
 /// Full-screen trackpad + keyboard (A7).
 ///
@@ -38,7 +39,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
       _downAt = DateTime.now();
       _longPress = Timer(const Duration(milliseconds: 380), () {
         if (_pointers.length == 1 && _travel < 12) {
-          HapticFeedback.mediumImpact();
+          Fb.click();
           setState(() => _dragging = true);
           link.pointerButton(button: 0, down: true);
         }
@@ -95,7 +96,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
     final quick = DateTime.now().difference(_downAt).inMilliseconds < 250;
     if (quick && _travel < 14) {
       final button = _maxFingers >= 2 ? 1 : 0;
-      HapticFeedback.selectionClick();
+      Fb.tick();
       link.pointerButton(button: button, down: true);
       link.pointerButton(button: button, down: false);
     }
@@ -105,7 +106,7 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
   Widget _clickBar(String label, int button) => Expanded(
     child: Listener(
       onPointerDown: (_) {
-        HapticFeedback.lightImpact();
+        Fb.click();
         link.pointerButton(button: button, down: true);
       },
       onPointerUp: (_) => link.pointerButton(button: button, down: false),
@@ -252,7 +253,7 @@ class _KeyboardPanelState extends State<KeyboardPanel> {
   }
 
   void _tap(String key) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     if (_held.isNotEmpty) {
       link.keyCombo(combo: [..._held, key].join('+'));
       _releaseModsAfterCombo();
@@ -270,7 +271,7 @@ class _KeyboardPanelState extends State<KeyboardPanel> {
   }
 
   void _toggleMod(String m) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     setState(() {
       if (_held.remove(m)) {
         link.key(key: m, down: false);

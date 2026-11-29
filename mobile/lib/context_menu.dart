@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'theme.dart';
+import 'feedback.dart';
 
 class MenuItem {
   const MenuItem(this.label, this.icon, this.onTap, {this.danger = false, this.selected = false, this.enabled = true});
@@ -18,7 +19,7 @@ class MenuItem {
 
 /// Shows [items] next to [anchor] (a rect on screen).
 Future<void> showContextMenu(BuildContext context, Rect anchor, List<MenuItem> items) {
-  HapticFeedback.mediumImpact();
+  Fb.click();
   return Navigator.of(context).push(_MenuRoute(anchor: anchor, items: items));
 }
 
@@ -108,7 +109,7 @@ class _Row extends StatelessWidget {
       onTap: !item.enabled
           ? null
           : () {
-              HapticFeedback.selectionClick();
+              Fb.tick();
               Navigator.of(context).pop();
               item.onTap();
             },

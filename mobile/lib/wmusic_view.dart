@@ -18,6 +18,7 @@ import 'theme.dart';
 import 'wsheets.dart' show showSoundSheet;
 import 'wweather.dart' show fxAwake;
 import 'expand.dart' show saverOn;
+import 'feedback.dart';
 
 /// Any touch on the open music view (the controls show for 4 s after).
 final musicTouch = ValueNotifier<int>(0);
@@ -197,7 +198,7 @@ class _LyricsPageState extends State<LyricsPage> {
             onTap: !s.lyricsSynced
                 ? null
                 : () {
-                    HapticFeedback.selectionClick();
+                    Fb.tick();
                     s.media('Seek:${lines[i]['ms']}');
                   },
             child: Padding(
@@ -337,7 +338,7 @@ Widget _miniTransport(DeckState s, double d) {
   final playing = s.nowPlaying?.playing ?? false;
   Widget b(IconData i, String cmd, {bool solid = false}) => GestureDetector(
     onTap: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       s.media(cmd);
     },
     child: Container(
@@ -803,7 +804,7 @@ class _MusicCapsuleState extends State<MusicCapsule> {
 
   Widget _btn(IconData i, VoidCallback onTap, {double size = 24, bool on = false}) => IconButton(
     onPressed: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       musicTouch.value++;
       onTap();
     },
@@ -833,7 +834,7 @@ class _MusicCapsuleState extends State<MusicCapsule> {
               // Play/pause: the one solid button.
               GestureDetector(
                 onTap: () {
-                  HapticFeedback.selectionClick();
+                  Fb.tick();
                   musicTouch.value++;
                   s.media('PlayPause');
                 },
@@ -852,7 +853,7 @@ class _MusicCapsuleState extends State<MusicCapsule> {
                   builder: (context, c) => GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () {
-                      HapticFeedback.selectionClick();
+                      Fb.tick();
                       musicTouch.value++;
                       recallCovers();
                     },

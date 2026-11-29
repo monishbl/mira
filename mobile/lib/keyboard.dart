@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'keyboard_layouts.dart';
 import 'src/rust/api/client.dart' as link;
 import 'tiles.dart';
+import 'feedback.dart';
 
 /// Where key presses go (the PC link; tests capture them).
 class KeySink {
@@ -94,7 +95,7 @@ class MiraKeyboardState extends State<MiraKeyboard> {
 
   /// A character key at (row, col) of the letters page, or any symbol.
   void typeKey(String k, {int? row, int? col}) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     if (_shortcut) {
       // Shortcut: the Latin letter shown, else the US key in that position.
       String? name;
@@ -122,13 +123,13 @@ class MiraKeyboardState extends State<MiraKeyboard> {
 
   /// A named key (enter, backspace, left, f5…), with held modifiers.
   void namedKey(String name) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     widget.sink.combo([..._held(), name].join('+'));
     _consumeOnce();
   }
 
   void toggleMod(String m) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     setState(() {
       final now = DateTime.now();
       final double = m == 'shift' && now.difference(_lastShiftTap).inMilliseconds < 350;
@@ -142,7 +143,7 @@ class MiraKeyboardState extends State<MiraKeyboard> {
   }
 
   void nextLayout() {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     setState(() {
       current = (current + 1) % enabled.length;
       page = _Page.letters;
@@ -446,7 +447,7 @@ class _KeyState extends State<_Key> {
     } else if (widget.alternates.isNotEmpty || widget.onLongPress != null) {
       _hold = Timer(const Duration(milliseconds: 380), () {
         _usedLong = true;
-        HapticFeedback.mediumImpact();
+        Fb.click();
         if (widget.onLongPress != null) {
           widget.onLongPress!();
         } else {
@@ -461,7 +462,7 @@ class _KeyState extends State<_Key> {
     if (_popup == null) return;
     final i = ((e.position.dx - _popupLeft) / _altWidth).floor().within(0, widget.alternates.length - 1);
     if (i != _alt) {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       _alt = i;
       _popup!.markNeedsBuild();
     }

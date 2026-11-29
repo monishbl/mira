@@ -610,7 +610,7 @@ void main() {
     s.setEditing(true);
     await frames(30);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-edit.png'));
-    await tester.tap(find.text('Add widget'));
+    await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
     await frames(40);
     expect(tester.takeException(), isNull);
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/widget-gallery.png'));

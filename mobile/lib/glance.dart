@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'tiles.dart';
+import 'feedback.dart';
 
 /// One card in the cover-flow.
 class Cover {
@@ -263,7 +264,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
     if (i != _lastTick) {
       _lastTick = i;
       if (_userMotion)
-        HapticFeedback.selectionClick(); // a tick per card passing the middle
+        Fb.tick(); // a tick per card passing the middle
     }
     if (!_quiet && mounted) setState(() {});
   }
@@ -544,7 +545,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
                           curve: Curves.easeOutBack,
                           child: GestureDetector(
                             onTap: () {
-                              HapticFeedback.selectionClick();
+                              Fb.tick();
                               widget.onInteract?.call();
                               _goHome();
                             },
@@ -703,7 +704,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
         onTap: () {
           widget.onInteract?.call();
           if (np == null) return;
-          HapticFeedback.lightImpact();
+          Fb.click();
           widget.onCenterTap != null
               ? widget.onCenterTap!()
               : widget.state.media('PlayPause');
@@ -865,20 +866,20 @@ class _CoverFlowStageState extends State<CoverFlowStage>
             widget.onInteract?.call();
             if (!front) {
               // Tap a side cover: bring it to the middle.
-              HapticFeedback.selectionClick();
+              Fb.tick();
               _springTo(i.toDouble());
               _armReturnAfter(i);
               return;
             }
             if (!cv.current && cv.tap != null) {
-              HapticFeedback.lightImpact();
+              Fb.click();
               setState(() => _pending = cv.key);
               widget.state.feedTap('queue', cv.tap!);
               _away.forward(from: 0); // if it never starts, come back
             } else if (widget.onCenterTap != null) {
               widget.onCenterTap!();
             } else {
-              HapticFeedback.lightImpact();
+              Fb.click();
               widget.state.media('PlayPause');
             }
           },
@@ -1238,7 +1239,7 @@ class PlayerCapsule extends StatelessWidget {
     bool on = false,
   }) => IconButton(
     onPressed: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       onInteract?.call();
       onTap();
     },
@@ -1284,7 +1285,7 @@ class PlayerCapsule extends StatelessWidget {
               Expanded(
                 child: GestureDetector(
                   onTap: () {
-                    HapticFeedback.selectionClick();
+                    Fb.tick();
                     onInteract?.call();
                     coverFlowRecall.fire();
                   },

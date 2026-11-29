@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'tiles.dart' show kOrange, kText, kTileTag;
+import 'feedback.dart';
 
 /// Everything a Home control slot can be.
 const homeControlNames = {
@@ -68,7 +69,7 @@ class _RoundControlState extends State<RoundControl> {
   };
 
   void _tap() {
-    HapticFeedback.lightImpact();
+    Fb.click();
     switch (widget.id) {
       case 'mic':
         s.setMute('in:default', !(_in?.mute ?? false));
@@ -97,7 +98,7 @@ class _RoundControlState extends State<RoundControl> {
         // Push to talk: mic open while held.
         onPointerDown: (_) {
           if (ptt) {
-            HapticFeedback.lightImpact();
+            Fb.click();
             s.setMute('in:default', false);
           }
           setState(() => _down = true);
@@ -109,7 +110,7 @@ class _RoundControlState extends State<RoundControl> {
           onTap: ptt || hold ? null : _tap,
           onLongPress: hold
               ? () {
-                  HapticFeedback.heavyImpact();
+                  Fb.bump();
                   s.system('Lock');
                 }
               : null,

@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'background.dart';
 import 'media.dart';
 import 'debug_borders.dart';
+import 'feedback.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -346,6 +347,15 @@ class DeckState extends ChangeNotifier {
   void saverBacklight(bool on) =>
       _native.invokeMethod('brightness', {'level': on ? 0.12 : -1.0}).catchError((_) => null);
 
+  /// Touch feedback strengths (0 = off … 1), see feedback.dart.
+  Future<void> setFeedback({double? haptic, double? sound}) async {
+    if (haptic != null) Fb.haptic = haptic;
+    if (sound != null) Fb.sound = sound;
+    notifyListeners();
+    await _prefs?.setDouble('fb_haptic', Fb.haptic);
+    await _prefs?.setDouble('fb_sound', Fb.sound);
+  }
+
   Future<void> setFpsMeter(bool on) async {
     fpsMeter.value = on;
     await _prefs?.setBool('fps_meter', on);
@@ -614,6 +624,8 @@ class DeckState extends ChangeNotifier {
     effects = _prefs!.getBool('effects') ?? true;
     fpsMeter.value = _prefs!.getBool('fps_meter') ?? false;
     frameRate = _prefs!.getInt('frame_rate') ?? 120;
+    Fb.haptic = _prefs!.getDouble('fb_haptic') ?? 0.6;
+    Fb.sound = _prefs!.getDouble('fb_sound') ?? 0;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     edgeToEdge = _prefs!.getBool('edge_to_edge_on') ?? false;
     _syncLook();

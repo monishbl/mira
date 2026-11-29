@@ -15,19 +15,21 @@ import 'power.dart';
 import 'theme.dart';
 import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show looksOf, playerName;
+import 'feedback.dart';
+import 'fullscreen.dart' show cityOf, pickWorldCity;
 
 // ---- the card --------------------------------------------------------------------------------
 
 /// Shows [builder] in a card on the right; drag it right or tap outside to close.
 Future<T?> showCard<T>(BuildContext context, {required WidgetBuilder builder, double maxWidth = 520}) {
-  HapticFeedback.selectionClick();
+  Fb.tick();
   return Navigator.of(context).push<T>(_CardRoute<T>(builder: builder, maxWidth: maxWidth));
 }
 
 /// A near-fullscreen popup: centred over the dimmed deck with a small
 /// margin, grows in and fades out; tap outside or swipe it right to close.
 Future<T?> showBigCard<T>(BuildContext context, {required WidgetBuilder builder}) {
-  HapticFeedback.selectionClick();
+  Fb.tick();
   return Navigator.of(context).push<T>(_BigCardRoute<T>(builder: builder));
 }
 
@@ -56,7 +58,7 @@ class _BigCardRoute<T> extends PopupRoute<T> {
       child: _Draggable(
         route: this,
         child: Glass(
-          tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
+          tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
           overImagery: false,
           shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
           child: ClipRSuperellipse(
@@ -112,7 +114,7 @@ class _CardRoute<T> extends PopupRoute<T> {
             route: this,
             child: Glass(
               // Solid unless real blur is on (a see-through card without blur is just noise).
-              tint: look.glass == 'all' ? const Color(0xC7161618) : const Color(0xFF161618),
+              tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
               overImagery: false,
               shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
               child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
@@ -213,7 +215,7 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
     onTap: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       onTap();
     },
     child: Container(
@@ -274,7 +276,7 @@ class WRow extends StatelessWidget {
     onTap: onTap == null
         ? null
         : () {
-            HapticFeedback.selectionClick();
+            Fb.tick();
             onTap!();
           },
     child: ConstrainedBox(
@@ -358,7 +360,7 @@ class WSegments<T> extends StatelessWidget {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
-                          HapticFeedback.selectionClick();
+                          Fb.tick();
                           onChanged(k);
                         },
                         child: Center(
@@ -436,7 +438,7 @@ class _OptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
     onTap: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       onTap();
     },
     child: Column(
@@ -693,10 +695,10 @@ class _GalleryState extends State<_Gallery> {
                       fits: widget.fits?.call(c) ?? true,
                       onTap: () {
                         if (!(widget.fits?.call(c) ?? true)) {
-                          HapticFeedback.heavyImpact();
+                          Fb.bump();
                           return;
                         }
-                        HapticFeedback.lightImpact();
+                        Fb.click();
                         s.addControl(widget.pageId, c.id, at: widget.at);
                         Navigator.pop(context);
                       },
@@ -887,7 +889,7 @@ class _TileCardState extends State<_TileCard> {
                     if (widget.onResize(w, h)) {
                       Navigator.pop(context);
                     } else {
-                      HapticFeedback.heavyImpact();
+                      Fb.bump();
                       setState(() => error = 'No room for $label on this screen.');
                     }
                   },
@@ -1066,9 +1068,8 @@ class _Mini extends StatelessWidget {
 
 // ---- settings -------------------------------------------------------------------------------------
 
-void showWidgetSettings(BuildContext context, DeckState state, {required void Function(bool) onPortrait}) => showCard<void>(
+void showWidgetSettings(BuildContext context, DeckState state, {required void Function(bool) onPortrait}) => showBigCard<void>(
   context,
-  maxWidth: 560,
   builder: (context) => _Settings(state: state, onPortrait: onPortrait),
 );
 
@@ -1114,38 +1115,20 @@ class _SettingsState extends State<_Settings> {
     ),
   );
 
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.state,
-    builder: (context, _) {
-      final s = widget.state;
-      final u = s.appUpdate;
-      return WSheet(
-        title: 'Settings',
-        subtitle: 'Mira ${s.appVersion}',
-        children: [
-          if (u != null)
-            WGroup(
-              title: 'Update',
-              footer: s.canReopen ? null : 'Tip: allow Mira to reopen itself after updating (tap the row below).',
-              children: [
-                WRow(
-                  icon: Icons.system_update_rounded,
-                  iconColor: W.green,
-                  title: 'Mira ${u['version']} is ready',
-                  sub: s.updateError ??
-                      (s.updateProgress != null
-                          ? 'Getting it from your PC… ${(s.updateProgress! * 100).round()}%'
-                          : 'From your PC · ${((u['size'] as num) / 1e6).toStringAsFixed(1)} MB'),
-                  trailing: FilledButton(
-                    onPressed: s.updateProgress == null ? s.installUpdate : null,
-                    style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
-                    child: const Text('Update'),
-                  ),
-                ),
-                if (!s.canReopen) WRow(icon: Icons.open_in_new_rounded, iconColor: W.blue, title: 'Reopen Mira by itself after updating', chevron: true, onTap: s.allowReopen),
-              ],
-            ),
+  static const _cats = [
+    ('look', 'Look', Icons.palette_rounded, W.purple),
+    ('screen', 'Screen & power', Icons.bolt_rounded, W.green),
+    ('saver', 'Screensaver', Icons.bedtime_rounded, W.orange),
+    ('widgets', 'Widgets', Icons.widgets_rounded, W.blue),
+    ('connection', 'Connection', Icons.wifi_rounded, W.teal),
+    ('about', 'About', Icons.info_outline_rounded, W.ink3),
+  ];
+  String cat = 'look';
+
+  List<Widget> _groups(BuildContext context, DeckState s) {
+    final u = s.appUpdate;
+    return switch (cat) {
+      'look' => [
           WGroup(
             title: 'Look',
             children: [
@@ -1157,7 +1140,6 @@ class _SettingsState extends State<_Settings> {
                 value: s.motion,
                 options: const {'static': 'Still', 'living': 'Gentle living'},
                 onChanged: (v) => s.setLook(motion: v),
-                swatch: 'motion',
               ),
               WChoiceRow(
                 icon: Icons.gradient_rounded,
@@ -1167,7 +1149,6 @@ class _SettingsState extends State<_Settings> {
                 value: s.gradient,
                 options: const {'off': 'Off', 'subtle': 'Subtle', 'vivid': 'Vivid', 'full': 'Full'},
                 onChanged: (v) => s.setLook(gradient: v),
-                swatch: 'gradient',
               ),
               WChoiceRow(
                 icon: Icons.auto_awesome_mosaic_rounded,
@@ -1177,7 +1158,6 @@ class _SettingsState extends State<_Settings> {
                 value: s.gradientMode,
                 options: const {'uniform': 'Uniform', 'dynamic': 'Dynamic'},
                 onChanged: (v) => s.setLook(gradientMode: v),
-                swatch: 'mode',
               ),
               WChoiceRow<bool>(
                 icon: Icons.cloudy_snowing,
@@ -1187,9 +1167,8 @@ class _SettingsState extends State<_Settings> {
                 value: s.effects,
                 options: const {true: 'On', false: 'Off'},
                 onChanged: (v) => s.setLook(effects: v),
-                swatch: 'effects',
               ),
-              WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v), swatch: 'canvas'),
+              WChoiceRow(icon: Icons.wallpaper_rounded, iconColor: W.teal, title: 'Canvas', sub: 'Behind the widgets', value: s.canvas, options: const {'black': 'Black', 'wallpaper': 'Dynamic'}, onChanged: (v) => s.setLook(canvas: v)),
               WChoiceRow(
                 icon: Icons.lens_blur_rounded,
                 iconColor: W.blue,
@@ -1198,23 +1177,14 @@ class _SettingsState extends State<_Settings> {
                 value: s.glass,
                 options: const {'never': 'Never', 'imagery': 'Over art', 'all': 'Everywhere'},
                 onChanged: (v) => s.setLook(glass: v),
-                swatch: 'glass',
               ),
             ],
           ),
+      ],
+      'screen' => [
           WGroup(
-            title: 'Screen',
+            title: 'Display',
             children: [
-              WChoiceRow(
-                icon: Icons.bedtime_rounded,
-                iconColor: W.orange,
-                title: 'Screensaver',
-                sub: 'Cover-flow while music plays, else the clock',
-                value: s.dimAfter,
-                options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
-                onChanged: s.setDimAfter,
-                swatch: 'saver',
-              ),
               WChoiceRow<int>(
                 icon: Icons.speed_rounded,
                 iconColor: W.blue,
@@ -1252,6 +1222,66 @@ class _SettingsState extends State<_Settings> {
             ],
           ),
           WGroup(
+            title: 'Feedback',
+            footer: 'Every tap, swipe and slide. Sliders tick every 5 %.',
+            children: [
+              _FeedbackSlider(icon: Icons.vibration_rounded, color: W.purple, title: 'Haptics', value: Fb.haptic, onChanged: (v) => s.setFeedback(haptic: v)),
+              _FeedbackSlider(icon: Icons.volume_up_rounded, color: W.blue, title: 'Sound', value: Fb.sound, onChanged: (v) => s.setFeedback(sound: v)),
+            ],
+          ),
+      ],
+      'saver' => [
+          WGroup(
+            title: 'Screensaver',
+            footer: 'While it shows, the screen dims and redraws about once a second.',
+            children: [
+              WChoiceRow(
+                icon: Icons.bedtime_rounded,
+                iconColor: W.orange,
+                title: 'Screensaver',
+                sub: 'Cover-flow while music plays, else the clock',
+                value: s.dimAfter,
+                options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
+                onChanged: s.setDimAfter,
+              ),
+            ],
+          ),
+      ],
+      'widgets' => [
+          WGroup(
+            title: 'World clocks',
+            footer: 'Shown on the clock’s world face.',
+            children: [
+              for (final id in s.worldCities)
+                WRow(icon: Icons.public_rounded, iconColor: W.teal, title: cityOf(id), trailing: _Mini(icon: Icons.close_rounded, onTap: () => s.setWorldCities([...s.worldCities]..remove(id)))),
+              WRow(icon: Icons.add_rounded, iconColor: W.blue, title: 'Add a city', chevron: true, onTap: () => pickWorldCity(context, s)),
+            ],
+          ),
+      ],
+      'connection' => [
+          if (u != null)
+            WGroup(
+              title: 'Update',
+              footer: s.canReopen ? null : 'Tip: allow Mira to reopen itself after updating (tap the row below).',
+              children: [
+                WRow(
+                  icon: Icons.system_update_rounded,
+                  iconColor: W.green,
+                  title: 'Mira ${u['version']} is ready',
+                  sub: s.updateError ??
+                      (s.updateProgress != null
+                          ? 'Getting it from your PC… ${(s.updateProgress! * 100).round()}%'
+                          : 'From your PC · ${((u['size'] as num) / 1e6).toStringAsFixed(1)} MB'),
+                  trailing: FilledButton(
+                    onPressed: s.updateProgress == null ? s.installUpdate : null,
+                    style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
+                    child: const Text('Update'),
+                  ),
+                ),
+                if (!s.canReopen) WRow(icon: Icons.open_in_new_rounded, iconColor: W.blue, title: 'Reopen Mira by itself after updating', chevron: true, onTap: s.allowReopen),
+              ],
+            ),
+          WGroup(
             title: 'Connection',
             footer: s.pcs.length > 1 ? 'Tap a PC to switch. Plugging in USB switches to that PC.' : null,
             children: [
@@ -1267,26 +1297,6 @@ class _SettingsState extends State<_Settings> {
                   trailing: pc.key == s.activePc ? const Icon(Icons.check_rounded, color: W.blue) : _Mini(icon: Icons.close_rounded, onTap: () => s.forgetPc(pc.key)),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
                 ),
-            ],
-          ),
-          WGroup(
-            title: 'About',
-            footer: 'Frame meter: frames per second, time per frame and slow frames, at the top right.',
-            children: [
-              WRow(icon: Icons.info_outline_rounded, iconColor: W.raised, title: 'Mira', value: s.appVersion),
-              WRow(
-                icon: Icons.speed_rounded,
-                iconColor: W.raised,
-                title: 'Frame meter',
-                trailing: ValueListenableBuilder<bool>(valueListenable: fpsMeter, builder: (context, on, _) => wSwitch(on, s.setFpsMeter)),
-              ),
-              WRow(
-                icon: Icons.border_outer_rounded,
-                iconColor: W.raised,
-                title: 'Layout borders',
-                sub: 'Outlines every box, coloured by kind',
-                trailing: ValueListenableBuilder<bool>(valueListenable: layoutBorders, builder: (context, on, _) => wSwitch(on, s.setLayoutBorders)),
-              ),
             ],
           ),
           WGroup(
@@ -1346,8 +1356,152 @@ class _SettingsState extends State<_Settings> {
               if (s.lanUrls.isNotEmpty) WRow(icon: Icons.delete_sweep_rounded, iconColor: W.red, title: 'Forget saved addresses', sub: s.lanUrls.join('\n'), onTap: s.forgetPcAddresses),
             ],
           ),
+      ],
+      _ => [
+          WGroup(
+            title: 'About',
+            footer: 'Frame meter: frames per second, time per frame and slow frames, at the top right.',
+            children: [
+              WRow(icon: Icons.info_outline_rounded, iconColor: W.raised, title: 'Mira', value: s.appVersion),
+              WRow(
+                icon: Icons.speed_rounded,
+                iconColor: W.raised,
+                title: 'Frame meter',
+                trailing: ValueListenableBuilder<bool>(valueListenable: fpsMeter, builder: (context, on, _) => wSwitch(on, s.setFpsMeter)),
+              ),
+              WRow(
+                icon: Icons.border_outer_rounded,
+                iconColor: W.raised,
+                title: 'Layout borders',
+                sub: 'Outlines every box, coloured by kind',
+                trailing: ValueListenableBuilder<bool>(valueListenable: layoutBorders, builder: (context, on, _) => wSwitch(on, s.setLayoutBorders)),
+              ),
+            ],
+          ),
+      ],
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.state,
+    builder: (context, _) {
+      final s = widget.state;
+      final title = _cats.firstWhere((c) => c.$1 == cat).$2;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Categories.
+          SizedBox(
+            width: 250,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 18, 10, 14),
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 0, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Settings', style: W.title(24, weight: FontWeight.w700)),
+                        Text('Mira ${s.appVersion}${s.appUpdate != null ? ' · update ready' : ''}', style: W.body(13, color: s.appUpdate != null ? W.green : W.ink3)),
+                      ],
+                    ),
+                  ),
+                  for (final c in _cats)
+                    GestureDetector(
+                      onTap: () {
+                        Fb.tick();
+                        setState(() => cat = c.$1);
+                      },
+                      child: AnimatedContainer(
+                        duration: W.quick,
+                        margin: const EdgeInsets.only(bottom: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                        decoration: ShapeDecoration(
+                          color: c.$1 == cat ? W.raised : Colors.transparent,
+                          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(14)),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 30,
+                              height: 30,
+                              decoration: ShapeDecoration(color: c.$4, shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(9))),
+                              child: Icon(c.$3, size: 18, color: Colors.white),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(child: Text(c.$2, style: W.body(15, color: W.ink, weight: c.$1 == cat ? FontWeight.w600 : FontWeight.w500))),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Container(width: 1, color: W.hairline),
+          // Options.
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 18, 14, 4),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(title, style: W.title(20, weight: FontWeight.w700))),
+                      _RoundButton(icon: Icons.close_rounded, onTap: () => Navigator.of(context).pop()),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    key: ValueKey(cat),
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                    children: _groups(context, s),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       );
     },
+  );
+}
+
+
+/// A 0..1 strength slider (off → max) that plays the feedback as you drag.
+class _FeedbackSlider extends StatelessWidget {
+  const _FeedbackSlider({required this.icon, required this.color, required this.title, required this.value, required this.onChanged});
+  final IconData icon;
+  final Color color;
+  final String title;
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      WRow(icon: icon, iconColor: color, title: title, value: value <= 0 ? 'Off' : (value >= 1 ? 'Max' : '${(value * 100).round()} %')),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(48, 0, 6, 8),
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(activeTrackColor: Colors.white, thumbColor: Colors.white, inactiveTrackColor: W.control, overlayShape: SliderComponentShape.noOverlay),
+          child: Slider(
+            value: value,
+            divisions: 20,
+            onChanged: (v) {
+              onChanged(v);
+              Fb.slide(v); // feel it at the new strength as you drag
+            },
+            onChangeEnd: (_) => Fb.slideEnd(),
+          ),
+        ),
+      ),
+    ],
   );
 }

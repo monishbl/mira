@@ -14,6 +14,7 @@ import 'deck_state.dart';
 import 'expand.dart' show fitText, widgetDate, widgetDateStyle, widgetTimeStyle;
 import 'glance.dart';
 import 'tiles.dart';
+import 'feedback.dart';
 
 // ---- clock faces ----------------------------------------------------------------------
 
@@ -59,7 +60,7 @@ class _ClockFacesState extends State<ClockFaces> {
         controller: _pager,
         onPageChanged: (i) {
           widget.state.setClockFace(i);
-          HapticFeedback.selectionClick();
+          Fb.tick();
           setState(() {});
         },
         children: [

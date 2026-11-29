@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'theme.dart';
 import 'tiles.dart';
+import 'feedback.dart';
 
 /// Phone-local timers, kept outside the widgets so they survive page
 /// switches and rebuilds. One ticker drives every running one.
@@ -49,9 +50,9 @@ class TimeTools extends ChangeNotifier {
   }
 
   void _alert() {
-    HapticFeedback.heavyImpact();
-    Future.delayed(const Duration(milliseconds: 250), HapticFeedback.heavyImpact);
-    Future.delayed(const Duration(milliseconds: 500), HapticFeedback.heavyImpact);
+    Fb.bump();
+    Future.delayed(const Duration(milliseconds: 250), Fb.bump);
+    Future.delayed(const Duration(milliseconds: 500), Fb.bump);
     SystemSound.play(SystemSoundType.alert);
   }
 
@@ -212,7 +213,7 @@ class TimerTile extends StatelessWidget {
       final progress = c.total.inMilliseconds == 0 ? 0.0 : c.remaining.inMilliseconds / c.total.inMilliseconds;
       return GestureDetector(
         onTap: () {
-          HapticFeedback.selectionClick();
+          Fb.tick();
           if (c.idle) {
             _pick(context, c);
           } else if (c.done) {
@@ -273,7 +274,7 @@ class PomodoroTile extends StatelessWidget {
       final progress = started ? p.remaining.inMilliseconds / p.phaseTotal.inMilliseconds : 1.0;
       return GestureDetector(
         onTap: () {
-          HapticFeedback.selectionClick();
+          Fb.tick();
           p.toggle();
           tools.changed();
         },
@@ -326,7 +327,7 @@ class StopwatchTile extends StatelessWidget {
       final tenths = (e.inMilliseconds % 1000) ~/ 100;
       return GestureDetector(
         onTap: () {
-          HapticFeedback.selectionClick();
+          Fb.tick();
           s.toggle();
           tools.changed();
         },

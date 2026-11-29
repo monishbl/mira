@@ -395,7 +395,9 @@ class Glass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blur = look.gradient != 'off' && (look.glass == 'all' || (look.glass == 'imagery' && overImagery));
+    // Its own setting (not tied to gradients): Over imagery frosts widget
+    // buttons and the music bar; Everywhere frosts sheets and menus too.
+    final blur = look.glass == 'all' || (look.glass == 'imagery' && overImagery);
     final body = DecoratedBox(decoration: ShapeDecoration(color: tint, shape: shape ?? const StadiumBorder()), child: child);
     if (!blur) return body;
     return ClipPath(

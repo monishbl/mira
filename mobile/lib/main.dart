@@ -38,6 +38,7 @@ import 'wsheets.dart';
 import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
+import 'feedback.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -269,7 +270,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   void _openMenu() {
     if (state.editing) return;
-    HapticFeedback.mediumImpact();
+    Fb.click();
     _springMenu(1);
   }
 
@@ -334,7 +335,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       cancelTileDrags.value++; // the first finger may have picked up a widget
       final to = (page + (dx < 0 ? 1 : -1)).within(0, _deckPages.length - 1);
       if (to != page) {
-        HapticFeedback.selectionClick();
+        Fb.tick();
         pager.animateToPage(to, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
       }
     }
@@ -589,7 +590,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (mounted) _precacheQueue();
     if (state.errorSeq != _errorSeen && mounted) {
       _errorSeen = state.errorSeq;
-      HapticFeedback.heavyImpact();
+      Fb.bump();
       showToast(context, state.lastError ?? 'Edit failed', seconds: 4);
     }
     if (state.toastSeq != _toastSeen && mounted) {
@@ -839,7 +840,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                       },
                       onEdit: () {
                         _closeMenu();
-                        HapticFeedback.mediumImpact();
+                        Fb.click();
                         state.setEditing(true);
                       },
                       onSettings: () {
@@ -903,6 +904,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                         : const PageScrollPhysics(),
                                     itemCount: deck.pages.length,
                                     onPageChanged: (i) {
+                                      Fb.tick();
                                       AudioOverlay.dismiss();
                                       setState(() => page = i);
                                       state.setVisiblePage(deck.pages[i].id);
@@ -1072,7 +1074,7 @@ class _EditBar extends StatelessWidget {
       onTap: onTap == null
           ? null
           : () {
-              HapticFeedback.selectionClick();
+              Fb.tick();
               onTap();
             },
       child: Container(
@@ -1101,7 +1103,7 @@ class _EditBar extends StatelessWidget {
                     padding: const EdgeInsets.only(right: 8),
                     child: GestureDetector(
                       onTap: () {
-                        HapticFeedback.selectionClick();
+                        Fb.tick();
                         onPage(i);
                       },
                       onLongPress: onScreens,
@@ -1122,7 +1124,7 @@ class _EditBar extends StatelessWidget {
                   ),
                 GestureDetector(
                   onTap: () {
-                    HapticFeedback.selectionClick();
+                    Fb.tick();
                     state.addPage('Screen ${deck.pages.length + 1}');
                   },
                   child: Container(
@@ -1145,7 +1147,7 @@ class _EditBar extends StatelessWidget {
           const SizedBox(width: 8),
           GestureDetector(
             onTap: () {
-              HapticFeedback.selectionClick();
+              Fb.tick();
               state.setEditing(false);
             },
             child: Container(
@@ -1225,7 +1227,7 @@ class _ScreenStackState extends State<_ScreenStack> {
               : const PageScrollPhysics(),
           itemCount: all.length,
           onPageChanged: (i) {
-            HapticFeedback.selectionClick();
+            Fb.tick();
             setState(() => _at = i);
           },
           itemBuilder: (context, i) => Padding(
@@ -1466,7 +1468,7 @@ class _DeckGridState extends State<DeckGrid>
     _delta += d.delta;
     _travel += d.delta.distance;
     if (_travel > 6 && _travel - d.delta.distance <= 6)
-      HapticFeedback.selectionClick();
+      Fb.tick();
     final (x, y, w, h) = _target(t, cw, ch);
     final p = placeTile(
       widget.page.tiles,
@@ -1511,13 +1513,13 @@ class _DeckGridState extends State<DeckGrid>
     });
     if (side == 0) return;
     if (full) {
-      HapticFeedback.heavyImpact();
+      Fb.bump();
       showToast(context, '“${pages[i + side].name}” is full', seconds: 2);
       return;
     }
     _edgeTimer = Timer(const Duration(milliseconds: 650), () {
       if (!mounted || _id != t.id) return;
-      HapticFeedback.mediumImpact();
+      Fb.click();
       final to = pages[i + side];
       widget.state.moveTileToPage(t.id, to.id);
       _reset();
@@ -1544,7 +1546,7 @@ class _DeckGridState extends State<DeckGrid>
       widget.layout.rows,
     );
     if (p == null) {
-      HapticFeedback.heavyImpact(); // no room: snap back
+      Fb.bump(); // no room: snap back
     } else {
       _commit(p);
     }
@@ -1565,7 +1567,7 @@ class _DeckGridState extends State<DeckGrid>
       }
     }
     if (changed.isNotEmpty) {
-      HapticFeedback.lightImpact();
+      Fb.click();
       widget.state.place(widget.page.id, changed);
     }
   }
@@ -1582,7 +1584,7 @@ class _DeckGridState extends State<DeckGrid>
   }
 
   void _remove(TileDef t) {
-    HapticFeedback.mediumImpact();
+    Fb.click();
     widget.state.removeTile(widget.page.id, t.id);
     showToast(
       context,
@@ -1658,7 +1660,7 @@ class _DeckGridState extends State<DeckGrid>
           icon,
           () {
             if (!_resizeTo(t, w, h)) {
-              HapticFeedback.heavyImpact();
+              Fb.bump();
               showToast(
                 context,
                 'No room for a ${name.toLowerCase()} widget here',
@@ -1767,7 +1769,7 @@ class _DeckGridState extends State<DeckGrid>
   }
 
   void _openTile(TileDef t) {
-    HapticFeedback.selectionClick();
+    Fb.tick();
     showTileCard(
       context,
       state: widget.state,

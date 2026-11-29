@@ -35,6 +35,7 @@ import 'tiles.dart';
 import 'wmusic_view.dart';
 import 'wweather.dart' show WHourly, WWeek;
 import 'wtiles.dart' show AudioOverlay, WMusic;
+import 'feedback.dart';
 
 // ---- shared state ------------------------------------------------------------------------
 
@@ -155,7 +156,7 @@ Future<void> expand(
   Widget? card,
   bool fullCard = false,
 }) {
-  if (!saver) HapticFeedback.mediumImpact();
+  if (!saver) Fb.click();
   AudioOverlay.dismiss();
   return Navigator.of(context).push(
     _ExpandRoute(
@@ -405,7 +406,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     }
     homeFrozen.value =
         false; // Home shows again as this collapses: refresh it now
-    HapticFeedback.selectionClick();
+    Fb.tick();
     _run(0, velocity, 0.44).whenCompleteOrCancel(() {
       // Grabbed mid-collapse? Then it's the finger's again, not closing.
       if (!mounted || !_closing || _p.value > 0.003) return;
@@ -1514,7 +1515,7 @@ class _ClockMorphState extends State<_ClockMorph> {
 
   void _pickFace(int i) {
     widget.m.state.setClockFace(i);
-    HapticFeedback.selectionClick();
+    Fb.tick();
     setState(() {});
   }
 

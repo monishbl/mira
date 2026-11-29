@@ -156,7 +156,7 @@ void main() {
       {'id': 'huge', 'name': 'Huge', 'category': 'Info', 'icon': null, 'kind': 'Weather', 'w': 8, 'h': 4},
     ]});
     await _pump(tester, s);
-    await tester.tap(find.text('Add widget'));
+    await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
     await _frames(tester);
     expect(find.text('No room here'), findsOneWidget);
     await tester.tap(find.text('Huge'));

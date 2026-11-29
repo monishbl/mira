@@ -13,6 +13,7 @@ import 'expand.dart' show Look, MorphView;
 import 'fullscreen.dart' show skyFor;
 import 'theme.dart';
 import 'tiles.dart' show EagerPan;
+import 'feedback.dart';
 
 enum Size3 { s, m, l }
 
@@ -157,7 +158,7 @@ class _WMusicState extends State<WMusic> {
 
   Widget _btn(IconData icon, VoidCallback onTap, double d, {double iconScale = 0.5, bool solid = false}) => _Press(
     onTap: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       onTap();
     },
     child: SizedBox.square(
@@ -1188,11 +1189,11 @@ class _WAudioControlState extends State<WAudioControl> {
   // The button: tap toggles, hold pushes.
   void _btnDown(PointerDownEvent e) {
     setState(() => _pressing = true);
-    HapticFeedback.lightImpact();
+    Fb.click();
     _holdT = Timer(const Duration(milliseconds: 350), () {
       if (!mounted || !_pressing) return;
       _holding = true;
-      HapticFeedback.heavyImpact();
+      Fb.bump();
       _flip(); // push to talk / push to mute
       setState(() {});
     });
@@ -1217,9 +1218,10 @@ class _WAudioControlState extends State<WAudioControl> {
     if (!_sliding) {
       _sliding = true;
       _longT?.cancel();
-      HapticFeedback.selectionClick();
+      Fb.tick();
     }
     setState(() => _vol = v);
+    Fb.slide(v);
     final now = DateTime.now();
     if (now.difference(_sent).inMilliseconds > 40) {
       _sent = now;
@@ -1228,6 +1230,7 @@ class _WAudioControlState extends State<WAudioControl> {
   }
 
   void _slideEnd() {
+    Fb.slideEnd();
     if (_vol != null) s.setVolume(widget.target, _vol!);
     if (mounted) setState(() => _sliding = false);
     _released = DateTime.now();
@@ -1241,7 +1244,7 @@ class _WAudioControlState extends State<WAudioControl> {
     _longT?.cancel();
     _longT = Timer(const Duration(milliseconds: 450), () {
       if (!mounted || _sliding || _moved >= 6) return;
-      HapticFeedback.mediumImpact();
+      Fb.click();
       _overlay();
     });
   }
@@ -1514,7 +1517,7 @@ class _AudioPanel extends StatelessWidget {
 
   Widget _row({required IconData icon, required String title, Widget? trailing, required VoidCallback onTap}) => InkWell(
     onTap: () {
-      HapticFeedback.selectionClick();
+      Fb.tick();
       onTap();
     },
     child: SizedBox(
@@ -1578,6 +1581,7 @@ class _AppVolumeState extends State<_AppVolume> {
               onHorizontalDragUpdate: (d) {
                 final nv = ((_v ?? st.volume) + d.delta.dx / c.maxWidth).clamp(0.0, 1.0);
                 setState(() => _v = nv);
+                Fb.slide(nv);
                 final now = DateTime.now();
                 if (now.difference(_sent).inMilliseconds > 40) {
                   _sent = now;
@@ -1585,6 +1589,7 @@ class _AppVolumeState extends State<_AppVolume> {
                 }
               },
               onHorizontalDragEnd: (_) {
+                Fb.slideEnd();
                 _drag = false;
                 _released = DateTime.now();
                 if (_v != null) widget.state.setVolume(st.id, _v!);

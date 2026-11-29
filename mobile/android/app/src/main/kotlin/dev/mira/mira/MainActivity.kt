@@ -15,6 +15,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private var media: MediaPlugin? = null
     private var updater: Updater? = null
+    private var feedback: Feedback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +81,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         media = MediaPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
         updater = Updater(this, flutterEngine.dartExecutor.binaryMessenger)
+        feedback = Feedback(this, flutterEngine.dartExecutor.binaryMessenger)
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -110,6 +112,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         media?.stopAll()
+        feedback?.release()
         super.onDestroy()
     }
 }

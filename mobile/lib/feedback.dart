@@ -1,0 +1,37 @@
+import 'package:flutter/services.dart';
+
+/// Touch feedback for every interaction: a vibration and/or a soft click,
+/// each with its own strength (Settings → Screen & power → Feedback).
+abstract final class Fb {
+  /// 0 = off … 1 = strongest.
+  static double haptic = 0.6, sound = 0;
+
+  static const _ch = MethodChannel('mira/feedback');
+
+  /// Small: selection changes, screen swipes, slider detents.
+  static void tick() => _play('tick');
+
+  /// A tap on a control or widget, opening something.
+  static void click() => _play('click');
+
+  /// Firm: limits (a slider's ends), refusals, removing things.
+  static void bump() => _play('bump');
+
+  static void _play(String kind) {
+    if (haptic <= 0 && sound <= 0) return;
+    _ch.invokeMethod('play', {'kind': kind, 'haptic': haptic, 'sound': sound}).catchError((_) => null);
+  }
+
+  static int? _step;
+
+  /// A slider moved to [v] (0..1): a tick every 5 %, a bump at 0 and 100 %.
+  static void slide(double v) {
+    final step = (v.clamp(0.0, 1.0) * 20).round();
+    if (step == _step) return;
+    _step = step;
+    step == 0 || step == 20 ? bump() : tick();
+  }
+
+  /// A slider was let go (the next drag starts fresh).
+  static void slideEnd() => _step = null;
+}

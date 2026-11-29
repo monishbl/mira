@@ -15,6 +15,7 @@ import 'touchpad.dart';
 import 'wtiles.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
+import 'feedback.dart';
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
 // white for "on".
@@ -197,13 +198,13 @@ class _PressTileState extends State<PressTile> {
   void _set(bool down) {
     if (_down == down) return;
     setState(() => _down = down);
-    if (down) HapticFeedback.lightImpact();
+    if (down) Fb.click();
     // Mute toggles: holding flips them only while held (push to talk /
     // push to mute); a firm tick says the hold took.
     _hold?.cancel();
     if (down && widget.toggle) {
       _hold = Timer(const Duration(milliseconds: 350), () {
-        if (mounted && _down) HapticFeedback.heavyImpact();
+        if (mounted && _down) Fb.bump();
       });
     }
     if (widget.opensTouchpad) {
@@ -304,6 +305,7 @@ class _SliderTileState extends State<SliderTile> {
   void _update(double frac) {
     final v = frac.clamp(0.0, 1.0);
     setState(() => _drag = v);
+    Fb.slide(v);
     final now = DateTime.now();
     if (now.difference(_lastSent).inMilliseconds > 40) {
       _lastSent = now;
@@ -314,6 +316,7 @@ class _SliderTileState extends State<SliderTile> {
   void _send(double v) => widget.state.slider(widget.tile.id, v);
 
   void _end() {
+    Fb.slideEnd();
     if (_drag != null) _send(_drag!);
     setState(() => _drag = null);
   }
@@ -479,9 +482,13 @@ class _MixerRowState extends State<_MixerRow> {
                 value: (_drag ?? s.volume).clamp(0.0, 1.0),
                 onChanged: (v) {
                   setState(() => _drag = v);
+                  Fb.slide(v);
                   widget.state.setVolume(s.id, v);
                 },
-                onChangeEnd: () => setState(() => _drag = null),
+                onChangeEnd: () {
+                  Fb.slideEnd();
+                  setState(() => _drag = null);
+                },
               ),
             ),
           ),
@@ -846,7 +853,7 @@ class NotesTile extends StatelessWidget {
                       final d = it['done'] == true;
                       return InkWell(
                         onTap: () {
-                          HapticFeedback.selectionClick();
+                          Fb.tick();
                           state.noteOp({'Toggle': {'note': id, 'index': i}});
                         },
                         child: Padding(

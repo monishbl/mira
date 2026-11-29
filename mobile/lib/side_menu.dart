@@ -13,6 +13,7 @@ import 'main.dart' show DeckGrid;
 import 'theme.dart';
 import 'tiles.dart';
 import 'touchpad.dart';
+import 'feedback.dart';
 
 class SideMenu extends StatefulWidget {
   const SideMenu({
@@ -77,7 +78,7 @@ extension on _SideMenuState {
     Widget action(IconData i, String label, VoidCallback onTap) => Expanded(
       child: GestureDetector(
         onTap: () {
-          HapticFeedback.selectionClick();
+          Fb.tick();
           onTap();
         },
         child: Container(
@@ -95,7 +96,7 @@ extension on _SideMenuState {
       ),
     );
     return Glass(
-      tint: look.glass == 'all' ? const Color(0xC70B0B0D) : const Color(0xFF0B0B0D),
+      tint: look.glass == 'all' ? const Color(0x990B0B0D) : const Color(0xFF0B0B0D),
       overImagery: false,
       shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.horizontal(right: Radius.circular(34))),
       child: Material(
@@ -144,7 +145,7 @@ extension on _SideMenuState {
                       final current = i == widget.page;
                       return GestureDetector(
                         onTap: () {
-                          HapticFeedback.selectionClick();
+                          Fb.tick();
                           widget.onPage(i);
                         },
                         child: Column(
@@ -217,7 +218,7 @@ extension on _SideMenuState {
                       if (np != null)
                         IconButton(
                           onPressed: () {
-                            HapticFeedback.selectionClick();
+                            Fb.tick();
                             s.media('PlayPause');
                           },
                           icon: Icon(np.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: W.ink, size: 28),
