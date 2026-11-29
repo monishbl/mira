@@ -148,7 +148,7 @@ void main() {
     expect(sent, contains('{"MoveToPage":{"tile":"a","page":"two"}}'));
   });
 
-  testWidgets('gallery adds a control; full items are dimmed', (tester) async {
+  testWidgets('gallery: tapping a whole card places it in the largest free area', (tester) async {
     final sent = <String>[];
     final s = _deck(sent);
     s.applyMessage({'Catalog': [
@@ -158,13 +158,30 @@ void main() {
     await _pump(tester, s);
     await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
     await _frames(tester);
-    expect(find.text('No room here'), findsOneWidget);
-    await tester.tap(find.text('Huge'));
-    await _frames(tester, 100);
-    expect(sent, isEmpty, reason: 'no request for something that cannot fit');
-    await tester.tap(find.text('Mute'));
+    expect(find.text('No room here'), findsNothing, reason: 'sizes are free now');
+    expect(find.text('Controls'), findsOneWidget);
+    expect(find.text('Weather'), findsOneWidget);
+    expect(find.text('AI'), findsNothing, reason: 'empty chips are hidden');
+    // Tap the preview, not the name: the whole card counts.
+    final name = tester.getRect(find.text('Mute'));
+    await tester.tapAt(Offset(name.center.dx, name.top - 40));
     await _frames(tester);
-    expect(sent.last, '{"Add":{"page":"one","catalog":"mute","at":null}}');
+    // Page one: a 1×1, a 2×1 and a 4×3 in the left half; the right half (4×4) is free.
+    expect(sent.last, '{"AddAt":{"page":"one","catalog":"mute","x":4,"y":0,"w":4,"h":4}}');
+    expect(find.text('Add a widget'), findsNothing, reason: 'the picker closes');
+    // Hold: the picker fades out of the way while dragging, closes on release.
+    await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
+    await _frames(tester);
+    final g = await tester.startGesture(tester.getCenter(find.text('Huge')));
+    await _frames(tester, 800);
+    await g.moveBy(const Offset(-200, 40));
+    await _frames(tester, 300);
+    expect(find.text('Add a widget'), findsOneWidget, reason: 'not popped mid-drag');
+    final fade = tester.widget<AnimatedOpacity>(find.ancestor(of: find.text('Add a widget'), matching: find.byType(AnimatedOpacity)).first);
+    expect(fade.opacity, 0);
+    await g.up();
+    await _frames(tester);
+    expect(find.text('Add a widget'), findsNothing);
   });
 
   testWidgets('holding a button does nothing extra; empty space opens the menu', (tester) async {

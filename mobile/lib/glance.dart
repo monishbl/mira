@@ -155,7 +155,6 @@ class CoverFlowStage extends StatefulWidget {
     this.onInteract,
     this.framed = true,
     this.debugCovers,
-    this.heroFront = false,
     this.entrance = 1,
     this.hideFront = false,
   });
@@ -179,9 +178,6 @@ class CoverFlowStage extends StatefulWidget {
 
   /// Draw the rounded black frame from the reference.
   final bool framed;
-
-  /// The playing cover is the landing spot for Home's art (shared-element morph).
-  final bool heroFront;
 
   /// Finger travel per card at the last layout (tests).
   @visibleForTesting
@@ -785,7 +781,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
                     child: Center(
                       child: AspectRatio(
                         aspectRatio: image == null ? 1 : aspect,
-                        child: _maybeHero(
+                        child: 
                           DecoratedBox(
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(
@@ -820,7 +816,6 @@ class _CoverFlowStageState extends State<CoverFlowStage>
                                     ),
                             ),
                           ),
-                        ),
                       ),
                     ),
                   ),
@@ -831,10 +826,6 @@ class _CoverFlowStageState extends State<CoverFlowStage>
       ),
     );
   }
-
-  Widget _maybeHero(Widget child) => widget.heroFront
-      ? Hero(tag: 'np-art', curve: Curves.linear, child: child)
-      : child;
 
   Widget _card(Cover cv, int i, _Geometry g, double pos) {
     final d = i - pos;
@@ -883,31 +874,16 @@ class _CoverFlowStageState extends State<CoverFlowStage>
               widget.state.media('PlayPause');
             }
           },
-          child: widget.heroFront && cv.current
-              ? Hero(
-                  tag: 'np-art',
-                  curve: Curves.linear,
-                  child: _CoverCard(
-                    cover: cv,
-                    side: g.side,
-                    shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
-                    bottomFade: p.bottomFade,
-                    lift: p.lift,
-                    badge: front && !cv.current && cv.tap != null
-                        ? (_pending == cv.key ? _Badge.loading : _Badge.play)
-                        : _Badge.none,
-                  ),
-                )
-              : _CoverCard(
-                  cover: cv,
-                  side: g.side,
-                  shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
-                  bottomFade: p.bottomFade,
-                  lift: p.lift,
-                  badge: front && !cv.current && cv.tap != null
-                      ? (_pending == cv.key ? _Badge.loading : _Badge.play)
-                      : _Badge.none,
-                ),
+          child: _CoverCard(
+            cover: cv,
+            side: g.side,
+            shade: e >= 1 ? p.shade : 1 - (1 - p.shade) * e,
+            bottomFade: p.bottomFade,
+            lift: p.lift,
+            badge: front && !cv.current && cv.tap != null
+                ? (_pending == cv.key ? _Badge.loading : _Badge.play)
+                : _Badge.none,
+          ),
         ),
       ),
     );

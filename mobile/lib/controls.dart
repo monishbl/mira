@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
+import 'theme.dart';
 import 'tiles.dart' show kOrange, kText, kTileTag;
 import 'feedback.dart';
+import 'wsheets.dart' show showCard, WSheet, WGroup, WRow;
 
 /// Everything a Home control slot can be.
 const homeControlNames = {
@@ -22,6 +24,64 @@ const homeControlNames = {
   'dnd': 'Do not disturb',
   'lock': 'Lock PC (hold)',
 };
+
+/// Each Home control's icon in lists (the controls themselves show state).
+const homeControlIcons = {
+  'mic': Icons.mic_rounded,
+  'mute': Icons.volume_up_rounded,
+  'ptt': Icons.record_voice_over_rounded,
+  'pcaudio': Icons.speaker_phone_rounded,
+  'play': Icons.play_arrow_rounded,
+  'next': Icons.skip_next_rounded,
+  'display': Icons.desktop_windows_rounded,
+  'dnd': Icons.do_not_disturb_on_rounded,
+  'lock': Icons.lock_rounded,
+};
+
+/// The Quick toggles widget's "Choose toggles": tick up to four controls.
+/// Saved on every tap; the widget shows them in the order they were ticked.
+void showToggleChooser(BuildContext context, DeckState state) => showCard<void>(
+  context,
+  builder: (context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) {
+      final on = state.homeControls;
+      return WSheet(
+        title: 'Quick toggles',
+        subtitle: 'Choose up to 4 · ${on.length} chosen',
+        children: [
+          WGroup(
+            children: [
+              for (final MapEntry(key: id, value: name) in homeControlNames.entries)
+                WRow(
+                  icon: homeControlIcons[id] ?? Icons.toggle_on_rounded,
+                  iconColor: on.contains(id) ? W.blue : W.raised,
+                  title: name,
+                  trailing: Icon(
+                    on.contains(id) ? Icons.check_circle_rounded : Icons.circle_outlined,
+                    color: on.contains(id) ? W.blue : W.ink4,
+                    size: 22,
+                  ),
+                  onTap: () {
+                    if (on.contains(id)) {
+                      state.setHomeControls([...on.where((e) => e != id)]);
+                    } else if (on.length >= 4) {
+                      Fb.bump(); // four is all the widget holds
+                    } else {
+                      state.setHomeControls([...on, id]);
+                    }
+                  },
+                ),
+            ],
+          ),
+        ],
+      );
+    },
+  ),
+);
+
+/// Marks a round control in hit tests (holding one isn't holding its widget).
+const kRoundControl = 'mira.roundControl';
 
 /// One round control (mic, speaker, push-to-talk, PC audio, …).
 class RoundControl extends StatefulWidget {
@@ -94,36 +154,40 @@ class _RoundControlState extends State<RoundControl> {
     final lit = on || _down;
     final ptt = widget.id == 'ptt', hold = widget.id == 'lock';
     return LayoutBuilder(
-      builder: (context, c) => Listener(
-        // Push to talk: mic open while held.
-        onPointerDown: (_) {
-          if (ptt) {
-            Fb.click();
-            s.setMute('in:default', false);
-          }
-          setState(() => _down = true);
-        },
-        // Mute first (always), then redraw if still on screen.
-        onPointerUp: (_) => _lift(ptt),
-        onPointerCancel: (_) => _lift(ptt),
-        child: GestureDetector(
-          onTap: ptt || hold ? null : _tap,
-          onLongPress: hold
-              ? () {
-                  Fb.bump();
-                  s.system('Lock');
-                }
-              : null,
-          child: AnimatedScale(
-            scale: _down ? 0.93 : 1,
-            duration: const Duration(milliseconds: 120),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? (widget.onColor ?? Colors.white) : (widget.offColor ?? const Color(0xFF1E1E21))),
-              child: Icon(
-                icon,
-                color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText,
-                size: widget.iconSize ?? (c.maxWidth * 0.36).clamp(18, 34),
+      builder: (context, c) => MetaData(
+        metaData: kRoundControl,
+        behavior: HitTestBehavior.translucent,
+        child: Listener(
+          // Push to talk: mic open while held.
+          onPointerDown: (_) {
+            if (ptt) {
+              Fb.click();
+              s.setMute('in:default', false);
+            }
+            setState(() => _down = true);
+          },
+          // Mute first (always), then redraw if still on screen.
+          onPointerUp: (_) => _lift(ptt),
+          onPointerCancel: (_) => _lift(ptt),
+          child: GestureDetector(
+            onTap: ptt || hold ? null : _tap,
+            onLongPress: hold
+                ? () {
+                    Fb.bump();
+                    s.system('Lock');
+                  }
+                : null,
+            child: AnimatedScale(
+              scale: _down ? 0.93 : 1,
+              duration: const Duration(milliseconds: 120),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                decoration: BoxDecoration(shape: BoxShape.circle, color: lit ? (widget.onColor ?? Colors.white) : (widget.offColor ?? const Color(0xFF1E1E21))),
+                child: Icon(
+                  icon,
+                  color: lit ? (widget.id == 'mic' && on ? kOrange : Colors.black) : kText,
+                  size: widget.iconSize ?? (c.maxWidth * 0.36).clamp(18, 34),
+                ),
               ),
             ),
           ),

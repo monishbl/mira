@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'context_menu.dart';
+import 'controls.dart' show kRoundControl, showToggleChooser;
 import 'deck_state.dart';
 import 'grid.dart';
 import 'src/rust/frb_generated.dart';
@@ -164,6 +165,85 @@ class _PageFade extends StatelessWidget {
 /// Bumped to drop any widget being dragged in edit mode (a two-finger
 /// swipe took over).
 final cancelTileDrags = ValueNotifier<int>(0);
+
+/// Where a carried widget would land: on [page] at x, y (w×h), with the
+/// others there at [tiles] (some maybe shrunk to make room).
+typedef CarryPlan = ({String page, List<TileDef> tiles, int x, int y, int w, int h});
+
+/// A widget being carried across screens: one dragged in edit mode, or one
+/// dragged out of the widget picker. Every grid listens; the one showing
+/// [over] works out where it would land ([plan]) and draws that.
+class Carry extends ChangeNotifier {
+  TileDef? tile; // a widget moved in edit mode…
+  CatalogEntry? entry; // …or one from the picker
+  String from = '', over = ''; // the screen it started on / is shown
+  Offset at = Offset.zero; // the finger (global)
+  Offset grab = Offset.zero; // where the finger holds the widget
+  int side = 0; // -1 / +1 while held at a side
+  CarryPlan? plan;
+  (int, int, int, int)? miss; // no room: where it would have gone (red)
+
+  /// The deck's side under a finger (set by the deck screen).
+  int Function(Offset)? edgeOf;
+
+  bool get active => tile != null || entry != null;
+
+  void begin({required String page, TileDef? tile, CatalogEntry? entry, required Offset at, Offset grab = Offset.zero}) {
+    this.tile = tile;
+    this.entry = entry;
+    from = over = page;
+    this.grab = grab;
+    plan = null;
+    miss = null;
+    move(at);
+  }
+
+  void move(Offset p) {
+    at = p;
+    side = edgeOf?.call(p) ?? 0;
+    notifyListeners();
+  }
+
+  void changed() => notifyListeners();
+
+  void end() {
+    if (!active) return;
+    tile = null;
+    entry = null;
+    plan = null;
+    miss = null;
+    side = 0;
+    notifyListeners();
+  }
+}
+
+final carry = Carry();
+
+/// The last finger position anywhere (a picker drag's target only gets the
+/// dragged card's corner).
+Offset? _fingerAt;
+
+/// Applies [next] positions to [page]'s tiles here and sends the ones that
+/// changed. True if any did.
+bool _applyPlaced(DeckState s, String page, List<TileDef> next) {
+  final tiles = s.layout?.pages.where((p) => p.id == page).firstOrNull?.tiles;
+  if (tiles == null) return false;
+  final changed = <TileDef>[];
+  for (final n in next) {
+    final o = tiles.where((e) => e.id == n.id).firstOrNull;
+    if (o == null) continue;
+    if (o.x != n.x || o.y != n.y || o.w != n.w || o.h != n.h) {
+      o
+        ..x = n.x
+        ..y = n.y
+        ..w = n.w
+        ..h = n.h;
+      changed.add(o);
+    }
+  }
+  if (changed.isNotEmpty) s.place(page, changed);
+  return changed.isNotEmpty;
+}
 
 /// Shows a short message at the bottom. Replaces the current one (no queue)
 /// and always times out, even with an action button.
@@ -456,12 +536,19 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     final anchor = widgetAnchors[kind];
     // The widget itself becomes the screensaver (else it grows from the middle).
     if (anchor != null && openSaverFrom(anchor)) return;
-    expand(context, state, kind, saver: true, look: Look.chip);
+    expand(context, state, kind, saver: true);
   }
 
   // Touches anywhere, including fullscreen views above the deck.
   int _fingers = 0, _touches = 0;
   void _anyPointer(PointerEvent e) {
+    if (e is PointerDownEvent || e is PointerMoveEvent) _fingerAt = e.position;
+    // A picker drag let go (dropped on a screen or not): it's over.
+    if ((e is PointerUpEvent || e is PointerCancelEvent) && carry.entry != null) {
+      scheduleMicrotask(() {
+        if (carry.entry != null) carry.end();
+      });
+    }
     if (e is PointerDownEvent) {
       _fingers++;
       _touches++;
@@ -539,6 +626,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     saverState.addListener(_onSaver);
     WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
+    carry.edgeOf = _edgeOf;
+    carry.addListener(_onCarry);
     if (!widget.autoStart) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await state.loadPrefs();
@@ -566,6 +655,9 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     _fxSleep?.cancel();
     _fx?.cancel();
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_anyPointer);
+    carry.removeListener(_onCarry);
+    if (carry.edgeOf == _edgeOf) carry.edgeOf = null;
+    _flip?.cancel();
     _menu.dispose();
     state.removeListener(_onState);
     super.dispose();
@@ -605,6 +697,12 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
     final pages = _deckPages.length;
     if (pages > 0 && page >= pages) setState(() => page = pages - 1);
+    // The screen made for a carried widget exists now: go there.
+    final made = _newScreen;
+    if (made != null && carry.active && pages > made) {
+      _newScreen = null;
+      _showCarry(made);
+    }
     // The PC switched apps and a screen follows that app.
     if (state.showSeq != _showSeen) {
       _showSeen = state.showSeq;
@@ -622,6 +720,66 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
         );
       }
     }
+  }
+
+  // Carrying a widget across screens: held at a side, the next screen comes
+  // every 0.8 s; past the last one a new screen is made and shown.
+  final _deckKey = GlobalKey();
+  Timer? _flip;
+  int _flipSide = 0;
+  int? _newScreen; // index of the screen asked for
+
+  /// The side of the deck under [global] (-1 / +1), if there's somewhere
+  /// to go that way (right always: a new screen).
+  int _edgeOf(Offset global) {
+    final box = _deckKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return 0;
+    final p = box.globalToLocal(global);
+    if (p.dy < 0 || p.dy > box.size.height) return 0;
+    const zone = 50.0; // the grid's 6 px inset + 44
+    final i = _deckPages.indexWhere((e) => e.id == carry.over);
+    if (p.dx < zone && i > 0) return -1;
+    if (p.dx > box.size.width - zone) return 1;
+    return 0;
+  }
+
+  void _onCarry() {
+    if (!carry.active) _newScreen = null;
+    final side = carry.active ? carry.side : 0;
+    if (side == _flipSide) return;
+    _flipSide = side;
+    _flip?.cancel();
+    _flip = side == 0 ? null : Timer.periodic(const Duration(milliseconds: 800), (_) => _flipTo(side));
+  }
+
+  void _flipTo(int side) {
+    if (!mounted || !carry.active || !pager.hasClients) return;
+    final pages = _deckPages;
+    final i = pages.indexWhere((e) => e.id == carry.over);
+    final to = (i < 0 ? page : i) + side;
+    if (to < 0) return;
+    if (to < pages.length) return _showCarry(to);
+    if (_newScreen != null || side < 0) return; // already asked for one
+    _newScreen = pages.length;
+    state.addPage('Screen ${pages.length + 1}');
+  }
+
+  /// Shows screen [i] under the carried widget (the pager's page change
+  /// gives the haptic tick).
+  void _showCarry(int i) {
+    final pages = _deckPages;
+    if (i >= pages.length || !pager.hasClients) return;
+    carry
+      ..over = pages[i].id
+      ..plan = null
+      ..miss = null;
+    carry.move(carry.at); // the sides may differ there
+    pager
+        .animateToPage(i, duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic)
+        // Settled: work out the landing again with the screen in place.
+        .then((_) {
+          if (carry.active) carry.changed();
+        });
   }
 
   // Widget style: a PC notification drops in as a capsule at the top.
@@ -891,6 +1049,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                             builder: (context, c) {
                               _deckSize = c.biggest;
                               return NotificationListener<ScrollNotification>(
+                                key: _deckKey,
                                 onNotification: _pagerScroll,
                                 child: ScrollConfiguration(
                                   behavior: ScrollConfiguration.of(context)
@@ -1202,18 +1361,32 @@ class _ScreenStack extends StatefulWidget {
   State<_ScreenStack> createState() => _ScreenStackState();
 }
 
-class _ScreenStackState extends State<_ScreenStack> {
+class _ScreenStackState extends State<_ScreenStack>
+    with AutomaticKeepAliveClientMixin {
   final _pages = PageController();
   int _at = 0;
 
+  // Its grids keep themselves alive in the inner pager; this keeps the
+  // whole stack in the outer one while a widget is carried.
+  @override
+  bool get wantKeepAlive => carry.active;
+
+  @override
+  void initState() {
+    super.initState();
+    carry.addListener(updateKeepAlive);
+  }
+
   @override
   void dispose() {
+    carry.removeListener(updateKeepAlive);
     _pages.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context); // keep-alive
     final subs = widget.state.subPages(widget.screen.id);
     if (subs.isEmpty) return widget.grid(widget.screen);
     final all = [widget.screen, ...subs];
@@ -1369,7 +1542,8 @@ class DeckGrid extends StatefulWidget {
   final DeckState state;
   final ValueChanged<bool> onDragging;
 
-  /// Show screen [index] (a tile was carried there).
+  /// Show screen [index]. (Carrying a widget across screens flips them from
+  /// the deck screen itself, see [carry].)
   final ValueChanged<int> onMoveTo;
 
   /// Long press on empty space (opens the menu).
@@ -1382,10 +1556,8 @@ class DeckGrid extends StatefulWidget {
 }
 
 class _DeckGridState extends State<DeckGrid>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
   static const gap = 12.0;
-  static const edge =
-      44.0; // px from the side that carries a tile to the next screen
   late final AnimationController _jiggle = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 280),
@@ -1397,14 +1569,25 @@ class _DeckGridState extends State<DeckGrid>
   Offset _delta = Offset.zero;
   double _travel = 0; // total finger travel, to tell taps from drags
   List<TileDef>? _preview; // everyone's positions while dragging
-  int _edgeSide = 0; // -1 / +1 while hovering a side
-  bool _edgeFull = false; // that screen has no room for the tile
-  Timer? _edgeTimer;
+  (int, int, int, int)? _land; // where the dragged tile would land
+  bool _bad = false; // …and it can't (red outline, snaps back)
+  Offset _finger0 = Offset.zero; // finger at pick-up (grid coordinates)
+
+  // Cell size as last laid out (the carry is worked out between builds).
+  double _cw = 0, _ch = 0;
+  bool _portrait = false;
+  String _planKey = '';
+
+  // A screen being carried away (or the picker's drag) mustn't be dropped by
+  // the pager: it owns the gesture.
+  @override
+  bool get wantKeepAlive => !widget.preview && carry.active;
 
   @override
   void initState() {
     super.initState();
     cancelTileDrags.addListener(_cancelDrag);
+    if (!widget.preview) carry.addListener(_onCarry);
   }
 
   void _cancelDrag() {
@@ -1414,7 +1597,7 @@ class _DeckGridState extends State<DeckGrid>
   @override
   void dispose() {
     cancelTileDrags.removeListener(_cancelDrag);
-    _edgeTimer?.cancel();
+    carry.removeListener(_onCarry);
     _jiggle.dispose();
     super.dispose();
   }
@@ -1422,14 +1605,15 @@ class _DeckGridState extends State<DeckGrid>
   void _syncJiggle(bool editing) {
     if (!editing && _id != null) {
       // Left edit mode mid-gesture: drop it.
-      _edgeTimer?.cancel();
+      final id = _id;
       _id = null;
       _preview = null;
+      _land = null;
       _delta = Offset.zero;
-      _edgeSide = 0;
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => widget.onDragging(false),
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        widget.onDragging(false);
+        if (carry.tile?.id == id) carry.end();
+      });
     }
     if (editing && !_jiggle.isAnimating) {
       _jiggle.repeat(reverse: true);
@@ -1452,15 +1636,80 @@ class _DeckGridState extends State<DeckGrid>
     return (x, y, t.w, t.h);
   }
 
-  void _start(TileDef t, bool resize) {
+  /// This grid shows a widget carried in from another screen (or the
+  /// picker's): it works out where it lands.
+  bool get _carriedHere =>
+      carry.active &&
+      carry.over == widget.page.id &&
+      !(carry.tile != null && carry.from == widget.page.id);
+
+  void _onCarry() {
+    updateKeepAlive();
+    if (!mounted) return;
+    if (_carriedHere) {
+      _planCarry();
+      setState(() {}); // the ghost follows the finger
+    } else if (_planKey.isNotEmpty) {
+      setState(() => _planKey = ''); // gone from here: drop the outline
+    }
+  }
+
+  /// Where the carried widget lands on this screen ([carry.plan]; null and
+  /// [carry.miss] when there's no room). True if that changed.
+  bool _planCarry() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || _cw <= 0 || _portrait) return false;
+    final l = widget.layout, c = carry;
+    final sx = _cw + gap, sy = _ch + gap;
+    final p = box.globalToLocal(c.at);
+    final cell = ((p.dx / sx).floor().within(0, l.cols - 1), (p.dy / sy).floor().within(0, l.rows - 1));
+    final t = c.tile, e = c.entry;
+    final (w, h) = t != null ? (t.w, t.h) : (e!.w, e.h);
+    // A widget keeps where the finger holds it; a picker item hangs from its corner.
+    final (x, y) = t != null
+        ? (((p.dx - c.grab.dx) / sx).round(), ((p.dy - c.grab.dy) / sy).round())
+        : cell;
+    final r = landAt(
+      widget.page.tiles,
+      x,
+      y,
+      w,
+      h,
+      minSize(t?.kind ?? e!.kind),
+      cell,
+      l.cols,
+      l.rows,
+      anywhere: t != null,
+    );
+    c.plan = r == null ? null : (page: widget.page.id, tiles: r.tiles, x: r.x, y: r.y, w: r.w, h: r.h);
+    final mw = math.min(w, l.cols), mh = math.min(h, l.rows);
+    c.miss = r == null ? (x.within(0, l.cols - mw), y.within(0, l.rows - mh), mw, mh) : null;
+    final key = r == null
+        ? 'miss ${c.miss}'
+        : '${r.x},${r.y},${r.w},${r.h} ${[for (final o in r.tiles) '${o.x},${o.y},${o.w},${o.h}'].join(' ')}';
+    if (key == _planKey) return false;
+    _planKey = key;
+    return true;
+  }
+
+  void _start(TileDef t, bool resize, Offset global) {
+    final box = context.findRenderObject() as RenderBox?;
+    final at = box?.globalToLocal(global) ?? Offset.zero;
     setState(() {
       _id = t.id;
       _resizing = resize;
       _delta = Offset.zero;
       _travel = 0;
       _preview = null;
+      _land = null;
+      _bad = false;
+      _finger0 = at;
     });
     widget.onDragging(true);
+    if (!resize) {
+      final sx = _cw + gap, sy = _ch + gap;
+      carry.begin(page: widget.page.id, tile: t, at: global, grab: at - Offset(t.x * sx, t.y * sy));
+    }
   }
 
   void _update(TileDef t, DragUpdateDetails d, double cw, double ch) {
@@ -1469,84 +1718,74 @@ class _DeckGridState extends State<DeckGrid>
     _travel += d.delta.distance;
     if (_travel > 6 && _travel - d.delta.distance <= 6)
       Fb.tick();
-    final (x, y, w, h) = _target(t, cw, ch);
-    final p = placeTile(
-      widget.page.tiles,
-      t.id,
-      x,
-      y,
-      w,
-      h,
-      widget.layout.cols,
-      widget.layout.rows,
-    );
-    if (!_resizing) _watchEdge(t, d.globalPosition);
-    setState(() => _preview = p ?? _preview);
+    if (!_resizing) carry.move(d.globalPosition);
+    setState(() => _plan(t, cw, ch));
   }
 
-  /// Holding a dragged tile at the left/right edge carries it to that screen.
-  void _watchEdge(TileDef t, Offset global) {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final local = box.globalToLocal(global);
-    final pages = widget.layout.pages;
-    final i = pages.indexWhere((p) => p.id == widget.page.id);
-    var side = 0;
-    if (local.dx < edge && i > 0) side = -1;
-    if (local.dx > box.size.width - edge && i < pages.length - 1) side = 1;
-    if (side == _edgeSide) return;
-    _edgeTimer?.cancel();
-    // Only carry it if it fits over there (checked here, before flipping).
-    final full =
-        side != 0 &&
-        freeSpot(
-              pages[i + side].tiles,
-              t.w,
-              t.h,
-              widget.layout.cols,
-              widget.layout.rows,
-            ) ==
-            null;
-    setState(() {
-      _edgeSide = side;
-      _edgeFull = full;
-    });
-    if (side == 0) return;
-    if (full) {
-      Fb.bump();
-      showToast(context, '“${pages[i + side].name}” is full', seconds: 2);
+  /// Where the dragged tile goes and what that does to the others: over
+  /// another widget it splits that one's area; otherwise it pushes others
+  /// aside (shrinking them if they've nowhere to go).
+  void _plan(TileDef t, double cw, double ch) {
+    final l = widget.layout, tiles = widget.page.tiles;
+    if (!_resizing && carry.over != widget.page.id) {
+      _preview = null; // carried to another screen: everyone stays put here
+      _land = null;
       return;
     }
-    _edgeTimer = Timer(const Duration(milliseconds: 650), () {
-      if (!mounted || _id != t.id) return;
-      Fb.click();
-      final to = pages[i + side];
-      widget.state.moveTileToPage(t.id, to.id);
-      _reset();
-      widget.onMoveTo(i + side);
-    });
+    if (!_resizing) {
+      final f = _finger0 + _delta;
+      final fx = f.dx / (cw + gap), fy = f.dy / (ch + gap);
+      final under = tiles
+          .where((e) => e.id != t.id && fx >= e.x && fx < e.x + e.w && fy >= e.y && fy < e.y + e.h)
+          .firstOrNull;
+      if (under != null) {
+        final s = splitDrop(under, t.kind, fx, fy);
+        _land = s.moved;
+        _bad = !s.ok;
+        _preview = s.ok
+            ? [
+                for (final e in tiles)
+                  e.id == under.id
+                      ? _at(e, s.target)
+                      : e.id == t.id
+                      ? _at(e, s.moved)
+                      : e.copy(),
+              ]
+            : null;
+        return;
+      }
+    }
+    final (x, y, w, h) = _target(t, cw, ch);
+    final p = placeOrShrink(tiles, t.id, x, y, w, h, l.cols, l.rows);
+    _land = (x, y, w, h);
+    _bad = p == null;
+    _preview = p;
   }
 
+  static TileDef _at(TileDef t, (int, int, int, int) r) => t.copy()
+    ..x = r.$1
+    ..y = r.$2
+    ..w = r.$3
+    ..h = r.$4;
+
   void _end(TileDef t, double cw, double ch, {bool fromBody = false}) {
-    if (_id != t.id) return; // already carried to another screen
+    if (_id != t.id) return; // dropped already
     if (fromBody && _travel < 8) {
       _reset();
       _openTile(t);
       return;
     }
-    final (x, y, w, h) = _target(t, cw, ch);
-    final p = placeTile(
-      widget.page.tiles,
-      t.id,
-      x,
-      y,
-      w,
-      h,
-      widget.layout.cols,
-      widget.layout.rows,
-    );
-    if (p == null) {
-      Fb.bump(); // no room: snap back
+    if (!_resizing && carry.over != widget.page.id) {
+      // Let go on another screen.
+      final plan = carry.plan, to = carry.over;
+      _reset();
+      _sendTo(t, to, plan);
+      return;
+    }
+    _plan(t, cw, ch);
+    final p = _preview;
+    if (_bad || p == null) {
+      Fb.bump(); // no room / a half too small: snap back
     } else {
       _commit(p);
     }
@@ -1554,33 +1793,67 @@ class _DeckGridState extends State<DeckGrid>
   }
 
   void _commit(List<TileDef> p) {
-    final changed = <TileDef>[];
-    for (final n in p) {
-      final o = widget.page.tiles.firstWhere((e) => e.id == n.id);
-      if (o.x != n.x || o.y != n.y || o.w != n.w || o.h != n.h) {
-        o
-          ..x = n.x
-          ..y = n.y
-          ..w = n.w
-          ..h = n.h;
-        changed.add(o);
-      }
+    if (_applyPlaced(widget.state, widget.page.id, p)) Fb.click();
+  }
+
+  /// Puts [t] on screen [to] as [plan] says (others there shrunk first, so
+  /// the PC finds room for it); no plan: that screen is full.
+  void _sendTo(TileDef t, String to, CarryPlan? plan) {
+    final s = widget.state;
+    final dest = s.layout?.pages.where((p) => p.id == to).firstOrNull;
+    if (dest == null) return;
+    if (plan == null || plan.page != to) {
+      Fb.bump();
+      showToast(context, '“${dest.name}” is full', seconds: 2);
+      return;
     }
-    if (changed.isNotEmpty) {
+    _applyPlaced(s, to, plan.tiles);
+    // Smaller than it was: shrink it here first (the PC moves it at its size).
+    if (plan.w != t.w || plan.h != t.h) s.place(widget.page.id, [_at(t, (t.x, t.y, plan.w, plan.h))]);
+    s.moveTileToPage(t.id, to);
+    s.place(to, [_at(t, (plan.x, plan.y, plan.w, plan.h))]);
+    Fb.click();
+  }
+
+  /// Long-press menu → a screen: there if it fits, else others shrink.
+  void _moveToScreen(TileDef t, PageDef to) {
+    final l = widget.layout;
+    if (freeSpot(to.tiles, t.w, t.h, l.cols, l.rows) != null) {
       Fb.click();
-      widget.state.place(widget.page.id, changed);
+      widget.state.moveTileToPage(t.id, to.id);
+      return;
     }
+    final r = landAt(to.tiles, 0, 0, t.w, t.h, minSize(t.kind), (0, 0), l.cols, l.rows, anywhere: true);
+    _sendTo(t, to.id, r == null ? null : (page: to.id, tiles: r.tiles, x: r.x, y: r.y, w: r.w, h: r.h));
+  }
+
+  /// A picker item let go over the deck: added where the outline showed.
+  void _dropEntry(CatalogEntry e) {
+    final plan = carry.plan, to = carry.over;
+    carry.end();
+    final s = widget.state;
+    if (plan == null || plan.page != to) {
+      Fb.bump();
+      showToast(context, 'No room for ${e.name} here', seconds: 2);
+      return;
+    }
+    if (!s.editing) s.setEditing(true);
+    _applyPlaced(s, to, plan.tiles);
+    s.addControlAt(to, e.id, plan.x, plan.y, plan.w, plan.h);
+    Fb.click();
   }
 
   void _reset() {
-    _edgeTimer?.cancel();
+    final id = _id;
     setState(() {
       _id = null;
       _preview = null;
+      _land = null;
+      _bad = false;
       _delta = Offset.zero;
-      _edgeSide = 0;
     });
     widget.onDragging(false);
+    if (id != null && carry.tile?.id == id) carry.end();
   }
 
   void _remove(TileDef t) {
@@ -1595,7 +1868,8 @@ class _DeckGridState extends State<DeckGrid>
     );
   }
 
-  /// Resizes [t] in place (or to the nearest spot it fits); false: no room.
+  /// Resizes [t] in place (or to the nearest spot it fits, or by shrinking
+  /// the others); false: no room.
   bool _resizeTo(TileDef t, int w, int h) {
     final l = widget.layout;
     var p = placeTile(
@@ -1623,10 +1897,31 @@ class _DeckGridState extends State<DeckGrid>
           l.rows,
         );
     }
+    p ??= placeOrShrink(
+      widget.page.tiles,
+      t.id,
+      t.x.within(0, l.cols - w),
+      t.y.within(0, l.rows - h),
+      w,
+      h,
+      l.cols,
+      l.rows,
+    );
     if (p == null) return false;
     _commit(p);
     setState(() {});
     return true;
+  }
+
+  /// Edit mode: a tap on an empty cell opens the picker for that spot.
+  void _tapCell(Offset at) {
+    if (_cw <= 0 || _id != null) return;
+    final l = widget.layout;
+    final x = (at.dx / (_cw + gap)).floor().within(0, l.cols - 1);
+    final y = (at.dy / (_ch + gap)).floor().within(0, l.rows - 1);
+    if (widget.page.tiles.any((t) => t.overlaps(x, y, 1, 1))) return;
+    Fb.tick();
+    showWidgetGallery(context, widget.state, widget.page.id, at: (x, y));
   }
 
   static const _controlKinds = {
@@ -1643,6 +1938,7 @@ class _DeckGridState extends State<DeckGrid>
   /// Widget style: the long-press menu of a widget.
   void _menu(TileDef t, Rect at) {
     final l = widget.layout;
+    final others = [for (final p in l.pages) if (p.id != widget.page.id) p];
     const sizes = [
       ('Small', 2, 2, Icons.crop_square_rounded),
       ('Medium', 4, 2, Icons.crop_16_9_rounded),
@@ -1696,6 +1992,26 @@ class _DeckGridState extends State<DeckGrid>
             () => widget.state.setTileView(t.id, id),
             selected: cur == id,
           ),
+      if (t.kind == 'Controls')
+        MenuItem(
+          'Choose toggles',
+          Icons.toggle_on_outlined,
+          () => showToggleChooser(context, widget.state),
+        ),
+      if (others.isNotEmpty)
+        MenuItem(
+          'Move to screen…',
+          Icons.drive_file_move_outline,
+          // The screens come up as a second menu in the same place.
+          () => showContextMenu(context, at, [
+            for (final p in others)
+              MenuItem(
+                p.name,
+                p.id == 'home' ? Icons.home_rounded : Icons.dashboard_rounded,
+                () => _moveToScreen(t, p),
+              ),
+          ]),
+        ),
       MenuItem(
         'Remove',
         Icons.remove_circle_outline_rounded,
@@ -1708,9 +2024,25 @@ class _DeckGridState extends State<DeckGrid>
   /// Widget style, at rest: widgets open on tap and show their menu on a
   /// long press; controls keep their own touches.
   Widget _widgetGestures(TileDef t, Widget child) {
+    if (t.kind == 'Controls') return _groupHold(t, child);
     if (_controlKinds.contains(t.kind)) return child;
     return _opener(t, child);
   }
+
+  /// Quick toggles: the toggles keep their own touches (push to talk is
+  /// held down); holding the widget around them shows its menu.
+  Widget _groupHold(TileDef t, Widget child) => Builder(
+    builder: (context) => GestureDetector(
+      onLongPressStart: (d) {
+        final hit = HitTestResult();
+        WidgetsBinding.instance.hitTestInView(hit, d.globalPosition, View.of(context).viewId);
+        final onToggle = hit.path.any((e) => e.target is RenderMetaData && (e.target as RenderMetaData).metaData == kRoundControl);
+        final r = rectOf(context);
+        if (!onToggle && r != null) _menu(t, r);
+      },
+      child: child,
+    ),
+  );
 
   Widget _opener(TileDef t, Widget child) {
     final open = openKind(t.kind);
@@ -1782,117 +2114,176 @@ class _DeckGridState extends State<DeckGrid>
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, c) {
-      final l = widget.layout;
-      final editing = widget.state.editing;
-      // Landscape-first: portrait shows the grid transposed (read-only).
-      final portrait = c.maxHeight > c.maxWidth && l.cols > l.rows;
-      final canEdit = editing && !portrait;
-      _syncJiggle(canEdit);
-      final cols = portrait ? l.rows : l.cols,
-          rows = portrait ? l.cols : l.rows;
-      final cw = (c.maxWidth - gap * (cols - 1)) / cols;
-      final ch = (c.maxHeight - gap * (rows - 1)) / rows;
-      Rect rectOf(int x, int y, int w, int h) {
-        final (rx, ry, rw, rh) = portrait ? (y, x, h, w) : (x, y, w, h);
-        return Rect.fromLTWH(
-          rx * (cw + gap),
-          ry * (ch + gap),
-          rw * cw + (rw - 1) * gap,
-          rh * ch + (rh - 1) * gap,
-        );
-      }
-
-      final tiles = widget.page.tiles;
-      final shown = _preview ?? tiles;
-      // Where the dragged tile would land.
-      Rect? landing;
-      if (_id != null) {
-        final t = tiles.where((e) => e.id == _id).firstOrNull;
-        if (t != null) {
-          final (x, y, w, h) = _target(t, cw, ch);
-          if (_preview != null) landing = rectOf(x, y, w, h);
+  Widget build(BuildContext context) {
+    super.build(context); // keep-alive
+    return LayoutBuilder(
+      builder: (context, c) {
+        final l = widget.layout;
+        final editing = widget.state.editing;
+        // Landscape-first: portrait shows the grid transposed (read-only).
+        final portrait = c.maxHeight > c.maxWidth && l.cols > l.rows;
+        final canEdit = editing && !portrait;
+        _syncJiggle(canEdit);
+        final cols = portrait ? l.rows : l.cols,
+            rows = portrait ? l.cols : l.rows;
+        final cw = (c.maxWidth - gap * (cols - 1)) / cols;
+        final ch = (c.maxHeight - gap * (rows - 1)) / rows;
+        _cw = cw;
+        _ch = ch;
+        _portrait = portrait;
+        Rect rectOf(int x, int y, int w, int h) {
+          final (rx, ry, rw, rh) = portrait ? (y, x, h, w) : (x, y, w, h);
+          return Rect.fromLTWH(
+            rx * (cw + gap),
+            ry * (ch + gap),
+            rw * cw + (rw - 1) * gap,
+            rh * ch + (rh - 1) * gap,
+          );
         }
-      }
-      // Draw the dragged tile last so it floats above the others.
-      final ordered = [
-        ...tiles.where((t) => t.id != _id),
-        ...tiles.where((t) => t.id == _id),
-      ];
-      return Stack(
-        clipBehavior: Clip.none,
-        children: [
-          // Long-press on empty space opens the menu (edit is in there). It
-          // sits behind the tiles, so holding a control never does.
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onLongPress: editing ? null : widget.onEmptyLongPress,
+
+        final tiles = widget.page.tiles;
+        // Something carried in from another screen (or the picker): where it
+        // lands, worked out again once this screen is laid out where it ends up.
+        final here = !widget.preview && _carriedHere;
+        if (here) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _carriedHere && _planCarry()) setState(() {});
+          });
+        }
+        final plan = here ? carry.plan : null;
+        final shown = _preview ?? plan?.tiles ?? tiles;
+        // Where the dragged tile would land (red: it can't).
+        Rect? landing;
+        var bad = false;
+        if (_id != null && _land != null) {
+          final (x, y, w, h) = _land!;
+          landing = rectOf(x, y, w, h);
+          bad = _bad;
+        } else if (here && (plan != null || carry.miss != null)) {
+          final (x, y, w, h) = plan != null ? (plan.x, plan.y, plan.w, plan.h) : carry.miss!;
+          landing = rectOf(x, y, w, h);
+          bad = plan == null;
+        }
+        // Draw the dragged tile last so it floats above the others.
+        final ordered = [
+          ...tiles.where((t) => t.id != _id),
+          ...tiles.where((t) => t.id == _id),
+        ];
+        // A widget from another screen follows the finger here.
+        final ghost = here ? carry.tile : null;
+        Rect? ghostAt;
+        if (ghost != null) {
+          final box = context.findRenderObject() as RenderBox?;
+          if (box != null && box.hasSize) {
+            final p = box.globalToLocal(carry.at) - carry.grab;
+            ghostAt = rectOf(0, 0, ghost.w, ghost.h).shift(p);
+          }
+        }
+        final side = here || (carry.over == widget.page.id && _id != null) ? carry.side : 0;
+        final stack = Stack(
+          clipBehavior: Clip.none,
+          children: [
+            // Long-press on empty space opens the menu (edit is in there). It
+            // sits behind the tiles, so holding a control never does. In edit
+            // mode a tap on an empty cell adds a widget there.
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: editing ? null : widget.onEmptyLongPress,
+                onTapUp: canEdit && !widget.preview ? (d) => _tapCell(d.localPosition) : null,
+              ),
             ),
-          ),
-          if (canEdit)
-            for (var y = 0; y < rows; y++)
-              for (var x = 0; x < cols; x++)
-                Positioned.fromRect(
-                  rect: rectOf(x, y, 1, 1),
+            if (canEdit)
+              for (var y = 0; y < rows; y++)
+                for (var x = 0; x < cols; x++)
+                  Positioned.fromRect(
+                    rect: rectOf(x, y, 1, 1),
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: Colors.white10),
+                        ),
+                      ),
+                    ),
+                  ),
+            if (landing != null)
+              Positioned.fromRect(
+                rect: landing,
+                child: IgnorePointer(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: Colors.white10),
+                      color: (bad ? W.red : Colors.white).withValues(alpha: bad ? 0.14 : 0.06),
+                      borderRadius: BorderRadius.circular(
+                        moduleRadius(landing.size),
+                      ),
+                      border: Border.all(color: bad ? W.red : Colors.white38, width: 1.5),
                     ),
                   ),
                 ),
-          if (landing != null)
-            Positioned.fromRect(
-              rect: landing,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(
-                    moduleRadius(landing.size),
-                  ),
-                  border: Border.all(color: Colors.white38, width: 1.5),
+              ),
+            if (portrait && editing)
+              const Center(
+                child: Text(
+                  'Rotate to landscape to edit',
+                  style: TextStyle(color: kMuted),
                 ),
               ),
-            ),
-          if (portrait && editing)
-            const Center(
-              child: Text(
-                'Rotate to landscape to edit',
-                style: TextStyle(color: kMuted),
+            for (final t in ordered) _tile(t, shown, rectOf, cw, ch, canEdit),
+            if (ghost != null && ghostAt != null)
+              Positioned.fromRect(
+                rect: ghostAt,
+                child: IgnorePointer(
+                  child: Transform.scale(
+                    scale: 1.05,
+                    child: Opacity(opacity: 0.92, child: buildTile(ghost, widget.state)),
+                  ),
+                ),
               ),
-            ),
-          for (final t in ordered) _tile(t, shown, rectOf, cw, ch, canEdit),
-          // Edge glow: keep holding to carry the tile to the next screen.
-          if (_edgeSide != 0)
-            Positioned(
-              top: 0,
-              bottom: 0,
-              left: _edgeSide < 0 ? -10 : null,
-              right: _edgeSide > 0 ? -10 : null,
-              width: 14,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: (_edgeFull ? kRed : kAccent).withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(8),
-                    boxShadow: [
-                      BoxShadow(
-                        color: (_edgeFull ? kRed : kAccent).withValues(
-                          alpha: 0.6,
+            // Edge glow: keep holding to carry the widget to the next screen.
+            if (side != 0)
+              Positioned(
+                top: 0,
+                bottom: 0,
+                left: side < 0 ? -10 : null,
+                right: side > 0 ? -10 : null,
+                width: 14,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: kAccent.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(8),
+                      boxShadow: [
+                        BoxShadow(
+                          color: kAccent.withValues(alpha: 0.6),
+                          blurRadius: 16,
                         ),
-                        blurRadius: 16,
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
-      );
-    },
-  );
+          ],
+        );
+        if (widget.preview) return stack;
+        // Widgets dragged out of the picker drop here (edit mode or not).
+        return DragTarget<CatalogEntry>(
+          onWillAcceptWithDetails: (_) => !portrait,
+          onMove: (d) {
+            if (carry.entry != d.data) {
+              carry.begin(page: widget.page.id, entry: d.data, at: _fingerAt ?? d.offset);
+            }
+            // The finger, once the deck has seen this move too.
+            scheduleMicrotask(() {
+              if (carry.entry == d.data) carry.move(_fingerAt ?? d.offset);
+            });
+          },
+          onAcceptWithDetails: (d) => _dropEntry(d.data),
+          builder: (context, _, _) => stack,
+        );
+      },
+    );
+  }
 
   Widget _badge({
     required IconData icon,
@@ -1922,7 +2313,7 @@ class _DeckGridState extends State<DeckGrid>
       EagerPan: GestureRecognizerFactoryWithHandlers<EagerPan>(
         EagerPan.new,
         (r) => r
-          ..onStart = ((_) => _start(t, resize))
+          ..onStart = ((d) => _start(t, resize, d.globalPosition))
           ..onUpdate = ((d) => _update(t, d, cw, ch))
           ..onEnd = ((_) => _end(t, cw, ch, fromBody: !resize))
           ..onCancel = (() {

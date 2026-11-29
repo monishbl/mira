@@ -13,10 +13,10 @@ import 'deck_state.dart';
 import 'debug_borders.dart';
 import 'power.dart';
 import 'theme.dart';
-import 'tiles.dart' show kindIcon, buildTile;
 import 'wtiles.dart' show looksOf, playerName;
 import 'feedback.dart';
 import 'fullscreen.dart' show cityOf, pickWorldCity;
+import 'picker_gallery.dart' show showPicker;
 
 // ---- the card --------------------------------------------------------------------------------
 
@@ -622,186 +622,12 @@ void showSoundSheet(BuildContext context, DeckState s) {
 
 // ---- widget gallery -----------------------------------------------------------------------------
 
-/// Kinds that draw well as a live preview in the gallery.
-const _livePreview = {'NowPlaying', 'Clock', 'Weather', 'WeatherView', 'MusicView', 'Stat', 'Slider', 'Button', 'Toggle', 'AiSessions', 'AiUsage', 'Mixer', 'Notifications', 'PhoneMic', 'PhoneCamera', 'PcAudioHere', 'Touchpad'};
-
-/// Add a widget or control to [pageId]: live previews, by category.
-void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) => showCard<void>(
-  context,
-  maxWidth: 620,
-  builder: (context) => _Gallery(state: state, pageId: pageId, at: at, fits: fits),
-);
-
-class _Gallery extends StatefulWidget {
-  const _Gallery({required this.state, required this.pageId, this.at, this.fits});
-  final DeckState state;
-  final String pageId;
-  final (int, int)? at;
-  final bool Function(CatalogEntry)? fits;
-  @override
-  State<_Gallery> createState() => _GalleryState();
-}
-
-class _GalleryState extends State<_Gallery> {
-  String cat = 'All';
-
-  @override
-  Widget build(BuildContext context) {
-    final s = widget.state;
-    final cats = ['All', ...{for (final c in s.catalog) c.category}];
-    final all = s.catalog.where((c) => cat == 'All' || c.category == cat).toList();
-    final items = all.where((c) => !s.unsupported.contains(c.id)).toList();
-    final missing = all.where((c) => s.unsupported.contains(c.id)).toList();
-    final page = s.layout?.pages.where((p) => p.id == widget.pageId).firstOrNull;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: WSheet(
-            title: 'Add a widget',
-            subtitle: page == null ? null : 'To “${page.name}”. Custom buttons are made in the admin panel.',
-            children: [
-              SizedBox(
-                height: 34,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    for (final c in cats)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: GestureDetector(
-                          onTap: () => setState(() => cat = c),
-                          child: AnimatedContainer(
-                            duration: W.quick,
-                            padding: const EdgeInsets.symmetric(horizontal: 14),
-                            alignment: Alignment.center,
-                            decoration: ShapeDecoration(color: c == cat ? Colors.white : W.raised, shape: const StadiumBorder()),
-                            child: Text(c, style: W.body(13, color: c == cat ? Colors.black : W.ink2, weight: FontWeight.w600)),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 12,
-                runSpacing: 16,
-                children: [
-                  for (final c in items)
-                    _GalleryItem(
-                      entry: c,
-                      state: s,
-                      fits: widget.fits?.call(c) ?? true,
-                      onTap: () {
-                        if (!(widget.fits?.call(c) ?? true)) {
-                          Fb.bump();
-                          return;
-                        }
-                        Fb.click();
-                        s.addControl(widget.pageId, c.id, at: widget.at);
-                        Navigator.pop(context);
-                      },
-                    ),
-                ],
-              ),
-              if (missing.isNotEmpty) ...[
-                const SizedBox(height: 26),
-                Text('NOT SUPPORTED BY ${(s.host ?? 'THIS PC').toUpperCase()}', style: W.eyebrow(11)),
-                const SizedBox(height: 4),
-                Text('This computer doesn\'t report what these need.', style: W.body(12.5, color: W.ink3)),
-                const SizedBox(height: 12),
-                IgnorePointer(
-                  child: Opacity(
-                    opacity: 0.4,
-                    child: ColorFiltered(
-                      colorFilter: const ColorFilter.matrix([0.33, 0.33, 0.33, 0, 0, 0.33, 0.33, 0.33, 0, 0, 0.33, 0.33, 0.33, 0, 0, 0, 0, 0, 1, 0]),
-                      child: Wrap(
-                        spacing: 12,
-                        runSpacing: 16,
-                        children: [for (final c in missing) _GalleryItem(entry: c, state: s, onTap: () {})],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Gallery id → the music view it shows.
-String _musicOf(String id) => switch (id) {
-  'music_viz' || 'music_viz_s' => 'visualizer',
-  'music_lyrics' || 'music_lyrics_l' => 'lyrics',
-  'music_upnext' || 'music_upnext_m' => 'upnext',
-  _ => 'vinyl',
-};
-
-/// Gallery id → the weather view it shows.
-String _viewOf(String id) => switch (id) {
-  'weather_sun' => 'sun',
-  'weather_hourly' => 'hourly',
-  'weather_week' || 'weather_week_l' => 'week',
-  'weather_text' => 'text',
-  _ => 'sky',
-};
-
-/// Gallery id → the stat it shows.
-String _metricOf(String id) => switch (id) {
-  'memory' => 'mem',
-  'network' => 'net',
-  'cpu_temp' || 'cores' || 'gpu' || 'fans' || 'battery' || 'temps' => id,
-  _ => 'cpu',
-};
-
-class _GalleryItem extends StatelessWidget {
-  const _GalleryItem({required this.entry, required this.state, required this.onTap, this.fits = true});
-  final CatalogEntry entry;
-  final DeckState state;
-  final VoidCallback onTap;
-  final bool fits;
-
-  @override
-  Widget build(BuildContext context) {
-    // One grid cell ≈ 44 px here; the preview is the real widget, scaled.
-    const cell = 44.0, gap = 6.0;
-    final w = entry.w * cell + (entry.w - 1) * gap, h = entry.h * cell + (entry.h - 1) * gap;
-    final shown = math.min(1.0, 172 / math.max(w, h));
-    final preview = _livePreview.contains(entry.kind)
-        ? IgnorePointer(
-            child: FittedBox(
-              child: SizedBox(
-                width: w * 2,
-                height: h * 2,
-                child: buildTile(TileDef('gallery-${entry.id}', 0, 0, entry.w, entry.h, entry.name, entry.icon, entry.kind, entry.kind == 'Stat' ? _metricOf(entry.id) : (entry.kind == 'WeatherView' ? _viewOf(entry.id) : (entry.kind == 'MusicView' ? _musicOf(entry.id) : null))), state),
-              ),
-            ),
-          )
-        : Surface(child: Center(child: Icon(kindIcon(entry.kind, entry.icon), color: W.ink2, size: 26)));
-    return Opacity(
-      opacity: fits ? 1 : 0.55,
-      child: GestureDetector(
-        onTap: onTap,
-        child: SizedBox(
-          width: math.max(w * shown, 96),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(width: w * shown, height: h * shown, child: preview),
-              const SizedBox(height: 6),
-              Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink, weight: FontWeight.w600)),
-              Text(fits ? '${entry.w}×${entry.h}' : 'No room here', style: W.body(11.5, color: fits ? W.ink3 : W.orange)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+/// Add a widget or control to [pageId]: the picker (picker_gallery.dart) —
+/// live previews, tap to drop into the largest free area (covering [at]
+/// when given), hold to drag onto the deck. [fits] is no longer used:
+/// sizes are free, anything can be resized after.
+void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) =>
+    showPicker(context, state, pageId, at: at);
 
 // ---- edit a tile ----------------------------------------------------------------------------------
 

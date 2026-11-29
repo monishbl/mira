@@ -1,8 +1,7 @@
-// Full views the morph (expand.dart) hands over to: the live clock faces
-// and the screensaver's music view, plus the clock face pieces (flip,
-// dial, world) the clock widget shares, and the weather sky colours.
+// Pieces the morph views (expand.dart) share: the clock face parts (flip,
+// dial, time zones and the world-clock city picker), the music stage
+// insets and the weather sky colours.
 
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -11,123 +10,12 @@ import 'package:timezone/data/latest.dart' as tzdata;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'deck_state.dart';
-import 'expand.dart' show fitText, widgetDate, widgetDateStyle, widgetTimeStyle;
-import 'glance.dart';
 import 'tiles.dart';
-import 'feedback.dart';
 
 // ---- clock faces ----------------------------------------------------------------------
 
-String hhmm(DateTime d) => '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-String dateLine(DateTime d) {
-  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return '${days[d.weekday - 1]}, ${d.day} ${months[d.month - 1]}';
-}
-
-/// Swipe between big digits, flip, analog and world clocks.
-class ClockFaces extends StatefulWidget {
-  const ClockFaces({super.key, required this.state});
-  final DeckState state;
-
-  @override
-  State<ClockFaces> createState() => _ClockFacesState();
-}
-
-class _ClockFacesState extends State<ClockFaces> {
-  int get _lastFace => widget.state.clockFace;
-  late final _pager = PageController(initialPage: _lastFace);
-  late Timer _tick;
-  DateTime _now = clockNow();
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => _now = clockNow()));
-  }
-
-  @override
-  void dispose() {
-    _tick.cancel();
-    _pager.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Stack(
-    children: [
-      PageView(
-        controller: _pager,
-        onPageChanged: (i) {
-          widget.state.setClockFace(i);
-          Fb.tick();
-          setState(() {});
-        },
-        children: [
-          _widgetDigits(),
-          Center(child: FlipClock(now: _now)),
-          Center(
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: CustomPaint(painter: Dial(_now)),
-              ),
-            ),
-          ),
-          _World(state: widget.state, now: _now),
-        ],
-      ),
-      Positioned(
-        bottom: 14,
-        left: 0,
-        right: 0,
-        child: IgnorePointer(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (var i = 0; i < 4; i++)
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: (_pager.hasClients ? (_pager.page ?? 0).round() : _lastFace) == i ? Colors.white : Colors.white30,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    ],
-  );
-
-  /// Widget style: exactly the clock widget's last morph frame.
-  Widget _widgetDigits() => LayoutBuilder(
-    builder: (context, c) => Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(width: c.maxWidth, height: 22, child: fitText(widgetDate(_now), widgetDateStyle.copyWith(fontSize: 12), align: Alignment.center)),
-          SizedBox(width: c.maxWidth * 0.86, height: c.maxHeight * 0.62, child: fitText(hhmm(_now), widgetTimeStyle, align: Alignment.center)),
-          Container(
-            width: c.maxWidth * 0.4,
-            height: 2,
-            color: Colors.white12,
-            alignment: Alignment.centerLeft,
-            child: AnimatedFractionallySizedBox(
-              duration: const Duration(milliseconds: 950),
-              widthFactor: _now.second / 59,
-              child: const ColoredBox(color: Colors.white70),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
-}
+String hhmm(DateTime d) =>
+    '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
 
 class FlipClock extends StatelessWidget {
   const FlipClock({required this.now});
@@ -150,7 +38,11 @@ class FlipClock extends StatelessWidget {
               padding: EdgeInsets.symmetric(horizontal: w * 0.12),
               child: Text(
                 ':',
-                style: TextStyle(color: Colors.white38, fontSize: w * 0.6, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: Colors.white38,
+                  fontSize: w * 0.6,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             flap(s[2]),
@@ -204,7 +96,13 @@ class _Flap extends StatelessWidget {
             stops: [0.5, 0.5],
             colors: [Color(0xFF1F1F23), Color(0xFF17171A)],
           ),
-          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 16, offset: Offset(0, 8))],
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black54,
+              blurRadius: 16,
+              offset: Offset(0, 8),
+            ),
+          ],
         ),
         alignment: Alignment.center,
         child: Stack(
@@ -212,7 +110,12 @@ class _Flap extends StatelessWidget {
           children: [
             Text(
               digit,
-              style: TextStyle(color: kText, fontSize: width * 0.95, fontWeight: FontWeight.w600, height: 1),
+              style: TextStyle(
+                color: kText,
+                fontSize: width * 0.95,
+                fontWeight: FontWeight.w600,
+                height: 1,
+              ),
             ),
             Container(height: 2, color: Colors.black),
           ],
@@ -268,11 +171,16 @@ class Dial extends CustomPainter {
     hand((now.hour % 12 + now.minute / 60) / 12, 0.5, 6, kText);
     hand((now.minute + now.second / 60) / 60, 0.74, 4, kText);
     hand(now.second / 60, 0.82, 1.6, kRed);
-    canvas.drawCircle(c, 5, Paint()..color = kRed.withValues(alpha: kRed.a * fade));
+    canvas.drawCircle(
+      c,
+      5,
+      Paint()..color = kRed.withValues(alpha: kRed.a * fade),
+    );
   }
 
   @override
-  bool shouldRepaint(Dial old) => old.fade != fade || old.now.second != now.second;
+  bool shouldRepaint(Dial old) =>
+      old.fade != fade || old.now.second != now.second;
 }
 
 bool _tzReady = false;
@@ -284,112 +192,14 @@ void ensureTz() {
 
 String cityOf(String id) => id.split('/').last.replaceAll('_', ' ');
 
-class _World extends StatelessWidget {
-  const _World({required this.state, required this.now});
-  final DeckState state;
-  final DateTime now;
-
-  @override
-  Widget build(BuildContext context) {
-    ensureTz();
-    final here = ((state.weather?['place'] as String?) ?? 'Here').split(',').first;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(40, 40, 40, 30),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(here, style: const TextStyle(color: kMuted, fontSize: 16)),
-                FittedBox(
-                  child: Text(
-                    hhmm(now),
-                    style: const TextStyle(color: kText, fontSize: 120, fontWeight: FontWeight.w200, height: 1),
-                  ),
-                ),
-                Text(dateLine(now), style: const TextStyle(color: kRed, fontSize: 15)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 30),
-          Expanded(
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final id in state.worldCities) _cityRow(context, id),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: () => pickWorldCity(context, state),
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Add city'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: kText,
-                    side: const BorderSide(color: Colors.white24),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _cityRow(BuildContext context, String id) {
-    tz.Location loc;
-    try {
-      loc = tz.getLocation(id);
-    } catch (_) {
-      return const SizedBox.shrink();
-    }
-    final t = tz.TZDateTime.now(loc);
-    final diff = (t.timeZoneOffset - now.timeZoneOffset).inMinutes / 60;
-    final dayDiff = DateTime(t.year, t.month, t.day).difference(DateTime(now.year, now.month, now.day)).inDays;
-    final sign = diff >= 0 ? '+' : '';
-    final rel = '${dayDiff == 0 ? 'Today' : (dayDiff > 0 ? 'Tomorrow' : 'Yesterday')}, $sign${diff == diff.roundToDouble() ? diff.round() : diff}h';
-    return Dismissible(
-      key: ValueKey(id),
-      direction: DismissDirection.endToStart,
-      onDismissed: (_) => state.setWorldCities([...state.worldCities]..remove(id)),
-      background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: 16),
-        child: const Icon(Icons.delete_rounded, color: kRed),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    cityOf(id),
-                    style: const TextStyle(color: kText, fontSize: 17, fontWeight: FontWeight.w600),
-                  ),
-                  Text(rel, style: const TextStyle(color: kMuted, fontSize: 12.5)),
-                ],
-              ),
-            ),
-            Text(
-              hhmm(t),
-              style: const TextStyle(color: kText, fontSize: 34, fontWeight: FontWeight.w300, fontFeatures: [FontFeature.tabularFigures()]),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// Search every time zone city; tap to add it to the world clocks.
 Future<void> pickWorldCity(BuildContext context, DeckState state) {
   ensureTz();
-  final all = tz.timeZoneDatabase.locations.keys.where((k) => k.contains('/') && !k.startsWith('Etc/')).toList()
-    ..sort((a, b) => cityOf(a).compareTo(cityOf(b)));
+  final all =
+      tz.timeZoneDatabase.locations.keys
+          .where((k) => k.contains('/') && !k.startsWith('Etc/'))
+          .toList()
+        ..sort((a, b) => cityOf(a).compareTo(cityOf(b)));
   var q = '';
   return showModalBottomSheet(
     context: context,
@@ -398,7 +208,11 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
     showDragHandle: true,
     builder: (context) => StatefulBuilder(
       builder: (context, set) {
-        final hits = q.isEmpty ? all : all.where((k) => k.toLowerCase().contains(q.toLowerCase())).toList();
+        final hits = q.isEmpty
+            ? all
+            : all
+                  .where((k) => k.toLowerCase().contains(q.toLowerCase()))
+                  .toList();
         return SizedBox(
           height: MediaQuery.sizeOf(context).height * 0.8,
           child: Column(
@@ -409,17 +223,27 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
                   autofocus: true,
                   onChanged: (v) => set(() => q = v),
                   style: const TextStyle(color: kText),
-                  decoration: const InputDecoration(hintText: 'Search a city', prefixIcon: Icon(Icons.search_rounded)),
+                  decoration: const InputDecoration(
+                    hintText: 'Search a city',
+                    prefixIcon: Icon(Icons.search_rounded),
+                  ),
                 ),
               ),
               Expanded(
                 child: ListView.builder(
                   itemCount: hits.length,
                   itemBuilder: (context, i) => ListTile(
-                    title: Text(cityOf(hits[i]), style: const TextStyle(color: kText)),
-                    subtitle: Text(hits[i], style: const TextStyle(color: kMuted)),
+                    title: Text(
+                      cityOf(hits[i]),
+                      style: const TextStyle(color: kText),
+                    ),
+                    subtitle: Text(
+                      hits[i],
+                      style: const TextStyle(color: kMuted),
+                    ),
                     onTap: () {
-                      if (!state.worldCities.contains(hits[i])) state.setWorldCities([...state.worldCities, hits[i]]);
+                      if (!state.worldCities.contains(hits[i]))
+                        state.setWorldCities([...state.worldCities, hits[i]]);
                       Navigator.pop(context);
                     },
                   ),
@@ -439,121 +263,17 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
 /// bottom (the bar floats over it). The opening morph uses the same.
 const musicStageInsets = EdgeInsets.fromLTRB(12, 0, 12, 0);
 
-class MusicFull extends StatefulWidget {
-  const MusicFull({required this.state, required this.saver});
-  final DeckState state;
-  final bool saver;
-  @override
-  State<MusicFull> createState() => _MusicFullState();
-}
-
-class _MusicFullState extends State<MusicFull> {
-  bool _bar = false;
-  Timer? _hide, _tick;
-  DateTime _now = clockNow();
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
-      final n = clockNow();
-      if (n.minute != _now.minute && mounted) setState(() => _now = n);
-    });
-  }
-
-  void _touch() {
-    if (widget.saver) return;
-    setState(() => _bar = true);
-    _hide?.cancel();
-    _hide = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _bar = false);
-    });
-  }
-
-  @override
-  void dispose() {
-    _hide?.cancel();
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => Listener(
-    behavior: HitTestBehavior.translucent,
-    onPointerDown: (_) => _touch(),
-    child: Stack(
-      children: [
-        Positioned.fill(
-          child: Padding(
-            padding: musicStageInsets,
-            child: CoverFlowStage(state: widget.state, heroFront: true),
-          ),
-        ),
-        // Legibility for the bar: a soft shade rises from the bottom with it.
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: 140,
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: _bar ? 1 : 0,
-              duration: const Duration(milliseconds: 300),
-              child: const DecoratedBox(
-                decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0xB3000000)])),
-              ),
-            ),
-          ),
-        ),
-        // A tiny clock at the bottom; the bar takes its place on touch.
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 14,
-          child: IgnorePointer(
-            child: AnimatedOpacity(
-              opacity: _bar ? 0 : 1,
-              duration: const Duration(milliseconds: 300),
-              child: Text(
-                hhmm(_now),
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w300,
-                  letterSpacing: 1,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ),
-        ),
-        // The bar rises in on touch and fades after 4 s.
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 420),
-          curve: Curves.easeOutCubic,
-          left: 24,
-          right: 24,
-          bottom: _bar ? 14 : -90,
-          child: AnimatedOpacity(
-            opacity: _bar ? 1 : 0,
-            duration: const Duration(milliseconds: 300),
-            child: PlayerCapsule(state: widget.state, onInteract: _touch),
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
 // ---- weather -------------------------------------------------------------------------
 
 /// Sky for the hour: day blue, warm around sunset, navy at night.
 List<Color> skyFor(Map<String, dynamic>? w) {
   final h = clockNow().hour;
   final day = w?['is_day'] == true;
-  if (h >= 17 && h <= 19) return const [Color(0xFFFF8A4C), Color(0xFF9B4A8C), Color(0xFF1D1840)];
-  if (h >= 5 && h <= 7) return const [Color(0xFFF6B78C), Color(0xFF7A8FC4), Color(0xFF243156)];
-  if (day) return const [Color(0xFF3B82D6), Color(0xFF6FAEE8), Color(0xFF1E4F86)];
+  if (h >= 17 && h <= 19)
+    return const [Color(0xFFFF8A4C), Color(0xFF9B4A8C), Color(0xFF1D1840)];
+  if (h >= 5 && h <= 7)
+    return const [Color(0xFFF6B78C), Color(0xFF7A8FC4), Color(0xFF243156)];
+  if (day)
+    return const [Color(0xFF3B82D6), Color(0xFF6FAEE8), Color(0xFF1E4F86)];
   return const [Color(0xFF0B1026), Color(0xFF1B2A4A), Color(0xFF060914)];
 }
