@@ -187,7 +187,9 @@ async fn detect_now() -> MeetingState {
 
 /// Does any tile show the meeting state? Only then is it tracked.
 fn shown(hub: &Hub) -> bool {
-    hub.config.borrow().tiles().any(|t| t.bind.as_deref() == Some("meeting"))
+    let cfg = hub.config.borrow();
+    // Ducking during meetings needs to know about them too.
+    cfg.tiles().any(|t| t.bind.as_deref() == Some("meeting")) || cfg.integrations.sound.ducking.as_ref().is_some_and(|d| d.meeting)
 }
 
 /// The meeting state, fresh even while it isn't tracked (the admin panel).

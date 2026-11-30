@@ -52,6 +52,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut ha_rx = hub.ha.entities.subscribe();
     let mut mqtt_rx = hub.mqtt.values.subscribe();
     let mut radio_rx = hub.radio.playing.subscribe();
+    let mut sound_rx = hub.sound.state.subscribe();
     let mut hub_events = hub.events.subscribe();
     let mut device_name = String::from("phone");
     let mut toasts_rx = hub.toasts.subscribe();
@@ -216,6 +217,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = radio_rx.changed() => {
                 radio_rx.borrow_and_update();
+                push_states(&hub, &send, &mut sent_states).await;
+            }
+            Ok(()) = sound_rx.changed() => {
+                sound_rx.borrow_and_update();
                 push_states(&hub, &send, &mut sent_states).await;
             }
             Ok(()) = mqtt_rx.changed() => {

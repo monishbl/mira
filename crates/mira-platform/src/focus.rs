@@ -88,6 +88,27 @@ pub fn focus_window(id: &str) -> bool {
     }
 }
 
+/// One command on Hyprland's request socket (`keyword bind …`), its
+/// reply. None without Hyprland. Blocking but quick.
+pub fn hyprland_command(cmd: &str) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::hypr_command(cmd);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
+        None
+    }
+}
+
+/// Bumped when Hyprland reloads its config (which drops binds added at
+/// runtime). None without Hyprland.
+pub fn hyprland_reloads() -> Option<watch::Receiver<u64>> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::focus::reloads();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// Does `info` match any of the page's app patterns? Case-insensitive
 /// substring on the app id, so "code" matches "code-oss".
 pub fn matches(info: &FocusInfo, apps: &[String]) -> bool {

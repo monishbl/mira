@@ -114,6 +114,8 @@ pub struct Hub {
     pub meeting: watch::Sender<crate::meetings::MeetingState>,
     pub ha: Arc<crate::integrations::HomeAssistant>,
     pub radio: Arc<crate::radio::Radio>,
+    /// Soundboard, emergency mute, ducking, sleep timer.
+    pub sound: Arc<crate::sound::Sound>,
     /// Things rules and sessions react to.
     pub events: tokio::sync::broadcast::Sender<HubEvent>,
     /// A newer release, if the update manifest has one.
@@ -274,6 +276,7 @@ impl Hub {
             meeting: watch::Sender::new(Default::default()),
             ha: Arc::new(crate::integrations::HomeAssistant::new()),
             radio: Arc::new(crate::radio::Radio::new()),
+            sound: Default::default(),
             events: tokio::sync::broadcast::channel(64).0,
             update: watch::Sender::new(None),
             dnd: crate::system::watch_dnd(),
@@ -751,6 +754,22 @@ impl Hub {
                         }
                     }
                 }
+                // The phone says why a clip or the routing didn't work.
+                Action::Sound { clip } => {
+                    if let Err(e) = hub.sound.play(&hub, &clip).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
+                Action::SoundStop => hub.sound.stop_all(),
+                Action::PanicMute => hub.sound.panic_toggle(&hub).await?,
+                Action::SleepTimer { minutes, suspend } => hub.sound.sleep_toggle(&hub, minutes, suspend),
+                Action::RouteApp { app, output } => {
+                    if let Err(e) = hub.sound.route_app(&app, &output).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
             }
             Ok(())
         })
@@ -881,6 +900,7 @@ impl Hub {
                 }
                 (TileKind::Toggle, Some("meeting")) => Some(TileState::On(self.meeting.borrow().app.is_some())),
                 (_, Some("meeting")) => Some(self.meeting.borrow().card()),
+                (_, Some(b)) if b.starts_with("sound:") => self.sound.bound(&b[6..]).map(TileState::On),
                 (_, Some(b)) if b.starts_with("radio:") => Some(TileState::On(
                     self.radio.playing.borrow().as_deref() == Some(&b[6..]),
                 )),

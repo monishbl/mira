@@ -188,6 +188,83 @@ fn mic_changed() {
     MIC.send_modify(|n| *n = n.wrapping_add(1));
 }
 
+/// Bumped when playback streams or outputs change (a stream starts, stops
+/// or moves to another output), for [crate::audio::stream_changes]. The
+/// app mixer state alone doesn't show a move.
+pub(crate) static STREAMS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+fn streams_changed() {
+    STREAMS.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// Loaded modules as `{index, name, argument}`.
+pub(crate) async fn modules() -> Result<Vec<Value>> {
+    if let Some(p) = pulse() {
+        match p.list("modules").await {
+            Ok(v) => return Ok(v),
+            Err(e) => debug!(%e, "native module list failed; trying pactl"),
+        }
+    }
+    // pactl's JSON list has no indexes: the short one does
+    // ("<index>\t<name>\t<argument>\t…").
+    let out = pactl(&["list", "short", "modules"]).await?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let index: u32 = f.next()?.trim().parse().ok()?;
+            let name = f.next().unwrap_or_default();
+            let argument = f.next().unwrap_or_default();
+            Some(serde_json::json!({ "index": index, "name": name, "argument": argument }))
+        })
+        .collect())
+}
+
+/// `pactl load-module <name> <argument>`: the module's index.
+pub(crate) async fn load_module(name: &str, argument: &str) -> Result<u32> {
+    if let Some(p) = pulse() {
+        match p.load_module(name, argument).await {
+            Ok(i) => return Ok(i),
+            Err(e) => debug!(%e, "native load-module failed; trying pactl"),
+        }
+    }
+    let out = pactl(&["load-module", name, argument]).await?;
+    out.trim().parse().map_err(|_| PlatformError::Other(format!("pactl load-module {name}: unexpected answer `{}`", out.trim())))
+}
+
+pub(crate) async fn unload_module(index: u32) -> Result<()> {
+    if let Some(p) = pulse() {
+        match p.unload_module(index).await {
+            Ok(()) => return Ok(()),
+            Err(e) => debug!(%e, "native unload-module failed; trying pactl"),
+        }
+    }
+    pactl(&["unload-module", &index.to_string()]).await.map(|_| ())
+}
+
+/// Moves playback stream (sink input) `index` to output `sink` (its name).
+pub(crate) async fn move_sink_input(index: u32, sink: &str) -> Result<()> {
+    if let Some(p) = pulse() {
+        match p.move_sink_input(index, sink).await {
+            Ok(()) => return Ok(()),
+            Err(e) => debug!(%e, "native move failed; trying pactl"),
+        }
+    }
+    pactl(&["move-sink-input", &index.to_string(), sink]).await.map(|_| ())
+}
+
+/// One playback stream's volume (every channel), 1.0 = 100%.
+pub(crate) async fn set_sink_input_volume(index: u32, volume: f32) -> Result<()> {
+    let n = (volume.clamp(0.0, 1.5) * 100.0).round() as i32;
+    if let Some(p) = pulse() {
+        match p.set_volume("sink-input", &index.to_string(), n).await {
+            Ok(()) => return Ok(()),
+            Err(e) => debug!(%e, "native volume failed; trying pactl"),
+        }
+    }
+    pactl(&["set-sink-input-volume", &index.to_string(), &format!("{n}%")]).await.map(|_| ())
+}
+
 /// What `pactl list` / `info` said last, per object type, so an event
 /// re-reads only its own type.
 #[derive(Default)]
@@ -248,6 +325,9 @@ async fn watch_loop(tx: watch::Sender<AudioState>, mut raw: Raw) {
             use super::pulse as b;
             if bits & b::SOURCE_OUTPUTS != 0 {
                 mic_changed();
+            }
+            if bits & (b::SINK_INPUTS | b::SINKS) != 0 {
+                streams_changed();
             }
             let dirty = Dirty {
                 sinks: bits & b::SINKS != 0,
@@ -313,6 +393,9 @@ async fn watch_loop(tx: watch::Sender<AudioState>, mut raw: Raw) {
             .await;
             if dirty.mic {
                 mic_changed();
+            }
+            if dirty.inputs || dirty.sinks {
+                streams_changed();
             }
             if dirty.state() {
                 refresh(&tx, &mut raw, dirty).await;

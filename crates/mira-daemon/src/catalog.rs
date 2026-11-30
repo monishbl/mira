@@ -625,6 +625,7 @@ pub fn items() -> Vec<Item> {
 pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
     let notes = hub.config.borrow().notes.clone();
     let mut v = with_extras(&hub.plugins(), &notes);
+    v.extend(crate::sound::catalog_items(&hub.config.borrow().integrations.sound));
     // List feeds for the integrations that are set up.
     {
         let cfg = hub.config.borrow();
@@ -888,6 +889,8 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
                 _ => true,
             },
             TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
+            // PipeWire / PulseAudio virtual devices and stream moves.
+            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(target_os = "linux"),
             TileKind::NowPlaying => hub.media.is_some(),
             TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
             TileKind::MusicView { .. } => hub.media.is_some(),
@@ -961,6 +964,9 @@ fn fingerprint(hub: &crate::hub::Hub) -> u64 {
         (i.calendars.is_empty(), i.github.is_some(), i.music.is_some(), i.twitch.is_some(), i.youtube.is_some()).hash(&mut h);
         for st in &i.radio {
             st.name.hash(&mut h);
+        }
+        for c in &i.sound.clips {
+            (&c.id, &c.name).hash(&mut h);
         }
     }
     for p in hub.plugins().all() {

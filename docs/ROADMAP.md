@@ -28,6 +28,7 @@ Selected features (IDs from the original catalog). *Later* = after v1.
 | Windows player switching + default output/input | ☑️ built and type-checked (media sessions; IPolicyConfig); needs testing on a Windows PC |
 | Phones without developer mode | ✅ USB via Android accessory mode (Linux/macOS; udev rule on Linux), in-app updates from the PC; adb stays as a fallback |
 | PC do-not-disturb | ✅ Tessera focus, dunst, swaync, mako; live state on the phone. Windows: no public API |
+| Audio extras | ✅ Linux: soundboard into "Mira Mic (soundboard)", emergency mute, ducking during calls, per-app output routing, sleep timer (see ARCHITECTURE.md) |
 | World clock cities | ✅ saved on the PC, editable in the admin panel and on the phone |
 | Sunrise / sunset | ✅ in the full weather view |
 | Windows virtual webcam | — needs a Media Foundation virtual camera (COM media source) |

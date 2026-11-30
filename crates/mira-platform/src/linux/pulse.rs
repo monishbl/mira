@@ -147,7 +147,15 @@ impl Pulse {
             match what.as_str() {
                 "sinks" => collect!(get_sink_info_list, |i: &pa::context::introspect::SinkInfo| device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist)),
                 "sources" => collect!(get_source_info_list, |i: &pa::context::introspect::SourceInfo| device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist)),
-                "sink-inputs" => collect!(get_sink_input_info_list, |i: &pa::context::introspect::SinkInputInfo| device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist)),
+                "sink-inputs" => collect!(get_sink_input_info_list, |i: &pa::context::introspect::SinkInputInfo| {
+                    // Which output it plays on (pactl's "sink"), for routing.
+                    let mut o = device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist);
+                    o["sink"] = i.sink.into();
+                    o
+                }),
+                "modules" => collect!(get_module_info_list, |i: &pa::context::introspect::ModuleInfo| {
+                    json!({ "index": i.index, "name": i.name.as_deref().unwrap_or_default(), "argument": i.argument.as_deref().unwrap_or_default() })
+                }),
                 "source-outputs" => collect!(get_source_output_info_list, |i: &pa::context::introspect::SourceOutputInfo| device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist)),
                 other => {
                     if let Some(t) = tx.take() {
@@ -260,6 +268,50 @@ impl Pulse {
                 },
                 _ => cb(false),
             }
+        })
+        .await
+    }
+
+    /// `pactl load-module <name> <argument>`: the new module's index.
+    pub async fn load_module(&self, name: &str, argument: &str) -> Result<u32> {
+        let (name, argument) = (name.to_string(), argument.to_string());
+        self.ask(move |ctx, tx| {
+            let mut tx = Some(tx);
+            let what = name.clone();
+            ctx.borrow().introspect().load_module(&name, &argument, move |idx| {
+                if let Some(t) = tx.take() {
+                    // PA_INVALID_INDEX: the server refused it.
+                    let _ = t.send(if idx == u32::MAX { Err(PlatformError::Other(format!("PulseAudio couldn't load {what}"))) } else { Ok(idx) });
+                }
+            });
+        })
+        .await
+    }
+
+    /// `pactl unload-module <index>`.
+    pub async fn unload_module(&self, index: u32) -> Result<()> {
+        self.ask(move |ctx, tx| {
+            let mut tx = Some(tx);
+            ctx.borrow().introspect().unload_module(index, move |ok| {
+                if let Some(t) = tx.take() {
+                    let _ = t.send(if ok { Ok(()) } else { Err(PlatformError::Other("PulseAudio refused to unload the module".into())) });
+                }
+            });
+        })
+        .await
+    }
+
+    /// `pactl move-sink-input <index> <sink>`.
+    pub async fn move_sink_input(&self, index: u32, sink: &str) -> Result<()> {
+        let sink = sink.to_string();
+        self.ask(move |ctx, tx| {
+            let mut tx = Some(tx);
+            let cb = move |ok: bool| {
+                if let Some(t) = tx.take() {
+                    let _ = t.send(if ok { Ok(()) } else { Err(PlatformError::Other("PulseAudio refused to move the stream".into())) });
+                }
+            };
+            ctx.borrow().introspect().move_sink_input_by_name(index, &sink, Some(Box::new(cb)));
         })
         .await
     }

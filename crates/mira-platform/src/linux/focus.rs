@@ -24,6 +24,17 @@ fn windows_changed() {
     WINDOWS.send_modify(|n| *n = n.wrapping_add(1));
 }
 
+/// Bumped on Hyprland's `configreloaded` event (runtime binds are gone).
+static RELOADS: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
+
+pub fn reloads() -> Option<watch::Receiver<u64>> {
+    hypr_dir().map(|_| RELOADS.subscribe())
+}
+
+pub fn hypr_command(cmd: &str) -> Option<String> {
+    hypr_request(cmd)
+}
+
 pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
     let Some(dir) = hypr_dir() else {
         info!("focused-app tracking: only Hyprland is supported on Linux so far");
@@ -42,6 +53,9 @@ pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
                     let ev = line.split_once(">>").map_or(line.as_str(), |(e, _)| e);
                     if matches!(ev, "openwindow" | "closewindow" | "windowtitle" | "windowtitlev2" | "movewindow" | "movewindowv2") {
                         windows_changed();
+                    }
+                    if ev == "configreloaded" {
+                        RELOADS.send_modify(|n| *n = n.wrapping_add(1));
                     }
                     if let Some(rest) = line.strip_prefix("activewindow>>") {
                         let (class, title) = rest.split_once(',').unwrap_or((rest, ""));

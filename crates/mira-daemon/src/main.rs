@@ -23,6 +23,7 @@ mod radio;
 mod rules;
 mod security;
 mod session;
+mod sound;
 mod statusline;
 mod system;
 mod termdrive;
@@ -99,6 +100,9 @@ enum Cmd {
     /// and on the phone at once. Claude Code starts it; see the admin
     /// panel's Claude Code section.
     Mcp,
+    /// Play a soundboard clip (by id) on the running daemon, or `stop` them
+    /// all. The clips' PC hotkeys run this.
+    Sound { clip: String },
 }
 
 pub struct AppState {
@@ -117,6 +121,9 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let args = Args::parse();
+    if let Some(Cmd::Sound { clip }) = &args.cmd {
+        return sound::cli(args.admin, clip);
+    }
     let mode = match &args.cmd {
         Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
@@ -153,6 +160,7 @@ fn runtime() -> tokio::runtime::Runtime {
 async fn daemon(args: Args) -> anyhow::Result<()> {
     // The Spotify sign-in redirects back to the admin panel, wherever it is.
     feeds::music::set_admin_addr(args.admin);
+    sound::set_admin_addr(args.admin);
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -192,6 +200,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hub.obs.clone().spawn(hub.clone());
     hub.discord.clone().spawn(hub.clone());
     meetings::spawn(hub.clone());
+    sound::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     feeds::calendar::spawn(hub.clone());
@@ -320,6 +329,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         _ = stop_signal() => info!("stopping"),
     }
     state.hub.ai.persist();
+    // Remove the soundboard mic, put ducked volumes back, drop the hotkeys.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), state.hub.sound.shutdown()).await;
     Ok(())
 }
 
