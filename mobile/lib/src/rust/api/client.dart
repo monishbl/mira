@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `identity_of`, `lan`, `rt`, `run`, `running`, `send`, `usb`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `identity_of`, `lan`, `link_url`, `rt`, `run`, `running`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `usb`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Running`, `SessionGuard`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
 
@@ -30,6 +30,11 @@ Future<Uint8List> pair({
   devicePrivate: devicePrivate,
   devicePublic: devicePublic,
 );
+
+/// Turns remote over Tailscale on or off. Call before [`start`] (the app
+/// restarts the link when it changes, so saved addresses are re-checked).
+void setTailscale({required bool enabled}) =>
+    RustLib.instance.api.crateApiClientSetTailscale(enabled: enabled);
 
 /// Starts (or restarts) the link. Events arrive on the returned stream.
 Stream<LinkEvent> start({required ClientConfig cfg}) =>
@@ -58,7 +63,8 @@ void setVolume({required String target, required double volume}) => RustLib
 void setMute({required String target, required bool mute}) =>
     RustLib.instance.api.crateApiClientSetMute(target: target, mute: mute);
 
-/// `PlayPause`, `Play`, `Pause`, `Next`, `Previous` or `Seek:MILLIS`.
+/// `PlayPause`, `Play`, `Pause`, `Next`, `Previous`, `Seek:MILLIS`,
+/// `Shuffle:true|false`, `Repeat:0|1|2` or `Like:true|false`.
 void media({required String cmd}) =>
     RustLib.instance.api.crateApiClientMedia(cmd: cmd);
 
@@ -168,7 +174,8 @@ class ClientConfig {
 sealed class LinkEvent with _$LinkEvent {
   const LinkEvent._();
 
-  /// Connection state. `active` is "usb", "lan", "remote" or None (offline).
+  /// Connection state. `active` is "usb", "lan" or None (offline). The
+  /// phone never dials a "remote" path.
   const factory LinkEvent.status({
     String? active,
     required bool usb,

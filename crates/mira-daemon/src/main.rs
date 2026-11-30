@@ -3,6 +3,7 @@ mod admin;
 mod ai;
 #[cfg(not(windows))]
 mod aoa;
+mod apps;
 mod asks;
 mod autostart;
 mod catalog;
@@ -25,6 +26,7 @@ mod security;
 mod session;
 mod statusline;
 mod system;
+mod templates;
 mod termdrive;
 mod tray;
 mod update;
@@ -174,7 +176,11 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
 
     let lan_on = !args.no_lan;
     let lan_urls = if lan_on {
-        lan_urls(args.port)
+        let mut v = lan_urls(args.port);
+        // Phones learn it over USB and dial it only with "Remote over
+        // Tailscale" switched on (it's off by default).
+        v.extend(tailscale_url(args.port).await);
+        v
     } else {
         Vec::new()
     };
@@ -200,6 +206,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     feeds::services::spawn(hub.clone());
     feeds::mqtt::spawn(hub.clone());
     feeds::streams::spawn(hub.clone());
+    apps::spawn(hub.clone());
+    templates::spawn(hub.clone());
     {
         // Check for updates now and every 6 hours.
         let hub = hub.clone();
@@ -420,6 +428,35 @@ fn lan_urls(port: u16) -> Vec<String> {
         .collect();
     urls.dedup();
     urls
+}
+
+/// This PC's Tailscale address as a link URL: the `tailscale*` / `utun`
+/// interface's 100.64/10 address, else `tailscale ip -4` (userspace
+/// networking has no interface). IPv4 only: the device port listens on
+/// 0.0.0.0. None without Tailscale.
+async fn tailscale_url(port: u16) -> Option<String> {
+    let from_if = if_addrs::get_if_addrs().unwrap_or_default().into_iter().find_map(|i| match i.ip() {
+        std::net::IpAddr::V4(v4) if mira_link::local::is_cgnat_v4(v4) && (i.name.starts_with("tailscale") || i.name.to_ascii_lowercase().contains("tailscale") || i.name.starts_with("utun")) => Some(v4),
+        _ => None,
+    });
+    let ip = match from_if {
+        Some(ip) => ip,
+        None => {
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::process::Command::new("tailscale").args(["ip", "-4"]).kill_on_drop(true).output(),
+            )
+            .await
+            .ok()?
+            .ok()?;
+            let ip: std::net::Ipv4Addr = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()?;
+            if !mira_link::local::is_cgnat_v4(ip) {
+                return None;
+            }
+            ip
+        }
+    };
+    Some(format!("ws://{ip}:{port}/link"))
 }
 
 /// Binds, retrying for a few seconds: right after an update or restart the

@@ -17,9 +17,11 @@ pub enum Peer {
     Device,
     /// Private, link-local or unique-local: the same network.
     Lan,
-    /// 100.64.0.0/10. Tailscale uses it, but so does carrier-grade NAT on
-    /// mobile data, where it is the operator's network, not the PC. Only
-    /// dialled when the user allowed that exact address.
+    /// Tailscale: 100.64.0.0/10 and fd7a:115c:a1e0::/48. The v4 range is
+    /// also carrier-grade NAT on mobile data, where it is the operator's
+    /// network, not the PC. Only dialled when the user turned on "Remote
+    /// over Tailscale" *and* the exact address came from them or their PC
+    /// (see [`may_dial`]); never the general internet.
     Tailnet,
 }
 
@@ -58,6 +60,9 @@ pub fn peer_of_ip(ip: IpAddr) -> Option<Peer> {
             let seg = v.segments()[0];
             if v == Ipv6Addr::LOCALHOST {
                 Some(Peer::Device)
+            } else if is_tailscale_v6(v) {
+                // Inside fc00::/7, but not the LAN: Tailscale's ULA prefix.
+                Some(Peer::Tailnet)
             } else if (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80 {
                 Some(Peer::Lan)
             } else {
@@ -67,22 +72,35 @@ pub fn peer_of_ip(ip: IpAddr) -> Option<Peer> {
     }
 }
 
-fn peer_of_v4(v: Ipv4Addr) -> Option<Peer> {
+/// Tailscale's IPv6 prefix, fd7a:115c:a1e0::/48.
+pub fn is_tailscale_v6(v: Ipv6Addr) -> bool {
+    let s = v.segments();
+    s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+}
+
+/// 100.64.0.0/10: Tailscale's addresses (also carrier-grade NAT).
+pub fn is_cgnat_v4(v: Ipv4Addr) -> bool {
     let o = v.octets();
+    o[0] == 100 && (o[1] & 0xc0) == 64
+}
+
+fn peer_of_v4(v: Ipv4Addr) -> Option<Peer> {
     if v.is_loopback() {
         Some(Peer::Device)
     } else if v.is_private() || v.is_link_local() {
         Some(Peer::Lan)
-    } else if o[0] == 100 && (o[1] & 0xc0) == 64 {
+    } else if is_cgnat_v4(v) {
         Some(Peer::Tailnet)
     } else {
         None
     }
 }
 
-/// Whether the phone may dial `url`. `tailnet_allowed`: the user added this
-/// exact 100.64/10 address themselves (settings or pairing), so it is their
-/// PC on their tailnet rather than whatever the carrier put there.
+/// Whether the phone may dial `url`. `tailnet_allowed`: the user turned on
+/// "Remote over Tailscale" (off by default) and this exact tailnet address
+/// was added by them or advertised by their PC over USB, so it is their PC
+/// on their tailnet rather than whatever the carrier put there. With it
+/// false, only this device and the LAN.
 pub fn may_dial(url: &str, tailnet_allowed: bool) -> bool {
     match peer_of(url) {
         Some(Peer::Device | Peer::Lan) => true,
@@ -145,5 +163,34 @@ mod tests {
         // Just outside 100.64/10 is the internet.
         assert!(!may_dial("ws://100.128.0.1:7701/link", true));
         assert!(!may_dial("ws://100.63.255.255:7701/link", true));
+    }
+
+    #[test]
+    fn tailscale_ranges() {
+        // Both of Tailscale's ranges are tailnet: refused with the switch
+        // off, allowed with it on (and the address trusted).
+        for u in [
+            "ws://100.64.0.1:7701/link",
+            "ws://100.78.140.29:7701/link",
+            "ws://100.127.255.254:7701/link",
+            "ws://[fd7a:115c:a1e0::1]:7701/link",
+            "ws://[fd7a:115c:a1e0:ab12:4843:cd96:626b:430b]:7701/link",
+            "ws://[::ffff:100.100.1.1]:7701/link",
+        ] {
+            assert_eq!(peer_of(u), Some(Peer::Tailnet), "{u}");
+            assert!(!may_dial(u, false), "{u} needs the switch");
+            assert!(may_dial(u, true), "{u} with the switch");
+        }
+        // Next to them: other ULAs stay LAN; the rest is the internet.
+        assert_eq!(peer_of("ws://[fd7a:115c:a1e1::1]:7701/link"), Some(Peer::Lan));
+        assert_eq!(peer_of("ws://[fd7b:115c:a1e0::1]:7701/link"), Some(Peer::Lan));
+        for u in [
+            "ws://100.128.0.1:7701/link",
+            "ws://101.64.0.1:7701/link",
+            "ws://[2001:db8::1]:7701/link",
+            "wss://desk.tail1234.ts.net/link", // MagicDNS: a name
+        ] {
+            assert!(!may_dial(u, true), "{u} is never dialled");
+        }
     }
 }

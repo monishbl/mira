@@ -32,6 +32,9 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/notes", get(get_notes).put(put_notes))
         .route("/api/edit", post(edit))
         .route("/api/tile", axum::routing::put(put_tile))
+        .route("/api/templates", get(templates_list))
+        .route("/api/templates/apply", post(templates_apply))
+        .route("/api/templates/undo", post(templates_undo))
         .route("/hooks/{name}", post(incoming_hook))
         .route("/api/claude-hook", post(claude_hook))
         .route("/api/claude-ask", post(claude_ask))
@@ -253,6 +256,36 @@ struct EditReq {
 /// Same edit operations the phone uses (move, resize, add, remove, screens).
 async fn edit(State(st): St, Json(req): Json<EditReq>) -> Response {
     match st.hub.apply_edit(&req.form, req.edit) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+// ---- home screen templates (templates.rs) ----------------------------------
+
+async fn templates_list(State(st): St) -> Json<serde_json::Value> {
+    let list: Vec<_> = crate::templates::TEMPLATES.iter().map(|t| json!({ "id": t.id, "name": t.name, "about": t.about })).collect();
+    let backups: serde_json::Map<String, serde_json::Value> =
+        crate::config::FORMS.iter().map(|f| (f.to_string(), json!(crate::templates::has_backup(&st.hub, f)))).collect();
+    Json(json!({ "templates": list, "backup": backups }))
+}
+
+#[derive(serde::Deserialize)]
+struct TemplateReq {
+    #[serde(default)]
+    id: String,
+    form: String,
+}
+
+async fn templates_apply(State(st): St, Json(req): Json<TemplateReq>) -> Response {
+    match crate::templates::apply(&st.hub, &req.id, &req.form) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn templates_undo(State(st): St, Json(req): Json<TemplateReq>) -> Response {
+    match crate::templates::undo(&st.hub, &req.form) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }

@@ -77,8 +77,9 @@ pub async fn pair(
 ) -> Result<Vec<u8>, String> {
     let identity = identity_of(&device_private, &device_public).ok_or("bad device key")?;
     let url = link_url(url);
-    // Typed by the user for this PC, so a tailnet address is theirs.
-    check_dial(&url, true)?;
+    // Typed by the user for this PC, so a tailnet address is theirs (if
+    // they turned remote over Tailscale on).
+    check_dial(&url, tailscale_on())?;
     allow_tailnet(&url);
     rt().spawn(async move {
         let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&url, 64))
@@ -131,10 +132,26 @@ fn check_dial(url: &str, tailnet_allowed: bool) -> Result<(), String> {
     }
 }
 
-/// The 100.64/10 addresses the user added themselves (settings, pairing, or
-/// saved by an earlier version from those): the only tailnet addresses ever
-/// dialled. One learned any other way (a PC's Welcome) isn't trusted, since
-/// on mobile data that range is the carrier's.
+/// "Remote over Tailscale" (Settings; off by default). Off: no tailnet
+/// address is ever dialled, whatever is saved.
+static TAILSCALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn tailscale_on() -> bool {
+    TAILSCALE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Turns remote over Tailscale on or off. Call before [`start`] (the app
+/// restarts the link when it changes, so saved addresses are re-checked).
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_tailscale(enabled: bool) {
+    TAILSCALE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The tailnet addresses (100.64/10, fd7a:115c:a1e0::/48) the user added
+/// themselves (settings, pairing, or saved from those) or their PC
+/// advertised over USB: the only tailnet addresses ever dialled, and only
+/// with [`set_tailscale`] on. One learned any other way (a Welcome over
+/// Wi-Fi) isn't trusted, since on mobile data 100.64/10 is the carrier's.
 fn tailnet_allowed() -> &'static Mutex<HashSet<String>> {
     static T: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     T.get_or_init(Default::default)
@@ -147,7 +164,7 @@ fn allow_tailnet(url: &str) {
 }
 
 fn tailnet_ok(url: &str) -> bool {
-    tailnet_allowed().lock().unwrap().contains(url)
+    tailscale_on() && tailnet_allowed().lock().unwrap().contains(url)
 }
 
 fn rt() -> &'static tokio::runtime::Runtime {
@@ -209,8 +226,8 @@ fn send(msg: ClientMsg) {
 #[flutter_rust_bridge::frb(sync)]
 pub fn add_lan_url(url: String) {
     let url = link_url(url);
-    if check_dial(&url, true).is_err() {
-        return; // never dialled: not this device or the LAN
+    if check_dial(&url, tailscale_on()).is_err() {
+        return; // never dialled: not this device or the LAN (or Tailscale, when on)
     }
     allow_tailnet(&url);
     if let Some(r) = running().lock().unwrap().as_ref() {
@@ -541,10 +558,18 @@ async fn run(
                                             .await;
                                     }
                                     host = Some(h.clone());
+                                    // Its Tailscale address, learned over
+                                    // USB (the cable is the PC itself).
+                                    if active == Some(PathKind::Usb) {
+                                        for u in lan_urls {
+                                            allow_tailnet(u);
+                                        }
+                                    }
                                     let mut l = lan.lock().unwrap();
-                                    // Only LAN addresses, whatever the PC
-                                    // sends (an older or odd mirad).
-                                    for u in lan_urls.iter().filter(|u| check_dial(u, false).is_ok()) {
+                                    // Only LAN addresses (and, with remote
+                                    // over Tailscale on, the PC's tailnet
+                                    // one from USB), whatever the PC sends.
+                                    for u in lan_urls.iter().filter(|u| check_dial(u, tailnet_ok(u)).is_ok()) {
                                         if !l.contains(u) {
                                             l.insert(0, u.clone());
                                         }
@@ -618,13 +643,22 @@ mod tests {
         assert_eq!(link_url("fd00::5".into()), "ws://[fd00::5]:7701/link");
     }
 
-    /// A tailnet address is dialled only once the user added it.
+    /// A tailnet address is dialled only with remote over Tailscale on and
+    /// once the user (or the PC over USB) added it.
     #[test]
     fn tailnet_needs_the_user() {
         let u = "ws://100.100.7.8:7701/link";
+        let v6 = "ws://[fd7a:115c:a1e0::7]:7701/link";
+        set_tailscale(true);
         assert!(check_dial(u, tailnet_ok(u)).is_err());
         allow_tailnet(u);
+        allow_tailnet(v6);
         assert!(check_dial(u, tailnet_ok(u)).is_ok());
+        assert!(check_dial(v6, tailnet_ok(v6)).is_ok());
+        // Switch off: refused, even though it was added.
+        set_tailscale(false);
+        assert!(check_dial(u, tailnet_ok(u)).is_err());
+        assert!(check_dial(v6, tailnet_ok(v6)).is_err());
     }
 
     /// Pairing with an internet address fails at once, without dialling.

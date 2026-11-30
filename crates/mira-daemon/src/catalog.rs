@@ -617,6 +617,61 @@ pub fn items() -> Vec<Item> {
                 ..tile("Status", None, TileKind::Display)
             },
         ),
+        // Smart Stack: swipes between widgets and turns to the one that
+        // matters (AI question > meeting > failing CI > music).
+        item(
+            "smart_stack",
+            "Smart Stack",
+            "System",
+            4,
+            4,
+            tile(
+                "Smart Stack",
+                None,
+                TileKind::Stack {
+                    items: vec![
+                        TileKind::NowPlaying,
+                        TileKind::Feed { feed: "meeting".into() },
+                        TileKind::AiSessions,
+                        TileKind::Feed { feed: "github".into() },
+                        TileKind::Clock,
+                    ],
+                },
+            ),
+        ),
+        // Apps and gear (see apps.rs).
+        item(
+            "peripherals",
+            "Batteries (mouse, keyboard, headset)",
+            "System",
+            4,
+            2,
+            tile("Batteries", None, TileKind::Feed { feed: "peripherals".into() }),
+        ),
+        item(
+            "meeting:card",
+            "Meeting (status and buttons)",
+            "Meetings",
+            4,
+            2,
+            tile("Meeting", None, TileKind::Feed { feed: "meeting".into() }),
+        ),
+        item(
+            "ets2",
+            "Truck telemetry (ETS2 / ATS)",
+            "Games",
+            4,
+            4,
+            tile("Truck", None, TileKind::Feed { feed: "ets2".into() }),
+        ),
+        item(
+            "minecraft",
+            "Minecraft server",
+            "Games",
+            4,
+            3,
+            tile("Minecraft", None, TileKind::Feed { feed: "minecraft".into() }),
+        ),
     ]
 }
 
@@ -891,6 +946,8 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
             TileKind::NowPlaying => hub.media.is_some(),
             TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
             TileKind::MusicView { .. } => hub.media.is_some(),
+            // UPower / OpenRazer are Linux-only.
+            TileKind::Feed { feed } if feed == "peripherals" => cfg!(target_os = "linux"),
             _ => true,
         };
         if !ok {
@@ -1038,6 +1095,7 @@ mod tests {
             "PhoneCamera",
             "PcAudioHere",
             "Controls",
+            "Stack",
         ] {
             assert!(kinds.contains(k), "gallery has no {k}");
         }
