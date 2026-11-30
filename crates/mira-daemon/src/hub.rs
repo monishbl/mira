@@ -742,6 +742,7 @@ impl Hub {
                         return Err(e);
                     }
                 }
+                Action::Dev { target, op } => crate::dev::op(&hub, &target, &op, false).await?,
                 Action::Plugin {
                     plugin,
                     action,

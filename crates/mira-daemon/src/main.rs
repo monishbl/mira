@@ -11,6 +11,7 @@ mod config;
 mod desktop;
 mod discord;
 mod extras;
+mod dev;
 mod feeds;
 mod hook;
 mod hub;
@@ -211,6 +212,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     sound::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
+    dev::spawn(hub.clone());
     feeds::calendar::spawn(hub.clone());
     feeds::github::spawn(hub.clone());
     feeds::music::spawn(hub.clone());
@@ -304,6 +306,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     };
     let device_app = Router::new()
         .route("/link", get(link))
+        // Incoming webhooks from other machines (rules with a secret only).
+        .route("/hooks/{name}", axum::routing::post(rules::lan_hook))
         .with_state(state.clone());
     let device_listener = bind_retry(device_addr)
         .await

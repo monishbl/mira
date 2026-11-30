@@ -10,6 +10,7 @@
 		{ href: '/rules', label: 'Rules' },
 		{ href: '/desktop', label: 'Desktop' },
 		{ href: '/audio', label: 'Audio' },
+		{ href: '/dev', label: 'Dev' },
 		{ href: '/integrations', label: 'Integrations' }
 	];
 </script>

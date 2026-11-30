@@ -49,11 +49,15 @@ memchr = "2"
 # Android USB without USB debugging (accessory mode). Windows would need a
 # WinUSB driver for the phone, so it keeps adb.
 rusb = "0.9"
+# Dev tasks: signal whole process groups (already in the lockfile).
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
 # inotify for the Claude Code log scanner (already in the tree via mira-platform).
 libc = "0.2"
+# systemd units over D-Bus (already used by mira-platform).
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.27"

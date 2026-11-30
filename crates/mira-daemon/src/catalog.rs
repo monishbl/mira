@@ -714,6 +714,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             });
         }
     }
+    v.extend(crate::dev::catalog(hub));
     let obs = hub.obs.state.borrow().clone();
     if obs.connected {
         let obs_btn = |id: String,

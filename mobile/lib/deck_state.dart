@@ -235,6 +235,11 @@ class DeckState extends ChangeNotifier {
   /// List feeds by id (calendar, github, queue, twitch…).
   Map<String, Map<String, dynamic>> feeds = {};
 
+  /// Log lines by source (`task:…`, `docker:…`, `service:…`), filled
+  /// while a log sheet asks for them. Log sheets listen to [logsTick].
+  Map<String, ({String title, List<String> lines})> logs = {};
+  final logsTick = ChangeNotifier();
+
   /// AI coding sessions + usage.
   Map<String, dynamic>? ai;
 
@@ -1380,6 +1385,17 @@ class DeckState extends ChangeNotifier {
         weather = body == null ? null : Map<String, dynamic>.from(body);
       case 'Feed':
         feeds = {...feeds, body['id'] as String: Map<String, dynamic>.from(body['feed'])};
+      case 'Logs':
+        logs = {
+          ...logs,
+          body['source'] as String: (
+            title: body['title'] as String? ?? '',
+            lines: [for (final l in (body['lines'] as List? ?? const [])) '$l'],
+          ),
+        };
+        // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+        logsTick.notifyListeners();
+        return false; // only the open log sheet redraws
       case 'Catalog':
         catalog = [for (final c in body as List) CatalogEntry.fromJson(c)];
       case 'MediaExtras':
@@ -1611,6 +1627,11 @@ class DeckState extends ChangeNotifier {
       : link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
 
   void noteOp(Map<String, dynamic> op) => link.sendMessage(json: jsonEncode({'Note': op}));
+
+  /// Ask for a dev task's / container's / service's log; `follow` keeps
+  /// it updating until [stopLogs].
+  void requestLogs(String source, {bool follow = true}) => _sendMsg({'Logs': {'source': source, 'follow': follow}});
+  void stopLogs() => _sendMsg({'Logs': {'source': '', 'follow': false}});
 
   void setPageApps(String page, List<String> apps) => _edit({
     'SetPageApps': {'page': page, 'apps': apps},

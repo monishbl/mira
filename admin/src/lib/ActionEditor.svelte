@@ -41,7 +41,8 @@
 		sound_stop: 'Stop soundboard',
 		panic_mute: 'Mute everything (emergency)',
 		sleep_timer: 'Sleep timer',
-		route_app: 'Move an app to an output'
+		route_app: 'Move an app to an output',
+		dev: 'Task / container / service'
 	};
 	const DESKTOP_PRESETS: [string, Record<string, unknown>][] = [
 		['Window: left half', { op: 'snap', to: 'left' }],
@@ -86,8 +87,18 @@
 		sound_stop: { type: 'sound_stop' },
 		panic_mute: { type: 'panic_mute' },
 		sleep_timer: { type: 'sleep_timer', minutes: 30, suspend: false },
-		route_app: { type: 'route_app', app: '', output: '' }
+		route_app: { type: 'route_app', app: '', output: '' },
+		dev: { type: 'dev', target: '', op: 'toggle' }
 	};
+
+	// Targets for the "Task / container / service" action (loaded on demand).
+	let devTargets = $state<{ target: string; label: string; kind: string }[] | null>(null);
+	$effect(() => {
+		if (action.type === 'dev' && devTargets === null) {
+			devTargets = [];
+			fetch('/api/dev/targets').then((r) => r.json()).then((t) => (devTargets = t)).catch(() => {});
+		}
+	});
 
 	let recording = $state(false);
 	function record(e: KeyboardEvent) {
@@ -278,6 +289,18 @@
 			<input type="text" placeholder="payload, e.g. ON" bind:value={action.payload} />
 			<label class="inline"><input type="checkbox" bind:checked={action.retain as boolean} /> retain</label>
 		</div>
+	{:else if action.type === 'dev'}
+		<div class="row">
+			<select bind:value={action.op}>
+				{#each ['toggle', 'start', 'stop', 'restart'] as o (o)}<option>{o}</option>{/each}
+			</select>
+			<select bind:value={action.target}>
+				<option value="" disabled>Choose…</option>
+				{#each devTargets ?? [] as t (t.target)}<option value={t.target}>{t.kind}: {t.label}</option>{/each}
+				{#if action.target && !(devTargets ?? []).some((t) => t.target === action.target)}<option value={action.target}>{action.target}</option>{/if}
+			</select>
+		</div>
+		{#if devTargets && devTargets.length === 0}<p class="muted">Set up tasks, containers or services under <a href="/dev">Dev</a> first.</p>{/if}
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}
 			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>

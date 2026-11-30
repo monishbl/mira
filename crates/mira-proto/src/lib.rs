@@ -181,6 +181,14 @@ pub enum ClientMsg {
         profile: String,
         route: String,
     },
+    /// Last log lines of a dev task / container / service
+    /// (`task:<id>`, `docker:<name>`, `service:user:<unit>`…), answered
+    /// with [`ServerMsg::Logs`]. `follow` keeps them coming while they
+    /// change; `follow: false` (any source) stops that.
+    Logs {
+        source: String,
+        follow: bool,
+    },
 }
 
 /// How the phone answered an AI agent's question.
@@ -569,6 +577,12 @@ pub enum ServerMsg {
     /// whole list each time; sent before [`ServerMsg::AgentQueue`], so a
     /// card never shows as answerable first.
     AgentInTerminal(Vec<String>),
+    /// Reply to [`ClientMsg::Logs`]: the last lines (oldest first).
+    Logs {
+        source: String,
+        title: String,
+        lines: Vec<String>,
+    },
 }
 
 /// An ask the terminal takes, as the phone mentions it in passing.
@@ -1239,7 +1253,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute",
+                "AgentProgress", "SetAskRoute", "Logs",
             ]
         );
     }
@@ -1254,7 +1268,7 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
-                "AskRoutes", "AgentNotices", "AgentInTerminal",
+                "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs",
             ]
         );
     }

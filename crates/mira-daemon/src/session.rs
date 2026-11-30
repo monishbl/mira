@@ -86,6 +86,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         sinks: Default::default(),
         pc_audio: None,
         session: session.clone(),
+        logs: None,
+        phone: None,
     };
     send(ServerMsg::Audio(hub.audio_state())).await;
     let (shuffle, repeat, liked) = *extras_rx.borrow_and_update();
@@ -133,6 +135,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             }
                             handle(&hub, &send, msg, &mut form, &mut media, &mut sent, peer).await;
                             if !had_form && form.is_some() {
+                                media.phone.get_or_insert_with(crate::dev::PhoneGuard::new);
                                 let _ = hub.events.send(crate::hub::HubEvent::PhoneConnected(device_name.clone()));
                             }
                             if !had_form && form.is_some() {
@@ -383,6 +386,10 @@ struct Media {
     sinks: std::collections::HashMap<u8, crate::media::Sink>,
     pc_audio: Option<crate::media::PcAudio>,
     session: mira_link::SessionHandle,
+    /// Logs this phone follows (dev task / container / service sheet).
+    logs: Option<crate::dev::Follow>,
+    /// Counts this phone as connected (after its Hello).
+    phone: Option<crate::dev::PhoneGuard>,
 }
 
 fn offer_of(a: &crate::update::Apk) -> ServerMsg {
@@ -469,6 +476,18 @@ async fn handle<F, Fut>(
         }
         ClientMsg::Vitals { battery, charging, rss_mb, path } => {
             info!(battery, charging, rss_mb, path, "phone vitals");
+        }
+        ClientMsg::Logs { source, follow } => {
+            media.logs = None;
+            if follow {
+                media.logs = Some(crate::dev::follow(hub.clone(), media.session.clone(), source));
+            } else if !source.is_empty() {
+                let (title, lines) = match crate::dev::logs(hub, &source, true).await {
+                    Ok(x) => x,
+                    Err(e) => (source.clone(), vec![format!("{e:#}")]),
+                };
+                send(ServerMsg::Logs { source, title, lines }).await;
+            }
         }
         ClientMsg::ApkChunk { offset } => {
             let apk = hub.apk.borrow().clone();

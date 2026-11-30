@@ -205,6 +205,53 @@ pending questions and permission prompts, tokens and cost, and plan usage
 left with its reset time. Sources: local session files and hooks for each
 tool, plus quota endpoints where the tool exposes them.
 
+### Dev tools (`crates/mira-daemon/src/dev/`)
+
+Set up on the admin panel's **Dev** page; phones get list feeds
+(`dev:tasks`, `dev:docker`, `dev:services`, `github:ci`) and a tile per
+chosen task (`task:<id>`). Tapping a row opens a sheet with start / stop /
+restart and the last 200 log lines (`ClientMsg::Logs` / `ServerMsg::Logs`,
+followed live while open). Phones can only touch what the admin panel put
+on them; rules and buttons can target any `task:` / `docker:` /
+`service:` target through the `dev` action.
+
+- **Tasks**: `package.json` scripts (npm/pnpm/yarn/bun by lockfile), Cargo,
+  Makefile targets and `justfile` recipes in a project folder and the
+  folders right below it. Each run is `sh -c` in its own process group;
+  stop sends SIGTERM to the group, then SIGKILL after 5 s. When mirad gets
+  SIGINT/SIGTERM it kills every group before exiting; under the systemd
+  user unit the cgroup is cleaned up as well. (A SIGKILLed mirad outside
+  systemd leaves dev servers running.)
+- **Containers**: the Docker engine API over its unix socket (reqwest's
+  unix-socket transport): `/var/run/docker.sock`, `$DOCKER_HOST`, rootless
+  Docker or `podman.socket`. One long-lived `/events` request keeps the
+  list live, so idle costs nothing. No socket: the feed says so.
+- **systemd**: D-Bus (zbus). User units need no permission. **System units
+  go through polkit**: start/stop may show a password prompt on the PC, or
+  be refused when no agent answers; prefer user units. Status follows
+  `PropertiesChanged` signals on just the chosen units.
+- **GitHub CI**: default-branch check state of chosen repos plus PRs waiting
+  for review, using the `gh` login. Polled every 3 minutes and only while a
+  phone is connected. The PC goes online; the phone never does.
+
+### Rules and webhooks
+
+Rules are built only in the admin panel. Triggers: app focused / launched /
+closed, time of day, phone (dis)connected, notifications, OBS, meetings and
+Discord voice (named signals, see `rules::signal`), dev task / container /
+CI state, MQTT, and incoming webhooks. Actions: anything in the action
+builder or the gallery, including outgoing HTTP requests from the PC, with
+`{{payload}}`, `{{trigger}}`, `{{rule}}`, `{{time}}` filled into message
+bodies. The last 100 runs are kept in memory (Rules page), and **Test**
+runs a rule's actions now.
+
+Incoming webhooks: `POST /hooks/<name>`, on the admin port (this PC only)
+and on the device port (`:7701`, reachable on the LAN). A rule with a
+secret fires only for requests carrying it (`X-Mira-Secret` header or
+`?secret=`). From other machines a secret is always required; the device
+port answers 403 when no rule takes the request. The secret travels in the
+clear over plain HTTP on the LAN, so treat it like a LAN password.
+
 ## Wire format
 
 - Link frames: `serde` + `postcard`, one frame per WebSocket binary message.
