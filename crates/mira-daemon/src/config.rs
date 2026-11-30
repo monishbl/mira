@@ -111,6 +111,10 @@ pub struct Integrations {
     /// widgets work with the defaults when this is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub games: Option<crate::apps::GamesCfg>,
+    /// Desktop widgets: snippets, focus profiles, window layouts, display
+    /// setups, presenter keys (see crate::desktop).
+    #[serde(default, skip_serializing_if = "crate::desktop::DesktopCfg::is_empty")]
+    pub desktop: crate::desktop::DesktopCfg,
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude
@@ -456,6 +460,11 @@ pub enum Action {
         action: String,
         #[serde(default)]
         args: serde_json::Value,
+    },
+    /// Windows, workspaces, brightness, power/focus profiles, snippets,
+    /// screenshots, presenter keys (see crate::desktop::DesktopCmd).
+    Desktop {
+        cmd: crate::desktop::DesktopCmd,
     },
 }
 

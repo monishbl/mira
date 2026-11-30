@@ -122,6 +122,8 @@ pub struct Hub {
     pub apk: watch::Sender<Option<Arc<crate::update::Apk>>>,
     /// The PC's do-not-disturb, kept fresh (None: no way to toggle it here).
     pub dnd: watch::Sender<Option<bool>>,
+    /// Desktop widgets' state (power/focus profiles, brightness, keep awake).
+    pub desktop: Arc<crate::desktop::Desktop>,
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +280,7 @@ impl Hub {
             update: watch::Sender::new(None),
             dnd: crate::system::watch_dnd(),
             apk: watch::Sender::new(None),
+            desktop: Arc::new(crate::desktop::Desktop::new()),
         });
         Ok(hub)
     }
@@ -588,6 +591,8 @@ impl Hub {
         };
         if let Some(target) = bind.strip_prefix("volume:") {
             self.log_err(tile_id, self.set_volume(target, value).await);
+        } else if let Some(target) = bind.strip_prefix("brightness:") {
+            crate::desktop::set_brightness(self, target, value);
         }
     }
 
@@ -724,6 +729,14 @@ impl Hub {
                     let res = req.send().await?;
                     if !res.status().is_success() {
                         anyhow::bail!("{url} answered {}", res.status());
+                    }
+                }
+                // Says on the phone why nothing happened (no window, a
+                // missing tool…), like Discord and meetings.
+                Action::Desktop { cmd } => {
+                    if let Err(e) = crate::desktop::run(&hub, cmd).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
                     }
                 }
                 Action::Plugin {
@@ -899,6 +912,7 @@ impl Hub {
                     .borrow()
                     .get(&b[3..])
                     .map(|e| TileState::On(crate::integrations::ha_on(&e.state))),
+                (kind, Some(b)) if crate::desktop::Desktop::binds(b) => self.desktop.bound(kind, b),
                 (TileKind::Toggle, None) => {
                     Some(TileState::On(toggles.get(&t.id).copied().unwrap_or(false)))
                 }
@@ -913,6 +927,11 @@ impl Hub {
 
     /// Cover art bytes for a key: local first, then HTTP(S).
     pub async fn art(&self, key: &str) -> Option<Vec<u8>> {
+        // App icons for the app dock (from the icon theme, never online).
+        if let Some(app) = key.strip_prefix("icon:") {
+            let app = app.to_string();
+            return tokio::task::spawn_blocking(move || mira_platform::desktop::app_icon(&app)).await.ok().flatten();
+        }
         if let Some(b) = self.media.as_ref().and_then(|m| m.art(key)) {
             return Some(b);
         }

@@ -6,7 +6,7 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::{debug, info};
 
-fn hypr_dir() -> Option<PathBuf> {
+pub(crate) fn hypr_dir() -> Option<PathBuf> {
     let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
     Some(PathBuf::from(runtime).join("hypr").join(sig))
@@ -24,6 +24,43 @@ fn windows_changed() {
     WINDOWS.send_modify(|n| *n = n.wrapping_add(1));
 }
 
+/// Bumped on anything the desktop views show: windows, focus, workspaces,
+/// monitors (a superset of [WINDOWS]).
+static DESKTOP: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
+
+pub fn desktop_changes() -> Option<watch::Receiver<u64>> {
+    hypr_dir().map(|_| DESKTOP.subscribe())
+}
+
+fn desktop_changed() {
+    DESKTOP.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// Hyprland events that change the window list, focus or workspaces.
+pub(crate) fn desktop_event(ev: &str) -> bool {
+    let base = ev.strip_suffix("v2").unwrap_or(ev);
+    matches!(
+        base,
+        "openwindow"
+            | "closewindow"
+            | "windowtitle"
+            | "movewindow"
+            | "activewindow"
+            | "workspace"
+            | "createworkspace"
+            | "destroyworkspace"
+            | "renameworkspace"
+            | "moveworkspace"
+            | "focusedmon"
+            | "activespecial"
+            | "changefloatingmode"
+            | "fullscreen"
+            | "monitoradded"
+            | "monitorremoved"
+            | "minimized"
+    )
+}
+
 pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
     let Some(dir) = hypr_dir() else {
         info!("focused-app tracking: only Hyprland is supported on Linux so far");
@@ -37,11 +74,15 @@ pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
         match UnixStream::connect(dir.join(".socket2.sock")).await {
             Ok(sock) => {
                 windows_changed(); // anything may have changed while disconnected
+                desktop_changed();
                 let mut lines = BufReader::new(sock).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let ev = line.split_once(">>").map_or(line.as_str(), |(e, _)| e);
                     if matches!(ev, "openwindow" | "closewindow" | "windowtitle" | "windowtitlev2" | "movewindow" | "movewindowv2") {
                         windows_changed();
+                    }
+                    if desktop_event(ev) {
+                        desktop_changed();
                     }
                     if let Some(rest) = line.strip_prefix("activewindow>>") {
                         let (class, title) = rest.split_once(',').unwrap_or((rest, ""));
@@ -87,33 +128,66 @@ fn parent_of(pid: u32) -> Option<u32> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `hyprctl dispatch focuswindow pid:N` for `pid` and its parents, nearest
-/// first, until one owns a window.
+/// Focuses the window of `pid` or of its nearest parent that owns one
+/// (e.g. the terminal a CLI runs in).
 pub fn focus_process(pid: u32) -> bool {
-    use std::io::{Read, Write};
-    let Some(dir) = hypr_dir() else {
+    if hypr_dir().is_none() {
         return false;
-    };
+    }
     let mut p = Some(pid);
     for _ in 0..16 {
         let Some(cur) = p.filter(|&x| x > 1) else { break };
-        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(dir.join(".socket.sock")) {
-            let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
-            let mut reply = String::new();
-            if s.write_all(format!("dispatch focuswindow pid:{cur}").as_bytes()).is_ok()
-                && s.read_to_string(&mut reply).is_ok()
-                && reply.trim() == "ok"
-            {
-                return true;
-            }
+        if dispatch(&format!("hl.dsp.focus({{ window = \"pid:{cur}\" }})"), &format!("focuswindow pid:{cur}")) {
+            return true;
         }
         p = parent_of(cur);
     }
     false
 }
 
+/// Which dispatch syntax this Hyprland takes: 0 unknown, 1 Lua
+/// (`hl.dsp.*`: 0.55+ with a Lua config), 2 the classic one.
+static SYNTAX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Runs a dispatcher in whichever syntax this Hyprland speaks: `lua` is
+/// the `hl.dsp.…(…)` expression, `legacy` the classic `name args`. Each
+/// side refuses the other's syntax outright (a Lua parse error, or
+/// "invalid dispatcher"), so trying the second after the first is
+/// harmless. Every call must name its target explicitly: Lua dispatchers
+/// ignore unknown keys and fall back to the active window.
+pub(crate) fn dispatch(lua: &str, legacy: &str) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let order: [u8; 2] = if SYNTAX.load(Relaxed) == 2 { [2, 1] } else { [1, 2] };
+    for mode in order {
+        let cmd = if mode == 1 { lua } else { legacy };
+        if cmd.is_empty() {
+            continue;
+        }
+        let Some(reply) = hypr_request(&format!("dispatch {cmd}")) else { return false };
+        if reply.trim() == "ok" {
+            SYNTAX.store(mode, Relaxed);
+            return true;
+        }
+        debug!(cmd, reply = reply.trim(), "hyprland dispatch refused");
+    }
+    false
+}
+
+/// A config change: Lua (`eval`, Lua configs) or a classic `keyword`.
+/// Like [dispatch], each side refuses the other's form.
+pub(crate) fn config_call(lua: &str, keyword: &str) -> bool {
+    for cmd in [format!("eval {lua}"), format!("keyword {keyword}")] {
+        match hypr_request(&cmd) {
+            Some(r) if r.trim() == "ok" => return true,
+            Some(r) => debug!(cmd, reply = r.trim(), "hyprland refused"),
+            None => return false,
+        }
+    }
+    false
+}
+
 /// One request on Hyprland's command socket (blocking).
-fn hypr_request(cmd: &str) -> Option<String> {
+pub(crate) fn hypr_request(cmd: &str) -> Option<String> {
     use std::io::{Read, Write};
     let dir = hypr_dir()?;
     let mut s = std::os::unix::net::UnixStream::connect(dir.join(".socket.sock")).ok()?;
@@ -148,10 +222,33 @@ pub fn active_id() -> Option<String> {
     v["address"].as_str().map(String::from)
 }
 
+/// A Hyprland window address ("0x5a3f…"): anything else could smuggle a
+/// command into a dispatch.
+pub(crate) fn valid_address(id: &str) -> bool {
+    id.len() > 2 && id.starts_with("0x") && id[2..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
 pub fn focus_id(id: &str) -> bool {
-    // Addresses are hex ("0x5a3f…"); anything else could smuggle a command.
-    if !id.starts_with("0x") || !id[2..].chars().all(|c| c.is_ascii_hexdigit()) {
+    if !valid_address(id) {
         return false;
     }
-    hypr_request(&format!("dispatch focuswindow address:{id}")).is_some_and(|r| r.trim() == "ok")
+    dispatch(&format!("hl.dsp.focus({{ window = \"address:{id}\" }})"), &format!("focuswindow address:{id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn addresses() {
+        assert!(super::valid_address("0x55f943541690"));
+        assert!(!super::valid_address("0x"));
+        assert!(!super::valid_address("0x12,workspace 3"));
+        assert!(!super::valid_address("12"));
+    }
+
+    #[test]
+    fn desktop_events() {
+        assert!(super::desktop_event("workspacev2"));
+        assert!(super::desktop_event("activewindow"));
+        assert!(!super::desktop_event("submap"));
+    }
 }

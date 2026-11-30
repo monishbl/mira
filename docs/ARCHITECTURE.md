@@ -116,6 +116,10 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
+| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | — |
+| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | — |
+| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | — |
+| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | — |
 
 ### Windows virtual mic
 

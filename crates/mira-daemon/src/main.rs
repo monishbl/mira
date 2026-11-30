@@ -8,6 +8,7 @@ mod asks;
 mod autostart;
 mod catalog;
 mod config;
+mod desktop;
 mod discord;
 mod extras;
 mod feeds;
@@ -198,6 +199,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hub.obs.clone().spawn(hub.clone());
     hub.discord.clone().spawn(hub.clone());
     meetings::spawn(hub.clone());
+    desktop::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     feeds::calendar::spawn(hub.clone());

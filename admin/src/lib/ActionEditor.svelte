@@ -33,8 +33,28 @@
 		toast: 'Message on phones',
 		home_assistant: 'Home Assistant',
 		mqtt: 'MQTT publish',
+		desktop: 'Desktop (windows, brightness, focus…)',
 		plugin: 'Plugin action'
 	};
+	const DESKTOP_PRESETS: [string, Record<string, unknown>][] = [
+		['Window: left half', { op: 'snap', to: 'left' }],
+		['Window: right half', { op: 'snap', to: 'right' }],
+		['Window: maximize', { op: 'snap', to: 'maximize' }],
+		['Window: fullscreen', { op: 'snap', to: 'fullscreen' }],
+		['Next desktop', { op: 'space', to: '+1' }],
+		['Previous desktop', { op: 'space', to: '-1' }],
+		['Desktop 1', { op: 'space', to: '1' }],
+		['Power: performance', { op: 'power', profile: 'performance' }],
+		['Power: balanced', { op: 'power', profile: 'balanced' }],
+		['Power: power saver', { op: 'power', profile: 'power-saver' }],
+		['Keep awake (toggle)', { op: 'keep_awake' }],
+		['Screenshot', { op: 'screenshot', what: 'screen' }],
+		['Brightness +10%', { op: 'brightness', target: 'all', step: 0.1 }],
+		['Brightness −10%', { op: 'brightness', target: 'all', step: -0.1 }],
+		['Next slide', { op: 'presenter', key: 'next' }],
+		['Previous slide', { op: 'presenter', key: 'prev' }],
+		['Black screen', { op: 'presenter', key: 'black' }]
+	];
 	const DEFAULTS: Record<string, Action> = {
 		hotkey: { type: 'hotkey', keys: '' },
 		launch: { type: 'launch', target: '', args: [] },
@@ -53,6 +73,7 @@
 		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		mqtt: { type: 'mqtt', topic: '', payload: '', retain: false },
+		desktop: { type: 'desktop', cmd: { op: 'snap', to: 'left' } },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
 
@@ -263,6 +284,29 @@
 				{/if}
 			</div>
 		{/if}
+	{:else if action.type === 'desktop'}
+		<select
+			value=""
+			onchange={(e) => {
+				const v = (e.currentTarget as HTMLSelectElement).value;
+				if (v) action.cmd = JSON.parse(v);
+			}}
+		>
+			<option value="">Pick a preset…</option>
+			{#each DESKTOP_PRESETS as [label, cmd] (label)}<option value={JSON.stringify(cmd)}>{label}</option>{/each}
+		</select>
+		<input
+			type="text"
+			value={JSON.stringify(action.cmd)}
+			onchange={(e) => {
+				try {
+					action.cmd = JSON.parse((e.currentTarget as HTMLInputElement).value);
+				} catch {
+					/* keep the last valid one */
+				}
+			}}
+		/>
+		<span class="muted">Snippets, focus profiles, layouts and display setups are set up on the Desktop page.</span>
 	{:else if action.type === 'multi'}
 		<div class="steps">
 			{#each action.actions as Action[] as _, i (i)}

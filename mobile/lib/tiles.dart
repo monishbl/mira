@@ -14,6 +14,7 @@ import 'controls.dart' show ControlsGroup;
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
+import 'wdesktop.dart' show desktopFeed;
 import 'wtiles.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
@@ -69,6 +70,27 @@ IconData iconFor(String? name) => switch (name) {
   'groups' => Icons.groups_rounded,
   'pause' => Icons.pause_rounded,
   'visibility' => Icons.visibility_rounded,
+  // Desktop widgets.
+  'desk_prev' => Icons.keyboard_double_arrow_left_rounded,
+  'desk_next' => Icons.keyboard_double_arrow_right_rounded,
+  'snap_left' => Icons.align_horizontal_left_rounded,
+  'snap_right' => Icons.align_horizontal_right_rounded,
+  'maximize' => Icons.crop_square_rounded,
+  'fullscreen' => Icons.fullscreen_rounded,
+  'center' => Icons.center_focus_strong_rounded,
+  'tile' => Icons.grid_view_rounded,
+  'layout' => Icons.dashboard_rounded,
+  'monitor' => Icons.monitor_rounded,
+  'brightness' => Icons.brightness_6_rounded,
+  'speed' => Icons.speed_rounded,
+  'eco' => Icons.eco_rounded,
+  'balance' => Icons.balance_rounded,
+  'focus' => Icons.do_not_disturb_on_total_silence_rounded,
+  'coffee' => Icons.coffee_rounded,
+  'snippet' => Icons.short_text_rounded,
+  'slide_next' => Icons.chevron_right_rounded,
+  'slide_prev' => Icons.chevron_left_rounded,
+  'slide_black' => Icons.dark_mode_rounded,
   _ => Icons.circle_outlined,
 };
 
@@ -132,6 +154,7 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Timer' => TimerTile(id: t.id, tools: s.time),
     'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
     'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
+    'Feed' when (t.metric ?? '').startsWith('desktop:') => desktopFeed(t, s),
     'Feed' => feedWidget(t, s),
     'Stack' => SmartStackTile(tile: t, state: s),
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
@@ -973,6 +996,7 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'mqtt' => Icons.sensors_rounded,
   'discord' => Icons.headset_mic_rounded,
   'obs' => Icons.videocam_rounded,
+  'desktop' => Icons.desktop_windows_rounded,
   _ => Icons.view_list_rounded,
 };
 

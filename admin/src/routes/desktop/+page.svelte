@@ -1,0 +1,304 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+
+	type Snippet = { id: string; name: string; text: string; paste_keys?: string };
+	type Focus = { id: string; name: string; dnd: boolean; close_apps: string[]; power: string; keep_awake: boolean };
+	type Slot = { app: string; x: number; y: number; w: number; h: number; space?: string };
+	type Layout = { id: string; name: string; slots: Slot[] };
+	type Output = { output: string; mode: string; position: string; scale: number; transform: number; disabled: boolean };
+	type Display = { id: string; name: string; outputs: Output[] };
+	type Presenter = { next: string; prev: string; black: string; start: string; end: string };
+	type Cfg = {
+		snippets?: Snippet[];
+		focus_profiles?: Focus[];
+		layouts?: Layout[];
+		displays?: Display[];
+		presenter?: Presenter;
+		clipboard_history?: boolean | null;
+		screenshot_dir?: string;
+	};
+	type Status = {
+		compositor: string;
+		abilities: { window_list: boolean; spaces: boolean; snap: boolean; layouts: boolean; display_setups: boolean };
+		tools: Record<string, boolean>;
+		ddc: { ddcutil: boolean; i2c_dev: boolean; i2c_access: boolean; in_i2c_group: boolean };
+		displays: { target: string; name: string; value: number | null }[];
+		power: { active: string; available: string[] } | null;
+		focus: string | null;
+		keep_awake: boolean;
+		config: Cfg;
+	};
+
+	let st = $state<Status | null>(null);
+	let snippets = $state<Snippet[]>([]);
+	let focus = $state<Focus[]>([]);
+	let layouts = $state<Layout[]>([]);
+	let displays = $state<Display[]>([]);
+	let presenter = $state<Presenter>({ next: 'right', prev: 'left', black: 'b', start: 'f5', end: 'escape' });
+	let clipboardOn = $state(true);
+	let shotDir = $state('');
+	let dirty = $state(false);
+	let msg = $state('');
+	let err = $state('');
+	let detecting = $state(false);
+
+	async function load() {
+		const s: Status = await fetch('/api/desktop').then((r) => r.json());
+		st = s;
+		const c = s.config ?? {};
+		snippets = c.snippets ?? [];
+		focus = (c.focus_profiles ?? []).map((f) => ({ ...f, close_apps: f.close_apps ?? [], power: f.power ?? '', dnd: f.dnd ?? true, keep_awake: f.keep_awake ?? false }));
+		layouts = c.layouts ?? [];
+		displays = c.displays ?? [];
+		if (c.presenter) presenter = { ...presenter, ...c.presenter };
+		clipboardOn = c.clipboard_history !== false;
+		shotDir = c.screenshot_dir ?? '';
+		dirty = false;
+	}
+	onMount(load);
+
+	const touch = () => (dirty = true);
+
+	async function save() {
+		err = msg = '';
+		const body: Cfg = {
+			snippets: $state.snapshot(snippets),
+			focus_profiles: $state.snapshot(focus),
+			layouts: $state.snapshot(layouts),
+			displays: $state.snapshot(displays),
+			presenter: $state.snapshot(presenter),
+			clipboard_history: clipboardOn ? null : false,
+			screenshot_dir: shotDir.trim()
+		};
+		const r = await fetch('/api/desktop', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+		const d = await r.json();
+		if (d.error) err = d.error;
+		else {
+			msg = 'Saved. New tiles are in the phone gallery (Desktop, Power & focus, Tools).';
+			await load();
+		}
+	}
+
+	async function captureLayout(l: Layout) {
+		const slots: Slot[] = await fetch('/api/desktop/capture-layout', { method: 'POST' }).then((r) => r.json());
+		if (!slots.length) err = 'No windows on the focused workspace.';
+		else {
+			l.slots = slots;
+			touch();
+		}
+	}
+	async function captureDisplays(d: Display) {
+		d.outputs = await fetch('/api/desktop/capture-displays', { method: 'POST' }).then((r) => r.json());
+		touch();
+	}
+	async function detect() {
+		detecting = true;
+		await fetch('/api/desktop/detect-displays', { method: 'POST' }).catch(() => {});
+		detecting = false;
+		load();
+	}
+	const half = (app: string, x: number): Slot => ({ app, x, y: 0, w: 0.5, h: 1 });
+</script>
+
+<div class="head">
+	<h1>Desktop</h1>
+	<button class="primary" disabled={!dirty} onclick={save}>Save</button>
+</div>
+<p class="muted">
+	Windows, desktops, brightness, power and focus profiles, snippets, the clipboard and a presentation remote, from the phone.
+	Add the tiles from the phone's gallery.
+</p>
+{#if err}<p class="error">{err}</p>{/if}
+{#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
+
+{#if st}
+	<section class="card">
+		<h2>This PC</h2>
+		<p>Desktop: <b>{st.compositor}</b></p>
+		<div class="chips">
+			<span class="badge" class:off={!st.abilities.window_list}>App dock</span>
+			<span class="badge" class:off={!st.abilities.spaces}>Desktops</span>
+			<span class="badge" class:off={!st.abilities.snap}>Snap windows</span>
+			<span class="badge" class:off={!st.abilities.layouts}>Saved layouts</span>
+			<span class="badge" class:off={!st.abilities.display_setups}>Display setups</span>
+			<span class="badge" class:off={!st.tools.power_profiles}>Power profiles</span>
+			<span class="badge" class:off={!st.tools.wl_clipboard}>Clipboard</span>
+			<span class="badge" class:off={!(st.tools.grim || st.tools.spectacle)}>Screenshots</span>
+		</div>
+		{#if st.compositor === 'KDE Plasma'}
+			<p class="muted small">On KDE, window actions apply to the focused window, and the app dock and saved layouts aren't available (KWin only lists windows to its own scripts).</p>
+		{/if}
+		{#if !st.tools.wl_clipboard}<p class="muted small">Snippets and clipboard history need <code>wl-clipboard</code> (<code>sudo pacman -S wl-clipboard</code>).</p>{/if}
+		{#if !st.tools.rsvg_convert}<p class="muted small">Some app icons are SVG only: install <code>librsvg</code> to show them in the app dock.</p>{/if}
+	</section>
+
+	<section class="card">
+		<h2>Brightness</h2>
+		{#if st.displays.length}
+			{#each st.displays as d (d.target)}
+				<p>{d.name} <span class="muted small">({d.target}{d.value != null ? `, ${Math.round(d.value * 100)}%` : ''})</span></p>
+			{/each}
+		{:else}
+			<p class="muted">No display with adjustable brightness found.</p>
+		{/if}
+		{#if !st.ddc.ddcutil || !st.ddc.i2c_dev || !st.ddc.i2c_access}
+			<h3>External monitors (DDC/CI)</h3>
+			<p class="muted small">Brightness of external monitors goes over DDC/CI with <code>ddcutil</code>. Set it up once:</p>
+			<ol class="steps">
+				<li class:done={st.ddc.ddcutil}>Install ddcutil: <code>sudo pacman -S ddcutil</code> {#if st.ddc.ddcutil}✓{/if}</li>
+				<li class:done={st.ddc.i2c_dev}>
+					Load the I²C driver now and at every boot:
+					<code>sudo modprobe i2c-dev</code> and <code>echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf</code>
+					{#if st.ddc.i2c_dev}✓{/if}
+				</li>
+				<li class:done={st.ddc.i2c_access}>
+					Let your user use it: <code>sudo groupadd -f i2c && sudo usermod -aG i2c $USER</code>, then log out and in
+					(ddcutil ships a udev rule giving the <code>i2c</code> group access).
+					{#if st.ddc.i2c_access}✓{:else if st.ddc.in_i2c_group}(you're in the group: log out and in){/if}
+				</li>
+				<li>Turn on DDC/CI in the monitor's own menu if it has the option, then press <b>Find displays</b>.</li>
+			</ol>
+		{/if}
+		<button onclick={detect} disabled={detecting}>{detecting ? 'Looking…' : 'Find displays'}</button>
+	</section>
+
+	<section class="card">
+		<div class="row"><h2 class="grow">Snippets</h2><button onclick={() => { snippets.push({ id: '', name: 'New snippet', text: '' }); touch(); }}>+ Snippet</button></div>
+		<p class="muted small">Tap one on the phone to copy it on the PC; long-press it to paste it (the paste key goes to the focused app).</p>
+		{#each snippets as s, i (i)}
+			<div class="entry">
+				<div class="row">
+					<input class="txt sm" bind:value={s.name} oninput={touch} placeholder="Name" />
+					<input class="txt xs" bind:value={s.paste_keys} oninput={touch} placeholder="ctrl+v" title="Paste keys (terminals: ctrl+shift+v)" />
+					<button title="Delete" onclick={() => { snippets.splice(i, 1); touch(); }}>✕</button>
+				</div>
+				<textarea class="txt" rows="3" bind:value={s.text} oninput={touch} placeholder="Text"></textarea>
+			</div>
+		{/each}
+	</section>
+
+	<section class="card">
+		<div class="row"><h2 class="grow">Focus profiles</h2><button onclick={() => { focus.push({ id: '', name: 'Deep work', dnd: true, close_apps: [], power: '', keep_awake: false }); touch(); }}>+ Profile</button></div>
+		<p class="muted small">One toggle tile per profile. On: do not disturb, close distracting apps, hold a power profile. Off: everything goes back.</p>
+		{#each focus as f, i (i)}
+			<div class="entry">
+				<div class="row">
+					<input class="txt sm" bind:value={f.name} oninput={touch} placeholder="Name" />
+					<label class="inline"><input type="checkbox" bind:checked={f.dnd} onchange={touch} /> Do not disturb</label>
+					<label class="inline"><input type="checkbox" bind:checked={f.keep_awake} onchange={touch} /> Keep awake</label>
+					<select bind:value={f.power} onchange={touch}>
+						<option value="">Power: leave as is</option>
+						<option value="performance">Power: performance</option>
+						<option value="power-saver">Power: power saver</option>
+					</select>
+					<button title="Delete" onclick={() => { focus.splice(i, 1); touch(); }}>✕</button>
+				</div>
+				<input
+					class="txt wide"
+					value={f.close_apps.join(', ')}
+					oninput={(e) => { f.close_apps = e.currentTarget.value.split(',').map((x) => x.trim()).filter(Boolean); touch(); }}
+					placeholder="Apps to close when it starts, e.g. discord, steam"
+				/>
+			</div>
+		{/each}
+	</section>
+
+	{#if st.abilities.layouts}
+		<section class="card">
+			<div class="row"><h2 class="grow">Window layouts</h2><button onclick={() => { layouts.push({ id: '', name: 'Side by side', slots: [half('firefox', 0), half('code', 0.5)] }); touch(); }}>+ Layout</button></div>
+			<p class="muted small">Each row takes the first window of that app and floats it over that part of its screen (fractions, 0–1). <b>Capture</b> copies the windows of the workspace you're on.</p>
+			{#each layouts as l, i (i)}
+				<div class="entry">
+					<div class="row">
+						<input class="txt sm" bind:value={l.name} oninput={touch} placeholder="Name" />
+						<button onclick={() => captureLayout(l)}>Capture</button>
+						<button onclick={() => { l.slots.push({ app: '', x: 0, y: 0, w: 0.5, h: 1 }); touch(); }}>+ Window</button>
+						<button title="Delete" onclick={() => { layouts.splice(i, 1); touch(); }}>✕</button>
+					</div>
+					{#each l.slots as s, j (j)}
+						<div class="row slot">
+							<input class="txt sm" bind:value={s.app} oninput={touch} placeholder="app (window class)" />
+							<span class="muted small">x</span><input class="txt num" type="number" step="0.05" min="0" max="1" bind:value={s.x} oninput={touch} />
+							<span class="muted small">y</span><input class="txt num" type="number" step="0.05" min="0" max="1" bind:value={s.y} oninput={touch} />
+							<span class="muted small">w</span><input class="txt num" type="number" step="0.05" min="0" max="1" bind:value={s.w} oninput={touch} />
+							<span class="muted small">h</span><input class="txt num" type="number" step="0.05" min="0" max="1" bind:value={s.h} oninput={touch} />
+							<input class="txt xs" bind:value={s.space} oninput={touch} placeholder="workspace" />
+							<button onclick={() => { l.slots.splice(j, 1); touch(); }}>✕</button>
+						</div>
+					{/each}
+				</div>
+			{/each}
+		</section>
+	{/if}
+
+	{#if st.abilities.display_setups}
+		<section class="card">
+			<div class="row"><h2 class="grow">Display setups</h2><button onclick={() => { const d = { id: '', name: 'Desk', outputs: [] }; displays.push(d); captureDisplays(displays[displays.length - 1]); }}>+ From current</button></div>
+			<p class="muted small">Resolution, position and scale of each display, applied from a tile (until the desktop reloads its own config).</p>
+			{#each displays as d, i (i)}
+				<div class="entry">
+					<div class="row">
+						<input class="txt sm" bind:value={d.name} oninput={touch} placeholder="Name" />
+						<button onclick={() => captureDisplays(d)}>Capture current</button>
+						<button title="Delete" onclick={() => { displays.splice(i, 1); touch(); }}>✕</button>
+					</div>
+					{#each d.outputs as o, j (j)}
+						<div class="row slot">
+							<b class="out">{o.output}</b>
+							<label class="inline"><input type="checkbox" checked={!o.disabled} onchange={(e) => { o.disabled = !e.currentTarget.checked; touch(); }} /> on</label>
+							<input class="txt xs" bind:value={o.mode} oninput={touch} title="Mode, e.g. 2560x1440@144" />
+							<input class="txt xs" bind:value={o.position} oninput={touch} title="Position, e.g. 1920x0" />
+							<span class="muted small">scale</span><input class="txt num" type="number" step="0.05" bind:value={o.scale} oninput={touch} />
+						</div>
+					{/each}
+				</div>
+			{/each}
+		</section>
+	{/if}
+
+	<section class="card">
+		<h2>Presentation remote</h2>
+		<p class="muted small">Keys sent to the focused app (PageDown/PageUp also work in most viewers).</p>
+		<div class="row wrap">
+			<label class="inline">Next <input class="txt xs" bind:value={presenter.next} oninput={touch} /></label>
+			<label class="inline">Previous <input class="txt xs" bind:value={presenter.prev} oninput={touch} /></label>
+			<label class="inline">Black <input class="txt xs" bind:value={presenter.black} oninput={touch} /></label>
+			<label class="inline">Start <input class="txt xs" bind:value={presenter.start} oninput={touch} /></label>
+			<label class="inline">End <input class="txt xs" bind:value={presenter.end} oninput={touch} /></label>
+		</div>
+	</section>
+
+	<section class="card">
+		<h2>Clipboard &amp; screenshots</h2>
+		<label class="inline"><input type="checkbox" bind:checked={clipboardOn} onchange={touch} /> Clipboard history on the phone (last 20 texts, kept in memory only; password managers' copies are skipped)</label>
+		<label>Screenshots folder <input class="txt" bind:value={shotDir} oninput={touch} placeholder="~/Pictures/Screenshots" /></label>
+	</section>
+{/if}
+
+<style>
+	.head { display: flex; align-items: center; justify-content: space-between; }
+	.head h1 { margin: 0; }
+	section { margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; }
+	h2 { margin: 0; font-size: 17px; }
+	h3 { margin: 8px 0 0; font-size: 14px; }
+	.row { display: flex; align-items: center; gap: 8px; }
+	.wrap { flex-wrap: wrap; }
+	.grow { flex: 1; }
+	.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+	.small { font-size: 12px; }
+	.entry { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+	.slot { padding-left: 12px; flex-wrap: wrap; }
+	.txt { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	textarea.txt { resize: vertical; }
+	.sm { min-width: 180px; }
+	.xs { width: 110px; }
+	.num { width: 64px; }
+	.wide { width: 100%; box-sizing: border-box; }
+	.out { min-width: 80px; }
+	select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+	label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+	.steps { margin: 4px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+	.steps .done { color: var(--muted); }
+	code { font-size: 12px; }
+</style>
