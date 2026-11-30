@@ -918,9 +918,18 @@ impl Discord {
         let me = self.clone();
         tokio::spawn(async move {
             let mut rx = me.state.subscribe();
+            let mut in_voice: Option<bool> = None;
             loop {
-                let f = rx.borrow_and_update().feed();
+                let (f, now) = {
+                    let s = rx.borrow_and_update();
+                    (s.feed(), s.channel.is_some())
+                };
                 hub.set_feed("discord", f);
+                // Rules: "Discord voice joined / left" (not for the state at start).
+                if in_voice.is_some_and(|was| was != now) {
+                    crate::rules::signal(if now { "discord:voice_joined" } else { "discord:voice_left" });
+                }
+                in_voice = Some(now);
                 if rx.changed().await.is_err() {
                     return;
                 }

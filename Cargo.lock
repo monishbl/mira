@@ -2632,6 +2632,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "windows",
+ "zbus",
 ]
 
 [[package]]

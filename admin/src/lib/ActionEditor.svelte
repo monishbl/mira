@@ -33,6 +33,7 @@
 		toast: 'Message on phones',
 		home_assistant: 'Home Assistant',
 		mqtt: 'MQTT publish',
+		dev: 'Task / container / service',
 		plugin: 'Plugin action'
 	};
 	const DEFAULTS: Record<string, Action> = {
@@ -53,8 +54,18 @@
 		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		mqtt: { type: 'mqtt', topic: '', payload: '', retain: false },
+		dev: { type: 'dev', target: '', op: 'toggle' },
 		plugin: { type: 'plugin', plugin: '', action: '' }
 	};
+
+	// Targets for the "Task / container / service" action (loaded on demand).
+	let devTargets = $state<{ target: string; label: string; kind: string }[] | null>(null);
+	$effect(() => {
+		if (action.type === 'dev' && devTargets === null) {
+			devTargets = [];
+			fetch('/api/dev/targets').then((r) => r.json()).then((t) => (devTargets = t)).catch(() => {});
+		}
+	});
 
 	let recording = $state(false);
 	function record(e: KeyboardEvent) {
@@ -245,6 +256,18 @@
 			<input type="text" placeholder="payload, e.g. ON" bind:value={action.payload} />
 			<label class="inline"><input type="checkbox" bind:checked={action.retain as boolean} /> retain</label>
 		</div>
+	{:else if action.type === 'dev'}
+		<div class="row">
+			<select bind:value={action.op}>
+				{#each ['toggle', 'start', 'stop', 'restart'] as o (o)}<option>{o}</option>{/each}
+			</select>
+			<select bind:value={action.target}>
+				<option value="" disabled>Choose…</option>
+				{#each devTargets ?? [] as t (t.target)}<option value={t.target}>{t.kind}: {t.label}</option>{/each}
+				{#if action.target && !(devTargets ?? []).some((t) => t.target === action.target)}<option value={action.target}>{action.target}</option>{/if}
+			</select>
+		</div>
+		{#if devTargets && devTargets.length === 0}<p class="muted">Set up tasks, containers or services under <a href="/dev">Dev</a> first.</p>{/if}
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}
 			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>

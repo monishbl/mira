@@ -435,10 +435,10 @@
 
 <section class="card plugins">
 	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
-	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read).</p>
+	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read). Checked every 3 minutes while a phone is connected. Pick repos for CI status under <a href="/dev">Dev</a>.</p>
 	<div class="row">
 		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
-		<button class="primary" onclick={() => saveInt('github', ghToken.trim() ? { token: ghToken.trim() } : {})}>{ints.github ? 'Save' : 'Turn on'}</button>
+		<button class="primary" onclick={() => saveInt('github', { repos: (ints.github as Int | undefined)?.repos ?? [], ...(ghToken.trim() ? { token: ghToken.trim() } : {}) })}>{ints.github ? 'Save' : 'Turn on'}</button>
 		{#if ints.github}<button onclick={() => saveInt('github', null)}>Turn off</button>{/if}
 	</div>
 </section>

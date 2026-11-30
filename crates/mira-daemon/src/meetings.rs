@@ -199,6 +199,18 @@ pub async fn current(hub: &Hub) -> MeetingState {
 /// PC says what changed (Hyprland's window events, PipeWire's recording
 /// streams), so nothing runs between changes; polled every 2 s elsewhere.
 pub fn spawn(hub: Arc<Hub>) {
+    // Rules: "A meeting starts / ends".
+    let mut rx = hub.meeting.subscribe();
+    tokio::spawn(async move {
+        let mut on = rx.borrow_and_update().app.is_some();
+        while rx.changed().await.is_ok() {
+            let now = rx.borrow_and_update().app.is_some();
+            if now != on {
+                on = now;
+                crate::rules::signal(if on { "meeting:started" } else { "meeting:ended" });
+            }
+        }
+    });
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
         let mut win_rx = mira_platform::focus::window_changes();

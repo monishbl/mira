@@ -107,6 +107,9 @@ pub struct Integrations {
     /// Where Claude Code's questions go: the phone, the terminal, or both.
     #[serde(default, skip_serializing_if = "AskRoutes::is_empty")]
     pub ai_questions: AskRoutes,
+    /// Dev tools: project tasks, containers, systemd services.
+    #[serde(default, skip_serializing_if = "crate::dev::DevCfg::is_empty")]
+    pub dev: crate::dev::DevCfg,
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude
@@ -321,8 +324,13 @@ pub enum Trigger {
         #[serde(default)]
         days: Vec<u8>,
     },
+    /// `POST /hooks/<name>`. With a `secret`, only requests carrying it
+    /// (header `X-Mira-Secret` or `?secret=`) fire; without one, only
+    /// requests from this PC do.
     Webhook {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<String>,
     },
     /// A desktop notification; filters are case-insensitive substrings.
     Notification {
@@ -342,6 +350,46 @@ pub enum Trigger {
         topic: String,
         #[serde(default)]
         payload: Option<String>,
+    },
+    /// An app starts / quits (process name, case-insensitive substring).
+    AppLaunched {
+        app: String,
+    },
+    AppClosed {
+        app: String,
+    },
+    /// A meeting starts / ends (signals `meeting:started` / `meeting:ended`).
+    MeetingStarted,
+    MeetingEnded,
+    /// Joined / left a Discord voice channel (signals
+    /// `discord:voice_joined` / `discord:voice_left`).
+    DiscordVoice {
+        joined: bool,
+    },
+    /// A dev task changes state: "running", "done", "failed", "stopped"
+    /// (empty = any). `task` is its id or a substring of its name.
+    Task {
+        task: String,
+        #[serde(default)]
+        state: String,
+    },
+    /// A container starts ("running") or stops ("exited"); empty = any.
+    Container {
+        container: String,
+        #[serde(default)]
+        state: String,
+    },
+    /// CI finished on a watched repo's default branch ("success" /
+    /// "failure"; empty = either). Empty repo = any.
+    Ci {
+        #[serde(default)]
+        repo: String,
+        #[serde(default)]
+        state: String,
+    },
+    /// A named signal another integration emits (`crate::rules::signal`).
+    Signal {
+        name: String,
     },
 }
 
@@ -446,6 +494,14 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<String>,
     },
+    /// Start / stop / restart / toggle a dev task (`task:<id>`), container
+    /// (`docker:<name>`) or systemd unit (`service:user:<unit>`,
+    /// `service:system:<unit>`).
+    Dev {
+        target: String,
+        #[serde(default = "toggle")]
+        op: String,
+    },
     /// Calls a WASM plugin's action.
     Plugin {
         plugin: String,
@@ -464,6 +520,9 @@ fn default_notes() -> Vec<mira_proto::Note> {
         title: "To-do".into(),
         items: vec![],
     }]
+}
+fn toggle() -> String {
+    "toggle".into()
 }
 fn post() -> String {
     "POST".into()

@@ -726,6 +726,7 @@ impl Hub {
                         anyhow::bail!("{url} answered {}", res.status());
                     }
                 }
+                Action::Dev { target, op } => crate::dev::op(&hub, &target, &op, false).await?,
                 Action::Plugin {
                     plugin,
                     action,

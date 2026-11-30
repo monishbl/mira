@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'ask_layer.dart';
 import 'ai_screen.dart';
 import 'deck_state.dart';
+import 'dev_tiles.dart';
 import 'glance.dart';
 import 'controls.dart' show ControlsGroup;
 import 'theme.dart';
@@ -131,6 +132,7 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Timer' => TimerTile(id: t.id, tools: s.time),
     'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
     'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
+    'Feed' when (t.metric ?? '').startsWith('task:') => TaskTile(tile: t, state: s),
     'Feed' => FeedTile(tile: t, state: s),
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
   };
@@ -971,6 +973,12 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'mqtt' => Icons.sensors_rounded,
   'discord' => Icons.headset_mic_rounded,
   'obs' => Icons.videocam_rounded,
+  'task' => Icons.terminal_rounded,
+  'dev' => switch (id) {
+      'dev:docker' => Icons.inventory_2_rounded,
+      'dev:services' => Icons.settings_suggest_rounded,
+      _ => Icons.terminal_rounded,
+    },
   _ => Icons.view_list_rounded,
 };
 
@@ -1019,10 +1027,19 @@ class FeedTile extends StatelessWidget {
                           padding: EdgeInsets.zero,
                           itemCount: items.length,
                           separatorBuilder: (_, _) => const SizedBox(height: 6),
-                          itemBuilder: (context, i) => _FeedRow(
-                            item: items[i],
-                            onTap: items[i]['tap'] == null ? null : () => state.feedTap(id, items[i]['tap']),
-                          ),
+                          itemBuilder: (context, i) {
+                            final item = items[i];
+                            // Dev rows open their controls + log (no accidental stops).
+                            final dev = isDevFeed(id) ? devSource(item) : null;
+                            return _FeedRow(
+                              item: item,
+                              onTap: dev != null
+                                  ? () => showDevSheet(context, state, feed: id, source: dev, title: item['title'] as String? ?? dev)
+                                  : item['tap'] == null
+                                      ? null
+                                      : () => state.feedTap(id, item['tap']),
+                            );
+                          },
                         ),
             ),
           ],

@@ -96,6 +96,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             "/api/plugins/{id}/settings",
             axum::routing::put(plugin_settings),
         )
+        .merge(crate::dev::admin::routes())
         .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
@@ -397,8 +398,22 @@ struct Hook {
 async fn incoming_hook(
     State(st): St,
     axum::extract::Path(name): axum::extract::Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
     Json(h): Json<Hook>,
 ) -> Response {
+    // Rules see the hook with its secret (if any).
+    let secret = headers
+        .get("x-mira-secret")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from)
+        .or_else(|| q.get("secret").cloned());
+    crate::rules::happen(crate::rules::Happening::Webhook {
+        name: name.clone(),
+        secret,
+        lan: false,
+        body: h.text.clone().or(h.notify.clone()).unwrap_or_default(),
+    });
     let state = if let Some(c) = h.card {
         Some(mira_proto::TileState::Card {
             title: c.title,
