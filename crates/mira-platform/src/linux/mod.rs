@@ -1,6 +1,10 @@
 pub mod audio;
+pub mod clip;
+pub mod desktop;
 pub mod focus;
+pub mod icons;
 pub mod input;
 pub mod media;
+pub mod power;
 pub mod pulse;
 pub mod vkbd;

@@ -758,6 +758,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             ));
         }
     }
+    v.extend(crate::desktop::catalog_items(hub));
     for st in &hub.config.borrow().integrations.radio {
         v.push(Item {
             id: format!("radio:{}", st.name),
@@ -887,6 +888,8 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
                 "temps" => !s.temps.is_empty(),
                 _ => true,
             },
+            // Brightness sliders are offered only for displays that were found.
+            TileKind::Slider if i.tile.bind.as_deref().is_some_and(|b| b.starts_with("brightness:")) => true,
             TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
             TileKind::NowPlaying => hub.media.is_some(),
             TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
@@ -989,6 +992,7 @@ fn fingerprint(hub: &crate::hub::Hub) -> u64 {
     for (id, e) in hub.ha.entities.borrow().iter() {
         (id, &e.name).hash(&mut h);
     }
+    crate::desktop::fingerprint(hub, &mut h);
     h.finish()
 }
 

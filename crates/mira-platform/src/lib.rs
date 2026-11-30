@@ -2,6 +2,7 @@
 //! implementation is chosen per OS (Linux first, Windows next, macOS later).
 
 pub mod audio;
+pub mod desktop;
 pub mod focus;
 pub mod fswatch;
 pub mod input;
@@ -10,6 +11,7 @@ pub mod launch;
 pub mod media;
 pub mod notify;
 pub mod pcm;
+pub mod power;
 pub mod sensors;
 pub mod stats;
 
