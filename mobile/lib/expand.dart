@@ -77,10 +77,16 @@ String? openKind(String tileKind) => switch (tileKind) {
   _ => null,
 };
 
-/// What the screensaver shows: the cover-flow while music plays, else the
-/// open view (if any), else the clock.
-String saverKind(DeckState s, {String? open}) =>
-    (s.nowPlaying?.playing ?? false) ? 'music' : (open ?? 'clock');
+/// What the screensaver shows: at night only the clock; else the cover-flow
+/// while music plays, else the open view (if any), else the clock.
+String saverKind(DeckState s, {String? open}) => s.nightNow
+    ? 'clock'
+    : (s.nowPlaying?.playing ?? false)
+    ? 'music'
+    : (open ?? 'clock');
+
+/// The screensaver is in night mode right now (dimmer, red, clock only).
+final saverNight = ValueNotifier<bool>(false);
 
 /// A widget's rect on screen.
 Rect? rectOf(BuildContext context) {
@@ -145,6 +151,7 @@ Future<void> expand(
   DeckState state,
   String kind, {
   Rect? from,
+  Rect? Function()? fromNow,
   Look? look,
   Object? source,
   bool saver = false,
@@ -161,6 +168,7 @@ Future<void> expand(
       state: state,
       kind: kind,
       from: from,
+      fromNow: fromNow,
       source: source,
       saver: saver,
       preview: preview,
@@ -179,6 +187,7 @@ class _ExpandRoute extends PageRoute<void> {
     required this.state,
     required this.kind,
     required this.from,
+    this.fromNow,
     this.source,
     this.saver = false,
     this.preview,
@@ -191,6 +200,7 @@ class _ExpandRoute extends PageRoute<void> {
   final DeckState state;
   final String kind;
   final Rect? from;
+  final Rect? Function()? fromNow;
   final Object? source;
   final bool saver;
   final Widget? preview;
@@ -221,6 +231,7 @@ class _ExpandRoute extends PageRoute<void> {
       state: state,
       kind: kind,
       from: from,
+      fromNow: fromNow,
       source: source,
       saver: saver,
       preview: preview,
@@ -237,6 +248,7 @@ class _Expanded extends StatefulWidget {
     required this.state,
     required this.kind,
     required this.from,
+    this.fromNow,
     this.source,
     this.saver = false,
     this.preview,
@@ -248,6 +260,13 @@ class _Expanded extends StatefulWidget {
   final DeckState state;
   final String kind;
   final Rect? from;
+
+  /// Where the block's slot on Home is right now. The view lands there,
+  /// not where the block was when it opened: it opened dipped under the
+  /// finger (3 % smaller) and the slot has since sprung back to full size,
+  /// or Home has re-laid out meanwhile. (Landing on the old rect made the
+  /// widget pop a few pixels bigger the moment it was handed back.)
+  final Rect? Function()? fromNow;
   final Object? source;
   final bool saver;
 
@@ -351,7 +370,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   @override
   void dispose() {
     saverRequest.removeListener(_onSaverRequest);
-    if (_saver) saverOn = false;
+    if (_saver) {
+      saverOn = false;
+      saverNight.value = false;
+    }
     final src = widget.source;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       fullOpen.value--;
@@ -427,13 +449,33 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   }
 
   void _startSaver() {
+    saverNight.value = _nightTint = widget.state.nightNow;
     saverOn = true;
     _dim.forward();
     _drift?.cancel();
-    _drift = Timer.periodic(
-      const Duration(seconds: 40),
-      (_) => setState(() => _shift = (_shift + 1) % _shifts.length),
-    );
+    // Once a minute: burn-in care moves it a few pixels, and night mode
+    // looks at the clock (or the room's light) again.
+    _drift = Timer.periodic(const Duration(minutes: 1), (_) => _minute());
+    _checkNight();
+  }
+
+  void _minute() {
+    if (!mounted || !_saver) return;
+    if (widget.state.saverShift) setState(() => _shift = (_shift + 1) % _shifts.length);
+    _checkNight();
+  }
+
+  /// Night starts or ends while the screensaver shows: the tint and the
+  /// backlight follow, and only the clock stays.
+  Future<void> _checkNight() async {
+    await widget.state.readRoomLight();
+    if (!mounted || !_saver) return;
+    final night = widget.state.nightNow;
+    if (night != saverNight.value) saverNight.value = night;
+    setState(() {
+      _nightTint = night;
+      if (night) _kind = 'clock';
+    });
   }
 
   void _onSaverRequest() {
@@ -452,6 +494,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   }
 
   void _wake() {
+    saverNight.value = false;
     if (_before != null) {
       _drift?.cancel();
       saverOn = false;
@@ -463,19 +506,21 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       });
     } else {
       // The saver grew out of its widget: shrink back, fading the dim out
-      // on the way (not cut off at the end).
+      // on the way (not cut off at the end). (Night turned it into the
+      // clock: back to the widget's own view as it shrinks.)
       _drift?.cancel();
       saverOn = false;
-      _shift = 0;
+      setState(() {
+        _shift = 0;
+        _kind = widget.kind;
+      });
       _close();
     }
     _dim.reverse();
   }
 
-  bool get _night {
-    final h = clockNow().hour;
-    return h >= 22 || h < 7;
-  }
+  /// The dim's colour is night's red (kept while it fades out on waking).
+  bool _nightTint = false;
 
   @override
   Widget build(BuildContext context) {
@@ -494,8 +539,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
             height: (size.height - pad.vertical) * 0.88,
           )
         : Offset.zero & size;
-    final from =
-        widget.from ??
+    // Measured each frame (see [_Expanded.fromNow]).
+    Rect fromNow() =>
+        _slot() ??
         Rect.fromCenter(
           center: full.center,
           width: size.width * 0.4,
@@ -511,7 +557,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         child: Stack(
           children: [
             // A look of its own (sky, vinyl…): it zooms open full screen (no reflow), see [_zoomView].
-            if (_zoom) _zoomView(size, full, from),
+            if (_zoom) _zoomView(size, full, fromNow),
             // Music: one cover-flow from first frame to last (the other covers
             // fan out behind the art as it becomes the front cover), with
             // lyrics and the queue below it. The screensaver taking over an
@@ -565,8 +611,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
             if (!_zoom)
               AnimatedBuilder(
                 // Progress and live data (track changes, edits, new rows…).
-                animation: Listenable.merge([_p, widget.state, _musicPages]),
+                animation: Listenable.merge([_p, widget.state]),
                 builder: (context, _) {
+                  final from = fromNow();
                   final p = _p.value;
                   final g = _grow(p);
                   // First to the centre at its own size, then out to the view.
@@ -606,15 +653,11 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                   // controls; the controls ride along when paging to lyrics.
                   final musicOpen = _wMusic && settled;
                   _gesturesOff = musicOpen;
-                  final lift =
-                      _wMusic &&
-                          _musicPages.hasClients &&
-                          _musicPages.position.hasPixels
-                      ? _musicPages.offset
-                      : 0.0;
                   return Positioned.fromRect(
-                    rect: r.shift(Offset(0, -lift)),
-                    child: _gestures(
+                    rect: r,
+                    // Paging to lyrics lifts the view with the pages: a
+                    // transform per scroll frame, not a rebuilt morph.
+                    child: _lifted(_gestures(
                       size,
                       _clip(
                         radius,
@@ -678,7 +721,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                           ),
                         ),
                       ),
-                    ),
+                    )),
                   );
                 },
               ),
@@ -701,6 +744,28 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     );
   }
 
+  /// The music view rides up with its pages (lyrics, queue below).
+  Widget _lifted(Widget child) => AnimatedBuilder(
+    animation: _musicPages,
+    builder: (context, child) {
+      final lift =
+          _wMusic && _musicPages.hasClients && _musicPages.position.hasPixels
+          ? _musicPages.offset
+          : 0.0;
+      return Transform.translate(offset: Offset(0, -lift), child: child);
+    },
+    child: child,
+  );
+
+  Rect? _lastSlot;
+
+  /// The block's slot on Home now (else where it was last seen).
+  Rect? _slot() {
+    final r = widget.fromNow?.call();
+    if (r != null && !r.isEmpty) _lastSlot = r;
+    return _lastSlot ?? widget.from;
+  }
+
   /// A look of its own opens by zooming: the view is never re-laid out
   /// while it moves.
   bool get _zoom => widget.fullCard && !_saver && _kind == widget.kind;
@@ -709,9 +774,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   /// finished view, scaled to the same box, fades in over it. Both are
   /// laid out once at their own sizes and only scaled: nothing stretches or
   /// spills. Closing is the same in reverse.
-  Widget _zoomView(Size size, Rect full, Rect from) => AnimatedBuilder(
+  Widget _zoomView(Size size, Rect full, Rect Function() fromNow) => AnimatedBuilder(
     animation: Listenable.merge([_p, widget.state, _musicPages]),
     builder: (context, _) {
+      final from = fromNow();
       final p = _p.value;
       final g = p.clamp(0.0, 1.0);
       // One box grows straight from the widget to the view. Both pictures
@@ -801,7 +867,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           child: CustomPaint(
             painter: _Multiply(
               _dim,
-              _night ? const Color(0xFF8A5530) : const Color(0xFF999999),
+              // Night: red-amber (white becomes a dim ember), else grey.
+              _nightTint ? const Color(0xFFA0301A) : const Color(0xFF999999),
             ),
           ),
         ),
@@ -1027,6 +1094,23 @@ Widget _at(Rect a, Rect b, double t, Widget child, {double opacity = 1}) {
     rect: r,
     // One shape whatever the opacity, so nothing is rebuilt mid-flight.
     child: Opacity(opacity: opacity.clamp(0.0, 1.0), child: child),
+  );
+}
+
+/// Like [_at], but on an arc instead of a straight line: for pieces that
+/// end up beside something growing where they started (the weather's
+/// description and details beside the temperature). On one straight line
+/// they crossed the growing temperature half way. From above it, a piece
+/// changes rows late (one way on screen in both directions); from below
+/// ([under]) it gets out sideways first.
+Widget _atAside(Rect a, Rect b, double t, Widget child, {bool under = false}) {
+  final k = t.clamp(0.0, 1.0);
+  final r = Rect.lerp(a, b, t)!;
+  final x = under ? 1 - math.pow(1 - k, 3).toDouble() : t;
+  final y = under ? t : math.pow(k, 2.5).toDouble();
+  return Positioned.fromRect(
+    rect: Rect.fromLTWH(lerpDouble(a.left, b.left, x)!, lerpDouble(a.top, b.top, y)!, r.width, r.height),
+    child: child,
   );
 }
 
@@ -1342,7 +1426,7 @@ Widget _widgetWeather(
         glowAt: const Alignment(0.9, -1.2),
         glowSize: 0.9,
       ),
-      _at(
+      _atAside(
         iconC,
         iconF,
         t,
@@ -1354,7 +1438,7 @@ Widget _widgetWeather(
           ),
         ),
       ),
-      _at(descC, descF, t, _fit(desc, W.title(14, color: ink), align: align)),
+      _atAside(descC, descF, t, _fit(desc, W.title(14, color: ink), align: align)),
       _at(
         tempC,
         tempF,
@@ -1362,7 +1446,8 @@ Widget _widgetWeather(
         _fit(deg(w['temp'] as num), W.display(200, color: ink), align: align),
       ),
       // The footer becomes the first details line; the rest arrive under it.
-      _at(
+      _atAside(
+        under: true,
         footC,
         infoF,
         t,
@@ -2177,6 +2262,9 @@ Widget _widgetMusic(
           ),
         );
   // The rest of the widget (title pill, sound button, shading) steps out;
+  // drawn exactly as on Home (its sound button too: without a callback
+  // here it vanished the moment the widget left Home, and popped back in
+  // as it landed);
   // it stays mounted, invisible, so the widget's element comes back whole.
   final chrome = Positioned.fill(
     child: IgnorePointer(
@@ -2193,7 +2281,11 @@ Widget _widgetMusic(
               enabled: t < 0.45,
               child: KeyedSubtree(
                 key: m.contentKey,
-                child: WMusic(state: s, artless: true),
+                // Laid out once, not rebuilt every frame of the morph.
+                child: Steady(
+                  listen: s,
+                  build: (_) => WMusic(state: s, artless: true, onSound: _noSound),
+                ),
               ),
             ),
           ),
@@ -2209,7 +2301,11 @@ Widget _widgetMusic(
       ignoring: !m.live,
       child: Opacity(
         opacity: _smooth(0.5, 1, m.extra),
-        child: MusicCapsule(state: s, saver: m.saver),
+        child: Steady(
+          listen: s,
+          deps: m.saver,
+          build: (_) => MusicCapsule(state: s, saver: m.saver),
+        ),
       ),
     ),
   );
@@ -2218,6 +2314,9 @@ Widget _widgetMusic(
     children: medium ? [chrome, moving, controls] : [moving, chrome, controls],
   );
 }
+
+/// The music widget's sound button while it morphs (not tappable then).
+void _noSound() {}
 
 // ---- Home side: a block that expands -----------------------------------------------------------
 
@@ -2291,6 +2390,7 @@ class _ExpandableState extends State<Expandable> {
       widget.state,
       widget.kind,
       from: from,
+      fromNow: () => rectOf(_drawn.currentContext ?? context),
       source: _token,
       saver: saver,
       preview: picture ? widget.child : null,

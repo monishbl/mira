@@ -1031,6 +1031,87 @@ class _SettingsState extends State<_Settings> {
     ),
   );
 
+  /// Settings → Screensaver: how bright, burn-in care.
+  List<Widget> _saverOptions(DeckState s) => [
+    WChoiceRow<double>(
+      icon: Icons.brightness_low_rounded,
+      iconColor: W.yellow,
+      title: 'Brightness',
+      sub: 'How bright the screen is while it shows',
+      value: s.saverBrightness,
+      options: {
+        // A level saved that isn't one of these still shows as picked.
+        if (!const [0.03, 0.08, 0.12, 0.25, 0.5].contains(s.saverBrightness)) s.saverBrightness: '${(s.saverBrightness * 100).round()} %',
+        0.03: 'Dimmest',
+        0.08: 'Dim',
+        0.12: 'Low',
+        0.25: 'Medium',
+        0.5: 'Bright',
+      },
+      onChanged: (v) => s.setSaver(brightness: v),
+    ),
+    WRow(
+      icon: Icons.open_with_rounded,
+      iconColor: W.teal,
+      title: 'Pixel shift',
+      sub: 'Moves it a few pixels every minute, so nothing burns in',
+      trailing: wSwitch(s.saverShift, (v) => s.setSaver(shift: v)),
+    ),
+  ];
+
+  /// Settings → Screensaver → Night: dimmer, red, the clock only.
+  Widget _nightGroup(DeckState s) {
+    s.checkLightSensor();
+    final sensor = s.hasLightSensor == true;
+    final byHours = s.saverNight == 'hours' || (s.saverNight == 'dark' && !sensor);
+    String hh(int h) => '${h.toString().padLeft(2, '0')}:00';
+    // In order through the night (20:00 … 00:00 … 09:00).
+    Map<int, String> hours(List<int> hs, int cur) => {
+      for (final h in ({...hs, cur}.toList()..sort((a, b) => (a + 12) % 24 - (b + 12) % 24))) h: hh(h),
+    };
+    return WGroup(
+      title: 'Night',
+      footer: 'At night the screensaver is dimmer and red, and shows only the clock.',
+      children: [
+        WChoiceRow<String>(
+          icon: Icons.nights_stay_rounded,
+          iconColor: W.red,
+          title: 'Night mode',
+          sub: switch (s.saverNight) {
+            'off' => 'Never',
+            'dark' => sensor ? 'When the room is dark (light sensor)' : 'No light sensor on this phone: by the hours',
+            _ => 'Between the hours below',
+          },
+          value: s.saverNight,
+          options: {
+            'off': 'Off',
+            'hours': 'By the hours',
+            if (sensor || s.saverNight == 'dark') 'dark': 'Dark room',
+          },
+          onChanged: (v) => s.setSaver(night: v),
+        ),
+        if (byHours) ...[
+          WChoiceRow<int>(
+            icon: Icons.bedtime_rounded,
+            iconColor: W.indigo,
+            title: 'From',
+            value: s.nightFrom,
+            options: hours(const [20, 21, 22, 23, 0], s.nightFrom),
+            onChanged: (v) => s.setSaver(from: v),
+          ),
+          WChoiceRow<int>(
+            icon: Icons.wb_twilight_rounded,
+            iconColor: W.orange,
+            title: 'Until',
+            value: s.nightTo,
+            options: hours(const [5, 6, 7, 8, 9], s.nightTo),
+            onChanged: (v) => s.setSaver(to: v),
+          ),
+        ],
+      ],
+    );
+  }
+
   static const _cats = [
     ('look', 'Look', Icons.palette_rounded, W.purple),
     ('screen', 'Screen & power', Icons.bolt_rounded, W.green),
@@ -1160,8 +1241,10 @@ class _SettingsState extends State<_Settings> {
                 options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
                 onChanged: s.setDimAfter,
               ),
+              ..._saverOptions(s),
             ],
           ),
+          _nightGroup(s),
       ],
       'widgets' => [
           WGroup(

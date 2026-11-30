@@ -223,6 +223,7 @@ class _CoverFlowStageState extends State<CoverFlowStage>
   bool _quiet = false; // moving the strip inside build: don't setState
   bool _dragging = false;
   bool _userMotion = false; // the finger (or its fling) moves the strip: tick
+  Object? _warmed; // the front card and queue whose neighbours were warmed
   int _lastTick = 0;
 
   static const _spring = SpringDescription(
@@ -421,11 +422,16 @@ class _CoverFlowStageState extends State<CoverFlowStage>
           for (var i = 0; i < covers.length; i++)
             if ((i - pos).abs() < 4.2) i,
         ]..sort((a, b) => (b - pos).abs().compareTo((a - pos).abs()));
-        // Warm the neighbours' images so they don't pop in.
-        for (var d = -4; d <= 4; d++) {
-          final i = pos.round() + d;
-          final im = (i >= 0 && i < covers.length) ? covers[i].image : null;
-          if (im != null) precacheImage(im, context, onError: (_, _) {});
+        // Warm the neighbours' images so they don't pop in (once per
+        // front card and queue, not on every frame of a glide).
+        final warm = (pos.round(), covers.length, covers.isEmpty ? null : covers.first.key);
+        if (warm != _warmed) {
+          _warmed = warm;
+          for (var d = -4; d <= 4; d++) {
+            final i = pos.round() + d;
+            final im = (i >= 0 && i < covers.length) ? covers[i].image : null;
+            if (im != null) precacheImage(im, context, onError: (_, _) {});
+          }
         }
         final stage = GestureDetector(
           behavior: HitTestBehavior.opaque,

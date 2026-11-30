@@ -23,6 +23,58 @@ import 'feedback.dart';
 /// Any touch on the open music view (the controls show for 4 s after).
 final musicTouch = ValueNotifier<int>(0);
 
+/// Builds [build] once and hands back the very same widget until [listen]
+/// fires or [deps] change, so a parent that rebuilds every frame of a morph
+/// (the music view opening, paging to lyrics) doesn't rebuild this subtree
+/// with it: Flutter skips a child whose widget is identical. The cover-flow
+/// and the player capsule were rebuilt 60-120 times a second for nothing.
+class Steady extends StatefulWidget {
+  const Steady({super.key, required this.listen, this.deps, required this.build});
+  final Listenable listen;
+  final Object? deps;
+  final WidgetBuilder build;
+  @override
+  State<Steady> createState() => _SteadyState();
+}
+
+class _SteadyState extends State<Steady> {
+  Widget? _child;
+  Object? _deps;
+
+  void _changed() => setState(() => _child = null);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listen.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(Steady old) {
+    super.didUpdateWidget(old);
+    if (old.listen != widget.listen) {
+      old.listen.removeListener(_changed);
+      widget.listen.addListener(_changed);
+      _child = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.listen.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_child == null || _deps != widget.deps) {
+      _deps = widget.deps;
+      _child = widget.build(context);
+    }
+    return _child!;
+  }
+}
+
 double _s(double a, double b, double x) {
   final t = ((x - a) / (b - a)).clamp(0.0, 1.0);
   return t * t * (3 - 2 * t);
@@ -63,14 +115,21 @@ class _MusicPagesState extends State<MusicPages> {
     // Kept live while a pull is under way (else the drag is cut off mid-pull).
     final live = (widget.settled || _pulling) && !widget.saver;
     final entrance = _s(0.45, 1, widget.p);
-    final stage = SafeArea(
-      child: Padding(
-        padding: musicStageInsets,
-        child: RepaintBoundary(
-          child: IgnorePointer(
-            ignoring: !live,
-            // The morph draws the front cover while it flies.
-            child: CoverFlowStage(state: s, entrance: entrance, hideFront: !widget.settled, onInteract: () => musicTouch.value++),
+    final settled = widget.settled;
+    // Rebuilt only when what it shows changes (not every frame of the
+    // morph: before 0.45 and once open, nothing here moves).
+    final stage = Steady(
+      listen: s,
+      deps: (entrance, settled, live),
+      build: (context) => SafeArea(
+        child: Padding(
+          padding: musicStageInsets,
+          child: RepaintBoundary(
+            child: IgnorePointer(
+              ignoring: !live,
+              // The morph draws the front cover while it flies.
+              child: CoverFlowStage(state: s, entrance: entrance, hideFront: !settled, onInteract: () => musicTouch.value++),
+            ),
           ),
         ),
       ),
