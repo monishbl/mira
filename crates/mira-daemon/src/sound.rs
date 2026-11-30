@@ -198,8 +198,9 @@ pub struct Sound {
     sleep: std::sync::Mutex<Option<oneshot::Sender<()>>>,
     /// Stream index → (volume before, volume set) for ducked streams.
     ducked: std::sync::Mutex<HashMap<u32, (f32, f32)>>,
-    /// Hyprland binds Mira added: "MODS,KEY" → clip id.
-    binds: std::sync::Mutex<HashMap<String, String>>,
+    /// Hyprland binds Mira added: "MODS,KEY" → (clip id, the request that
+    /// removes it again).
+    binds: std::sync::Mutex<HashMap<String, (String, String)>>,
 }
 
 /// The admin address, for the hotkeys' `mirad sound` command.
@@ -467,11 +468,11 @@ impl Sound {
             self.state.send_modify(|s| s.mic_ready = false);
             info!("soundboard mic removed");
         }
-        let binds: Vec<String> = self.binds.lock().unwrap().drain().map(|(k, _)| k).collect();
+        let binds: Vec<String> = self.binds.lock().unwrap().drain().map(|(_, (_, unbind))| unbind).collect();
         if !binds.is_empty() {
             let _ = tokio::task::spawn_blocking(move || {
                 for b in binds {
-                    mira_platform::focus::hyprland_command(&format!("keyword unbind {b}"));
+                    mira_platform::focus::hyprland_command(&b);
                 }
             })
             .await;
@@ -1122,9 +1123,9 @@ fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
     if want.is_empty() && binds.is_empty() {
         return;
     }
-    for (spec, clip) in binds.clone() {
+    for (spec, (clip, unbind)) in binds.clone() {
         if want.get(&spec) != Some(&clip) {
-            mira_platform::focus::hyprland_command(&format!("keyword unbind {spec}"));
+            mira_platform::focus::hyprland_command(&unbind);
             binds.remove(&spec);
         }
     }
@@ -1148,14 +1149,45 @@ fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
             warn!(hotkey = %c.hotkey, "soundboard hotkey already bound in Hyprland; skipped");
             continue;
         }
-        let cmd = format!("keyword bind {spec},exec,'{}' --admin {admin} sound {}", exe.replace('\'', ""), c.id);
-        match mira_platform::focus::hyprland_command(&cmd) {
-            Some(r) if r.trim() == "ok" => {
-                binds.insert(spec, c.id.clone());
+        let exec = format!("'{}' --admin {admin} sound {}", exe.replace('\'', ""), c.id);
+        // A hyprlang config takes `keyword bind`; a Lua config (0.55+)
+        // refuses keywords and binds through `hl.bind` instead.
+        let (bind, unbind) = hypr_bind_requests(&mods, &key, &exec, &c.name, false);
+        let res = match mira_platform::focus::hyprland_command(&bind) {
+            Some(r) if r.trim() == "ok" => Some(unbind),
+            _ => {
+                let (bind, unbind) = hypr_bind_requests(&mods, &key, &exec, &c.name, true);
+                match mira_platform::focus::hyprland_command(&bind) {
+                    Some(r) if r.trim() == "true" => Some(unbind),
+                    r => {
+                        warn!(?r, hotkey = %c.hotkey, "Hyprland refused the soundboard hotkey");
+                        None
+                    }
+                }
             }
-            r => warn!(?r, hotkey = %c.hotkey, "Hyprland refused the soundboard hotkey"),
+        };
+        if let Some(unbind) = res {
+            binds.insert(spec, (c.id.clone(), unbind));
         }
     }
+}
+
+/// The requests that add and remove one bind: hyprlang `keyword`s, or Lua
+/// (`repl` answers "true" when `hl.bind` worked).
+fn hypr_bind_requests(mods: &str, key: &str, exec: &str, name: &str, lua: bool) -> (String, String) {
+    if !lua {
+        return (format!("keyword bind {mods},{key},exec,{exec}"), format!("keyword unbind {mods},{key}"));
+    }
+    let keys = mods.split_whitespace().chain([key]).collect::<Vec<_>>().join(" + ");
+    // Long brackets: no escaping inside (the level-3 closer can't occur in
+    // a path we wrote, a clip id or a cleaned name).
+    let name: String = name.chars().filter(|c| !c.is_control() && *c != ']').collect();
+    (
+        format!(
+            "repl local ok = pcall(hl.bind, \"{keys}\", hl.dsp.exec_cmd([===[{exec}]===]), {{ description = [===[Mira soundboard: {name}]===] }}) return tostring(ok)"
+        ),
+        format!("eval hl.unbind(\"{keys}\")"),
+    )
 }
 
 /// `mirad sound <clip|stop>`: asks the running daemon (hotkeys call it).
@@ -1281,7 +1313,7 @@ async fn api_get(axum::extract::State(st): St) -> axum::Json<Value> {
         "missing_tools": tools,
         "mic_label": SB_MIC_LABEL,
         "hyprland": mira_platform::focus::hyprland_reloads().is_some(),
-        "hotkeys": hub.sound.binds.lock().unwrap().values().cloned().collect::<Vec<_>>(),
+        "hotkeys": hub.sound.binds.lock().unwrap().values().map(|(c, _)| c.clone()).collect::<Vec<_>>(),
     }))
 }
 
@@ -1383,6 +1415,20 @@ mod tests {
         assert_eq!(hypr_combo("hyper+x"), None);
         assert_eq!(hypr_combo("ctrl+"), None);
         assert_eq!(hypr_combo("ctrl+f99"), None);
+    }
+
+    #[test]
+    fn bind_requests_for_both_config_kinds() {
+        let (b, u) = hypr_bind_requests("CTRL ALT", "1", "'/usr/bin/mirad' --admin 127.0.0.1:7700 sound horn", "Horn", false);
+        assert_eq!(b, "keyword bind CTRL ALT,1,exec,'/usr/bin/mirad' --admin 127.0.0.1:7700 sound horn");
+        assert_eq!(u, "keyword unbind CTRL ALT,1");
+        let (b, u) = hypr_bind_requests("CTRL ALT", "1", "'/usr/bin/mirad' sound horn", "Horn]]", true);
+        assert_eq!(
+            b,
+            "repl local ok = pcall(hl.bind, \"CTRL + ALT + 1\", hl.dsp.exec_cmd([===['/usr/bin/mirad' sound horn]===]), { description = [===[Mira soundboard: Horn]===] }) return tostring(ok)"
+        );
+        assert_eq!(u, "eval hl.unbind(\"CTRL + ALT + 1\")");
+        assert_eq!(hypr_bind_requests("", "F5", "x", "n", true).1, "eval hl.unbind(\"F5\")");
     }
 
     #[test]
