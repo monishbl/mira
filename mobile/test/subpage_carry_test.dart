@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/main.dart';
-import 'package:mira/theme.dart';
 import 'package:mira/tiles.dart';
 
 Map<String, dynamic> _t(String id, int x, int y, int w, int h) =>

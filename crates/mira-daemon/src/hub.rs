@@ -770,13 +770,18 @@ impl Hub {
                 }
                 // The phone says why a clip or the routing didn't work.
                 Action::Sound { clip } => {
-                    if let Err(e) = hub.sound.play(&hub, &clip).await {
+                    if let Err(e) = hub.sound.play(&hub, &clip, false).await {
                         hub.toast(format!("{e:#}"));
                         return Err(e);
                     }
                 }
                 Action::SoundStop => hub.sound.stop_all(),
-                Action::PanicMute => hub.sound.panic_toggle(&hub).await?,
+                Action::PanicMute => {
+                    if let Err(e) = hub.sound.panic_toggle(&hub).await {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                }
                 Action::SleepTimer { minutes, suspend } => hub.sound.sleep_toggle(&hub, minutes, suspend),
                 Action::RouteApp { app, output } => {
                     if let Err(e) = hub.sound.route_app(&app, &output).await {

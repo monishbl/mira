@@ -134,14 +134,32 @@ libpulse connection (pipewire-pulse), with `pactl` only as its fallback.
   (soundboard)"** on its monitor. In Discord pick it under *Settings → Voice &
   Video → Input device* (Zoom, Teams, OBS: the same in their audio settings).
   A clip then plays twice: on the default output and into the mix, so you and
-  the call both hear it. WAV/FLAC/Ogg play with `pw-play`; MP3 and the rest
-  are decoded by `ffmpeg` into `pw-cat`. The devices are removed when the
+  the call both hear it. Clips are decoded once by `ffmpeg` (trimmed to the
+  clip's start/end, 48 kHz s16 stereo) and kept in memory (≤ ~65 s each,
+  96 MB in all; longer ones stream from `ffmpeg`); they're decoded in the
+  background whenever the clip list changes, so a tap only starts one
+  `pw-cat` per target and writes the PCM: ~40 ms tap → first sample
+  (`cargo test -p mira-daemon tap_to_sound -- --ignored`, null sink; was
+  ~70 ms with an `ffmpeg` per tap). The devices are removed when the
   daemon stops (stale ones from a crash before they're made again), and the
   loopback follows the default mic when it changes. The phone's
   **Soundboard** widget is a `Feed` tile (`feed: "soundboard"`), so it needed
-  no wire changes; clip buttons are `Action::Sound`. A clip's PC hotkey is a
+  no wire changes: each pad's colour, icon (emoji or icon name), length,
+  loop / last-played / into-the-mic flags ride in the item's `trailing` as
+  `key=value;…`. Taps: `play:<id>` (again stops), `loop:<id>`, `last`,
+  `random`, `stop`. 1×1 is a "play again" pad (hold: random), larger
+  sizes a pad grid with a Mic badge, and "+N" opens every clip with a
+  search. Clip buttons are `Action::Sound`. A clip's PC hotkey is a
   runtime Hyprland bind running `mirad sound <clip>` (re-added after a
-  Hyprland config reload; a combo already bound is left alone).
+  Hyprland config reload; a combo already bound is left alone and the
+  admin page says what it's bound to). The admin page previews a clip on
+  the speakers only (`POST /api/sound/preview`).
+- **Pebble feeds** (no wire changes): `sound:panic` (status `on`, an item
+  per thing it muted; tap `panic`), `sound:sleep` (an item with
+  `until=<unix>;secs=…;suspend=0|1`; taps `sleep:<min>[:suspend]`,
+  `sleep:cancel`), `sound:duck` (status `off`/`on`/`ducking`; tap `duck`
+  switches `ducking.off`, keeping its settings). Errors (missing file,
+  player failed, mic unavailable, emergency mute) come back as phone toasts.
 - **Emergency mute** (`Action::PanicMute`, tile bind `sound:panic`): mutes
   every output and microphone, stops the clips and deafens Discord over RPC
   when it's connected; again unmutes exactly what it muted.
@@ -151,8 +169,9 @@ libpulse connection (pipewire-pulse), with `pactl` only as its fallback.
   and Mira's own streams are never ducked. Driven by the meeting/Discord/stream
   watches; nothing runs while idle.
 - **App routing**: the phone's **App audio outputs** widget (`feed:
-  "audio:routes"`, only computed while one is placed) lists playback streams;
-  tapping one offers the outputs and moves it. `Action::RouteApp` does the
+  "audio:routes"`, only computed while one is placed) lists playback streams
+  with their icons (`image: icon:<app>`); tapping one opens its volume and
+  mute (the mixer's `app:<name>`) and the outputs, and moves it. `Action::RouteApp` does the
   same by app name.
 - **Sleep timer** (`Action::SleepTimer { minutes, suspend }`, bind
   `sound:sleep`; pressing it again cancels): fades the music streams out,

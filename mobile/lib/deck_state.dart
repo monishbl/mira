@@ -1639,5 +1639,6 @@ class DeckState extends ChangeNotifier {
   void movePage(String page, int index) => _edit({'MovePage': {'page': page, 'index': index}});
   void setVolume(String target, double v) =>
       pressSink != null ? pressSink!('volume:$target') : link.setVolume(target: target, volume: v);
-  void setMute(String target, bool mute) => link.setMute(target: target, mute: mute);
+  void setMute(String target, bool mute) =>
+      pressSink != null ? pressSink!('mute:$target:$mute') : link.setMute(target: target, mute: mute);
 }

@@ -20,7 +20,6 @@ import 'fps_meter.dart';
 import 'expand.dart'
     show
         Expandable,
-        Look,
         expand,
         openSaverFrom,
         fullOpen,
