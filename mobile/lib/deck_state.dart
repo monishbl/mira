@@ -26,7 +26,7 @@ int Function() askNow = () => DateTime.now().millisecondsSinceEpoch;
 DateTime Function() clockNow = DateTime.now;
 
 class TileDef {
-  TileDef(this.id, this.x, this.y, this.w, this.h, this.label, this.icon, this.kind, this.metric);
+  TileDef(this.id, this.x, this.y, this.w, this.h, this.label, this.icon, this.kind, this.metric, {this.stack = const []});
   final String id;
   int x, y, w, h; // mutable during edit-mode drags
   final String label;
@@ -34,29 +34,41 @@ class TileDef {
   final String kind; // Button, Toggle, Slider, NowPlaying, Mixer, Stat, Clock
   final String? metric; // for Stat
 
-  factory TileDef.fromJson(Map<String, dynamic> j) {
-    final k = j['kind'];
+  /// A Smart Stack's widgets (kind `Stack`), at this tile's size.
+  final List<TileDef> stack;
+
+  /// A tile of kind JSON [k] (`"Clock"` or `{"Stat": {"metric": "cpu"}}`).
+  factory TileDef.ofKind(String id, int x, int y, int w, int h, String label, String? icon, Object k) {
     final kind = k is String ? k : (k as Map).keys.first as String;
     // Kind arguments: Stat{metric}, Notes{note} (reuses the same slot).
     final args = k is Map ? k.values.first as Map : const {};
     final metric = (args['metric'] ?? args['note'] ?? args['feed'] ?? args['view']) as String?;
-    return TileDef(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], kind, metric);
+    final items = kind == 'Stack' ? (args['items'] as List? ?? const []) : const [];
+    return TileDef(id, x, y, w, h, label, icon, kind, metric, stack: [
+      for (var i = 0; i < items.length; i++) TileDef.ofKind('$id#$i', x, y, w, h, '', null, items[i] as Object),
+    ]);
   }
 
-  TileDef copy() => TileDef(id, x, y, w, h, label, icon, kind, metric);
+  factory TileDef.fromJson(Map<String, dynamic> j) =>
+      TileDef.ofKind(j['id'], j['x'], j['y'], j['w'], j['h'], j['label'] ?? '', j['icon'], j['kind'] as Object);
+
+  TileDef copy() => TileDef(id, x, y, w, h, label, icon, kind, metric, stack: stack);
 
   bool overlaps(int ox, int oy, int ow, int oh) => x < ox + ow && ox < x + w && y < oy + oh && oy < y + h;
 }
 
 /// A control the user can add from the gallery.
 class CatalogEntry {
-  CatalogEntry(this.id, this.name, this.category, this.icon, this.kind, this.w, this.h);
+  CatalogEntry(this.id, this.name, this.category, this.icon, this.kind, this.w, this.h, [this.kindJson]);
   final String id, name, category, kind;
   final String? icon;
   final int w, h;
+
+  /// The full kind with its arguments (a feed's id, a stack's widgets).
+  final Object? kindJson;
   factory CatalogEntry.fromJson(Map<String, dynamic> j) {
     final k = j['kind'];
-    return CatalogEntry(j['id'], j['name'], j['category'], j['icon'], k is String ? k : (k as Map).keys.first, j['w'], j['h']);
+    return CatalogEntry(j['id'], j['name'], j['category'], j['icon'], k is String ? k : (k as Map).keys.first, j['w'], j['h'], k);
   }
 }
 
@@ -782,11 +794,54 @@ class DeckState extends ChangeNotifier {
   /// PC stats are sampled and sent only while a screen showing them is up.
   void _syncStats({bool force = false}) {
     final pages = layout?.pages ?? const [];
-    final on = pages.any((p) => p.id == _visible && p.tiles.any((t) => t.kind == 'Stat'));
+    final on = pages.any((p) => p.id == _visible && p.tiles.any(showsLiveData));
     if (on == _statsSent && !force) return;
     _statsSent = on;
     _sendMsg({'WatchStats': {'on': on}});
   }
+
+  /// PC stats, and feeds the PC reads only while one is on screen
+  /// (batteries, truck telemetry, Minecraft), also inside a Smart Stack.
+  static bool showsLiveData(TileDef t) =>
+      t.kind == 'Stat' ||
+      (t.kind == 'Feed' && const {'peripherals', 'ets2', 'minecraft'}.contains(t.metric)) ||
+      t.stack.any(showsLiveData);
+
+  // ---- Smart Stack, templates, remote over Tailscale ----------------------
+
+  /// Smart Stacks turn to the widget that matters (Settings → Widgets).
+  bool stackAutoRotate = true;
+  void setStackAutoRotate(bool on) {
+    stackAutoRotate = on;
+    _prefs?.setBool('stack_auto_rotate', on);
+    notifyListeners();
+  }
+
+  /// "Remote over Tailscale" (off by default): the phone may also dial the
+  /// PC's Tailscale address (learned over USB, or typed in). Never the
+  /// general internet: the link layer still refuses everything else.
+  bool tailscale = false;
+  Future<void> setTailscale(bool on) async {
+    tailscale = on;
+    await _prefs?.setBool('tailscale', on);
+    notifyListeners();
+    // Restart the link so saved addresses are checked again.
+    if (_devPriv != null && pressSink == null) await start(screenW: _screenW, screenH: _screenH, form: form);
+  }
+
+  /// 100.64.0.0/10 or fd7a:115c:a1e0::/48 (as `mira_link::local` decides).
+  static bool isTailnetUrl(String url) {
+    final m = RegExp(r'^wss?://(\[[^\]]+\]|[^/:]+)').firstMatch(url);
+    if (m == null) return false;
+    final host = m.group(1)!.replaceAll(RegExp(r'[\[\]]'), '').toLowerCase();
+    if (host.startsWith('fd7a:115c:a1e0:')) return true;
+    final o = host.split('.').map(int.tryParse).toList();
+    return o.length == 4 && o[0] == 100 && o[1] != null && o[1]! >= 64 && o[1]! < 128;
+  }
+
+  /// Home screen templates from the PC (Streaming, Coding…), and undo.
+  List<Map> get templates => ((feeds['templates']?['items'] as List?) ?? const []).cast<Map>();
+  void applyTemplate(String tap) => feedTap('templates', '$tap@$form');
 
   Timer? _vitals;
 
@@ -996,6 +1051,9 @@ class DeckState extends ChangeNotifier {
     _loadPcs();
     deviceName = _prefs!.getString('device_name') ?? deviceName;
     stayConnected = _prefs!.getBool('stay_connected') ?? true;
+    stackAutoRotate = _prefs!.getBool('stack_auto_rotate') ?? true;
+    tailscale = _prefs!.getBool('tailscale') ?? false;
+    link.setTailscale(enabled: tailscale);
     // Device identity: generated once, kept in app-private storage.
     final p = _prefs!.getString('device_priv'), q = _prefs!.getString('device_pub');
     if (p == null || q == null) {
@@ -1208,7 +1266,12 @@ class DeckState extends ChangeNotifier {
         if (_quotaWatchers > 0) _sendMsg({'WatchQuota': {'on': true}}); // a new session
         if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
         host = body['host'];
-        final urls = [for (final u in body['lan_urls'] as List) u as String];
+        // The PC's Tailscale address is kept only when learned over USB
+        // (the link layer dials it only with remote over Tailscale on).
+        final urls = [
+          for (final u in body['lan_urls'] as List)
+            if (path == LinkPath.usb || !isTailnetUrl(u as String)) u as String,
+        ];
         if (urls.isNotEmpty) lanUrls = [...urls, ...lanUrls.where((u) => !urls.contains(u))];
         if (activePc != null) {
           final e = _pcFor(activePc!);

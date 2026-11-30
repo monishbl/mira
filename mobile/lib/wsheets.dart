@@ -786,6 +786,33 @@ class _TileCardState extends State<_TileCard> {
   }
 }
 
+// ---- home screen templates --------------------------------------------------------------------
+
+/// Asks before a template replaces the home screen (or undo puts it back).
+Future<void> _confirmTemplate(BuildContext context, DeckState s, Map t) async {
+  final undo = '${t['tap']}' == 'undo';
+  final ok = await showCard<bool>(
+    context,
+    builder: (context) => WSheet(
+      title: undo ? 'Undo the template?' : 'Use “${t['title']}”?',
+      action: FilledButton(
+        onPressed: () => Navigator.pop(context, true),
+        style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+        child: Text(undo ? 'Undo' : 'Apply'),
+      ),
+      children: [
+        WGroup(
+          footer: undo
+              ? 'Your home screen goes back to how it was before the last template.'
+              : 'Your home screen’s widgets are replaced with: ${t['sub']}. The current one is kept; undo it here any time.',
+          children: const [],
+        ),
+      ],
+    ),
+  );
+  if (ok == true) s.applyTemplate('${t['tap']}');
+}
+
 // ---- screens -------------------------------------------------------------------------------------
 
 Future<String?> askText(BuildContext context, String title, String initial) => showCard<String>(
@@ -1138,6 +1165,34 @@ class _SettingsState extends State<_Settings> {
       ],
       'widgets' => [
           WGroup(
+            title: 'Smart Stack',
+            footer: 'Swipe up and down in a Smart Stack. Auto-rotate turns it to what matters: an AI question, a meeting, failing checks, music playing.',
+            children: [
+              WRow(
+                icon: Icons.layers_rounded,
+                iconColor: W.indigo,
+                title: 'Auto-rotate',
+                trailing: wSwitch(s.stackAutoRotate, s.setStackAutoRotate),
+              ),
+            ],
+          ),
+          if (s.templates.isNotEmpty)
+            WGroup(
+              title: 'Home screen templates',
+              footer: 'Replaces the widgets on your home screen. The old one is kept, so you can undo.',
+              children: [
+                for (final t in s.templates)
+                  WRow(
+                    icon: '${t['tap']}' == 'undo' ? Icons.undo_rounded : Icons.dashboard_customize_rounded,
+                    iconColor: '${t['tap']}' == 'undo' ? W.orange : W.blue,
+                    title: '${t['title']}',
+                    sub: '${t['sub']}',
+                    chevron: true,
+                    onTap: () => _confirmTemplate(context, s, t),
+                  ),
+              ],
+            ),
+          WGroup(
             title: 'AI agent questions',
             footer: 'When Claude Code asks for permission, asks a question or has a plan ready (connect it in the PC’s admin panel, Integrations). With no AI widget on any screen, questions always pop up.',
             children: [
@@ -1224,6 +1279,15 @@ class _SettingsState extends State<_Settings> {
               WRow(icon: Icons.usb_rounded, iconColor: s.usbUp ? W.green : W.raised, title: 'USB', value: s.usbUp ? (s.path == LinkPath.usb ? 'Active' : 'Connected') : 'Not connected'),
               WRow(icon: Icons.wifi_rounded, iconColor: s.wifiUp ? W.blue : W.raised, title: 'Wi‑Fi', value: s.wifiUp ? (s.path == LinkPath.wifi ? 'Active' : 'Standby') : 'Not connected'),
               WRow(icon: Icons.lock_rounded, iconColor: s.pcKey == null ? W.orange : W.green, title: 'Security', value: s.pcKey == null ? 'Not paired' : 'Encrypted'),
+              WRow(
+                icon: Icons.vpn_lock_rounded,
+                iconColor: s.tailscale ? W.indigo : W.raised,
+                title: 'Remote over Tailscale',
+                sub: s.tailscale
+                    ? (s.lanUrls.any(DeckState.isTailnetUrl) ? 'Reaches your PC on your tailnet, never the internet' : 'Plug in USB once so the PC can tell its Tailscale address')
+                    : 'Off: only USB and your Wi‑Fi',
+                trailing: wSwitch(s.tailscale, s.setTailscale),
+              ),
               for (final pc in s.pcs)
                 WRow(
                   icon: Icons.computer_rounded,

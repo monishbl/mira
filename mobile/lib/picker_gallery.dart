@@ -384,7 +384,12 @@ Widget pickerPreview(CatalogEntry e, DeckState s) => IgnorePointer(
     // plugin card, a webhook value) show their icon instead of an error.
     child: const {'Notes', 'Plugin', 'Display'}.contains(e.kind)
         ? Surface(child: Center(child: Icon(kindIcon(e.kind, e.icon), color: W.ink2, size: 34)))
-        : buildTile(TileDef('gallery-${e.id}', 0, 0, e.w, e.h, e.name, e.icon, e.kind, _metricFor(e)), s),
+        : buildTile(
+            // Feeds and Smart Stacks need their arguments (which feed, which widgets).
+            const {'Feed', 'Stack'}.contains(e.kind) && e.kindJson != null
+                ? TileDef.ofKind('gallery-${e.id}', 0, 0, e.w, e.h, e.name, e.icon, e.kindJson!)
+                : TileDef('gallery-${e.id}', 0, 0, e.w, e.h, e.name, e.icon, e.kind, _metricFor(e)),
+            s),
   ),
 );
 
