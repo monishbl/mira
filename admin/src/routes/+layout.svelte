@@ -9,6 +9,7 @@
 		{ href: '/notes', label: 'Notes' },
 		{ href: '/rules', label: 'Rules' },
 		{ href: '/desktop', label: 'Desktop' },
+		{ href: '/audio', label: 'Audio' },
 		{ href: '/integrations', label: 'Integrations' }
 	];
 </script>

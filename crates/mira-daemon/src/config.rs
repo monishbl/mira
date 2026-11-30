@@ -115,6 +115,9 @@ pub struct Integrations {
     /// setups, presenter keys (see crate::desktop).
     #[serde(default, skip_serializing_if = "crate::desktop::DesktopCfg::is_empty")]
     pub desktop: crate::desktop::DesktopCfg,
+    /// Soundboard clips, ducking and the sleep timer (see `sound.rs`).
+    #[serde(default, skip_serializing_if = "crate::sound::SoundCfg::is_empty")]
+    pub sound: crate::sound::SoundCfg,
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude
@@ -466,6 +469,29 @@ pub enum Action {
     Desktop {
         cmd: crate::desktop::DesktopCmd,
     },
+    /// Plays a soundboard clip (by id) on the speakers and into "Mira Mic
+    /// (soundboard)"; a clip that's playing stops instead.
+    Sound {
+        clip: String,
+    },
+    /// Stops every soundboard clip.
+    SoundStop,
+    /// Mutes every microphone and output (and deafens Discord when it's
+    /// connected); again: puts everything back as it was.
+    PanicMute,
+    /// Fades the music out over `minutes`, pauses it, then (optionally)
+    /// suspends the PC. While one runs, this cancels it.
+    SleepTimer {
+        minutes: u32,
+        #[serde(default)]
+        suspend: bool,
+    },
+    /// Plays an app's audio on another output (`app` as the mixer names it,
+    /// `output` an `out:<sink>` id or a sink name).
+    RouteApp {
+        app: String,
+        output: String,
+    },
 }
 
 fn one() -> u8 {
@@ -588,6 +614,7 @@ impl Config {
         for (form, l) in &self.layouts {
             l.validate().map_err(|e| format!("{form} layout: {e}"))?;
         }
+        self.integrations.sound.validate()?;
         Ok(())
     }
 

@@ -112,6 +112,7 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | — |
 | Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — |
 | PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
+| Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | — | — |
 | Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | — / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
@@ -120,6 +121,43 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | — |
 | Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | — |
 | Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | — |
+
+### Audio extras (Linux)
+
+`crates/mira-daemon/src/sound.rs`, set up in the admin panel's **Audio** page
+(`integrations.sound` in config.json). Everything goes through the native
+libpulse connection (pipewire-pulse), with `pactl` only as its fallback.
+
+- **Soundboard.** The first time a clip plays (or "Create the mic now" in the
+  admin panel), Mira loads a null sink `mira_soundboard`, a loopback of the
+  default microphone into it, and a remapped source **"Mira Mic
+  (soundboard)"** on its monitor. In Discord pick it under *Settings → Voice &
+  Video → Input device* (Zoom, Teams, OBS: the same in their audio settings).
+  A clip then plays twice: on the default output and into the mix, so you and
+  the call both hear it. WAV/FLAC/Ogg play with `pw-play`; MP3 and the rest
+  are decoded by `ffmpeg` into `pw-cat`. The devices are removed when the
+  daemon stops (stale ones from a crash before they're made again), and the
+  loopback follows the default mic when it changes. The phone's
+  **Soundboard** widget is a `Feed` tile (`feed: "soundboard"`), so it needed
+  no wire changes; clip buttons are `Action::Sound`. A clip's PC hotkey is a
+  runtime Hyprland bind running `mirad sound <clip>` (re-added after a
+  Hyprland config reload; a combo already bound is left alone).
+- **Emergency mute** (`Action::PanicMute`, tile bind `sound:panic`): mutes
+  every output and microphone, stops the clips and deafens Discord over RPC
+  when it's connected; again unmutes exactly what it muted.
+- **Ducking**: while a meeting is on (meetings.rs) or someone speaks in Discord
+  voice (or the whole call), other apps' streams drop to a share of their
+  volume, and come back 1.5 s after. Call apps, browsers during a Meet call,
+  and Mira's own streams are never ducked. Driven by the meeting/Discord/stream
+  watches; nothing runs while idle.
+- **App routing**: the phone's **App audio outputs** widget (`feed:
+  "audio:routes"`, only computed while one is placed) lists playback streams;
+  tapping one offers the outputs and moves it. `Action::RouteApp` does the
+  same by app name.
+- **Sleep timer** (`Action::SleepTimer { minutes, suspend }`, bind
+  `sound:sleep`; pressing it again cancels): fades the music streams out,
+  pauses the player, restores the volumes, then optionally `systemctl
+  suspend`.
 
 ### Windows virtual mic
 

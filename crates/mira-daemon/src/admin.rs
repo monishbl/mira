@@ -100,6 +100,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             axum::routing::put(plugin_settings),
         )
         .merge(crate::desktop::admin::router())
+        .merge(crate::sound::routes())
         .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();

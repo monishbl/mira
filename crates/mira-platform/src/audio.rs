@@ -90,6 +90,90 @@ pub async fn source_outputs() -> Option<Vec<serde_json::Value>> {
     None
 }
 
+/// Virtual devices and stream routing (soundboard, per-app outputs). Linux
+/// (PipeWire / PulseAudio) only; elsewhere every call is `Unsupported`.
+pub mod pulse {
+    use crate::Result;
+    use serde_json::Value;
+    use tokio::sync::watch;
+
+    /// Bumped when playback streams or outputs change (start, stop, move).
+    pub fn stream_changes() -> Option<watch::Receiver<u64>> {
+        #[cfg(target_os = "linux")]
+        return Some(crate::linux::audio::STREAMS.subscribe());
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    /// Playback streams (sink inputs) as `pactl -f json` objects, each with
+    /// its output's index in `sink`.
+    pub async fn sink_inputs() -> Result<Vec<Value>> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::list("sink-inputs").await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("audio streams"))
+    }
+
+    /// Outputs (sinks) as `pactl -f json` objects (`index`, `name`,
+    /// `description`…).
+    pub async fn sinks() -> Result<Vec<Value>> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::list("sinks").await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("audio outputs"))
+    }
+
+    /// Loaded modules: `{index, name, argument}`.
+    pub async fn modules() -> Result<Vec<Value>> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::modules().await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("audio modules"))
+    }
+
+    pub async fn load_module(name: &str, argument: &str) -> Result<u32> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::load_module(name, argument).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (name, argument);
+            Err(crate::PlatformError::Unsupported("virtual audio devices"))
+        }
+    }
+
+    pub async fn unload_module(index: u32) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::unload_module(index).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = index;
+            Err(crate::PlatformError::Unsupported("virtual audio devices"))
+        }
+    }
+
+    /// Plays stream `index` on output `sink` (by name) from now on.
+    pub async fn move_stream(index: u32, sink: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::move_sink_input(index, sink).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (index, sink);
+            Err(crate::PlatformError::Unsupported("moving audio streams"))
+        }
+    }
+
+    /// One stream's volume, 1.0 = 100%.
+    pub async fn set_stream_volume(index: u32, volume: f32) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::set_sink_input_volume(index, volume).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (index, volume);
+            Err(crate::PlatformError::Unsupported("stream volume"))
+        }
+    }
+}
+
 pub(crate) fn find<'a>(st: &'a AudioState, target: &str) -> Option<&'a mira_proto::AudioStream> {
     match target {
         "out:default" => st.outputs.iter().find(|s| s.is_default),

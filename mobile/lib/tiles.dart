@@ -16,6 +16,7 @@ import 'timers.dart';
 import 'touchpad.dart';
 import 'wdesktop.dart' show desktopFeed;
 import 'wtiles.dart';
+import 'waudio.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 import 'feedback.dart';
@@ -91,6 +92,10 @@ IconData iconFor(String? name) => switch (name) {
   'slide_next' => Icons.chevron_right_rounded,
   'slide_prev' => Icons.chevron_left_rounded,
   'slide_black' => Icons.dark_mode_rounded,
+  'panic_mute' => Icons.volume_off_rounded,
+  'bedtime' => Icons.bedtime_rounded,
+  'stop' => Icons.stop_rounded,
+  'campaign' => Icons.campaign_rounded,
   _ => Icons.circle_outlined,
 };
 
@@ -155,7 +160,11 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
     'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
     'Feed' when (t.metric ?? '').startsWith('desktop:') => desktopFeed(t, s),
-    'Feed' => feedWidget(t, s),
+    'Feed' => switch (t.metric) {
+        'soundboard' => SoundboardTile(tile: t, state: s),
+        'audio:routes' => RoutesTile(tile: t, state: s),
+        _ => feedWidget(t, s),
+      },
     'Stack' => SmartStackTile(tile: t, state: s),
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
   };
@@ -997,6 +1006,8 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'discord' => Icons.headset_mic_rounded,
   'obs' => Icons.videocam_rounded,
   'desktop' => Icons.desktop_windows_rounded,
+  'soundboard' => Icons.graphic_eq_rounded,
+  'audio' => Icons.alt_route_rounded,
   _ => Icons.view_list_rounded,
 };
 
