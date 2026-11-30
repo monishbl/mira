@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'feedback.dart';
+import 'morph.dart' show showSheet;
 
 /// Phone-local timers, kept outside the widgets so they survive page
 /// switches and rebuilds. One ticker drives every running one.
@@ -182,10 +183,8 @@ class TimerTile extends StatelessWidget {
   final TimeTools tools;
 
   Future<void> _pick(BuildContext context, Countdown c) async {
-    final mins = await showModalBottomSheet<int>(
-      context: context,
-      backgroundColor: kTile,
-      showDragHandle: true,
+    final mins = await showSheet<int>(
+      context,
       builder: (_) => Padding(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
         child: Wrap(

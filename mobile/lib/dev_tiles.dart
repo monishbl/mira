@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'tiles.dart';
+import 'morph.dart' show showSheet;
 
 /// Feeds whose rows are dev targets (taps carry `toggle:<source>`).
 bool isDevFeed(String id) => id.startsWith('dev:') || id.startsWith('task:');
@@ -128,11 +129,10 @@ class TaskTile extends StatelessWidget {
 /// Controls and live log for a dev target.
 Future<void> showDevSheet(BuildContext context, DeckState state,
         {required String feed, required String source, required String title}) =>
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: kTile,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+    showSheet(
+      context,
+      scrollControlled: true,
+      handle: false,
       builder: (_) => FractionallySizedBox(
         heightFactor: 0.85,
         child: DevSheet(state: state, feed: feed, source: source, title: title),

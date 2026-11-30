@@ -1,7 +1,8 @@
 // "Add a widget": a big card over the deck with fixed filter chips and a
-// 4-across grid of live previews. Tap a card to drop the widget into the
-// largest free area of the screen; hold it to drag it onto the deck (the
-// card fades out of the way while the finger is down).
+// 4-across grid of live previews. Tap a card to drop the widget in at its
+// natural size (or the largest free area, if that doesn't fit); hold it to
+// drag it onto the deck (the card fades out of the way while the finger is
+// down).
 
 import 'dart:math' as math;
 
@@ -9,15 +10,18 @@ import 'package:flutter/material.dart';
 
 import 'deck_state.dart';
 import 'feedback.dart';
-import 'grid.dart' show largestFree, minSize;
+import 'morph.dart';
+import 'grid.dart' show naturalSize, naturalSpot;
 import 'theme.dart';
 import 'tiles.dart' show buildTile, kindIcon;
 
 /// Opens the picker for [pageId]. With [at] (a tapped empty cell) a tap
 /// places into the largest free area covering that cell.
-Future<void> showPicker(BuildContext context, DeckState state, String pageId, {(int, int)? at}) {
+/// It grows out of [origin] (else what was touched).
+Future<void> showPicker(BuildContext context, DeckState state, String pageId, {(int, int)? at, Rect? origin}) {
   Fb.tick();
-  final route = _PickerRoute(state: state, pageId: pageId, at: at);
+  LastTouch.install();
+  final route = _PickerRoute(state: state, pageId: pageId, at: at, origin: MorphOrigin.fromTouch(rect: origin, radius: 18));
   return Navigator.of(context).push<void>(route);
 }
 
@@ -41,14 +45,12 @@ String? pickerChipOf(CatalogEntry e) {
   };
 }
 
-/// Where a tap places [e] on [page]: the largest free area (covering [at]
-/// when given), as (x, y, w, h); null when it's smaller than the widget's
-/// minimum (or nothing is free).
+/// Where a tap places [e] on [page], as (x, y, w, h): at its natural size
+/// (the catalog's) covering [at] when given; if that doesn't fit, the
+/// largest free area cut to that size. Null: no room for even its minimum.
 (int, int, int, int)? pickerSpot(CatalogEntry e, PageDef page, int cols, int rows, {(int, int)? at}) {
-  final r = largestFree(page.tiles, cols, rows, contains: at);
-  if (r == null) return null;
-  final (mw, mh) = minSize(e.kind);
-  return r.$3 >= mw && r.$4 >= mh ? r : null;
+  final (nw, nh) = naturalSize(e.kind, e.w, e.h, cols, rows);
+  return naturalSpot(page.tiles, e.kind, nw, nh, cols, rows, at: at);
 }
 
 // ---- the route ---------------------------------------------------------------------------------
@@ -56,11 +58,12 @@ String? pickerChipOf(CatalogEntry e) {
 /// Like the big card (wsheets showBigCard) but it can step aside mid-drag:
 /// the card and the dimming barrier fade out and stop taking touches, so
 /// the deck's drop target under the finger gets the drag.
-class _PickerRoute extends PopupRoute<void> {
-  _PickerRoute({required this.state, required this.pageId, this.at});
+class _PickerRoute extends PopupRoute<void> with MorphRoute<void> {
+  _PickerRoute({required this.state, required this.pageId, this.at, this.origin});
   final DeckState state;
   final String pageId;
   final (int, int)? at;
+  final MorphOrigin? origin;
 
   /// True while a card is being dragged out.
   final hidden = ValueNotifier(false);
@@ -71,10 +74,6 @@ class _PickerRoute extends PopupRoute<void> {
   bool get barrierDismissible => true;
   @override
   String? get barrierLabel => 'Close';
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 380);
-  @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 240);
 
   @override
   Widget buildModalBarrier() => ValueListenableBuilder<bool>(
@@ -97,33 +96,24 @@ class _PickerRoute extends PopupRoute<void> {
       ),
       child: Padding(
         padding: EdgeInsets.fromLTRB(12 + mq.padding.left, 10 + mq.padding.top, 12 + mq.padding.right, 10 + mq.padding.bottom),
-        child: _SwipeAway(
-          child: Glass(
-            tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
-            overImagery: false,
-            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
-            child: ClipRSuperellipse(
-              borderRadius: BorderRadius.circular(32),
-              child: Material(
-                type: MaterialType.transparency,
-                child: _Picker(state: state, pageId: pageId, at: at, route: this),
+        child: MorphFrom(
+          animation: morph,
+          origin: origin,
+          child: _SwipeAway(
+            child: Glass(
+              tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
+              overImagery: false,
+              shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+              child: ClipRSuperellipse(
+                borderRadius: BorderRadius.circular(32),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: _Picker(state: state, pageId: pageId, at: at, route: this),
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  @override
-  Widget buildTransitions(BuildContext context, Animation<double> a, Animation<double> s, Widget child) {
-    final t = CurvedAnimation(parent: a, curve: W.ease, reverseCurve: Curves.easeInCubic);
-    return AnimatedBuilder(
-      animation: t,
-      child: child,
-      builder: (context, child) => Transform.scale(
-        scale: 0.94 + 0.06 * t.value,
-        child: Opacity(opacity: t.value.clamp(0.0, 1.0), child: child),
       ),
     );
   }

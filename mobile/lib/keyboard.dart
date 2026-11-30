@@ -16,6 +16,7 @@ import 'keyboard_layouts.dart';
 import 'src/rust/api/client.dart' as link;
 import 'tiles.dart';
 import 'feedback.dart';
+import 'morph.dart' show showSheet;
 
 /// Where key presses go (the PC link; tests capture them).
 class KeySink {
@@ -157,12 +158,10 @@ class MiraKeyboardState extends State<MiraKeyboard> {
     final chosen = [...enabled];
     final device = [for (final l in ui.PlatformDispatcher.instance.locales) l.languageCode];
     final needIme = device.where(needsSystemKeyboard).toList();
-    await showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      showDragHandle: true,
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: double.infinity),
+    await showSheet(
+      context,
+      scrollControlled: true,
+      maxWidth: double.infinity,
       builder: (c) => StatefulBuilder(
         builder: (c, set) => SizedBox(
           height: MediaQuery.of(c).size.height * 0.85,

@@ -15,27 +15,33 @@ import 'power.dart';
 import 'theme.dart';
 import 'wtiles.dart' show looksOf, playerName;
 import 'feedback.dart';
+import 'morph.dart';
 import 'fullscreen.dart' show cityOf, pickWorldCity;
 import 'picker_gallery.dart' show showPicker;
 
 // ---- the card --------------------------------------------------------------------------------
 
-/// Shows [builder] in a card on the right; drag it right or tap outside to close.
-Future<T?> showCard<T>(BuildContext context, {required WidgetBuilder builder, double maxWidth = 520}) {
+/// Shows [builder] in a card on the right; drag it right or tap outside to
+/// close. It grows out of [origin] (else what was touched) and shrinks back.
+Future<T?> showCard<T>(BuildContext context, {required WidgetBuilder builder, double maxWidth = 520, Rect? origin}) {
   Fb.tick();
-  return Navigator.of(context).push<T>(_CardRoute<T>(builder: builder, maxWidth: maxWidth));
+  LastTouch.install();
+  return Navigator.of(context).push<T>(_CardRoute<T>(builder: builder, maxWidth: maxWidth, origin: MorphOrigin.fromTouch(rect: origin)));
 }
 
 /// A near-fullscreen popup: centred over the dimmed deck with a small
-/// margin, grows in and fades out; tap outside or swipe it right to close.
-Future<T?> showBigCard<T>(BuildContext context, {required WidgetBuilder builder}) {
+/// margin, grows out of what was touched and shrinks back into it; tap
+/// outside or swipe it right to close.
+Future<T?> showBigCard<T>(BuildContext context, {required WidgetBuilder builder, Rect? origin}) {
   Fb.tick();
-  return Navigator.of(context).push<T>(_BigCardRoute<T>(builder: builder));
+  LastTouch.install();
+  return Navigator.of(context).push<T>(_BigCardRoute<T>(builder: builder, origin: MorphOrigin.fromTouch(rect: origin)));
 }
 
-class _BigCardRoute<T> extends PopupRoute<T> {
-  _BigCardRoute({required this.builder});
+class _BigCardRoute<T> extends PopupRoute<T> with MorphRoute<T> {
+  _BigCardRoute({required this.builder, this.origin});
   final WidgetBuilder builder;
+  final MorphOrigin? origin;
 
   @override
   Color? get barrierColor => Colors.black.withValues(alpha: 0.6);
@@ -43,10 +49,6 @@ class _BigCardRoute<T> extends PopupRoute<T> {
   bool get barrierDismissible => true;
   @override
   String? get barrierLabel => 'Close';
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 380);
-  @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 240);
 
   @override
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
@@ -54,39 +56,31 @@ class _BigCardRoute<T> extends PopupRoute<T> {
     return Padding(
       // Clear of the camera cutout (unless edge to edge is on), even margins.
       padding: EdgeInsets.fromLTRB(12 + mq.padding.left, 10 + mq.padding.top, 12 + mq.padding.right, 10 + mq.padding.bottom),
-      child: _Draggable(
-        route: this,
-        child: Glass(
-          tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
-          overImagery: false,
-          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
-          child: ClipRSuperellipse(
-            borderRadius: BorderRadius.circular(32),
-            child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+      child: MorphFrom(
+        animation: morph,
+        origin: origin,
+        child: _Draggable(
+          route: this,
+          child: Glass(
+            tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
+            overImagery: false,
+            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+            child: ClipRSuperellipse(
+              borderRadius: BorderRadius.circular(32),
+              child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+            ),
           ),
         ),
       ),
     );
   }
-
-  @override
-  Widget buildTransitions(BuildContext context, Animation<double> a, Animation<double> s, Widget child) {
-    final t = CurvedAnimation(parent: a, curve: W.ease, reverseCurve: Curves.easeInCubic);
-    return AnimatedBuilder(
-      animation: t,
-      child: child,
-      builder: (context, child) => Transform.scale(
-        scale: 0.94 + 0.06 * t.value,
-        child: Opacity(opacity: t.value.clamp(0.0, 1.0), child: child),
-      ),
-    );
-  }
 }
 
-class _CardRoute<T> extends PopupRoute<T> {
-  _CardRoute({required this.builder, required this.maxWidth});
+class _CardRoute<T> extends PopupRoute<T> with MorphRoute<T> {
+  _CardRoute({required this.builder, required this.maxWidth, this.origin});
   final WidgetBuilder builder;
   final double maxWidth;
+  final MorphOrigin? origin;
 
   @override
   Color? get barrierColor => Colors.black.withValues(alpha: 0.5);
@@ -94,10 +88,6 @@ class _CardRoute<T> extends PopupRoute<T> {
   bool get barrierDismissible => true;
   @override
   String? get barrierLabel => 'Close';
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 420);
-  @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 280);
 
   @override
   Widget buildPage(BuildContext context, Animation<double> a, Animation<double> s) {
@@ -109,30 +99,21 @@ class _CardRoute<T> extends PopupRoute<T> {
         alignment: Alignment.centerRight,
         child: SizedBox(
           width: w,
-          child: _Draggable(
-            route: this,
-            child: Glass(
-              // Solid unless real blur is on (a see-through card without blur is just noise).
-              tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
-              overImagery: false,
-              shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
-              child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+          child: MorphFrom(
+            animation: morph,
+            origin: origin,
+            child: _Draggable(
+              route: this,
+              child: Glass(
+                // Solid unless real blur is on (a see-through card without blur is just noise).
+                tint: look.glass == 'all' ? const Color(0x99161618) : const Color(0xFF161618),
+                overImagery: false,
+                shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(32), side: const BorderSide(color: W.hairline)),
+                child: Material(type: MaterialType.transparency, child: Builder(builder: builder)),
+              ),
             ),
           ),
         ),
-      ),
-    );
-  }
-
-  @override
-  Widget buildTransitions(BuildContext context, Animation<double> a, Animation<double> s, Widget child) {
-    final t = CurvedAnimation(parent: a, curve: W.ease, reverseCurve: Curves.easeInCubic);
-    return AnimatedBuilder(
-      animation: t,
-      child: child,
-      builder: (context, child) => FractionalTranslation(
-        translation: Offset((1 - t.value) * 0.6, 0),
-        child: Opacity(opacity: t.value.clamp(0.0, 1.0), child: child),
       ),
     );
   }
@@ -637,8 +618,8 @@ void showSoundSheet(BuildContext context, DeckState s) {
 /// live previews, tap to drop into the largest free area (covering [at]
 /// when given), hold to drag onto the deck. [fits] is no longer used:
 /// sizes are free, anything can be resized after.
-void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits}) =>
-    showPicker(context, state, pageId, at: at);
+void showWidgetGallery(BuildContext context, DeckState state, String pageId, {(int, int)? at, bool Function(CatalogEntry)? fits, Rect? origin}) =>
+    showPicker(context, state, pageId, at: at, origin: origin);
 
 // ---- edit a tile ----------------------------------------------------------------------------------
 

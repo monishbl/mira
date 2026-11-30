@@ -8,7 +8,8 @@ import 'package:flutter/material.dart';
 import 'deck_state.dart';
 import 'feedback.dart';
 import 'theme.dart';
-import 'tiles.dart' show Module, kTile, kMuted;
+import 'morph.dart' show showSheet;
+import 'tiles.dart' show Module, kMuted;
 
 /// The soundboard: one pad per clip (green while it plays), and a stop pad.
 class SoundboardTile extends StatelessWidget {
@@ -211,10 +212,8 @@ class RoutesTile extends StatelessWidget {
 
   void _pick(BuildContext context, String app, RouteStream r) {
     Fb.click();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: kTile,
-      showDragHandle: true,
+    showSheet(
+      context,
       builder: (ctx) => ListenableBuilder(
         listenable: state,
         builder: (ctx, _) {

@@ -105,6 +105,62 @@ List<TileDef>? placeTile(List<TileDef> tiles, String id, int x, int y, int w, in
   _ => (2, 2), // music, lists, notes, AI, glance…
 };
 
+/// The grid shapes the long-press menu offers (iOS-like families).
+const kShapes = [(1, 1), (2, 1), (1, 2), (2, 2), (4, 2), (4, 4)];
+
+/// The sizes a [kind] widget can take on a cols×rows grid: the [kShapes]
+/// at or above its [minSize] that fit the grid, plus its [current] size if
+/// that's an odd one; smallest first.
+List<(int, int)> sizeChoices(String kind, int cols, int rows, (int, int) current) {
+  final (mw, mh) = minSize(kind);
+  final out = [for (final (w, h) in kShapes) if (w >= mw && h >= mh && w <= cols && h <= rows) (w, h)];
+  if (!out.contains(current)) out.add(current);
+  out.sort((a, b) => a.$1 * a.$2 != b.$1 * b.$2 ? (a.$1 * a.$2).compareTo(b.$1 * b.$2) : b.$1.compareTo(a.$1));
+  return out;
+}
+
+/// The size a new widget asks for: the catalog's ([w]×[h]), never below
+/// its kind's [minSize] nor bigger than the grid.
+(int, int) naturalSize(String kind, int w, int h, int cols, int rows) {
+  final (mw, mh) = minSize(kind);
+  return (math.max(w, mw).clamp(1, cols), math.max(h, mh).clamp(1, rows));
+}
+
+/// Where a tap in the picker puts a new [kind] widget of natural size
+/// nw×nh: at that size, covering [at] if given (else the first free spot,
+/// row by row). Doesn't fit: the largest free area (covering [at]) cut to
+/// the natural size, if that's still at least its [minSize]. Null: no room.
+(int, int, int, int)? naturalSpot(List<TileDef> tiles, String kind, int nw, int nh, int cols, int rows, {(int, int)? at}) {
+  if (at == null) {
+    final s = freeSpot(tiles, nw, nh, cols, rows);
+    if (s != null) return (s.$1, s.$2, nw, nh);
+  } else {
+    // Nearest to the tapped cell being its top-left, among spots covering it.
+    (int, int)? best;
+    var bestD = 1 << 30;
+    for (var y = math.max(0, at.$2 - nh + 1); y <= at.$2 && y + nh <= rows; y++) {
+      for (var x = math.max(0, at.$1 - nw + 1); x <= at.$1 && x + nw <= cols; x++) {
+        if (tiles.any((t) => t.overlaps(x, y, nw, nh))) continue;
+        final d = (at.$1 - x) + (at.$2 - y);
+        if (d < bestD) {
+          bestD = d;
+          best = (x, y);
+        }
+      }
+    }
+    if (best != null) return (best.$1, best.$2, nw, nh);
+  }
+  final r = largestFree(tiles, cols, rows, contains: at);
+  if (r == null) return null;
+  final (ax, ay, aw, ah) = r;
+  final (mw, mh) = minSize(kind);
+  final fw = math.min(nw, aw), fh = math.min(nh, ah);
+  if (fw < mw || fh < mh) return null;
+  final x = at == null ? ax : at.$1.clamp(ax, ax + aw - fw);
+  final y = at == null ? ay : at.$2.clamp(ay, ay + ah - fh);
+  return (x, y, fw, fh);
+}
+
 /// [t] one cell smaller along its longer side (the other one when that's at
 /// its minimum), giving up the edge that faces [near] so the room opens
 /// where it's wanted. Null: already at its [minSize].

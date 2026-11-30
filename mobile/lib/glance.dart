@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'deck_state.dart';
 import 'tiles.dart';
 import 'feedback.dart';
+import 'morph.dart' show showSheet;
 
 /// One card in the cover-flow.
 class Cover {
@@ -1346,10 +1347,8 @@ class PlayerCapsule extends StatelessWidget {
     );
   }
 
-  void _mixer(BuildContext context) => showModalBottomSheet(
-    context: context,
-    backgroundColor: kTile,
-    showDragHandle: true,
+  void _mixer(BuildContext context) => showSheet(
+    context,
     builder: (_) => ListenableBuilder(
       listenable: state,
       builder: (context, _) => Padding(

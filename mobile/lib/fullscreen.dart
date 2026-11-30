@@ -11,6 +11,7 @@ import 'package:timezone/timezone.dart' as tz;
 
 import 'deck_state.dart';
 import 'tiles.dart';
+import 'morph.dart' show showSheet;
 
 // ---- clock faces ----------------------------------------------------------------------
 
@@ -201,11 +202,9 @@ Future<void> pickWorldCity(BuildContext context, DeckState state) {
           .toList()
         ..sort((a, b) => cityOf(a).compareTo(cityOf(b)));
   var q = '';
-  return showModalBottomSheet(
-    context: context,
-    backgroundColor: kTile,
-    isScrollControlled: true,
-    showDragHandle: true,
+  return showSheet(
+    context,
+    scrollControlled: true,
     builder: (context) => StatefulBuilder(
       builder: (context, set) {
         final hits = q.isEmpty

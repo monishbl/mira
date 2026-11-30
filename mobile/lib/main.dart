@@ -41,6 +41,7 @@ import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 import 'feedback.dart';
+import 'morph.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -644,6 +645,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    LastTouch.install(); // sheets and menus grow from what was touched
     _life = AppLifecycleListener(
       onHide: AudioOverlay.dismiss, // the phone sleeps / app hides
       // Back in front: ask for the rate this side believes is set (Android
@@ -992,9 +994,13 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
               ),
             ),
           // The left menu: half the screen, over the deck.
+          // Built once here and reused every frame: while it slides, only
+          // its offset, the scrim's alpha and the Offstage/TickerMode flags
+          // change (no rebuild of the menu, no relayout, no repaint of it).
           AnimatedBuilder(
             animation: _menu,
-            builder: (context, _) {
+            child: _menuBody(context),
+            builder: (context, body) {
               final v = _menu.value;
               // Closed: stays built (offstage, asleep) so opening never
               // spends its first frame building the menu.
@@ -1007,7 +1013,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                         offstage: v == 0,
                         child: TickerMode(
                           enabled: v > 0,
-                          child: _menuBody(context, v),
+                          child: body!,
                         ),
                       )
                     : const SizedBox.shrink(),
@@ -1019,7 +1025,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     );
   }
 
-  Widget _menuBody(BuildContext context, double v) {
+  Widget _menuBody(BuildContext context) {
     final layout = state.layout;
     final deck = DeckLayout(
       layout?.form ?? '',
@@ -1041,53 +1047,67 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
               onTap: _closeMenu,
               onHorizontalDragUpdate: drag,
               onHorizontalDragEnd: end,
-              child: ColoredBox(
-                color: Colors.black.withValues(alpha: 0.5 * v),
-                child: const SizedBox.expand(),
+              child: FadeTransition(
+                opacity: _menu,
+                child: const ColoredBox(
+                  color: Color(0x80000000),
+                  child: SizedBox.expand(),
+                ),
               ),
             ),
             Positioned(
-              left: -_menuW * (1 - v),
+              left: 0,
               top: 0,
               bottom: 0,
               width: _menuW,
-              child: GestureDetector(
-                onHorizontalDragUpdate: drag,
-                onHorizontalDragEnd: end,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.6 * v),
-                        blurRadius: 30,
+              // Slides in from the left edge, following _menu (the finger
+              // or its spring); the panel itself is one cached layer.
+              child: AnimatedBuilder(
+                animation: _menu,
+                builder: (context, panel) => Transform.translate(
+                  offset: Offset(-_menuW * (1 - _menu.value), 0),
+                  child: panel,
+                ),
+                child: GestureDetector(
+                  onHorizontalDragUpdate: drag,
+                  onHorizontalDragEnd: end,
+                  child: RepaintBoundary(
+                    child: DecoratedBox(
+                      decoration: const BoxDecoration(
+                        boxShadow: [
+                          BoxShadow(
+                            color: Color(0x99000000),
+                            blurRadius: 30,
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                  child: ListenableBuilder(
-                    listenable: state,
-                    builder: (context, _) => SideMenu(
-                      state: state,
-                      deck: deck,
-                      page: page,
-                      deckSize: _deckSize,
-                      onClose: _closeMenu,
-                      onPage: (i) {
-                        _closeMenu();
-                        pager.animateToPage(
-                          i,
-                          duration: const Duration(milliseconds: 420),
-                          curve: Curves.easeInOutCubic,
-                        );
-                      },
-                      onEdit: () {
-                        _closeMenu();
-                        Fb.click();
-                        state.setEditing(true);
-                      },
-                      onSettings: () {
-                        _closeMenu();
-                        _settings(context);
-                      },
+                      child: ListenableBuilder(
+                        listenable: state,
+                        builder: (context, _) => SideMenu(
+                          state: state,
+                          deck: deck,
+                          page: page,
+                          deckSize: _deckSize,
+                          onClose: _closeMenu,
+                          onPage: (i) {
+                            _closeMenu();
+                            pager.animateToPage(
+                              i,
+                              duration: const Duration(milliseconds: 420),
+                              curve: Curves.easeInOutCubic,
+                            );
+                          },
+                          onEdit: () {
+                            _closeMenu();
+                            Fb.click();
+                            state.setEditing(true);
+                          },
+                          onSettings: () {
+                            _closeMenu();
+                            _settings(context);
+                          },
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -1963,7 +1983,17 @@ class _DeckGridState extends State<DeckGrid>
   /// Resizes [t] in place (or to the nearest spot it fits, or by shrinking
   /// the others); false: no room.
   bool _resizeTo(TileDef t, int w, int h) {
+    final p = _resizePlan(t, w, h);
+    if (p == null) return false;
+    _commit(p);
+    setState(() {});
+    return true;
+  }
+
+  /// Where everyone goes if [t] becomes w×h; null: no room.
+  List<TileDef>? _resizePlan(TileDef t, int w, int h) {
     final l = widget.layout;
+    if (w > l.cols || h > l.rows) return null;
     var p = placeTile(
       widget.page.tiles,
       t.id,
@@ -1999,10 +2029,7 @@ class _DeckGridState extends State<DeckGrid>
       l.cols,
       l.rows,
     );
-    if (p == null) return false;
-    _commit(p);
-    setState(() {});
-    return true;
+    return p;
   }
 
   /// Edit mode: a tap on an empty cell opens the picker for that spot.
@@ -2013,7 +2040,12 @@ class _DeckGridState extends State<DeckGrid>
     final y = (at.dy / (_ch + gap)).floor().within(0, l.rows - 1);
     if (widget.page.tiles.any((t) => t.overlaps(x, y, 1, 1))) return;
     Fb.tick();
-    showWidgetGallery(context, widget.state, widget.page.id, at: (x, y));
+    // The gallery grows out of the tapped cell.
+    final box = context.findRenderObject() as RenderBox?;
+    final cell = box == null || !box.attached
+        ? null
+        : box.localToGlobal(Offset(x * (_cw + gap), y * (_ch + gap))) & Size(_cw, _ch);
+    showWidgetGallery(context, widget.state, widget.page.id, at: (x, y), origin: cell);
   }
 
   static const _controlKinds = {
@@ -2031,10 +2063,10 @@ class _DeckGridState extends State<DeckGrid>
   void _menu(TileDef t, Rect at) {
     final l = widget.layout;
     final others = [for (final p in l.pages) if (p.id != widget.page.id) p];
-    const sizes = [
-      ('Small', 2, 2, Icons.crop_square_rounded),
-      ('Medium', 4, 2, Icons.crop_16_9_rounded),
-      ('Large', 4, 4, Icons.crop_din_rounded),
+    // The sizes it can take, drawn as their grid shapes (dimmed: no room).
+    final shapes = [
+      for (final (w, h) in sizeChoices(t.kind, l.cols, l.rows, (t.w, t.h)))
+        (w, h, (w == t.w && h == t.h) || _resizePlan(t, w, h) != null),
     ];
     showContextMenu(context, at, [
       MenuItem(
@@ -2042,21 +2074,21 @@ class _DeckGridState extends State<DeckGrid>
         Icons.apps_rounded,
         () => widget.state.setEditing(true),
       ),
-      for (final (name, w, h, icon) in sizes)
-        MenuItem(
-          name,
-          icon,
-          () {
-            if (!_resizeTo(t, w, h)) {
-              Fb.bump();
-              showToast(
-                context,
-                'No room for a ${name.toLowerCase()} widget here',
-              );
-            }
-          },
-          selected: t.w == w && t.h == h,
-          enabled: w <= l.cols && h <= l.rows,
+      if (shapes.length > 1)
+        MenuItem.custom(
+          (close) => SizeChoices(
+            shapes: shapes,
+            current: (t.w, t.h),
+            onPick: (w, h) {
+              close();
+              if (w == t.w && h == t.h) return;
+              if (!_resizeTo(t, w, h)) {
+                Fb.bump();
+                showToast(context, 'No room for $w×$h here');
+              }
+            },
+          ),
+          height: SizeChoices.height,
         ),
       if (t.kind == 'Stat')
         for (final e in statStyles.entries)
@@ -2546,8 +2578,9 @@ class _DeckGridState extends State<DeckGrid>
     }
     return AnimatedPositioned(
       key: ValueKey(t.id),
-      duration: active ? Duration.zero : const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
+      // Resizes and make-way moves settle on a spring.
+      duration: active ? Duration.zero : const Duration(milliseconds: 380),
+      curve: kTileSpring,
       left: rect.left,
       top: rect.top,
       width: rect.width,

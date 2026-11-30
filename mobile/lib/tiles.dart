@@ -21,6 +21,7 @@ import 'waudio.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 import 'feedback.dart';
+import 'wsheets.dart' show askText;
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
 // white for "on".
@@ -858,19 +859,7 @@ class NotesTile extends StatelessWidget {
   final DeckState state;
 
   Future<void> _add(BuildContext context, String note) async {
-    final ctl = TextEditingController();
-    final text = await showDialog<String>(
-      context: context,
-      builder: (c) => AlertDialog(
-        backgroundColor: kTile,
-        title: const Text('Add item'),
-        content: TextField(controller: ctl, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, ctl.text), child: const Text('Add')),
-        ],
-      ),
-    );
+    final text = await askText(context, 'Add item', '');
     if (text != null && text.trim().isNotEmpty) state.noteOp({'Add': {'note': note, 'text': text.trim()}});
   }
 
