@@ -164,6 +164,9 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Feed' when (t.metric ?? '').startsWith('desktop:') => desktopFeed(t, s),
     'Feed' => switch (t.metric) {
         'soundboard' => SoundboardTile(tile: t, state: s),
+        'sound:panic' => PanicTile(tile: t, state: s),
+        'sound:sleep' => SleepTile(tile: t, state: s),
+        'sound:duck' => DuckTile(tile: t, state: s),
         'audio:routes' => RoutesTile(tile: t, state: s),
         _ => feedWidget(t, s),
       },
@@ -293,7 +296,7 @@ class _PressTileState extends State<PressTile> {
     }
     final icon = t.icon ?? '';
     // Colour by meaning: a muted mic is orange, a muted speaker red.
-    final tint = icon.contains('mic') || icon.endsWith('_mute') ? W.orange : (icon.contains('volume') ? W.red : Colors.black);
+    final tint = icon == 'panic_mute' || icon.contains('volume') ? W.red : (icon.contains('mic') || icon.endsWith('_mute') ? W.orange : Colors.black);
     return Semantics(
       label: label,
       button: true,
@@ -1009,6 +1012,11 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'obs' => Icons.videocam_rounded,
   'desktop' => Icons.desktop_windows_rounded,
   'soundboard' => Icons.graphic_eq_rounded,
+  'sound' => switch (id) {
+      'sound:panic' => Icons.volume_off_rounded,
+      'sound:sleep' => Icons.bedtime_rounded,
+      _ => Icons.volume_down_rounded,
+    },
   'audio' => Icons.alt_route_rounded,
   'task' => Icons.terminal_rounded,
   'dev' => switch (id) {

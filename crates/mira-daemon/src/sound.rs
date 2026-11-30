@@ -8,8 +8,10 @@
 //!   it, and a remapped source "Mira Mic (soundboard)" on its monitor. The
 //!   user picks that mic in Discord / Zoom / OBS. It all goes away when the
 //!   daemon stops (and stale copies from a crash are removed first).
-//!   Clips play with `pw-play` (WAV, FLAC, Ogg); anything else is decoded
-//!   by `ffmpeg` into `pw-cat`.
+//!   Clips are decoded once by `ffmpeg` (trimmed, 48 kHz s16 stereo) and
+//!   kept in memory, so a tap only starts a `pw-cat` per target and
+//!   writes the PCM: about 50 ms from tap to sound. Long clips (over a
+//!   minute or so) stream from `ffmpeg` instead.
 //! * **Emergency mute.** Mutes every output and microphone and deafens
 //!   Discord (RPC, when connected); again puts back exactly what it changed.
 //! * **Ducking.** While a meeting is on (meetings.rs) or someone speaks in
@@ -25,7 +27,7 @@ use crate::hub::Hub;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -81,7 +83,7 @@ fn duck_level() -> f32 {
     0.3
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Clip {
     /// Lowercase letters, digits, `-` and `_` (used in hotkeys and taps).
     pub id: String,
@@ -94,6 +96,25 @@ pub struct Clip {
     /// A PC hotkey that plays it, e.g. "ctrl+alt+1" (Hyprland only).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hotkey: String,
+    /// The pad's colour on the phone (one of [`CLIP_COLORS`]; empty = plain).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// An emoji (or a short symbol) on the pad.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Trim: play from here (seconds).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub start: f32,
+    /// Trim: stop here (seconds; 0 = the end).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub end: f32,
+}
+
+/// Pad colours the phone knows.
+pub const CLIP_COLORS: &[&str] = &["red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink", "gray"];
+
+fn is_zero(f: &f32) -> bool {
+    *f == 0.0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -110,6 +131,9 @@ pub struct Ducking {
     /// The whole time you're in a Discord voice channel.
     #[serde(default)]
     pub discord_call: bool,
+    /// Set up but switched off (the phone's ducking tile).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
     /// Only these apps (name contains, any case); empty = every app but
     /// the call apps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -135,6 +159,24 @@ impl SoundCfg {
             }
             if !c.hotkey.trim().is_empty() && hypr_combo(&c.hotkey).is_none() {
                 return Err(format!("sound clip `{}`: can't read hotkey `{}`", c.id, c.hotkey));
+            }
+            if !c.color.is_empty() && !CLIP_COLORS.contains(&c.color.as_str()) {
+                return Err(format!("sound clip `{}`: unknown colour `{}`", c.id, c.color));
+            }
+            if c.icon.chars().count() > 8 || c.icon.contains(|ch: char| ch == ';' || ch == '=' || ch.is_control()) {
+                return Err(format!("sound clip `{}`: the icon is one emoji or a short symbol", c.id));
+            }
+            if !(c.start >= 0.0 && c.end >= 0.0 && (c.end == 0.0 || c.end > c.start)) {
+                return Err(format!("sound clip `{}`: the trim end must come after its start", c.id));
+            }
+        }
+        // Two clips on one combo: only one could be bound.
+        let mut combos: HashMap<(u32, String), &str> = HashMap::new();
+        for c in &self.clips {
+            if let Some((_, key, mask)) = hypr_combo(&c.hotkey)
+                && let Some(other) = combos.insert((mask, key.to_lowercase()), &c.name)
+            {
+                return Err(format!("“{}” and “{}” have the same hotkey ({})", other, c.name, c.hotkey.trim()));
             }
         }
         if let Some(d) = &self.ducking
@@ -165,10 +207,21 @@ pub struct SoundState {
     pub panic: bool,
     /// The sleep timer runs out at (unix secs).
     pub sleep_until: Option<u64>,
+    /// …after running this long (secs), and then suspends the PC.
+    pub sleep_secs: u64,
+    pub sleep_suspend: bool,
     /// Apps are ducked right now.
     pub ducked: bool,
     /// "Mira Mic (soundboard)" exists.
     pub mic_ready: bool,
+    /// Clip ids playing on a loop.
+    pub looping: BTreeSet<String>,
+    /// The clip played last (the 1×1 soundboard's "again" pad).
+    pub last: Option<String>,
+    /// Clip id → its length in ms, once known.
+    pub lengths: BTreeMap<String, u64>,
+    /// What emergency mute muted (device names, "Discord").
+    pub panic_muted: Vec<String>,
 }
 
 /// The virtual devices' module indexes.
@@ -187,15 +240,70 @@ struct Saved {
     discord_deafened: bool,
 }
 
+/// One running clip.
+struct Play {
+    clip: String,
+    stop: oneshot::Sender<()>,
+}
+
+/// A clip decoded to 48 kHz s16le stereo.
+struct Pcm {
+    data: Arc<[u8]>,
+}
+
+impl Pcm {
+    fn ms(&self) -> u64 {
+        self.data.len() as u64 * 1000 / BYTES_PER_SEC
+    }
+}
+
+/// 48 kHz × 2 channels × 2 bytes.
+const BYTES_PER_SEC: u64 = 48_000 * 4;
+/// Clips up to this much PCM (~65 s) are kept decoded in memory…
+const PCM_CLIP_MAX: usize = 12 * 1024 * 1024;
+/// …up to this much in all.
+const PCM_TOTAL_MAX: usize = 96 * 1024 * 1024;
+
+/// What a decoded clip depends on: the file (and its mtime) and the trim.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct PcmKey {
+    file: PathBuf,
+    mtime: Option<std::time::SystemTime>,
+    start_ms: u32,
+    end_ms: u32,
+}
+
+impl PcmKey {
+    fn of(c: &Clip) -> Self {
+        let file = PathBuf::from(&c.file);
+        let mtime = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        Self { file, mtime, start_ms: (c.start.max(0.0) * 1000.0) as u32, end_ms: (c.end.max(0.0) * 1000.0) as u32 }
+    }
+}
+
+/// How a clip plays: from memory, or streamed (long) with its length.
+enum Source {
+    Mem(Arc<Pcm>),
+    Stream(Option<u64>),
+}
+
 pub struct Sound {
     pub state: watch::Sender<SoundState>,
     devices: tokio::sync::Mutex<Option<Devices>>,
-    /// Running clips: play id → (clip id, stop).
-    plays: std::sync::Mutex<HashMap<u64, (String, oneshot::Sender<()>)>>,
+    /// Running clips by play id.
+    plays: std::sync::Mutex<HashMap<u64, Play>>,
+    /// Decoded clips; `None` = too long to keep (streamed), with its length.
+    pcm: std::sync::Mutex<HashMap<PcmKey, Result<Arc<Pcm>, Option<u64>>>>,
+    /// The admin panel's preview (speakers only), to stop it.
+    preview: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+    /// Clip id → why its hotkey isn't bound (taken in Hyprland, refused).
+    conflicts: std::sync::Mutex<HashMap<String, String>>,
     next_play: AtomicU64,
     panic: tokio::sync::Mutex<Option<Saved>>,
     /// Cancels the running sleep timer.
     sleep: std::sync::Mutex<Option<oneshot::Sender<()>>>,
+    /// Which sleep timer is the current one.
+    sleep_gen: AtomicU64,
     /// Stream index → (volume before, volume set) for ducked streams.
     ducked: std::sync::Mutex<HashMap<u32, (f32, f32)>>,
     /// Hyprland binds Mira added: "MODS,KEY" → (clip id, the request that
@@ -216,9 +324,13 @@ impl Default for Sound {
             state: watch::Sender::new(SoundState::default()),
             devices: Default::default(),
             plays: Default::default(),
+            pcm: Default::default(),
+            preview: Default::default(),
+            conflicts: Default::default(),
             next_play: AtomicU64::new(1),
             panic: Default::default(),
             sleep: Default::default(),
+            sleep_gen: AtomicU64::new(0),
             ducked: Default::default(),
             binds: Default::default(),
         }
@@ -270,74 +382,149 @@ impl Sound {
         }
     }
 
-    /// Plays clip `id`, or stops it if it's playing.
-    pub async fn play(self: &Arc<Self>, hub: &Arc<Hub>, id: &str) -> Result<()> {
+    /// Plays clip `id`, or stops it if it's playing. `looped`: over and
+    /// over until stopped.
+    pub async fn play(self: &Arc<Self>, hub: &Arc<Hub>, id: &str, looped: bool) -> Result<()> {
         let cfg = hub.config.borrow().integrations.sound.clone();
         let clip = cfg.clip(id).cloned().ok_or_else(|| anyhow!("no sound clip `{id}`"))?;
         if self.stop_clip(id) {
             return Ok(());
         }
         if self.state.borrow().panic {
-            bail!("Everything is muted (emergency mute)");
+            bail!("Everything is muted (emergency mute) — tap it again first");
         }
-        let file = PathBuf::from(&clip.file);
-        if !file.is_file() {
-            bail!("sound file not found: {}", clip.file);
+        if !Path::new(&clip.file).is_file() {
+            bail!("“{}”: the sound file is gone ({})", clip.name, clip.file);
         }
+        let src = self.source(&clip).await.with_context(|| format!("“{}” can't be played", clip.name))?;
         let mut targets = vec![None];
         if cfg.to_mic {
             match self.ensure_mic(hub).await {
                 Ok(()) => targets.push(Some(SB_SINK)),
-                Err(e) => warn!("soundboard mic unavailable, playing on the speakers only: {e:#}"),
+                Err(e) => {
+                    warn!("soundboard mic unavailable, playing on the speakers only: {e:#}");
+                    hub.toast("Mira Mic isn't available — playing on the speakers only");
+                }
             }
         }
-        let children = spawn_players(&file, &clip, &targets)?;
+        let (children, feeder) = spawn_players(&clip, &src, &targets, looped)?;
         let play = self.next_play.fetch_add(1, Ordering::Relaxed);
         let (stop_tx, stop_rx) = oneshot::channel();
-        self.plays.lock().unwrap().insert(play, (id.to_string(), stop_tx));
+        self.plays.lock().unwrap().insert(play, Play { clip: id.to_string(), stop: stop_tx });
+        let len = match &src {
+            Source::Mem(p) => Some(p.ms()),
+            Source::Stream(ms) => *ms,
+        };
         self.state.send_modify(|s| {
             s.playing.insert(id.to_string());
+            if looped {
+                s.looping.insert(id.to_string());
+            }
+            s.last = Some(id.to_string());
+            if let Some(ms) = len {
+                s.lengths.insert(id.to_string(), ms);
+            }
         });
-        let me = self.clone();
-        let id = id.to_string();
+        let (me, hub, id, name) = (self.clone(), hub.clone(), id.to_string(), clip.name.clone());
         tokio::spawn(async move {
-            let mut children = children;
-            let all_done = async {
-                for c in children.iter_mut() {
-                    let _ = c.wait().await;
-                }
-            };
-            tokio::select! {
-                _ = all_done => {}
-                _ = stop_rx => {}
+            let stopped = run_players(children, feeder, stop_rx).await;
+            if let Err(e) = &stopped {
+                warn!(clip = %id, "{e:#}");
+                hub.toast(format!("Couldn't play “{name}” ({e})"));
             }
-            for c in children.iter_mut() {
-                let _ = c.start_kill();
-            }
-            me.plays.lock().unwrap().remove(&play);
-            let still = me.plays.lock().unwrap().values().any(|(c, _)| *c == id);
+            let mut plays = me.plays.lock().unwrap();
+            plays.remove(&play);
+            let still = plays.values().any(|p| p.clip == id);
+            drop(plays);
             if !still {
-                me.state.send_modify(|s| {
-                    s.playing.remove(&id);
-                });
+                me.state.send_if_modified(|s| s.playing.remove(&id) | s.looping.remove(&id));
             }
         });
         Ok(())
     }
 
+    /// The 1×1 pad: the clip played last (or the first one), or a random one.
+    pub async fn play_pick(self: &Arc<Self>, hub: &Arc<Hub>, random: bool) -> Result<()> {
+        let ids: Vec<String> = hub.config.borrow().integrations.sound.clips.iter().map(|c| c.id.clone()).collect();
+        if ids.is_empty() {
+            bail!("No clips yet — add some under Audio in the admin panel");
+        }
+        let id = if random {
+            // Not the one that just played, when there's a choice.
+            let last = self.state.borrow().last.clone();
+            let pool: Vec<&String> = ids.iter().filter(|i| ids.len() == 1 || Some(*i) != last.as_ref()).collect();
+            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) as usize;
+            pool[n % pool.len()].clone()
+        } else {
+            let last = self.state.borrow().last.clone();
+            last.filter(|l| ids.contains(l)).unwrap_or_else(|| ids[0].clone())
+        };
+        self.play(hub, &id, false).await
+    }
+
+    /// How clip `c` plays: decoded in memory (decoding it now if needed), or
+    /// streamed.
+    async fn source(&self, c: &Clip) -> Result<Source> {
+        let key = PcmKey::of(c);
+        if let Some(r) = self.pcm.lock().unwrap().get(&key) {
+            return Ok(match r {
+                Ok(p) => Source::Mem(p.clone()),
+                Err(ms) => Source::Stream(*ms),
+            });
+        }
+        let r = decode(c).await?;
+        let src = match &r {
+            Ok(p) => Source::Mem(p.clone()),
+            Err(ms) => Source::Stream(*ms),
+        };
+        let mut cache = self.pcm.lock().unwrap();
+        let used: usize = cache.values().filter_map(|v| v.as_ref().ok()).map(|p| p.data.len()).sum();
+        let r = match r {
+            Ok(p) if used + p.data.len() > PCM_TOTAL_MAX => Err(Some(p.ms())),
+            r => r,
+        };
+        cache.insert(key, r);
+        Ok(src)
+    }
+
+    /// Decodes the clips ahead of their first tap (and forgets the ones
+    /// gone from the config). Runs after a config change, one at a time.
+    async fn prewarm(&self, clips: &[Clip]) {
+        let keys: Vec<PcmKey> = clips.iter().map(PcmKey::of).collect();
+        self.pcm.lock().unwrap().retain(|k, _| keys.contains(k));
+        let mut lengths = BTreeMap::new();
+        for c in clips {
+            if !Path::new(&c.file).is_file() || !on_path("ffmpeg") {
+                continue;
+            }
+            match self.source(c).await {
+                Ok(Source::Mem(p)) => {
+                    lengths.insert(c.id.clone(), p.ms());
+                }
+                Ok(Source::Stream(Some(ms))) => {
+                    lengths.insert(c.id.clone(), ms);
+                }
+                Ok(Source::Stream(None)) => {}
+                Err(e) => debug!(clip = %c.id, "prewarm: {e:#}"),
+            }
+        }
+        self.state.send_if_modified(|s| std::mem::replace(&mut s.lengths, lengths.clone()) != lengths);
+    }
+
     /// Stops every running copy of clip `id`; false if none was playing.
     fn stop_clip(&self, id: &str) -> bool {
         let mut plays = self.plays.lock().unwrap();
-        let ids: Vec<u64> = plays.iter().filter(|(_, (c, _))| c == id).map(|(k, _)| *k).collect();
+        let ids: Vec<u64> = plays.iter().filter(|(_, p)| p.clip == id).map(|(k, _)| *k).collect();
         for k in &ids {
-            if let Some((_, tx)) = plays.remove(k) {
-                let _ = tx.send(());
+            if let Some(p) = plays.remove(k) {
+                let _ = p.stop.send(());
             }
         }
         drop(plays);
         if !ids.is_empty() {
             self.state.send_modify(|s| {
                 s.playing.remove(id);
+                s.looping.remove(id);
             });
         }
         !ids.is_empty()
@@ -345,21 +532,49 @@ impl Sound {
 
     pub fn stop_all(&self) {
         let plays: Vec<_> = self.plays.lock().unwrap().drain().collect();
-        for (_, (_, tx)) in plays {
-            let _ = tx.send(());
+        for (_, p) in plays {
+            let _ = p.stop.send(());
+        }
+        if let Some(p) = self.preview.lock().unwrap().take() {
+            let _ = p.send(());
         }
         self.state.send_if_modified(|s| {
             let had = !s.playing.is_empty();
             s.playing.clear();
+            s.looping.clear();
             had
         });
     }
 
+    /// The admin panel's preview: `clip` (saved or not) on the speakers
+    /// only, never into the mic. Again (while it plays) stops it.
+    pub async fn preview(self: &Arc<Self>, clip: &Clip) -> Result<bool> {
+        if let Some(p) = self.preview.lock().unwrap().take() {
+            let _ = p.send(());
+            return Ok(false);
+        }
+        if !Path::new(&clip.file).is_file() {
+            bail!("file not found: {}", clip.file);
+        }
+        let src = self.source(clip).await?;
+        let (children, feeder) = spawn_players(clip, &src, &[None], false)?;
+        let (tx, rx) = oneshot::channel();
+        *self.preview.lock().unwrap() = Some(tx);
+        let me = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = run_players(children, feeder, rx).await {
+                warn!("preview: {e:#}");
+            }
+            me.preview.lock().unwrap().take();
+        });
+        Ok(true)
+    }
+
     // ---- emergency mute ----------------------------------------------------------
 
-    /// Mutes everything, or puts it back.
+    /// Mutes everything, or puts it back; says on the phone what it did.
     pub async fn panic_toggle(&self, hub: &Arc<Hub>) -> Result<()> {
-        let audio = hub.audio.as_ref().ok_or_else(|| anyhow!("audio unavailable"))?;
+        let audio = hub.audio.as_ref().ok_or_else(|| anyhow!("Audio control isn't available on this PC"))?;
         let mut saved = self.panic.lock().await;
         if let Some(s) = saved.take() {
             for t in &s.unmuted {
@@ -372,32 +587,49 @@ impl Sound {
                     warn!("Discord undeafen: {e:#}");
                 }
             }
-            self.state.send_modify(|st| st.panic = false);
+            self.state.send_modify(|st| {
+                st.panic = false;
+                st.panic_muted.clear();
+            });
             info!("emergency mute off");
+            hub.toast("Sound is back");
             return Ok(());
         }
         self.stop_all();
         let st = hub.audio_state();
         let mut s = Saved::default();
+        let mut what = Vec::new();
         for d in st.outputs.iter().chain(&st.inputs) {
-            if d.mute {
+            // Mira's own virtual devices aren't worth naming (or muting:
+            // the soundboard mic follows the real one anyway).
+            if d.mute || d.id.starts_with("out:mira_") || d.id.starts_with("in:mira_") {
                 continue;
             }
             match audio.set_mute(&d.id, Some(true)).await {
-                Ok(()) => s.unmuted.push(d.id.clone()),
+                Ok(()) => {
+                    s.unmuted.push(d.id.clone());
+                    what.push(d.label.clone());
+                }
                 Err(e) => warn!(%e, id = %d.id, "emergency mute"),
             }
         }
         let ds = hub.discord.state.borrow().clone();
         if ds.connected() && !ds.deaf {
             match hub.discord.rpc(DiscordAct::Deafen).await {
-                Ok(()) => s.discord_deafened = true,
+                Ok(()) => {
+                    s.discord_deafened = true;
+                    what.push("Discord".into());
+                }
                 Err(e) => warn!("Discord deafen: {e:#}"),
             }
         }
         info!(muted = s.unmuted.len(), discord = s.discord_deafened, "emergency mute on");
+        hub.toast(if what.is_empty() { "Already silent — nothing to mute".to_string() } else { format!("Muted {} · tap again to undo", what.join(", ")) });
         *saved = Some(s);
-        self.state.send_modify(|st| st.panic = true);
+        self.state.send_modify(|st| {
+            st.panic = true;
+            st.panic_muted = what;
+        });
         Ok(())
     }
 
@@ -405,24 +637,51 @@ impl Sound {
 
     /// Starts the timer, or cancels the running one.
     pub fn sleep_toggle(self: &Arc<Self>, hub: &Arc<Hub>, minutes: u32, suspend: bool) {
-        if let Some(cancel) = self.sleep.lock().unwrap().take() {
-            let _ = cancel.send(());
-            return;
+        if !self.sleep_cancel() {
+            self.sleep_start(hub, minutes, suspend);
         }
+    }
+
+    /// Cancels the running timer; false if none ran.
+    pub fn sleep_cancel(&self) -> bool {
+        match self.sleep.lock().unwrap().take() {
+            Some(c) => {
+                let _ = c.send(());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// (Re)starts the timer for `minutes`.
+    pub fn sleep_start(self: &Arc<Self>, hub: &Arc<Hub>, minutes: u32, suspend: bool) {
+        self.sleep_cancel();
         if minutes == 0 {
             return;
         }
         let minutes = minutes.min(24 * 60);
         let (tx, rx) = oneshot::channel();
         *self.sleep.lock().unwrap() = Some(tx);
-        let until = crate::unix_now() + u64::from(minutes) * 60;
-        self.state.send_modify(|s| s.sleep_until = Some(until));
+        let total = u64::from(minutes) * 60;
+        let until = crate::unix_now() + total;
+        let generation = self.next_play.fetch_add(1, Ordering::Relaxed);
+        self.sleep_gen.store(generation, Ordering::Relaxed);
+        self.state.send_modify(|s| {
+            s.sleep_until = Some(until);
+            s.sleep_secs = total;
+            s.sleep_suspend = suspend;
+        });
         info!(minutes, suspend, "sleep timer on");
         let (me, hub) = (self.clone(), hub.clone());
         tokio::spawn(async move {
-            let done = sleep_run(&hub, Duration::from_secs(u64::from(minutes) * 60), rx).await;
-            me.sleep.lock().unwrap().take();
-            me.state.send_modify(|s| s.sleep_until = None);
+            let done = sleep_run(&hub, Duration::from_secs(total), rx).await;
+            // A newer timer may have replaced this one meanwhile.
+            if me.sleep_gen.load(Ordering::Relaxed) == generation {
+                if done {
+                    me.sleep.lock().unwrap().take();
+                }
+                me.state.send_modify(|s| s.sleep_until = None);
+            }
             if done && suspend {
                 info!("sleep timer: suspending");
                 if let Err(e) = Command::new("systemctl").arg("suspend").status().await {
@@ -430,6 +689,24 @@ impl Sound {
                 }
             }
         });
+    }
+
+    // ---- ducking -------------------------------------------------------------------
+
+    /// The phone's ducking tile: on ↔ off (set up with defaults the first
+    /// time).
+    pub fn duck_toggle(&self, hub: &Hub) -> Result<bool> {
+        let mut on = false;
+        hub.update_config(|c| {
+            let s = &mut c.integrations.sound;
+            match &mut s.ducking {
+                Some(d) => d.off = !d.off,
+                None => s.ducking = Some(serde_json::from_value(serde_json::json!({})).expect("ducking defaults")),
+            }
+            on = s.ducking.as_ref().is_some_and(|d| !d.off);
+            true
+        })?;
+        Ok(on)
     }
 
     // ---- routing -----------------------------------------------------------------
@@ -576,36 +853,78 @@ async fn unload_stale() {
     }
 }
 
-/// Containers `pw-play` reads itself (libsndfile).
-fn native(file: &Path) -> bool {
-    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    matches!(ext.as_str(), "wav" | "flac" | "ogg" | "oga" | "w64" | "aiff" | "aif")
+/// ffmpeg's arguments to decode `c` (trimmed) to 48 kHz s16le stereo on
+/// stdout. `looped` (streamed clips): over and over, from the trim start.
+fn ffmpeg_args(c: &Clip, looped: bool) -> Vec<String> {
+    let mut a: Vec<String> = ["-nostdin", "-loglevel", "error"].map(String::from).to_vec();
+    if looped {
+        a.extend(["-stream_loop".into(), "-1".into()]);
+    }
+    if c.start > 0.0 {
+        a.extend(["-ss".into(), format!("{:.3}", c.start)]);
+    }
+    a.extend(["-i".into(), c.file.clone()]);
+    if c.end > 0.0 && !looped {
+        a.extend(["-t".into(), format!("{:.3}", c.end - c.start)]);
+    }
+    a.extend(["-f", "s16le", "-ac", "2", "-ar", "48000", "-"].map(String::from));
+    a
 }
 
-/// Starts the players of one clip: one per target (None = the default
-/// output). Each dies with the daemon.
-fn spawn_players(file: &Path, clip: &Clip, targets: &[Option<&str>]) -> Result<Vec<Child>> {
+/// Decodes `c` to PCM: `Ok` = small enough to keep in memory; `Err(length
+/// in ms, if known)` = too long, streamed when it plays.
+async fn decode(c: &Clip) -> Result<Result<Arc<Pcm>, Option<u64>>> {
+    use tokio::io::AsyncReadExt;
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(ffmpeg_args(c, false)).stdin(Stdio::null()).stdout(Stdio::piped());
+    let mut child = spawn_helper(cmd).context("ffmpeg is needed to play sounds")?;
+    let mut out = child.stdout.take().context("ffmpeg has no output")?;
+    let mut buf = Vec::with_capacity(256 * 1024);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = out.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() + n > PCM_CLIP_MAX {
+            let _ = child.start_kill();
+            let ms = probe_ms(&c.file).await.map(|ms| {
+                let end = if c.end > 0.0 { ms.min((c.end * 1000.0) as u64) } else { ms };
+                end.saturating_sub((c.start * 1000.0) as u64)
+            });
+            return Ok(Err(ms));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    if !child.wait().await?.success() || buf.is_empty() {
+        bail!("ffmpeg couldn't decode it — is it an audio file?");
+    }
+    Ok(Ok(Arc::new(Pcm { data: buf.into() })))
+}
+
+/// A file's length in ms (ffprobe).
+async fn probe_ms(file: &str) -> Option<u64> {
+    let o = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(file)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    let secs: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().ok()?;
+    Some((secs * 1000.0) as u64)
+}
+
+/// Starts one `pw-cat` per target (None = the default output) and what
+/// feeds them: the PCM from memory, or an `ffmpeg` decoding as it goes
+/// (one of the children then). Each dies with the daemon.
+fn spawn_players(clip: &Clip, src: &Source, targets: &[Option<&str>], looped: bool) -> Result<(Vec<Child>, tokio::task::JoinHandle<()>)> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let name: String = clip.name.chars().filter(|c| *c != '"' && *c != '\\' && !c.is_control()).collect();
     let props = format!("{{ application.name = \"{APP_NAME}\" media.name = \"{name}\" }}");
     let vol = format!("{:.3}", clip.volume.clamp(0.0, 1.5));
     let mut out = Vec::new();
-    if native(file) {
-        for t in targets {
-            let mut cmd = Command::new("pw-play");
-            cmd.arg("--volume").arg(&vol).arg("-P").arg(&props).arg("--media-role").arg("Game");
-            if let Some(t) = t {
-                cmd.arg("--target").arg(t);
-            }
-            cmd.arg(file).stdin(Stdio::null()).stdout(Stdio::null());
-            out.push(spawn_helper(cmd).context("starting pw-play")?);
-        }
-        return Ok(out);
-    }
-    // Decode once with ffmpeg, then copy the PCM to one pw-cat per target.
-    let mut dec = Command::new("ffmpeg");
-    dec.args(["-nostdin", "-loglevel", "error", "-i"]).arg(file).args(["-f", "s16le", "-ac", "2", "-ar", "48000", "-"]);
-    dec.stdin(Stdio::null()).stdout(Stdio::piped());
-    let mut dec = spawn_helper(dec).context("starting ffmpeg (needed for this file type)")?;
     let mut sinks = Vec::new();
     for t in targets {
         let mut cmd = Command::new("pw-cat");
@@ -618,30 +937,85 @@ fn spawn_players(file: &Path, clip: &Clip, targets: &[Option<&str>]) -> Result<V
             cmd.arg("--target").arg(t);
         }
         cmd.arg("-").stdin(Stdio::piped()).stdout(Stdio::null());
-        let mut c = spawn_helper(cmd).context("starting pw-cat")?;
+        let mut c = spawn_helper(cmd).context("starting pw-cat (PipeWire's player)")?;
         sinks.extend(c.stdin.take());
         out.push(c);
     }
-    let mut pcm = dec.stdout.take().context("ffmpeg has no output")?;
-    tokio::spawn(async move {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut buf = vec![0u8; 16 * 1024];
-        while let Ok(n) = pcm.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            let mut alive = false;
-            for s in sinks.iter_mut() {
-                alive |= s.write_all(&buf[..n]).await.is_ok();
-            }
-            if !alive {
-                break;
-            }
+    let feeder = match src {
+        Source::Mem(p) => {
+            let data = p.data.clone();
+            tokio::spawn(async move {
+                loop {
+                    for chunk in data.chunks(16 * 1024) {
+                        let mut alive = false;
+                        for s in sinks.iter_mut() {
+                            alive |= s.write_all(chunk).await.is_ok();
+                        }
+                        if !alive {
+                            return;
+                        }
+                    }
+                    if !looped {
+                        return;
+                    }
+                }
+                // Dropping the pipes ends the players once they've played it out.
+            })
         }
-        // Dropping the pipes ends the players once they've played it out.
-    });
-    out.push(dec);
-    Ok(out)
+        Source::Stream(_) => {
+            let mut dec = Command::new("ffmpeg");
+            dec.args(ffmpeg_args(clip, looped)).stdin(Stdio::null()).stdout(Stdio::piped());
+            let mut dec = spawn_helper(dec).context("starting ffmpeg (needed for this file)")?;
+            let mut pcm = dec.stdout.take().context("ffmpeg has no output")?;
+            out.push(dec);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                while let Ok(n) = pcm.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut alive = false;
+                    for s in sinks.iter_mut() {
+                        alive |= s.write_all(&buf[..n]).await.is_ok();
+                    }
+                    if !alive {
+                        break;
+                    }
+                }
+            })
+        }
+    };
+    Ok((out, feeder))
+}
+
+/// Waits for a clip's players to finish or `stop`. An error: a player
+/// failed on its own (not stopped).
+async fn run_players(mut children: Vec<Child>, feeder: tokio::task::JoinHandle<()>, stop: oneshot::Receiver<()>) -> Result<()> {
+    let mut failed = None;
+    let stopped = {
+        let all = async {
+            for c in children.iter_mut() {
+                if let Ok(st) = c.wait().await
+                    && !st.success()
+                    && failed.is_none()
+                {
+                    failed = Some(st);
+                }
+            }
+        };
+        tokio::select! {
+            _ = all => false,
+            _ = stop => true,
+        }
+    };
+    feeder.abort();
+    for c in children.iter_mut() {
+        let _ = c.start_kill();
+    }
+    match failed {
+        Some(st) if !stopped => Err(anyhow!("the player stopped: {st}")),
+        _ => Ok(()),
+    }
 }
 
 /// Starts a helper (stdin/stdout as the caller set them, else none) that
@@ -669,6 +1043,8 @@ pub struct Stream {
     pub title: String,
     pub sink: u32,
     pub volume: f32,
+    /// An icon theme name or the binary ("firefox"), for the phone.
+    pub icon: String,
 }
 
 fn stream_of(v: &Value) -> Option<Stream> {
@@ -682,6 +1058,7 @@ fn stream_of(v: &Value) -> Option<Stream> {
         title: p["media.name"].as_str().unwrap_or_default().to_string(),
         sink: v["sink"].as_u64().map_or(u32::MAX, |s| s as u32),
         volume,
+        icon: p["application.icon_name"].as_str().or_else(|| p["application.process.binary"].as_str()).unwrap_or_default().to_string(),
     })
 }
 
@@ -794,6 +1171,7 @@ async fn sleep_run(hub: &Arc<Hub>, total: Duration, mut cancel: oneshot::Receive
 
 pub fn spawn(hub: Arc<Hub>) {
     spawn_feeds(hub.clone());
+    spawn_prewarm(hub.clone());
     spawn_ducking(hub.clone());
     spawn_mic_follow(hub.clone());
     spawn_hotkeys(hub.clone());
@@ -803,12 +1181,47 @@ pub fn spawn(hub: Arc<Hub>) {
         Arc::new(move |tap: String| {
             let hub = h.clone();
             Box::pin(async move {
+                let sb = &hub.sound;
                 match tap.as_str() {
-                    "stop" => hub.sound.stop_all(),
-                    t => match t.strip_prefix("play:") {
-                        Some(id) => hub.sound.play(&hub, id).await?,
-                        None => bail!("unknown soundboard tap"),
+                    "stop" => sb.stop_all(),
+                    "last" => sb.play_pick(&hub, false).await?,
+                    "random" => sb.play_pick(&hub, true).await?,
+                    t => match (t.strip_prefix("play:"), t.strip_prefix("loop:")) {
+                        (Some(id), _) => sb.play(&hub, id, false).await?,
+                        (_, Some(id)) => sb.play(&hub, id, true).await?,
+                        _ => bail!("unknown soundboard tap"),
                     },
+                }
+                Ok(())
+            })
+        }),
+    );
+    let h = hub.clone();
+    hub.on_feed_tap(
+        "sound:",
+        Arc::new(move |tap: String| {
+            let hub = h.clone();
+            Box::pin(async move {
+                let sb = &hub.sound;
+                match tap.as_str() {
+                    "panic" => sb.panic_toggle(&hub).await?,
+                    "duck" => {
+                        let on = sb.duck_toggle(&hub)?;
+                        hub.toast(if on { "Ducking on: other apps get quieter during calls" } else { "Ducking off" });
+                    }
+                    "sleep:cancel" => {
+                        sb.sleep_cancel();
+                    }
+                    t => {
+                        // "sleep:<minutes>" or "sleep:<minutes>:suspend"
+                        let rest = t.strip_prefix("sleep:").ok_or_else(|| anyhow!("unknown audio tap"))?;
+                        let (min, suspend) = match rest.split_once(':') {
+                            Some((m, "suspend")) => (m, true),
+                            _ => (rest, false),
+                        };
+                        let min: u32 = min.parse().context("bad sleep time")?;
+                        sb.sleep_start(&hub, min, suspend);
+                    }
                 }
                 Ok(())
             })
@@ -823,27 +1236,49 @@ pub fn spawn(hub: Arc<Hub>) {
                 let (idx, sink) = rest.split_once(':').ok_or_else(|| anyhow!("bad routing tap"))?;
                 let idx: u32 = idx.parse().context("bad stream")?;
                 let sink = sink.strip_prefix("out:").unwrap_or(sink);
-                mira_platform::audio::pulse::move_stream(idx, sink).await.map_err(|e| anyhow!("{e}"))
+                mira_platform::audio::pulse::move_stream(idx, sink).await.map_err(|e| anyhow!("Couldn't move it: {e}"))
             })
         }),
     );
 }
 
-/// The soundboard and routing feeds, rebuilt only when what they show
-/// changes.
+/// Decodes the clips in the background whenever the clip list changes, so
+/// the first tap is as quick as the rest.
+fn spawn_prewarm(hub: Arc<Hub>) {
+    tokio::spawn(async move {
+        let mut cfg_rx = hub.config.subscribe();
+        let mut last: Option<Vec<Clip>> = None;
+        loop {
+            let clips = cfg_rx.borrow_and_update().integrations.sound.clips.clone();
+            if last.as_ref() != Some(&clips) {
+                hub.sound.prewarm(&clips).await;
+                last = Some(clips);
+            }
+            if cfg_rx.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// The soundboard, emergency mute, sleep timer, ducking and routing feeds,
+/// rebuilt only when what they show changes.
 fn spawn_feeds(hub: Arc<Hub>) {
-    // Soundboard: the clips and which are playing.
     let h = hub.clone();
     tokio::spawn(async move {
         let mut cfg_rx = h.config.subscribe();
         let mut st_rx = h.sound.state.subscribe();
         loop {
-            let feed = {
+            let (sb, panic, sleep, duck) = {
                 let cfg = cfg_rx.borrow_and_update();
                 let st = st_rx.borrow_and_update();
-                soundboard_feed(&cfg.integrations.sound, &st)
+                let sound = &cfg.integrations.sound;
+                (soundboard_feed(sound, &st), panic_feed(&st), sleep_feed(&st), duck_feed(sound, &st))
             };
-            h.set_feed("soundboard", feed);
+            h.set_feed("soundboard", sb);
+            h.set_feed("sound:panic", panic);
+            h.set_feed("sound:sleep", sleep);
+            h.set_feed("sound:duck", duck);
             tokio::select! {
                 r = cfg_rx.changed() => if r.is_err() { return },
                 r = st_rx.changed() => if r.is_err() { return },
@@ -882,6 +1317,9 @@ fn spawn_feeds(hub: Arc<Hub>) {
     });
 }
 
+/// Per-pad details for the phone, as `key=value;…` in an item's
+/// `trailing`: `color`, `icon`, `ms` (length), `loop=1`, `last=1` (played
+/// last), `mic=1` (also goes into Mira Mic).
 pub fn soundboard_feed(cfg: &SoundCfg, st: &SoundState) -> mira_proto::Feed {
     mira_proto::Feed {
         title: "Soundboard".into(),
@@ -895,15 +1333,97 @@ pub fn soundboard_feed(cfg: &SoundCfg, st: &SoundState) -> mira_proto::Feed {
         items: cfg
             .clips
             .iter()
-            .map(|c| mira_proto::FeedItem {
-                title: c.name.clone(),
-                sub: c.hotkey.clone(),
-                trailing: String::new(),
-                accent: if st.playing.contains(&c.id) { "green" } else { "" }.into(),
-                tap: Some(format!("play:{}", c.id)),
-                image: None,
+            .map(|c| {
+                let mut meta = Vec::new();
+                if !c.color.is_empty() {
+                    meta.push(format!("color={}", c.color));
+                }
+                if !c.icon.is_empty() {
+                    meta.push(format!("icon={}", c.icon));
+                }
+                if let Some(ms) = st.lengths.get(&c.id) {
+                    meta.push(format!("ms={ms}"));
+                }
+                if st.looping.contains(&c.id) {
+                    meta.push("loop=1".into());
+                }
+                if st.last.as_deref() == Some(c.id.as_str()) {
+                    meta.push("last=1".into());
+                }
+                if cfg.to_mic {
+                    meta.push("mic=1".into());
+                }
+                mira_proto::FeedItem {
+                    title: c.name.clone(),
+                    sub: c.hotkey.clone(),
+                    trailing: meta.join(";"),
+                    accent: if st.playing.contains(&c.id) { "green" } else { "" }.into(),
+                    tap: Some(format!("play:{}", c.id)),
+                    image: None,
+                }
             })
             .collect(),
+    }
+}
+
+/// Emergency mute: status "on" / "", one item per thing it muted.
+pub fn panic_feed(st: &SoundState) -> mira_proto::Feed {
+    mira_proto::Feed {
+        title: "Mute everything".into(),
+        status: if st.panic { "on".into() } else { String::new() },
+        items: st
+            .panic_muted
+            .iter()
+            .map(|m| mira_proto::FeedItem { title: m.clone(), tap: Some("panic".into()), ..Default::default() })
+            .collect(),
+    }
+}
+
+/// The sleep timer: status "on" / ""; while on, one item with
+/// `until=<unix secs>;secs=<total>;suspend=0|1` in `trailing`.
+pub fn sleep_feed(st: &SoundState) -> mira_proto::Feed {
+    mira_proto::Feed {
+        title: "Sleep timer".into(),
+        status: if st.sleep_until.is_some() { "on".into() } else { String::new() },
+        items: st
+            .sleep_until
+            .map(|until| mira_proto::FeedItem {
+                title: "Sleep timer".into(),
+                trailing: format!("until={until};secs={};suspend={}", st.sleep_secs, u8::from(st.sleep_suspend)),
+                tap: Some("sleep:cancel".into()),
+                ..Default::default()
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Ducking: status "ducking" (right now) / "on" / "off"; one item saying
+/// when and how much.
+pub fn duck_feed(cfg: &SoundCfg, st: &SoundState) -> mira_proto::Feed {
+    let d = cfg.ducking.as_ref().filter(|d| !d.off);
+    let status = match d {
+        Some(_) if st.ducked => "ducking",
+        Some(_) => "on",
+        None => "off",
+    };
+    let when = cfg.ducking.as_ref().map(|d| {
+        let mut w = Vec::new();
+        if d.meeting {
+            w.push("meetings");
+        }
+        if d.discord_call {
+            w.push("Discord calls");
+        } else if d.discord_speaking {
+            w.push("Discord voice");
+        }
+        (if w.is_empty() { "never (pick when in the admin panel)".to_string() } else { w.join(" · ") }, format!("{}%", (d.level * 100.0).round()))
+    });
+    let (sub, level) = when.unwrap_or_else(|| ("meetings · Discord voice".into(), "30%".into()));
+    mira_proto::Feed {
+        title: "Ducking".into(),
+        status: status.into(),
+        items: vec![mira_proto::FeedItem { title: "Ducking".into(), sub, trailing: level, tap: Some("duck".into()), ..Default::default() }],
     }
 }
 
@@ -925,7 +1445,8 @@ async fn routes_feed() -> mira_proto::Feed {
                 accent: String::new(),
                 // The phone adds the chosen output: "move:<index>:<sink>".
                 tap: Some(format!("stream:{}:{sink}", s.index)),
-                image: None,
+                // Its icon from the icon theme (the app dock's).
+                image: (!s.icon.is_empty()).then(|| format!("icon:{}", s.icon)),
             }
         })
         .collect();
@@ -977,7 +1498,7 @@ fn spawn_ducking(hub: Arc<Hub>) {
         let mut streams_rx = mira_platform::audio::pulse::stream_changes();
         let mut hold: Option<tokio::time::Instant> = None;
         loop {
-            let cfg = cfg_rx.borrow_and_update().integrations.sound.ducking.clone();
+            let cfg = cfg_rx.borrow_and_update().integrations.sound.ducking.clone().filter(|d| !d.off);
             let meeting = meet_rx.borrow_and_update().clone();
             let discord = disc_rx.borrow_and_update().clone();
             let trigger = cfg.as_ref().is_some_and(|d| duck_wanted(d, meeting.app.is_some(), &discord));
@@ -1129,14 +1650,25 @@ fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
             binds.remove(&spec);
         }
     }
-    // What's bound already (the user's own binds, which we never touch).
-    let taken: Vec<(u32, String)> = mira_platform::focus::hyprland_command("j/binds")
+    // What's bound already (the user's own binds, which we never touch),
+    // and what each does, to say why a hotkey is skipped.
+    let taken: Vec<(u32, String, String)> = mira_platform::focus::hyprland_command("j/binds")
         .and_then(|r| serde_json::from_str::<Value>(&r).ok())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .iter()
-        .map(|b| (b["modmask"].as_u64().unwrap_or(0) as u32, b["key"].as_str().unwrap_or_default().to_lowercase()))
+        .map(|b| {
+            let what = match (b["description"].as_str(), b["dispatcher"].as_str(), b["arg"].as_str()) {
+                (Some(d), _, _) if !d.is_empty() => d.to_string(),
+                (_, Some(d), Some(a)) if !a.is_empty() => format!("{d} {a}"),
+                (_, Some(d), _) => d.to_string(),
+                _ => String::new(),
+            };
+            (b["modmask"].as_u64().unwrap_or(0) as u32, b["key"].as_str().unwrap_or_default().to_lowercase(), what)
+        })
         .collect();
+    let mut conflicts = hub.sound.conflicts.lock().unwrap();
+    conflicts.retain(|id, _| clips.iter().any(|c| c.id == *id && !c.hotkey.trim().is_empty()));
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or_else(|_| "mirad".into());
     let admin = ADMIN.get().copied().unwrap_or_else(|| ([127, 0, 0, 1], 7700).into());
     for c in clips {
@@ -1145,8 +1677,13 @@ fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
         if binds.contains_key(&spec) || want.get(&spec) != Some(&c.id) {
             continue;
         }
-        if taken.iter().any(|(m, k)| *m == mask && *k == key.to_lowercase()) {
+        if let Some((_, _, what)) = taken.iter().find(|(m, k, _)| *m == mask && *k == key.to_lowercase()) {
             warn!(hotkey = %c.hotkey, "soundboard hotkey already bound in Hyprland; skipped");
+            let what: String = what.chars().take(80).collect();
+            conflicts.insert(
+                c.id.clone(),
+                if what.is_empty() { "already used in your Hyprland config".into() } else { format!("already used in your Hyprland config ({what})") },
+            );
             continue;
         }
         let exec = format!("'{}' --admin {admin} sound {}", exe.replace('\'', ""), c.id);
@@ -1161,12 +1698,14 @@ fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
                     Some(r) if r.trim() == "true" => Some(unbind),
                     r => {
                         warn!(?r, hotkey = %c.hotkey, "Hyprland refused the soundboard hotkey");
+                        conflicts.insert(c.id.clone(), "Hyprland refused it".into());
                         None
                     }
                 }
             }
         };
         if let Some(unbind) = res {
+            conflicts.remove(&c.id);
             binds.insert(spec, (c.id.clone(), unbind));
         }
     }
@@ -1240,29 +1779,15 @@ pub fn catalog_items(cfg: &SoundCfg) -> Vec<crate::catalog::Item> {
     let feed = |f: &str| TileKind::Feed { feed: f.into() };
     let mut v = vec![
         item("feed:soundboard:4x3".into(), "Soundboard", 4, 3, tile("Soundboard", None, feed("soundboard"), None, None)),
+        item("feed:soundboard:2x2".into(), "Soundboard (small)", 2, 2, tile("Soundboard", None, feed("soundboard"), None, None)),
+        item("feed:soundboard:1x1".into(), "Soundboard: play again", 1, 1, tile("Soundboard", None, feed("soundboard"), None, None)),
         item("sound:stop".into(), "Stop sounds", 1, 1, tile("Stop sounds", Some("stop"), TileKind::Button, None, Some(Action::SoundStop))),
-        item(
-            "sound:panic".into(),
-            "Mute everything (emergency)",
-            1,
-            1,
-            // Not "mic_off": the phone draws mic-icon toggles as the PC microphone.
-            tile("Mute all", Some("panic_mute"), TileKind::Toggle, Some("sound:panic".into()), Some(Action::PanicMute)),
-        ),
-        item(
-            "sound:sleep:30".into(),
-            "Sleep timer (30 min)",
-            1,
-            1,
-            tile("Sleep 30m", Some("bedtime"), TileKind::Toggle, Some("sound:sleep".into()), Some(Action::SleepTimer { minutes: 30, suspend: false })),
-        ),
-        item(
-            "sound:sleep:60:suspend".into(),
-            "Sleep timer (1 h, then suspend)",
-            1,
-            1,
-            tile("Sleep 1h", Some("bedtime"), TileKind::Toggle, Some("sound:sleep".into()), Some(Action::SleepTimer { minutes: 60, suspend: true })),
-        ),
+        // Pebbles with their own state: what's muted, time left, ducking now.
+        item("feed:sound:panic:1x1".into(), "Mute everything (emergency)", 1, 1, tile("Mute all", None, feed("sound:panic"), None, None)),
+        item("feed:sound:panic:2x1".into(), "Mute everything (wide)", 2, 1, tile("Mute all", None, feed("sound:panic"), None, None)),
+        item("feed:sound:sleep:2x2".into(), "Sleep timer", 2, 2, tile("Sleep timer", None, feed("sound:sleep"), None, None)),
+        item("feed:sound:sleep:1x1".into(), "Sleep timer (small)", 1, 1, tile("Sleep", None, feed("sound:sleep"), None, None)),
+        item("feed:sound:duck:2x1".into(), "Ducking on/off", 2, 1, tile("Ducking", None, feed("sound:duck"), None, None)),
         item("feed:audio:routes:4x3".into(), "App audio outputs", 4, 3, tile("App audio", None, feed("audio:routes"), None, None)),
     ];
     for c in &cfg.clips {
@@ -1289,6 +1814,7 @@ pub fn routes() -> axum::Router<Arc<crate::AppState>> {
     axum::Router::new()
         .route("/api/sound", get(api_get).put(api_put))
         .route("/api/sound/mic", post(api_mic))
+        .route("/api/sound/preview", post(api_preview))
         .route("/api/sound/upload", post(api_upload).layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)))
 }
 
@@ -1314,6 +1840,8 @@ async fn api_get(axum::extract::State(st): St) -> axum::Json<Value> {
         "mic_label": SB_MIC_LABEL,
         "hyprland": mira_platform::focus::hyprland_reloads().is_some(),
         "hotkeys": hub.sound.binds.lock().unwrap().values().map(|(c, _)| c.clone()).collect::<Vec<_>>(),
+        "hotkey_conflicts": hub.sound.conflicts.lock().unwrap().clone(),
+        "colors": CLIP_COLORS,
     }))
 }
 
@@ -1336,6 +1864,16 @@ async fn api_mic(axum::extract::State(st): St) -> axum::response::Response {
     use axum::response::IntoResponse;
     match st.hub.sound.ensure_mic(&st.hub).await {
         Ok(()) => axum::Json(serde_json::json!({ "ok": true, "mic": SB_MIC_LABEL })).into_response(),
+        Err(e) => api_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
+    }
+}
+
+/// Plays a clip (saved or not, as sent) on the PC's speakers only; again
+/// while it plays stops it.
+async fn api_preview(axum::extract::State(st): St, axum::Json(clip): axum::Json<Clip>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match st.hub.sound.preview(&clip).await {
+        Ok(playing) => axum::Json(serde_json::json!({ "playing": playing })).into_response(),
         Err(e) => api_err(axum::http::StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")),
     }
 }
@@ -1542,6 +2080,90 @@ mod tests {
         assert_eq!(f.items[0].sub, "ctrl+1");
         assert_eq!((f.items[0].accent.as_str(), f.items[1].accent.as_str()), ("", "green"));
         assert_eq!(f.status, "Playing");
+        assert_eq!(f.items[0].trailing, "mic=1");
+    }
+
+    #[test]
+    fn pads_carry_colour_icon_length_and_loop() {
+        let cfg: SoundCfg = serde_json::from_value(serde_json::json!({
+            "to_mic": false,
+            "clips": [{"id": "a", "name": "A", "file": "/x.wav", "color": "purple", "icon": "🎺"}, {"id": "b", "name": "B", "file": "/y.wav"}]
+        }))
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+        let st = SoundState {
+            playing: ["a".to_string()].into(),
+            looping: ["a".to_string()].into(),
+            last: Some("a".into()),
+            lengths: [("a".to_string(), 2400)].into(),
+            ..Default::default()
+        };
+        let f = soundboard_feed(&cfg, &st);
+        assert_eq!(f.items[0].trailing, "color=purple;icon=🎺;ms=2400;loop=1;last=1");
+        assert_eq!(f.items[1].trailing, "");
+        // Old configs (no colour, icon, trim) read and write as before.
+        assert_eq!(serde_json::to_value(&cfg.clips[1]).unwrap(), serde_json::json!({"id": "b", "name": "B", "file": "/y.wav", "volume": 1.0}));
+    }
+
+    #[test]
+    fn clip_extras_validate() {
+        let ok = |c: serde_json::Value| serde_json::from_value::<SoundCfg>(serde_json::json!({ "clips": c })).unwrap().validate();
+        let clip = |extra: serde_json::Value| {
+            let mut c = serde_json::json!({"id": "a", "name": "A", "file": "/x.wav"});
+            c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            c
+        };
+        assert!(ok(serde_json::json!([clip(serde_json::json!({"color": "chartreuse"}))])).is_err());
+        assert!(ok(serde_json::json!([clip(serde_json::json!({"icon": "a;b"}))])).is_err());
+        assert!(ok(serde_json::json!([clip(serde_json::json!({"start": 2.0, "end": 1.0}))])).is_err());
+        assert!(ok(serde_json::json!([clip(serde_json::json!({"start": 0.5, "end": 1.5}))])).is_ok());
+        assert!(ok(serde_json::json!([clip(serde_json::json!({"start": 0.5}))])).is_ok(), "no end = to the end");
+        let dup = ok(serde_json::json!([
+            {"id": "a", "name": "Horn", "file": "/x.wav", "hotkey": "ctrl+alt+1"},
+            {"id": "b", "name": "Clap", "file": "/y.wav", "hotkey": "Alt+Ctrl+1"}
+        ]));
+        assert!(dup.unwrap_err().contains("same hotkey"));
+    }
+
+    #[test]
+    fn trim_becomes_ffmpeg_args() {
+        let c = Clip { file: "/a.mp3".into(), start: 1.5, end: 4.0, ..Default::default() };
+        let a = ffmpeg_args(&c, false).join(" ");
+        assert!(a.contains("-ss 1.500 -i /a.mp3 -t 2.500 -f s16le"), "{a}");
+        let a = ffmpeg_args(&c, true).join(" ");
+        assert!(a.contains("-stream_loop -1 -ss 1.500 -i /a.mp3 -f"), "{a}");
+        let whole = ffmpeg_args(&Clip { file: "/a.mp3".into(), ..Default::default() }, false).join(" ");
+        assert!(!whole.contains("-ss") && !whole.contains("-t "), "{whole}");
+    }
+
+    #[test]
+    fn pebble_feeds() {
+        let mut st = SoundState::default();
+        assert_eq!(panic_feed(&st).status, "");
+        st.panic = true;
+        st.panic_muted = vec!["Speakers".into(), "Discord".into()];
+        let p = panic_feed(&st);
+        assert_eq!((p.status.as_str(), p.items.len(), p.items[1].title.as_str()), ("on", 2, "Discord"));
+
+        assert!(sleep_feed(&st).items.is_empty());
+        st.sleep_until = Some(1_000);
+        st.sleep_secs = 1_800;
+        let s = sleep_feed(&st);
+        assert_eq!((s.status.as_str(), s.items[0].trailing.as_str()), ("on", "until=1000;secs=1800;suspend=0"));
+
+        let mut cfg = SoundCfg::default();
+        assert_eq!(duck_feed(&cfg, &st).status, "off");
+        cfg.ducking = Some(serde_json::from_value(serde_json::json!({})).unwrap());
+        assert_eq!(duck_feed(&cfg, &st).status, "on");
+        assert_eq!(duck_feed(&cfg, &st).items[0].sub, "meetings · Discord voice");
+        st.ducked = true;
+        assert_eq!(duck_feed(&cfg, &st).status, "ducking");
+        cfg.ducking.as_mut().unwrap().off = true;
+        assert_eq!(duck_feed(&cfg, &st).status, "off");
+        // Switched off keeps its settings.
+        let j = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(j["ducking"]["off"], true);
+        assert_eq!(serde_json::from_value::<SoundCfg>(j).unwrap(), cfg);
     }
 }
 
@@ -1595,8 +2217,12 @@ mod live {
 
         let dir = PathBuf::from(std::env::var("MIRA_TEST_CLIPS").expect("MIRA_TEST_CLIPS"));
         for f in ["tone.wav", "tone.mp3"] {
-            let clip = Clip { id: "t".into(), name: "Test \"tone\"".into(), file: dir.join(f).display().to_string(), volume: 0.5, hotkey: String::new() };
-            let mut kids = spawn_players(Path::new(&clip.file), &clip, &[Some(SB_SINK)]).unwrap();
+            let clip = Clip { id: "t".into(), name: "Test \"tone\"".into(), file: dir.join(f).display().to_string(), volume: 0.5, ..Default::default() };
+            let src = match decode(&clip).await.unwrap() {
+                Ok(p) => Source::Mem(p),
+                Err(ms) => Source::Stream(ms),
+            };
+            let (mut kids, _feeder) = spawn_players(&clip, &src, &[Some(SB_SINK)], false).unwrap();
             tokio::time::sleep(Duration::from_millis(600)).await;
             let raw = mira_platform::audio::pulse::sink_inputs().await.unwrap();
             let sinks = sinks().await.unwrap();
@@ -1621,5 +2247,75 @@ mod live {
         remove_devices(dev).await;
         assert!(ours().await.is_empty(), "removed");
         assert_eq!(defaults().await, before, "defaults untouched");
+    }
+
+    /// Tap → first audible sample, into a throwaway null sink (silent),
+    /// recorded off its monitor. Compares the old path (an `ffmpeg` per
+    /// tap) with the decoded-in-memory one. `MIRA_TEST_CLIPS` as above;
+    /// `cargo test -p mira-daemon tap_to_sound -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn tap_to_sound_latency() {
+        use tokio::io::AsyncReadExt;
+        const SINK: &str = "mira_latency_test";
+        let module = mira_platform::audio::pulse::load_module("module-null-sink", &format!("sink_name={SINK} sink_properties=device.description=Mira\\ latency\\ test"))
+            .await
+            .unwrap();
+        let out = tokio::spawn(async move {
+            let mut rec = Command::new("pw-cat");
+            rec.args(["-r", "--raw", "--format", "s16", "--rate", "48000", "--channels", "2", "--latency", "256", "-P", "{ stream.capture.sink = true }", "--target", SINK, "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped());
+            let mut rec = spawn_helper(rec).unwrap();
+            let mut pcm = rec.stdout.take().unwrap();
+            // The recorder: sends the moment of the first loud sample.
+            let (heard_tx, mut heard_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (arm_tx, arm_rx) = watch::channel(false);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 512];
+                while let Ok(n) = pcm.read(&mut buf).await {
+                    if n == 0 {
+                        return;
+                    }
+                    if *arm_rx.borrow() && buf[..n].chunks_exact(2).any(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 200) {
+                        let _ = heard_tx.send(std::time::Instant::now());
+                    }
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let dir = PathBuf::from(std::env::var("MIRA_TEST_CLIPS").expect("MIRA_TEST_CLIPS"));
+            let clip = Clip { id: "t".into(), name: "t".into(), file: dir.join("tone.mp3").display().to_string(), volume: 0.5, ..Default::default() };
+            let t = std::time::Instant::now();
+            let mem = match decode(&clip).await.unwrap() {
+                Ok(p) => Source::Mem(p),
+                Err(_) => panic!("a short clip stays in memory"),
+            };
+            println!("decoded tone.mp3 in {:?}", t.elapsed());
+            let mut out = Vec::new();
+            for (name, src) in [("ffmpeg per tap (before)", Source::Stream(None)), ("decoded in memory (now)", mem)] {
+                let mut ms = Vec::new();
+                for _ in 0..10 {
+                    while heard_rx.try_recv().is_ok() {}
+                    arm_tx.send_replace(true);
+                    let t0 = std::time::Instant::now();
+                    let (kids, feeder) = spawn_players(&clip, &src, &[Some(SINK)], false).unwrap();
+                    let heard = tokio::time::timeout(Duration::from_secs(3), heard_rx.recv()).await.expect("heard").unwrap();
+                    ms.push(heard.duration_since(t0).as_secs_f64() * 1000.0);
+                    let (_tx, rx) = oneshot::channel::<()>();
+                    run_players(kids, feeder, rx).await.unwrap();
+                    arm_tx.send_replace(false);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                ms.sort_by(f64::total_cmp);
+                println!("{name}: median {:.0} ms (min {:.0}, max {:.0})", ms[ms.len() / 2], ms[0], ms[ms.len() - 1]);
+                out.push(ms[ms.len() / 2]);
+            }
+            let _ = rec.start_kill();
+            out
+        })
+        .await;
+        mira_platform::audio::pulse::unload_module(module).await.unwrap();
+        let out = out.expect("measurement");
+        assert!(out[1] < 100.0, "tap → sound under 100 ms: {out:?}");
     }
 }
