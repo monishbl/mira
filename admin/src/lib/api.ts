@@ -59,8 +59,14 @@ export const api = {
 	pluginSettings: (id: string, values: Record<string, string>) =>
 		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values),
 	musicServices: () => req<MusicService[]>('GET', '/api/music/services'),
-	musicConnect: (id: string) => req<{ ok: true; message: string }>('POST', '/api/music/connect', { id })
+	musicConnect: (id: string) => req<{ ok: true; message: string }>('POST', '/api/music/connect', { id }),
+	templates: () => req<Templates>('GET', '/api/templates'),
+	applyTemplate: (id: string, form: string) => req<{ ok: true }>('POST', '/api/templates/apply', { id, form }),
+	undoTemplate: (form: string) => req<{ ok: true }>('POST', '/api/templates/undo', { form })
 };
+
+/** Starter home screens; `backup[form]`: a template can be undone there. */
+export type Templates = { templates: { id: string; name: string; about: string }[]; backup: Record<string, boolean> };
 
 /** "found": running, not connected yet; "setup": running, needs a step in the app (see guide). */
 export type MusicState = 'connected' | 'found' | 'setup' | 'absent' | 'closed';

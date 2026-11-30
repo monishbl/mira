@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'ask_layer.dart';
 import 'ai_screen.dart';
+import 'apps_tiles.dart';
 import 'deck_state.dart';
 import 'glance.dart';
 import 'controls.dart' show ControlsGroup;
@@ -131,7 +132,8 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Timer' => TimerTile(id: t.id, tools: s.time),
     'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
     'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
-    'Feed' => FeedTile(tile: t, state: s),
+    'Feed' => feedWidget(t, s),
+    'Stack' => SmartStackTile(tile: t, state: s),
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
   };
 }

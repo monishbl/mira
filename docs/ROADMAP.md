@@ -32,3 +32,10 @@ Selected features (IDs from the original catalog). *Later* = after v1.
 | Sunrise / sunset | ✅ in the full weather view |
 | Windows virtual webcam | — needs a Media Foundation virtual camera (COM media source) |
 | iOS app | — needs a Mac to build |
+| Smart Stack | ✅ one slot, several widgets (swipe up/down); auto-rotates to an AI question, a meeting, failing CI, music (setting) |
+| Home screen templates | ✅ Streaming, Coding, Music, Gaming from phone Settings or the admin Layout page; backup kept, undoable |
+| Remote over Tailscale | ✅ opt-in on the phone (off by default); PC advertises its Tailscale IP over USB; only 100.64/10 and fd7a:115c:a1e0::/48, never the internet |
+| Peripheral batteries | ✅ Linux: UPower (incl. Logitech via hidpp) + OpenRazer, event-driven. G Hub / PowerToys: Windows-only, no API |
+| Hardware sensors | ✅ hwmon/DRM/nvidia-smi (existing Stat widgets). HWiNFO: Windows-only shared memory, not read |
+| ETS2 / ATS telemetry | ✅ Funbit-format JSON server (local URL), 1 Hz while on screen; guided setup in admin. SCS shared memory: Windows-only |
+| Minecraft server status | ✅ Server List Ping, every 10 s while on screen |

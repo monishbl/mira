@@ -1111,6 +1111,13 @@ pub enum TileKind {
     /// A group of round quick toggles (mic, speaker, display, do not
     /// disturb…), picked and driven on the phone.
     Controls,
+    /// Smart Stack: one slot holding several widgets; swipe between them,
+    /// and the phone turns to the one that matters (music playing, a
+    /// meeting on, an AI question waiting, CI failing). Members are widget
+    /// kinds (not buttons), shown at this tile's size.
+    Stack {
+        items: Vec<TileKind>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -1259,6 +1266,19 @@ mod wire_order {
             [
                 "Allow", "Deny", "AlwaysAllow", "Answers", "Approve", "KeepPlanning", "OpenOnPc",
                 "DenyWith", "AlwaysAllowAt", "ApproveAcceptEdits", "KeepPlanningWith",
+            ]
+        );
+    }
+
+    #[test]
+    fn tile_kinds_keep_their_places() {
+        assert_eq!(
+            names::<TileKind>(),
+            [
+                "Button", "Toggle", "Slider", "NowPlaying", "Mixer", "Touchpad", "Display", "Weather", "Notes",
+                "Notifications", "AiSessions", "AiUsage", "Glance", "Timer", "Pomodoro", "Stopwatch", "PhoneMic",
+                "PhoneCamera", "PcAudioHere", "Plugin", "Stat", "Clock", "Feed", "WeatherView", "MusicView",
+                "Controls", "Stack",
             ]
         );
     }

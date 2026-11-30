@@ -107,6 +107,10 @@ pub struct Integrations {
     /// Where Claude Code's questions go: the phone, the terminal, or both.
     #[serde(default, skip_serializing_if = "AskRoutes::is_empty")]
     pub ai_questions: AskRoutes,
+    /// Truck telemetry (ETS2/ATS) and Minecraft server addresses; the
+    /// widgets work with the defaults when this is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub games: Option<crate::apps::GamesCfg>,
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude

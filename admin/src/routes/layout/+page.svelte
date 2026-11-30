@@ -1,6 +1,6 @@
 <script lang="ts">
 	import ActionEditor from '#lib/ActionEditor.svelte';
-	import { ICONS, api, kindName, type Action, type CatalogItem, type Config, type LiveState, type TileCfg } from '#lib/api.js';
+	import { ICONS, api, kindName, type Action, type CatalogItem, type Config, type LiveState, type Templates, type TileCfg } from '#lib/api.js';
 	import { placeTile, type Box } from '#lib/grid.js';
 	import { onMount } from 'svelte';
 
@@ -47,6 +47,23 @@
 		}, 1500);
 		return () => clearInterval(t);
 	});
+
+	// Starter home screens (Streaming, Coding…): replace the home screen's
+	// widgets after a confirmation; the old layout is kept for undo.
+	let templates = $state<Templates | null>(null);
+	const loadTemplates = async () => (templates = await api.templates().catch(() => null));
+	onMount(loadTemplates);
+	async function applyTemplate(id: string, name: string, about: string) {
+		if (!confirm(`Use the “${name}” template? (${about})\n\nThe ${form}'s home screen widgets are replaced. The current layout is kept, so you can undo.`)) return;
+		await run(api.applyTemplate(id, form), `“${name}” applied. Undo brings the old home screen back.`);
+		pageIdx = 0;
+		loadTemplates();
+	}
+	async function undoTemplate() {
+		if (!confirm(`Bring back the ${form}'s home screen from before the last template?`)) return;
+		await run(api.undoTemplate(form), 'Home screen restored.');
+		loadTemplates();
+	}
 
 	async function run<T>(p: Promise<T>, ok = '') {
 		err = msg = '';
@@ -187,6 +204,18 @@
 		<span class="grow"></span>
 		{#if live?.focus}<span class="muted">Focused on this PC: <b>{live.focus.app}</b></span>{/if}
 	</div>
+
+	{#if templates}
+		<div class="row tabs">
+			<span class="muted">Start from a template:</span>
+			{#each templates.templates as t (t.id)}
+				<button title={t.about} onclick={() => applyTemplate(t.id, t.name, t.about)}>{t.name}</button>
+			{/each}
+			{#if templates.backup[form]}
+				<button onclick={undoTemplate}>↶ Undo template</button>
+			{/if}
+		</div>
+	{/if}
 
 	<div class="row tabs">
 		{#each lay.pages as p, i (p.id)}
