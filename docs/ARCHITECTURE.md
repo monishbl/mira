@@ -88,6 +88,10 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
   phone pairs with Noise `XXpsk3` (psk from the code).
 - Revoking a device in the admin panel closes its sessions immediately.
 - Session tokens are only accepted inside an authenticated path.
+- The phone dials only USB, the LAN and, with **Remote over Tailscale**
+  switched on (off by default), its PC's tailnet address (100.64.0.0/10,
+  fd7a:115c:a1e0::/48) that the user typed or the PC advertised over USB
+  (`mira_link::local`). Never a name, relay or public address.
 - The admin panel binds to `127.0.0.1` only. Remote admin goes through
   Tailscale or Cloudflare Tunnel, and requires a login (M6).
 

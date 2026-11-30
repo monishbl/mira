@@ -344,6 +344,18 @@
 		const q = ints.mqtt ?? {};
 		mq = { host: q.host ?? '', port: q.port ?? 1883, username: q.username ?? '', password: q.password ?? '' };
 	});
+	// Truck telemetry URL and Minecraft server (empty: the defaults).
+	let games = $state({ ets2_url: '', minecraft: '' });
+	$effect(() => {
+		const g = ints.games ?? {};
+		games = { ets2_url: g.ets2_url ?? '', minecraft: g.minecraft ?? '' };
+	});
+	function saveGames() {
+		const v: Int = {};
+		if (games.ets2_url.trim()) v.ets2_url = games.ets2_url.trim();
+		if (games.minecraft.trim()) v.minecraft = games.minecraft.trim();
+		return saveInt('games', Object.keys(v).length ? v : null);
+	}
 	function saveMusic() {
 		const prev = ints.music ?? {};
 		const v: Int = { spotify_client_id: music.spotify_client_id.trim(), spotify_refresh_token: prev.spotify_refresh_token ?? '' };
@@ -383,6 +395,34 @@
 </script>
 
 <h1>Integrations</h1>
+<section class="card plugins">
+	<div class="row"><h2>Truck telemetry (ETS2 / ATS)</h2><span class="grow"></span><span class="badge" class:off={fstat('ets2') !== 'Driving'}>{fstat('ets2') || 'add the widget'}</span></div>
+	<p class="muted">Speed, gear, fuel and the current job on the phone's “Truck telemetry” widget. Mira reads a local telemetry server once a second, only while the widget is on screen.</p>
+	<ol class="muted small">
+		<li>Install the <b>ets2-telemetry-server</b> (Funbit) and copy its plugin into the game's <code>bin/win_x64/plugins</code> folder (on Linux, the game must run through Proton/Wine for this plugin).</li>
+		<li>Start the server; it listens on <code>http://127.0.0.1:25555</code>. Running it on another PC on your network? Put its address below.</li>
+		<li>Start the game and add the “Truck telemetry” widget on the phone (Games).</li>
+	</ol>
+	<div class="row">
+		<input class="txt" bind:value={games.ets2_url} placeholder="http://127.0.0.1:25555/api/ets2/telemetry" />
+		<button class="primary" onclick={saveGames}>Save</button>
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Minecraft server</h2><span class="grow"></span><span class="badge" class:off={!fstat('minecraft').startsWith('Online')}>{fstat('minecraft') || 'add the widget'}</span></div>
+	<p class="muted">Status, version and who's online, for a server on this PC or your network (asked every 10 s while the widget is on screen).</p>
+	<div class="row">
+		<input class="txt" bind:value={games.minecraft} placeholder="127.0.0.1:25565" />
+		<button class="primary" onclick={saveGames}>Save</button>
+	</div>
+</section>
+
+<section class="card plugins">
+	<div class="row"><h2>Peripheral batteries</h2><span class="grow"></span><span class="badge" class:off={!fstat('peripherals')}>{fstat('peripherals') || (os === 'linux' ? 'add the widget' : 'Linux only')}</span></div>
+	<p class="muted">Mice, keyboards, headsets and controllers from UPower (Bluetooth, Logitech receivers — the same source Solaar uses) and OpenRazer when it's installed. Logitech G Hub and PowerToys are Windows-only and have no battery API, so they aren't read.</p>
+</section>
+
 <section class="card plugins">
 	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
 		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
