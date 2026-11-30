@@ -96,7 +96,9 @@ export const ICONS = [
 	'public', 'edit', 'do_not_disturb', 'terminal', 'code', 'lock', 'power', 'folder', 'music', 'videocam',
 	'home', 'light', 'keyboard', 'touchpad', 'copy', 'paste', 'undo', 'bolt',
 	// App mutes: drawn as a mic, but never the PC microphone.
-	'discord_mute', 'obs_mute', 'headset_off'
+	'discord_mute', 'obs_mute', 'headset_off',
+	// Soundboard, emergency mute, sleep timer.
+	'campaign', 'stop', 'panic_mute', 'bedtime'
 ];
 
 export const fmtBytes = (n: number) => {

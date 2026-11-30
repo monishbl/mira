@@ -5,8 +5,10 @@
 	import { onMount } from 'svelte';
 
 	let plugins = $state<PluginManifest[]>([]);
+	let clips = $state<{ id: string; name: string }[]>([]);
 	onMount(() => {
 		api.plugins().then((r) => (plugins = r.plugins.filter((p) => !p.status.error).map((p) => p.status.manifest))).catch(() => {});
+		fetch('/api/sound').then((r) => r.json()).then((r) => (clips = r.config?.clips ?? [])).catch(() => {});
 	});
 
 	let {
@@ -33,7 +35,12 @@
 		toast: 'Message on phones',
 		home_assistant: 'Home Assistant',
 		mqtt: 'MQTT publish',
-		plugin: 'Plugin action'
+		plugin: 'Plugin action',
+		sound: 'Soundboard clip',
+		sound_stop: 'Stop soundboard',
+		panic_mute: 'Mute everything (emergency)',
+		sleep_timer: 'Sleep timer',
+		route_app: 'Move an app to an output'
 	};
 	const DEFAULTS: Record<string, Action> = {
 		hotkey: { type: 'hotkey', keys: '' },
@@ -53,7 +60,12 @@
 		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
 		mqtt: { type: 'mqtt', topic: '', payload: '', retain: false },
-		plugin: { type: 'plugin', plugin: '', action: '' }
+		plugin: { type: 'plugin', plugin: '', action: '' },
+		sound: { type: 'sound', clip: '' },
+		sound_stop: { type: 'sound_stop' },
+		panic_mute: { type: 'panic_mute' },
+		sleep_timer: { type: 'sleep_timer', minutes: 30, suspend: false },
+		route_app: { type: 'route_app', app: '', output: '' }
 	};
 
 	let recording = $state(false);
@@ -263,6 +275,29 @@
 				{/if}
 			</div>
 		{/if}
+	{:else if action.type === 'sound'}
+		{#if clips.length === 0}
+			<p class="muted">No clips yet. Add them under Audio.</p>
+		{:else}
+			<select bind:value={action.clip}>
+				<option value="" disabled>Choose clip…</option>
+				{#each clips as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+			</select>
+		{/if}
+	{:else if action.type === 'panic_mute'}
+		<p class="muted">Mutes every mic and output and deafens Discord; press again to put it all back.</p>
+	{:else if action.type === 'sleep_timer'}
+		<div class="row">
+			<input type="number" min="0" max="1440" bind:value={action.minutes} /> <span class="muted">minutes (pressing again cancels)</span>
+			<label class="inline"><input type="checkbox" bind:checked={action.suspend as boolean} /> then suspend the PC</label>
+		</div>
+	{:else if action.type === 'route_app'}
+		<div class="row">
+			<input type="text" placeholder="app, as the mixer names it (e.g. Spotify)" bind:value={action.app} />
+			<select bind:value={action.output}>
+				{#each allTargets.filter((t) => t.id.startsWith('out:') && t.id !== 'out:default' && !t.id.startsWith('out:mira_')) as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
+			</select>
+		</div>
 	{:else if action.type === 'multi'}
 		<div class="steps">
 			{#each action.actions as Action[] as _, i (i)}

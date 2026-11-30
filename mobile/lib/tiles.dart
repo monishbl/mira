@@ -14,6 +14,7 @@ import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
 import 'wtiles.dart';
+import 'waudio.dart';
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 import 'feedback.dart';
@@ -68,6 +69,10 @@ IconData iconFor(String? name) => switch (name) {
   'groups' => Icons.groups_rounded,
   'pause' => Icons.pause_rounded,
   'visibility' => Icons.visibility_rounded,
+  'panic_mute' => Icons.volume_off_rounded,
+  'bedtime' => Icons.bedtime_rounded,
+  'stop' => Icons.stop_rounded,
+  'campaign' => Icons.campaign_rounded,
   _ => Icons.circle_outlined,
 };
 
@@ -131,7 +136,11 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Timer' => TimerTile(id: t.id, tools: s.time),
     'Pomodoro' => PomodoroTile(id: t.id, tools: s.time),
     'Stopwatch' => StopwatchTile(id: t.id, tools: s.time),
-    'Feed' => FeedTile(tile: t, state: s),
+    'Feed' => switch (t.metric) {
+        'soundboard' => SoundboardTile(tile: t, state: s),
+        'audio:routes' => RoutesTile(tile: t, state: s),
+        _ => FeedTile(tile: t, state: s),
+      },
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
   };
 }
@@ -971,6 +980,8 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'mqtt' => Icons.sensors_rounded,
   'discord' => Icons.headset_mic_rounded,
   'obs' => Icons.videocam_rounded,
+  'soundboard' => Icons.graphic_eq_rounded,
+  'audio' => Icons.alt_route_rounded,
   _ => Icons.view_list_rounded,
 };
 
