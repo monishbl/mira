@@ -387,7 +387,7 @@ const askRouteNames = {'both': 'Both', 'phone_first': 'Phone first', 'terminal':
 
 /// One line on what [route] does.
 String askRouteLine(String route) => switch (route) {
-  'both' => 'Both: the terminal and the phone at once (answer either). Permission prompts and plans: phone first.',
+  'both' => 'Both: Claude Code\'s own box and the phone. At once in kitty, tmux or WezTerm (answer either); elsewhere the phone for 10 s, then the box. Permission prompts: phone first.',
   'phone_first' => 'The phone for 10 s; touch the card for 2 min per question',
   'terminal' => 'Only the terminal; the phone shows a short note',
   'phone' => 'The phone, 2 min per question, then the terminal',

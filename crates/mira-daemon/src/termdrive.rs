@@ -2,11 +2,12 @@
 //! mode, 1.16).
 //!
 //! A PreToolUse hook can't let the terminal ask while it waits (Claude Code
-//! shows its box only after the hook returns), so in 1.15 "both" went
-//! through Mira's MCP form instead. When the session runs in a terminal Mira
-//! can type into (kitty with remote control, tmux, WezTerm), the hook now
-//! returns at once, Claude Code shows its own box, and the card on the phone
-//! mirrors it ([`mirror`]). Whichever is answered first wins:
+//! shows its box only after the hook returns). When the session runs in a
+//! terminal Mira can type into (kitty with remote control, tmux, WezTerm),
+//! the hook returns at once, Claude Code shows its own box, and the card on
+//! the phone mirrors it ([`mirror`]). (Elsewhere "both" goes phone first
+//! and then to the same box, see [`crate::asks::decide`]; 1.15–1.16 sent it
+//! to Mira's MCP form instead.) Whichever is answered first wins:
 //! - the phone: its answer is typed into that box, key by key, the way the
 //!   user would ([`plan`]), and PostToolUse confirms what landed;
 //! - the terminal: PostToolUse carries the answers and the card folds
@@ -100,12 +101,13 @@ pub struct Found {
 
 impl Found {
     /// The status line's and the admin panel's word for it: "kitty", or
-    /// "form: kitty remote control off".
+    /// "phone first: kitty remote control off" (Claude Code's box after
+    /// the phone's glance).
     pub fn label(&self) -> String {
         match (&self.target, self.note.as_str()) {
             (Some(t), _) => t.kind().into(),
-            (None, "") => "form".into(),
-            (None, n) => format!("form: {n}"),
+            (None, "") => "phone first".into(),
+            (None, n) => format!("phone first: {n}"),
         }
     }
 }
@@ -879,17 +881,17 @@ mod tests {
         assert_eq!((f.label(), f.prog), ("tmux".into(), Some(PathBuf::from("/usr/bin/tmux"))));
         // tmux without tmux, or without a pane: not the outer kitty either.
         let f = detect(&json!({ "TMUX": "/tmp/t,1,0", "TMUX_PANE": "%1", "KITTY_WINDOW_ID": "1", "KITTY_LISTEN_ON": "unix:@k" }), none);
-        assert_eq!((f.kind, f.target.clone(), f.label()), ("tmux", None, "form: tmux not found".into()));
+        assert_eq!((f.kind, f.target.clone(), f.label()), ("tmux", None, "phone first: tmux not found".into()));
         assert_eq!(detect(&json!({ "TMUX": "/tmp/t,1,0" }), have).note, "tmux pane unknown");
         let f = detect(&json!({ "KITTY_WINDOW_ID": "7", "KITTY_LISTEN_ON": "unix:@mira-kitty-42" }), have);
         assert_eq!(f.target, Some(Target::Kitty { to: "unix:@mira-kitty-42".into(), window: "7".into() }));
         assert_eq!(f.prog, Some(PathBuf::from("/usr/bin/kitten")));
         let f = detect(&json!({ "KITTY_WINDOW_ID": "7" }), have);
-        assert_eq!((f.target.clone(), f.label()), (None, "form: kitty remote control off".into()));
+        assert_eq!((f.target.clone(), f.label()), (None, "phone first: kitty remote control off".into()));
         let f = detect(&json!({ "WEZTERM_PANE": "4", "WEZTERM_UNIX_SOCKET": "/run/w" }), have);
         assert_eq!(f.target, Some(Target::WezTerm { pane: "4".into(), socket: "/run/w".into() }));
         let f = detect(&json!({}), have);
-        assert_eq!((f.kind, f.label()), ("", "form".into()));
+        assert_eq!((f.kind, f.label()), ("", "phone first".into()));
     }
 
     #[test]

@@ -563,6 +563,12 @@ pub enum ServerMsg {
     /// out on), recent ones only. Sent after [`ServerMsg::AgentSteps`];
     /// phones show each new `id` once, for a few seconds.
     AgentNotices(Vec<AgentNotice>),
+    /// The ids of waiting asks that Claude Code's own box has now ("both"
+    /// mode: the phone's glance ran out untouched): phones show those
+    /// cards read-only, "answering in the terminal", until they end. The
+    /// whole list each time; sent before [`ServerMsg::AgentQueue`], so a
+    /// card never shows as answerable first.
+    AgentInTerminal(Vec<String>),
 }
 
 /// An ask the terminal takes, as the phone mentions it in passing.
@@ -1241,7 +1247,7 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
-                "AskRoutes", "AgentNotices",
+                "AskRoutes", "AgentNotices", "AgentInTerminal",
             ]
         );
     }

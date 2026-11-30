@@ -540,38 +540,13 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         asks.notice(&ask, &profile, "Asked in the terminal");
         return Json(json!({}));
     }
-    // "Both" in a terminal Mira can type into: Claude Code's own box shows
-    // (the hook answers at once) and the card mirrors it.
-    let mut mirror = None;
-    let window = match crate::asks::delivery(route, ask.ask.kind == "question") {
-        crate::asks::Delivery::Terminal => {
-            if asks.has_phone() {
-                asks.notice(&ask, &profile, "Claude is asking in the terminal");
-            }
-            return Json(json!({}));
+    let delivery = crate::asks::delivery(route, &ask.ask.kind);
+    if delivery == crate::asks::Delivery::Terminal {
+        if asks.has_phone() {
+            asks.notice(&ask, &profile, "Claude is asking in the terminal");
         }
-        crate::asks::Delivery::Phone(w) => w,
-        // "Both": Claude asks again through the MCP tool, which shows the
-        // terminal's form and the phone's card together. Even with no
-        // phone: the tool then just shows the form.
-        crate::asks::Delivery::Mcp => {
-            let tool_use_id = v["tool_use_id"].as_str().unwrap_or_default().to_string();
-            match crate::termdrive::Term::of(&found) {
-                // No phone: just the box.
-                Some(_) if !asks.has_phone() => return Json(json!({})),
-                Some(t) if !tool_use_id.is_empty() => {
-                    mirror = Some((t, tool_use_id));
-                    crate::asks::Window::Full
-                }
-                _ => {
-                    if let Some(r) = crate::asks::both_redirect(&asks, &v, mcp_ready(&profile)) {
-                        return Json(r);
-                    }
-                    crate::asks::Window::Glance
-                }
-            }
-        }
-    };
+        return Json(json!({}));
+    }
     // No phone with a live link: `{}` at once, so the terminal asks now.
     if !asks.has_phone() {
         return Json(json!({}));
@@ -590,25 +565,10 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     st.hub.ai.hook(&json!({
         "session_id": ask.ask.session, "hook_event_name": "Notification", "message": ask.ask.title,
     }));
-    let input = v["tool_input"].clone();
-    if let Some((t, tool_use_id)) = mirror {
-        let drv: Arc<dyn crate::termdrive::Driver> = Arc::new(t);
-        tokio::spawn(crate::termdrive::mirror(asks, ask, input, pid, tool_use_id, drv, profile, Default::default()));
-        return Json(json!({}));
-    }
-    let session = ask.ask.session.clone();
-    match asks.wait(ask, input, pid, window).await {
-        crate::asks::Waited::Answer(a) => {
-            if a == mira_proto::AgentAnswer::ApproveAcceptEdits {
-                asks.accept_plan(&session);
-            }
-            Json(crate::asks::reply(&v, &a))
-        }
-        // Answers given before the time ran out are kept; Claude asks the
-        // rest again, in the terminal.
-        crate::asks::Waited::Timeout(answers) => Json(asks.hand_back(&v, &answers)),
-        crate::asks::Waited::Gone => Json(json!({})),
-    }
+    // "Both" in a terminal Mira can type into: Claude Code's own box shows
+    // at once and the card types the phone's answer into it.
+    let drv = crate::termdrive::Term::of(&found).map(|t| Arc::new(t) as Arc<dyn crate::termdrive::Driver>);
+    Json(crate::asks::decide(&asks, &v, ask, delivery, drv, pid, &profile).await)
 }
 
 /// What `mirad mcp` sends to open an ask (see [`crate::mcp`]).
@@ -645,8 +605,6 @@ async fn claude_mcp_ask(State(st): St, Json(r): Json<McpAskReq>) -> Response {
     let Some(mut ask) = crate::asks::ask_of(&v, crate::unix_now()) else {
         return err(StatusCode::BAD_REQUEST, "no questions");
     };
-    // The redirect worked: the same questions again are a new ask.
-    asks.mcp_arrived(&input);
     let profile = [r.profile.clone(), crate::asks::profile_of(&transcript), asks.profile(&session)]
         .into_iter()
         .find(|p| !p.is_empty())
@@ -722,8 +680,8 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
         // An older `mirad statusline` (or none): what the hook last saw.
         Err(_) => asks.term(&q.session),
     };
-    let both = match (route, found) {
-        (crate::asks::Route::Both, Some(f)) => f.label(),
+    let both = match route {
+        crate::asks::Route::Both => crate::statusline::both_label(found.as_ref()),
         _ => String::new(),
     };
     let link = if live.is_some() || terminal {
@@ -933,24 +891,24 @@ pub(crate) fn claude_profiles() -> Vec<String> {
 
 async fn claude_hooks_status() -> Json<serde_json::Value> {
     let ask = ask_cmd();
-    let exe = mcp_cmd();
     let profiles: Vec<_> = claude_settings()
         .into_iter()
         .map(|p| {
             let v = read_json(&p);
-            let mcp = mcp_state(read_json(&claude_json(&p)).as_ref(), v.as_ref(), &exe);
-            // "both" needs the MCP server: without it (an install from
-            // before 1.15), Update adds it.
+            let mcp = mcp_state(read_json(&claude_json(&p)).as_ref(), v.as_ref());
+            // Mira's old MCP server (1.15–1.16) still set up: Update takes
+            // it out, so Claude isn't offered a second way to ask.
             let state = match hooks_state(v.as_ref(), &ask) {
-                "installed" if mcp != "installed" => "outdated",
+                "installed" if mcp != "none" => "outdated",
                 s => s,
             };
             json!({
                 "name": profile_name(&p),
                 "path": p.display().to_string(),
                 "state": state,
-                // Mira's MCP server (the "both" route) in this profile's
-                // .claude.json, and its allow rule in settings.json.
+                // "none", or what's left of Mira's old MCP server:
+                // "registered" (in .claude.json) or "allowed" (only its
+                // allow rule in settings.json).
                 "mcp": mcp,
                 // "mira", "other" (the user's own, never replaced) or "none".
                 "statusline": v.as_ref().map_or("none", statusline_of),
@@ -971,14 +929,14 @@ struct HookTarget {
     profile: Option<String>,
 }
 
-/// Adds Mira's hooks, status line and the MCP tool's allow rule to the
-/// profile's settings.json, or every profile's (keeps everything else,
-/// writes a backup), and registers Mira's MCP server for it (see
-/// [`install_mcp`]). Only runs when the user clicks it in the admin panel.
+/// Adds Mira's hooks and status line to the profile's settings.json, or
+/// every profile's (keeps everything else, writes a backup), and takes out
+/// what 1.15–1.16 added for "both" and no longer uses: the
+/// `mcp__mira__ask` allow rule and Mira's MCP server (see [`remove_mcp`]).
+/// Only runs when the user clicks it in the admin panel.
 async fn install_claude_hooks(axum::extract::Query(t): axum::extract::Query<HookTarget>) -> Response {
     let ask = ask_cmd();
     let line = statusline_cmd(&ask);
-    let exe = mcp_cmd();
     let paths = match target_settings(t.profile.as_deref()) {
         Ok(p) => p,
         Err(e) => return err(StatusCode::NOT_FOUND, e),
@@ -989,25 +947,25 @@ async fn install_claude_hooks(axum::extract::Query(t): axum::extract::Query<Hook
         if let Err(e) = edit_settings_in(&path, |v| {
             add_hooks(v, &ask);
             add_statusline(v, &line);
-            add_allow(v);
+            strip_allow(v);
         }) {
             return err(StatusCode::BAD_REQUEST, e);
         }
         done.push(path.display().to_string());
-        if let Err(e) = install_mcp(&path, &exe, claude.as_deref()).await {
+        if let Err(e) = remove_mcp(&path, claude.as_deref()).await {
             failed.push(format!("{}: {e}", profile_name(&path)));
         }
     }
     let mut r = json!({ "ok": true, "paths": done });
     if !failed.is_empty() {
-        // The hooks are in; only "both" falls back to phone first there.
-        r["error"] = json!(format!("Hooks installed, but Mira's MCP server (for \"Both\") wasn't: {}", failed.join("; ")));
+        // The hooks are in; the old server only offers Claude a second way.
+        r["error"] = json!(format!("Hooks installed, but Mira's old MCP server couldn't be removed: {}", failed.join("; ")));
     }
     Json(r).into_response()
 }
 
-/// Takes only Mira's hooks, status line, allow rule and MCP server out
-/// again.
+/// Takes only Mira's hooks, status line, and any old allow rule and MCP
+/// server out again.
 async fn remove_claude_hooks(axum::extract::Query(t): axum::extract::Query<HookTarget>) -> Response {
     let paths = match target_settings(t.profile.as_deref()) {
         Ok(p) => p,
@@ -1031,10 +989,6 @@ async fn remove_claude_hooks(axum::extract::Query(t): axum::extract::Query<HookT
     Json(json!({ "ok": true, "paths": done })).into_response()
 }
 
-/// The MCP server's command: this mirad (run as `<it> mcp`, no shell).
-fn mcp_cmd() -> String {
-    std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "mirad".into())
-}
 
 fn read_json(p: &std::path::Path) -> Option<serde_json::Value> {
     std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok())
@@ -1061,45 +1015,17 @@ fn has_allow(settings: &serde_json::Value) -> bool {
     settings["permissions"]["allow"].as_array().is_some_and(|a| a.iter().any(|r| r == crate::asks::MCP_TOOL))
 }
 
-/// "installed" (this mirad, allowed), "outdated" (Mira's, but another
-/// mirad path or without the allow rule: Update fixes it) or "missing".
-fn mcp_state(claude_json: Option<&serde_json::Value>, settings: Option<&serde_json::Value>, exe: &str) -> &'static str {
-    match claude_json.and_then(|v| v["mcpServers"].get("mira")) {
-        Some(e) if is_mira_mcp(e) => {
-            if e["command"] == exe && settings.is_some_and(has_allow) {
-                "installed"
-            } else {
-                "outdated"
-            }
-        }
-        _ => "missing",
-    }
-}
-
-/// Whether "both" can send questions to the MCP tool in `profile`.
-fn mcp_ready(profile: &str) -> bool {
-    claude_settings()
-        .iter()
-        .find(|p| profile_name(p) == profile)
-        .and_then(|p| read_json(&claude_json(p)))
-        .is_some_and(|v| v["mcpServers"].get("mira").is_some_and(is_mira_mcp))
-}
-
-/// The follow-up `mcp__mira__ask` call (after the hook's redirect) must
-/// not stop at a permission prompt.
-fn add_allow(v: &mut serde_json::Value) {
-    if has_allow(v) {
-        return;
-    }
-    if !v.is_object() {
-        *v = json!({});
-    }
-    if !v["permissions"].is_object() {
-        v["permissions"] = json!({});
-    }
-    match v["permissions"]["allow"].as_array_mut() {
-        Some(a) => a.push(json!(crate::asks::MCP_TOOL)),
-        None => v["permissions"]["allow"] = json!([crate::asks::MCP_TOOL]),
+/// What's left in a profile of Mira's old MCP server (1.15–1.16):
+/// "registered" (Mira's `mira` server in its .claude.json), "allowed" (only
+/// the `mcp__mira__ask` allow rule in settings.json) or "none". Anything
+/// but "none" makes the profile "outdated": Update takes it out.
+fn mcp_state(claude_json: Option<&serde_json::Value>, settings: Option<&serde_json::Value>) -> &'static str {
+    if claude_json.and_then(|v| v["mcpServers"].get("mira")).is_some_and(is_mira_mcp) {
+        "registered"
+    } else if settings.is_some_and(has_allow) {
+        "allowed"
+    } else {
+        "none"
     }
 }
 
@@ -1118,25 +1044,6 @@ fn strip_allow(v: &mut serde_json::Value) {
     if p.is_empty() {
         v.as_object_mut().map(|o| o.remove("permissions"));
     }
-}
-
-/// Puts Mira's server in `mcpServers` (a `.claude.json`): true if that
-/// changed anything. Someone else's server named "mira" is left alone.
-fn set_mcp(v: &mut serde_json::Value, exe: &str) -> Result<bool, String> {
-    let want = json!({ "type": "stdio", "command": exe, "args": ["mcp"], "env": {} });
-    match v["mcpServers"].get("mira") {
-        Some(e) if !is_mira_mcp(e) => return Err("another MCP server named \"mira\" is set up there; remove it first".into()),
-        Some(e) if e["command"] == exe => return Ok(false),
-        _ => {}
-    }
-    if !v.is_object() {
-        *v = json!({});
-    }
-    if !v["mcpServers"].is_object() {
-        v["mcpServers"] = json!({});
-    }
-    v["mcpServers"]["mira"] = want;
-    Ok(true)
 }
 
 /// Takes Mira's server out of `mcpServers` (only Mira's).
@@ -1217,38 +1124,11 @@ async fn claude_cli(claude: &std::path::Path, settings: &std::path::Path, args: 
     tokio::time::timeout(std::time::Duration::from_secs(20), run).await.unwrap_or(false)
 }
 
-/// Registers Mira's MCP server (user scope) for the profile of `settings`:
-/// with `claude mcp add` when the CLI is there, so Claude Code writes its
-/// own config; else (or if that didn't take) by editing its .claude.json
-/// directly (see [`edit_json_atomic`]).
-async fn install_mcp(settings: &std::path::Path, exe: &str, claude: Option<&std::path::Path>) -> Result<(), String> {
-    let path = claude_json(settings);
-    let entry = read_json(&path).and_then(|v| v["mcpServers"].get("mira").cloned());
-    match &entry {
-        Some(e) if !is_mira_mcp(e) => return Err("another MCP server named \"mira\" is set up there; remove it first".into()),
-        Some(e) if e["command"] == exe => return Ok(()),
-        _ => {}
-    }
-    if let Some(cli) = claude {
-        // `add` refuses a name that exists: an old path goes first.
-        if entry.is_some() {
-            claude_cli(cli, settings, &["mcp", "remove", "--scope", "user", "mira"]).await;
-        }
-        claude_cli(cli, settings, &["mcp", "add", "--scope", "user", "mira", "--", exe, "mcp"]).await;
-        if read_json(&path).is_some_and(|v| v["mcpServers"]["mira"]["command"] == exe && is_mira_mcp(&v["mcpServers"]["mira"])) {
-            return Ok(());
-        }
-    }
-    let exe = exe.to_string();
-    let p = path.clone();
-    tokio::task::spawn_blocking(move || edit_json_atomic(&p, |v| set_mcp(v, &exe)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map(|_| ())
-}
-
-/// Takes Mira's MCP server out of the profile of `settings` again (only
-/// Mira's), the same two ways.
+/// Takes Mira's old MCP server out of the profile of `settings` (only
+/// Mira's: someone else's "mira" stays): `claude mcp remove --scope user
+/// mira` with the profile's CLAUDE_CONFIG_DIR when the CLI is there, so
+/// Claude Code edits its own config; else (or if that didn't take) by
+/// editing its .claude.json directly (see [`edit_json_atomic`]).
 async fn remove_mcp(settings: &std::path::Path, claude: Option<&std::path::Path>) -> Result<(), String> {
     let path = claude_json(settings);
     if !read_json(&path).is_some_and(|v| v["mcpServers"].get("mira").is_some_and(is_mira_mcp)) {
@@ -1491,10 +1371,11 @@ mod hook_tests {
         assert_eq!(profile_name(&p("/home/u/.claude-mov/settings.json")), "mov");
     }
 
-    /// Connect adds Mira's MCP server and the allow rule; other servers,
-    /// rules and keys stay as they are, and Remove takes out only Mira's.
+    /// Update takes out what 1.15–1.16 set up for "both" (Mira's MCP
+    /// server and its allow rule); other servers, rules and keys stay as
+    /// they are, and someone else's "mira" is never touched.
     #[test]
-    fn the_mcp_server_and_its_allow_rule() {
+    fn the_old_mcp_server_and_its_allow_rule_go() {
         let dir = std::env::temp_dir().join(format!("mira-mcp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let profile = dir.join(".claude-sol");
@@ -1504,80 +1385,66 @@ mod hook_tests {
         assert_eq!(cj, profile.join(".claude.json"));
         assert_eq!(claude_json(&dir.join(".claude/settings.json")), dir.join(".claude.json"), "the default profile's is in the home folder");
         let other = json!({ "type": "stdio", "command": "npx", "args": ["x"], "env": {} });
-        std::fs::write(&cj, json!({ "numStartups": 3, "mcpServers": { "other": other }, "projects": { "/p": {} } }).to_string()).unwrap();
-        std::fs::write(&settings, json!({ "permissions": { "allow": ["Bash(ls:*)"], "deny": ["WebFetch"] } }).to_string()).unwrap();
-        let exe = "/usr/bin/mirad";
-        assert_eq!(mcp_state(read_json(&cj).as_ref(), read_json(&settings).as_ref(), exe), "missing");
-
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        // No CLI here: the direct edit.
-        rt.block_on(install_mcp(&settings, exe, None)).unwrap();
-        edit_settings_in(&settings, add_allow).unwrap();
-        let v = read_json(&cj).unwrap();
-        assert_eq!(v["mcpServers"]["mira"], json!({ "type": "stdio", "command": exe, "args": ["mcp"], "env": {} }));
-        assert_eq!((v["mcpServers"]["other"].clone(), v["numStartups"].clone(), v["projects"].clone()), (other.clone(), json!(3), json!({ "/p": {} })));
-        let st = read_json(&settings).unwrap();
-        assert_eq!(st["permissions"], json!({ "allow": ["Bash(ls:*)", "mcp__mira__ask"], "deny": ["WebFetch"] }));
-        assert_eq!(mcp_state(Some(&v), Some(&st), exe), "installed");
-        // Again: nothing doubles; another mirad path is "outdated" and replaced.
-        edit_settings_in(&settings, add_allow).unwrap();
-        assert_eq!(read_json(&settings).unwrap()["permissions"]["allow"].as_array().unwrap().len(), 2);
-        assert_eq!(mcp_state(Some(&v), Some(&st), "/opt/mirad"), "outdated");
-        rt.block_on(install_mcp(&settings, "/opt/mirad", None)).unwrap();
-        assert_eq!(read_json(&cj).unwrap()["mcpServers"]["mira"]["command"], "/opt/mirad");
-        // Without the allow rule: "outdated" too (the call would prompt).
-        assert_eq!(mcp_state(read_json(&cj).as_ref(), Some(&json!({})), "/opt/mirad"), "outdated");
+        let mira = json!({ "type": "stdio", "command": "/usr/bin/mirad", "args": ["mcp"], "env": {} });
+        std::fs::write(&cj, json!({ "numStartups": 3, "mcpServers": { "other": other, "mira": mira }, "projects": { "/p": {} } }).to_string()).unwrap();
+        std::fs::write(&settings, json!({ "permissions": { "allow": ["Bash(ls:*)", "mcp__mira__ask"], "deny": ["WebFetch"] } }).to_string()).unwrap();
+        assert_eq!(mcp_state(read_json(&cj).as_ref(), read_json(&settings).as_ref()), "registered");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&cj, std::fs::Permissions::from_mode(0o600)).unwrap();
-            rt.block_on(install_mcp(&settings, exe, None)).unwrap();
-            assert_eq!(std::fs::metadata(&cj).unwrap().permissions().mode() & 0o777, 0o600, "kept private");
         }
-        // Remove: only Mira's.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // No CLI here: the direct edit.
         rt.block_on(remove_mcp(&settings, None)).unwrap();
-        edit_settings_in(&settings, strip_allow).unwrap();
         let v = read_json(&cj).unwrap();
         assert_eq!(v["mcpServers"], json!({ "other": other }));
-        assert_eq!(v["numStartups"], 3);
+        assert_eq!((v["numStartups"].clone(), v["projects"].clone()), (json!(3), json!({ "/p": {} })));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&cj).unwrap().permissions().mode() & 0o777, 0o600, "kept private");
+        }
+        assert_eq!(mcp_state(Some(&v), read_json(&settings).as_ref()), "allowed", "the rule alone still counts");
+        edit_settings_in(&settings, strip_allow).unwrap();
         assert_eq!(read_json(&settings).unwrap()["permissions"], json!({ "allow": ["Bash(ls:*)"], "deny": ["WebFetch"] }));
-        let mut only = json!({});
-        add_allow(&mut only);
+        assert_eq!(mcp_state(Some(&v), read_json(&settings).as_ref()), "none");
+        // Again: nothing to do.
+        rt.block_on(remove_mcp(&settings, None)).unwrap();
+        let mut only = json!({ "permissions": { "allow": ["mcp__mira__ask"] } });
         strip_allow(&mut only);
         assert_eq!(only, json!({}));
-        // Someone else's "mira": never replaced.
+        // Someone else's "mira": never removed, and not counted.
         std::fs::write(&cj, json!({ "mcpServers": { "mira": other } }).to_string()).unwrap();
-        assert!(rt.block_on(install_mcp(&settings, exe, None)).is_err());
         rt.block_on(remove_mcp(&settings, None)).unwrap();
         assert_eq!(read_json(&cj).unwrap()["mcpServers"]["mira"], other);
-        assert_eq!(mcp_state(read_json(&cj).as_ref(), None, exe), "missing");
-        // No .claude.json yet: made, private.
+        assert_eq!(mcp_state(read_json(&cj).as_ref(), None), "none");
+        // No .claude.json at all: fine.
         std::fs::remove_file(&cj).unwrap();
-        rt.block_on(install_mcp(&settings, exe, None)).unwrap();
-        assert_eq!(read_json(&cj).unwrap()["mcpServers"]["mira"]["command"], exe);
+        rt.block_on(remove_mcp(&settings, None)).unwrap();
+        assert!(!cj.exists());
         assert!(std::fs::read_dir(&profile).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no temp file left");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The installer through Claude Code's own CLI, when one is there:
-    /// `cargo test -- --ignored claude_cli_installs` (it runs `claude mcp`
-    /// against a temporary CLAUDE_CONFIG_DIR, never a real profile).
+    /// The removal through Claude Code's own CLI, when one is there:
+    /// `cargo test -- --ignored claude_cli_removes` (it runs `claude mcp
+    /// remove` against a temporary CLAUDE_CONFIG_DIR, never a real profile).
     #[test]
     #[ignore]
-    fn claude_cli_installs() {
+    fn claude_cli_removes() {
         let claude = find_claude().expect("claude on PATH");
         let dir = std::env::temp_dir().join(format!("mira-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let profile = dir.join(".claude-test");
         std::fs::create_dir_all(&profile).unwrap();
         let settings = profile.join("settings.json");
-        std::fs::write(profile.join(".claude.json"), r#"{"mcpServers":{"other":{"type":"stdio","command":"x","args":[],"env":{}}}}"#).unwrap();
+        std::fs::write(
+            profile.join(".claude.json"),
+            r#"{"mcpServers":{"other":{"type":"stdio","command":"x","args":[],"env":{}},"mira":{"type":"stdio","command":"/usr/bin/mirad","args":["mcp"],"env":{}}}}"#,
+        )
+        .unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        rt.block_on(install_mcp(&settings, "/usr/bin/mirad", Some(&claude))).unwrap();
-        rt.block_on(install_mcp(&settings, "/opt/mirad", Some(&claude))).unwrap();
-        let v = read_json(&profile.join(".claude.json")).unwrap();
-        assert_eq!(v["mcpServers"]["mira"]["command"], "/opt/mirad");
-        assert_eq!(v["mcpServers"]["other"]["command"], "x");
         rt.block_on(remove_mcp(&settings, Some(&claude))).unwrap();
         let v = read_json(&profile.join(".claude.json")).unwrap();
         assert!(v["mcpServers"].get("mira").is_none() && v["mcpServers"]["other"]["command"] == "x");

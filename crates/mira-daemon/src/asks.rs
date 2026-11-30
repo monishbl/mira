@@ -29,11 +29,14 @@
 //! (kitty with remote control, tmux, WezTerm) the hook returns at once,
 //! Claude Code's own box shows, and a mirror card ([`Asks::open_mirror`])
 //! types the phone's answer into it (see [`crate::termdrive`]). Elsewhere
-//! the hook denies AskUserQuestion and points Claude at Mira's MCP tool
-//! (`mirad mcp`, see [`crate::mcp`]), which shows Claude Code's form (an
-//! MCP elicitation) while the card is on the phone. Either way the first
-//! answer wins, and the card is opened like [`Asks::open_both`]: no glance,
-//! up for [`BOTH_CAP`].
+//! (and for plans) it goes phone first, still through Claude Code's own
+//! tool: the card has its [`GLANCE`]; touched, the phone keeps it and its
+//! answers go back in the hook's reply (`updatedInput.answers`, no dialog);
+//! untouched, the hook lets Claude Code's own box show and the card stays
+//! on the phone as "answering in the terminal" ([`Asks::hand_to_terminal`])
+//! until PostToolUse says it was answered. Nothing is sent to
+//! Mira's MCP tool any more (`mirad mcp` only still serves old
+//! registrations).
 
 use mira_proto::{AgentAnswer, AgentAsk, AgentAskMore, AgentEnd, AgentNotice, AgentOption, AgentQuestion, AgentScope, AgentStep};
 use serde_json::{Value, json};
@@ -81,16 +84,10 @@ const NOTICE_FOR: u64 = 8;
 /// up. Long, but well inside Claude Code's MCP tool timeout (~28 h), and
 /// the terminal's form stays after it.
 pub const BOTH_CAP: Duration = Duration::from_secs(30 * 60);
-/// Mira's MCP tool as Claude Code names it (server "mira", tool "ask").
+/// Mira's old MCP tool as Claude Code names it (server "mira", tool
+/// "ask"): no longer installed or pointed to, but a profile registered by
+/// 1.15–1.16 may still call it until the installer's Update removes it.
 pub const MCP_TOOL: &str = "mcp__mira__ask";
-/// Why the hook denies AskUserQuestion in "both" mode: Claude reads this
-/// and calls the MCP tool instead.
-pub const REDIRECT_REASON: &str =
-    "Use the mcp__mira__ask tool with exactly the same arguments; it asks in the terminal and on the phone.";
-/// How long a redirect is remembered (see [`Asks::redirect`]): Claude
-/// calls the MCP tool within seconds; the same question again after that
-/// long is a new one.
-const REDIRECT_FOR: Duration = Duration::from_secs(120);
 /// How long an MCP call's session is remembered from its PreToolUse event
 /// (see [`Asks::mcp_session`]): the tool call follows at once.
 const MCP_CALL_FOR: Duration = Duration::from_secs(60);
@@ -98,9 +95,10 @@ const MCP_CALL_FOR: Duration = Duration::from_secs(60);
 /// "AI questions go to": where a Claude Code ask is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Route {
-    /// Questions in the terminal and on the phone at once (through the MCP
-    /// tool); permission prompts and plans as [`Route::PhoneFirst`], since
-    /// an elicitation can't carry those.
+    /// Questions and plans in Claude Code's own box and on the phone: at
+    /// once where Mira can type into the terminal, else the phone for a
+    /// [`GLANCE`] and then the terminal (see [`Delivery::Both`]).
+    /// Permission prompts as [`Route::PhoneFirst`].
     #[default]
     Both,
     /// The phone for a [`GLANCE`], kept there by a touch.
@@ -145,28 +143,29 @@ pub enum Delivery {
     Terminal,
     /// A card on the phone, first for this long.
     Phone(Window),
-    /// A question in "both" mode: the hook sends Claude to the MCP tool
-    /// (see [`both_redirect`]), which asks in both places at once. Where
-    /// that can't work (MCP not installed for the profile, or Claude came
-    /// back with the same question), it's [`Window::Glance`] instead.
-    Mcp,
+    /// A question or plan in "both" mode, always through Claude Code's own
+    /// tool (see [`decide`]): a question in a terminal Mira can type into
+    /// shows in the box and on the phone at once (a mirror card); anything
+    /// else is [`Window::Glance`], and when the terminal gets it the card
+    /// stays as "answering in the terminal" ([`Asks::hand_to_terminal`]).
+    Both,
 }
 
-/// The one place a route becomes behaviour for a hook. `question`: an
-/// AskUserQuestion (the only ask an elicitation can carry).
-pub fn delivery(route: Route, question: bool) -> Delivery {
+/// The one place a route becomes behaviour for a hook. `kind`: the ask's
+/// ("question", "plan", "permission").
+pub fn delivery(route: Route, kind: &str) -> Delivery {
     match route {
         Route::Terminal => Delivery::Terminal,
         Route::Phone => Delivery::Phone(Window::Full),
         Route::PhoneFirst => Delivery::Phone(Window::Glance),
-        Route::Both if question => Delivery::Mcp,
+        Route::Both if matches!(kind, "question" | "plan") => Delivery::Both,
         Route::Both => Delivery::Phone(Window::Glance),
     }
 }
 
-/// How a card opened for the MCP tool behaves, by route (the tool itself
-/// decides when the terminal's form shows, see [`crate::mcp`]). None: no
-/// card ("terminal": only a notice).
+/// How a card opened for the old MCP tool behaves, by route (the tool
+/// itself decides when the terminal's form shows, see [`crate::mcp`]).
+/// None: no card ("terminal": only a notice).
 pub fn mcp_hold(route: Route) -> Option<Hold> {
     match route {
         Route::Terminal => None,
@@ -185,19 +184,57 @@ pub enum Hold {
     Both,
 }
 
-/// The hook's reply to an AskUserQuestion in "both" mode, or None when it
-/// should go phone first instead: `mcp_ready` = Mira's MCP server is set
-/// up for the session's profile, and this isn't Claude asking the same
-/// again right after being redirected (then the MCP tool didn't work in
-/// that session: an old session, the server failed to start…).
-pub fn both_redirect(asks: &Asks, v: &Value, mcp_ready: bool) -> Option<Value> {
-    (mcp_ready && asks.redirect(v)).then(|| {
-        json!({ "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": REDIRECT_REASON,
-        } })
-    })
+/// The hook's reply for ask `v` (shown as `ask`) going to the phone by
+/// `delivery` (a phone is connected). `drv`: the terminal Mira can type
+/// into, if any. Every reply is one Claude Code's own tool takes: an answer
+/// (`allow` with `updatedInput`), a deny, or `{}` (its own box shows).
+pub async fn decide(
+    asks: &Arc<Asks>,
+    v: &Value,
+    ask: AgentAskMore,
+    delivery: Delivery,
+    drv: Option<Arc<dyn crate::termdrive::Driver>>,
+    pid: Option<u32>,
+    profile: &str,
+) -> Value {
+    let tool_use_id = v["tool_use_id"].as_str().unwrap_or_default().to_string();
+    let input = v["tool_input"].clone();
+    let (window, watch) = match delivery {
+        Delivery::Terminal => return json!({}),
+        Delivery::Phone(w) => (w, false),
+        Delivery::Both => match drv {
+            // Claude Code's box shows now; the card types into it.
+            Some(d) if ask.ask.kind == "question" && !tool_use_id.is_empty() => {
+                let (a, p) = (asks.clone(), profile.to_string());
+                tokio::spawn(crate::termdrive::mirror(a, ask, input, pid, tool_use_id, d, p, Default::default()));
+                return json!({});
+            }
+            // Phone first. PostToolUse (by the call's id) folds the card
+            // once the terminal has it, so that needs the id.
+            _ => (Window::Glance, !tool_use_id.is_empty()),
+        },
+    };
+    let session = ask.ask.session.clone();
+    let (ticket, rx) = asks.open(ask, input, pid, window);
+    match asks.wait_on(&ticket, rx).await {
+        Waited::Answer(a) => {
+            if a == AgentAnswer::ApproveAcceptEdits {
+                asks.accept_plan(&session);
+            }
+            reply(v, &a)
+        }
+        // Nothing answered on the phone: Claude Code's own box shows (no
+        // decision; an "allow" without answers would skip it), and the
+        // card says so until the terminal answers it.
+        Waited::Timeout(answers) if answers.is_empty() && watch && asks.has_phone() => {
+            asks.hand_to_terminal(ticket, &tool_use_id);
+            json!({})
+        }
+        // Answers given before the time ran out are kept; Claude asks the
+        // rest again (AskUserQuestion, in the terminal).
+        Waited::Timeout(answers) => asks.hand_back(v, &answers),
+        Waited::Gone => json!({}),
+    }
 }
 
 struct Pending {
@@ -229,6 +266,9 @@ struct Pending {
     /// A mirror card ([`Asks::open_mirror`]): the terminal Mira types the
     /// phone's answer into ("kitty", "tmux"…). Empty otherwise.
     drive: String,
+    /// Claude Code's own box has it now, and the card only says so (see
+    /// [`Asks::hand_to_terminal`]).
+    in_terminal: bool,
 }
 
 /// What phones show: the waiting asks, oldest first, how recent ones
@@ -244,6 +284,9 @@ pub struct Queue {
     pub profiles: BTreeMap<String, String>,
     /// Asks that went to the terminal instead, recent ones.
     pub notices: Vec<AgentNotice>,
+    /// The asks among `asks` that Claude Code's own box has now (see
+    /// [`Asks::hand_to_terminal`]): phones show them read-only.
+    pub in_terminal: Vec<String>,
 }
 
 /// How [`Asks::wait`] ended.
@@ -306,9 +349,6 @@ pub struct Asks {
     terminal_bound: Mutex<HashMap<String, (Vec<String>, Instant)>>,
     /// Recent notices for phones (newest last).
     notices: Mutex<VecDeque<AgentNotice>>,
-    /// Per session: the questions (normalized) the hook just sent to the
-    /// MCP tool, and when (see [`Asks::redirect`]).
-    redirected: Mutex<HashMap<String, (Vec<String>, Instant)>>,
     /// Recent PreToolUse events of the MCP tool: the tool call itself
     /// doesn't know its session (see [`Asks::mcp_session`]).
     mcp_calls: Mutex<VecDeque<McpCall>>,
@@ -469,7 +509,6 @@ impl Asks {
             glance_for: GLANCE,
             terminal_bound: Mutex::new(HashMap::new()),
             notices: Mutex::new(VecDeque::new()),
-            redirected: Mutex::new(HashMap::new()),
             mcp_calls: Mutex::new(VecDeque::new()),
             tools_done: Mutex::new(HashMap::new()),
             tool_done_now: Notify::new(),
@@ -595,6 +634,7 @@ impl Asks {
                 both: hold == Hold::Both,
                 tool_use_id: String::new(),
                 drive: String::new(),
+                in_terminal: false,
             },
         );
         self.publish();
@@ -938,30 +978,44 @@ impl Asks {
         known
     }
 
-    /// The hook is about to send AskUserQuestion `v` to the MCP tool
-    /// ("both" mode): true, and remembered. False (and forgotten) when the
-    /// same session asks the same questions again before the MCP tool was
-    /// called with them: the tool didn't work there, so the caller falls
-    /// back to phone first instead of redirecting forever.
-    pub fn redirect(&self, v: &Value) -> bool {
-        let session = v["session_id"].as_str().unwrap_or_default().to_string();
-        let asked: Vec<String> = questions_of(&v["tool_input"]).iter().map(|q| norm(&q.question)).collect();
-        let mut m = self.redirected.lock().unwrap();
-        m.retain(|_, (_, at)| at.elapsed() < REDIRECT_FOR);
-        if m.get(&session).is_some_and(|(q, _)| *q == asked) {
-            m.remove(&session);
-            return false;
+    /// The ask of `ticket` stopped waiting on the phone with nothing
+    /// answered, and the hook lets Claude Code's own box show ("both"): the
+    /// card stays on phones, read-only, as "answering in the terminal"
+    /// ([`Queue::in_terminal`]) until PostToolUse of call `tool_use_id`
+    /// folds it ([`Asks::on_event`]), the session moves on, or
+    /// [`BOTH_CAP`] passes (Esc in the terminal sends no event).
+    pub fn hand_to_terminal(self: &Arc<Self>, mut ticket: Ticket<'_>, tool_use_id: &str) {
+        // The ticket no longer removes it: the cap below does.
+        let id = std::mem::take(&mut ticket.id);
+        drop(ticket);
+        let cap = self.both_for();
+        let kept = {
+            let mut m = self.pending.lock().unwrap();
+            m.get_mut(&id).is_some_and(|p| {
+                let now = tokio::time::Instant::now();
+                p.tx = None; // nothing more to answer here
+                p.end = None;
+                p.in_terminal = true;
+                p.armed = true;
+                p.tool_use_id = tool_use_id.into();
+                p.deadline = now + cap;
+                let (since, until) = window_secs(now, p.deadline);
+                if let Some(s) = p.step.as_mut() {
+                    (s.since, s.until) = (since, until);
+                }
+                p.ask.ask.until = until;
+                true
+            })
+        };
+        if !kept {
+            return;
         }
-        m.insert(session, (asked, Instant::now()));
-        true
-    }
-
-    /// The MCP tool was called with `questions` (its input): the redirect
-    /// for them worked, so it's forgotten (a later ask of the same is a
-    /// new one, redirected again).
-    pub fn mcp_arrived(&self, input: &Value) {
-        let asked: Vec<String> = questions_of(input).iter().map(|q| norm(&q.question)).collect();
-        self.redirected.lock().unwrap().retain(|_, (q, _)| *q != asked);
+        self.publish();
+        let me = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(cap).await;
+            me.remove(|i, _| i == id, Some(("gone", "")));
+        });
     }
 
     /// Notes the PreToolUse event of an MCP tool call (the observer hook
@@ -1016,7 +1070,10 @@ impl Asks {
                 let id = v["tool_use_id"].as_str().unwrap_or_default();
                 let result = match (ev, tool) {
                     ("PermissionDenied", _) => "Denied",
+                    ("PostToolUseFailure", "AskUserQuestion") => "Declined",
                     (_, "AskUserQuestion") => "Answered",
+                    ("PostToolUse", "ExitPlanMode") => "Approved",
+                    ("PostToolUseFailure", "ExitPlanMode") => "Kept planning",
                     _ => "Allowed",
                 };
                 // By the call's id where the card has one: an answered
@@ -1067,10 +1124,15 @@ impl Asks {
     }
 
     fn publish(&self) {
-        let (mut asks, mut steps): (Vec<AgentAskMore>, Vec<AgentStep>) = {
+        let (mut asks, mut steps, mut in_terminal): (Vec<AgentAskMore>, Vec<AgentStep>, Vec<String>) = {
             let m = self.pending.lock().unwrap();
-            (m.values().map(|p| p.ask.clone()).collect(), m.values().filter_map(|p| p.step.clone()).collect())
+            (
+                m.values().map(|p| p.ask.clone()).collect(),
+                m.values().filter_map(|p| p.step.clone()).collect(),
+                m.iter().filter(|(_, p)| p.in_terminal).map(|(id, _)| id.clone()).collect(),
+            )
         };
+        in_terminal.sort();
         asks.sort_by_key(|a| (a.ask.since, a.ask.id.len(), a.ask.id.clone()));
         steps.sort_by_key(|s| (s.id.len(), s.id.clone()));
         let now = unix_now();
@@ -1090,7 +1152,7 @@ impl Asks {
             n.retain(|x| x.at + NOTICE_FOR >= now);
             n.iter().cloned().collect()
         };
-        self.list.send_replace(Queue { asks, ended, steps, profiles, notices });
+        self.list.send_replace(Queue { asks, ended, steps, profiles, notices, in_terminal });
     }
 
     /// Tells phones in passing that `ask` is asked in the terminal (`text`
@@ -2149,15 +2211,16 @@ mod tests {
 
     #[test]
     fn routes_become_deliveries() {
-        for q in [true, false] {
-            assert_eq!(delivery(Route::PhoneFirst, q), Delivery::Phone(Window::Glance));
-            assert_eq!(delivery(Route::Phone, q), Delivery::Phone(Window::Full));
-            assert_eq!(delivery(Route::Terminal, q), Delivery::Terminal);
+        for k in ["question", "plan", "permission"] {
+            assert_eq!(delivery(Route::PhoneFirst, k), Delivery::Phone(Window::Glance));
+            assert_eq!(delivery(Route::Phone, k), Delivery::Phone(Window::Full));
+            assert_eq!(delivery(Route::Terminal, k), Delivery::Terminal);
         }
-        // Questions go to the MCP tool; permission prompts and plans can't
-        // (an elicitation can't carry them): phone first.
-        assert_eq!(delivery(Route::Both, true), Delivery::Mcp);
-        assert_eq!(delivery(Route::Both, false), Delivery::Phone(Window::Glance));
+        // "Both": questions and plans (Claude Code's own box, see
+        // `decide`); permission prompts phone first.
+        assert_eq!(delivery(Route::Both, "question"), Delivery::Both);
+        assert_eq!(delivery(Route::Both, "plan"), Delivery::Both);
+        assert_eq!(delivery(Route::Both, "permission"), Delivery::Phone(Window::Glance));
         assert_eq!(mcp_hold(Route::Both), Some(Hold::Both));
         assert_eq!(mcp_hold(Route::PhoneFirst), Some(Hold::Window(Window::Glance)));
         assert_eq!(mcp_hold(Route::Phone), Some(Hold::Window(Window::Full)));
@@ -2192,33 +2255,227 @@ mod tests {
         assert!(serde_json::to_value(&c).unwrap().get("ai_questions").is_none());
     }
 
-    /// "Both": a question is denied and sent to the MCP tool, once; with
-    /// the MCP server missing, or Claude asking the same again (the tool
-    /// didn't work in that session), it goes phone first.
-    #[test]
-    fn both_sends_questions_to_the_mcp_tool() {
-        let asks = Asks::default();
-        let v = three_questions();
-        let r = both_redirect(&asks, &v, true).unwrap();
+    /// A terminal Mira can type into, as far as `decide` cares: it keeps
+    /// what it was sent, and its screen shows nothing yet.
+    struct Typist(Mutex<Vec<crate::termdrive::Act>>);
+
+    impl crate::termdrive::Driver for Typist {
+        fn name(&self) -> &'static str {
+            "kitty"
+        }
+        fn send(&self, a: &crate::termdrive::Act) -> Result<(), String> {
+            self.0.lock().unwrap().push(a.clone());
+            Ok(())
+        }
+        fn screen(&self) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    /// AskUserQuestion as the hook gets it, with the call's id.
+    fn hooked() -> Value {
+        let mut v = three_questions();
+        v["tool_use_id"] = json!("toolu_1");
+        v
+    }
+
+    fn post(event: &str, id: &str) -> Value {
+        json!({ "session_id": "s1", "hook_event_name": event, "tool_name": "AskUserQuestion", "tool_use_id": id,
+            "tool_input": three_questions()["tool_input"] })
+    }
+
+    /// A phone in tests: glance 60 ms, steps 300 ms, cap (the whole wait) 1.5 s.
+    fn quick() -> (Arc<Asks>, PhoneLink) {
+        let asks = Arc::new(Asks::with_times(Duration::from_millis(300), Duration::from_millis(1500)).with_glance(Duration::from_millis(60)));
+        let phone = PhoneLink::new(asks.clone());
+        (asks, phone)
+    }
+
+    /// No reply ever sends Claude elsewhere: an answer, a deny that names
+    /// AskUserQuestion, or `{}`.
+    fn native(r: &Value) {
+        let s = r.to_string();
+        assert!(!s.contains("mcp__mira__ask") && !s.contains("mcp"), "{s}");
+    }
+
+    async fn decide_both(asks: &Arc<Asks>, v: &Value, drv: Option<Arc<dyn crate::termdrive::Driver>>) -> Value {
+        let r = decide(asks, v, ask_of(v, 1).unwrap(), delivery(Route::Both, "question"), drv, None, "sol").await;
+        native(&r);
+        r
+    }
+
+    /// "Both" in a terminal Mira can type into: Claude Code's box shows at
+    /// once ({}), and the card is a mirror of it.
+    #[tokio::test]
+    async fn both_in_a_drivable_terminal_shows_the_box_at_once() {
+        let (asks, _phone) = quick();
+        let t0 = tokio::time::Instant::now();
+        let typist = Arc::new(Typist(Mutex::new(Vec::new())));
+        let r = decide_both(&asks, &hooked(), Some(typist.clone())).await;
+        assert_eq!(r, json!({}));
+        assert!(t0.elapsed() < Duration::from_millis(50), "no glance: {:?}", t0.elapsed());
+        tokio::task::yield_now().await;
+        assert!(matches!(asks.live("s1", ""), Some(Live::Waiting { both: true, ref drive, .. }) if drive == "kitty"));
+        assert!(asks.list.borrow().in_terminal.is_empty(), "the phone can answer it");
+        // Answered in the terminal: the card folds.
+        asks.on_event(&post("PostToolUse", "toolu_1"));
+        assert!(asks.list.borrow().asks.is_empty());
+        assert_eq!(ended(&asks), [("terminal".to_string(), "Answered".to_string())]);
+        assert!(typist.0.lock().unwrap().is_empty(), "nothing typed");
+        // A plan isn't typed into: phone first even there.
+        let plan = json!({ "session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "ExitPlanMode", "tool_use_id": "toolu_p", "tool_input": { "plan": "x" } });
+        let t0 = tokio::time::Instant::now();
+        let r = decide(&asks, &plan, ask_of(&plan, 1).unwrap(), delivery(Route::Both, "plan"), Some(typist), None, "sol").await;
+        assert_eq!(r, json!({}));
+        assert!(t0.elapsed() >= Duration::from_millis(60), "the glance first");
+        assert_eq!(asks.list.borrow().in_terminal.len(), 1, "then the terminal's");
+    }
+
+    /// "Both" elsewhere, untouched: the 10 s glance, then `{}` (Claude
+    /// Code's own box) and the card says it's answered in the terminal
+    /// until PostToolUse folds it.
+    #[tokio::test]
+    async fn both_untouched_hands_the_box_to_the_terminal() {
+        let (asks, _phone) = quick();
+        let t0 = tokio::time::Instant::now();
+        let r = decide_both(&asks, &hooked(), None).await;
+        assert_eq!(r, json!({}), "no answers, no decision: the box shows");
+        let took = t0.elapsed();
+        assert!(took >= Duration::from_millis(60) && took < Duration::from_millis(250), "{took:?}");
+        let q = asks.list.borrow().clone();
+        assert_eq!(q.asks.len(), 1, "still on the phone");
+        let id = q.asks[0].ask.id.clone();
+        assert_eq!(q.in_terminal, vec![id.clone()]);
+        assert!(q.ended.is_empty(), "not ended as a timeout");
+        // Read-only: nothing the phone does reaches it, and the status line
+        // doesn't count it as waiting on the phone.
+        asks.seen(&id);
+        asks.progress(&id, 1, vec![("Which music?".into(), "A".into())]);
+        assert!(!asks.answer(&id, AgentAnswer::Answers(vec![("Which music?".into(), "A".into())])));
+        assert_eq!(asks.list.borrow().steps[0].step, 0);
+        assert_eq!(asks.live("s1", ""), None);
+        // Another call finishing leaves it; its own folds it.
+        asks.on_event(&post("PostToolUse", "toolu_9"));
+        assert_eq!(asks.list.borrow().asks.len(), 1);
+        asks.on_event(&post("PostToolUse", "toolu_1"));
+        let q = asks.list.borrow().clone();
+        assert!(q.asks.is_empty() && q.in_terminal.is_empty());
+        assert_eq!(ended(&asks), [("terminal".to_string(), "Answered".to_string())]);
+    }
+
+    /// Esc in the terminal sends no event: the card goes when the session
+    /// moves on, or at the cap; a failed call says it was declined.
+    #[tokio::test]
+    async fn both_esc_in_the_terminal() {
+        let (asks, _phone) = quick();
+        decide_both(&asks, &hooked(), None).await;
+        asks.on_event(&json!({ "session_id": "s1", "hook_event_name": "UserPromptSubmit" }));
+        assert!(asks.list.borrow().asks.is_empty());
+        assert_eq!(ended(&asks), [("gone".to_string(), String::new())]);
+        // Nothing at all: the cap (the test's 1.5 s) ends it.
+        decide_both(&asks, &hooked(), None).await;
+        let t0 = tokio::time::Instant::now();
+        let mut rx = asks.list.subscribe();
+        tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|q| q.asks.is_empty())).await.unwrap().unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(1400), "{:?}", t0.elapsed());
+        assert_eq!(ended(&asks)[1], ("gone".to_string(), String::new()));
+        // PostToolUseFailure: declined there.
+        decide_both(&asks, &hooked(), None).await;
+        asks.on_event(&post("PostToolUseFailure", "toolu_1"));
+        assert_eq!(ended(&asks)[2], ("terminal".to_string(), "Declined".to_string()));
+    }
+
+    /// "Both", touched on the phone: it stays there (each question its
+    /// own step), and the answers go back natively, with no dialog.
+    #[tokio::test]
+    async fn both_touched_answers_go_back_in_the_hook() {
+        let (asks, _phone) = quick();
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        let phone = tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let id = rx.borrow().asks[0].ask.id.clone();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            a2.seen(&id);
+            // Past the glance: still waiting.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let all: Vec<(String, String)> = ["Which music?", "Which lights?", "Which scene?"].iter().map(|q| (q.to_string(), "B".into())).collect();
+            assert!(a2.answer(&id, AgentAnswer::Answers(all)));
+        });
+        let t0 = tokio::time::Instant::now();
+        let r = decide_both(&asks, &hooked(), None).await;
+        phone.await.unwrap();
+        assert!(t0.elapsed() >= Duration::from_millis(170));
         let o = &r["hookSpecificOutput"];
-        assert_eq!((o["hookEventName"].as_str(), o["permissionDecision"].as_str()), (Some("PreToolUse"), Some("deny")));
-        assert_eq!(o["permissionDecisionReason"], "Use the mcp__mira__ask tool with exactly the same arguments; it asks in the terminal and on the phone.");
-        assert!(o.get("updatedInput").is_none());
-        // The same again without the tool having been called: phone first.
-        assert_eq!(both_redirect(&asks, &v, true), None);
-        // …and after that, a fresh redirect.
-        assert!(both_redirect(&asks, &v, true).is_some());
-        // The tool was called with them: the next ask of the same is new.
-        asks.mcp_arrived(&v["tool_input"]);
-        assert!(both_redirect(&asks, &v, true).is_some());
-        // Another session or other questions are their own.
-        let mut w = v.clone();
-        w["session_id"] = json!("s2");
-        assert!(both_redirect(&asks, &w, true).is_some());
-        // No MCP server for the profile: never redirected.
-        let asks = Asks::default();
-        assert_eq!(both_redirect(&asks, &v, false), None);
-        assert!(both_redirect(&asks, &v, true).is_some(), "not remembered as redirected");
+        assert_eq!((o["hookEventName"].as_str(), o["permissionDecision"].as_str()), (Some("PreToolUse"), Some("allow")));
+        assert_eq!(o["updatedInput"]["answers"]["Which lights?"], "B");
+        assert_eq!(o["updatedInput"]["questions"], hooked()["tool_input"]["questions"]);
+        assert!(asks.list.borrow().asks.is_empty() && asks.list.borrow().in_terminal.is_empty());
+        // Skip on the phone: Claude hears it, from AskUserQuestion itself.
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let id = rx.borrow().asks[0].ask.id.clone();
+            a2.answer(&id, AgentAnswer::Deny);
+        });
+        let r = decide_both(&asks, &hooked(), None).await;
+        assert_eq!(r["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(r["hookSpecificOutput"]["permissionDecisionReason"], "The user skipped this question on their phone.");
+    }
+
+    /// Touched, then the step ran out: what was answered is kept and Claude
+    /// asks only the rest with AskUserQuestion (1.14's hand-back); with
+    /// nothing answered, the box shows and the card waits for it there.
+    #[tokio::test]
+    async fn both_touched_then_timed_out() {
+        let (asks, _phone) = quick();
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let id = rx.borrow().asks[0].ask.id.clone();
+            a2.progress(&id, 1, vec![("Which music?".into(), "A".into())]);
+        });
+        let r = decide_both(&asks, &hooked(), None).await;
+        let o = &r["hookSpecificOutput"];
+        assert_eq!(o["permissionDecision"], "deny");
+        let why = o["permissionDecisionReason"].as_str().unwrap();
+        assert!(why.contains("Which music? → A") && why.contains("Call AskUserQuestion again with ONLY the unanswered questions"), "{why}");
+        assert!(asks.list.borrow().in_terminal.is_empty(), "the re-ask is the terminal's");
+        assert_eq!(ended(&asks), [("timeout".to_string(), "1 of 3 answered".to_string())]);
+        // The re-ask goes straight to the terminal.
+        let mut reask = hooked();
+        reask["tool_input"]["questions"].as_array_mut().unwrap().remove(0);
+        assert!(asks.take_terminal_bound(&reask));
+        // Touched, nothing answered in the step: the box, and the card waits.
+        let (a2, mut rx) = (asks.clone(), asks.list.subscribe());
+        tokio::spawn(async move {
+            rx.wait_for(|l| !l.asks.is_empty()).await.unwrap();
+            let id = rx.borrow().asks[0].ask.id.clone();
+            a2.seen(&id);
+        });
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(decide_both(&asks, &hooked(), None).await, json!({}));
+        assert!(t0.elapsed() >= Duration::from_millis(300), "a whole step: {:?}", t0.elapsed());
+        assert_eq!(asks.list.borrow().in_terminal.len(), 1);
+    }
+
+    /// Without the call's id nothing could fold the card later: the old
+    /// phone-first ending. Without a phone: the box at once. And the other
+    /// routes never wait in the terminal.
+    #[tokio::test]
+    async fn both_without_an_id_or_a_phone_and_other_routes() {
+        let (asks, phone) = quick();
+        assert_eq!(decide_both(&asks, &three_questions(), None).await, json!({}));
+        assert!(asks.list.borrow().asks.is_empty());
+        assert_eq!(ended(&asks), [("timeout".to_string(), String::new())]);
+        let v = hooked();
+        let r = decide(&asks, &v, ask_of(&v, 1).unwrap(), delivery(Route::PhoneFirst, "question"), None, None, "sol").await;
+        assert_eq!(r, json!({}));
+        assert!(asks.list.borrow().asks.is_empty(), "phone first just hands it back");
+        drop(phone);
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(decide_both(&asks, &hooked(), None).await, json!({}));
+        assert!(t0.elapsed() < Duration::from_millis(50));
+        assert!(asks.list.borrow().asks.is_empty());
     }
 
     /// The card of the MCP tool: on the phone for the whole cap with no

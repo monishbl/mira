@@ -407,6 +407,11 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Asks Claude Code's own box has now ("Both" when the phone's glance ran
+  /// out untouched): their cards only say it's answered in the terminal,
+  /// and fold once it is. From PCs that know it (else empty).
+  Set<String> askInTerminal = {};
+
   /// Notices already shown (each once).
   final Set<String> _noticesSeen = {};
 
@@ -1345,6 +1350,9 @@ class DeckState extends ChangeNotifier {
         _takeSteps(body as List);
       case 'AgentNotices':
         _takeNotices(body as List);
+      case 'AgentInTerminal':
+        // Comes just before AgentQueue: those cards are read-only now.
+        askInTerminal = {for (final id in body as List) '$id'};
       case 'AskRoutes':
         askRoute = '${body['route']}';
         askRouteProfiles = [for (final p in body['profiles'] as List) ('${(p as List)[0]}', '${p[1]}')];

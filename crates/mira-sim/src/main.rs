@@ -325,6 +325,11 @@ async fn main() -> anyhow::Result<()> {
                             println!("notice: {} {:?}", x.id, x.text);
                         }
                     }
+                    Ok(ServerMsg::AgentInTerminal(ids)) => {
+                        if !ids.is_empty() {
+                            println!("in terminal: {}", ids.join(" "));
+                        }
+                    }
                     Ok(ServerMsg::AgentAsks(_) | ServerMsg::AgentSteps(_) | ServerMsg::AgentProfiles { .. }) => {}
                     Ok(other) => println!("server: {other:?}"),
                     Err(e) => eprintln!("bad message: {e}"),

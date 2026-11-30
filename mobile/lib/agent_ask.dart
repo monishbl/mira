@@ -367,11 +367,11 @@ class _AgentAskCardState extends State<AgentAskCard> {
     for (final (i, q) in _qs.indexed) {
       if ((q['options'] as List? ?? const []).isEmpty || q['text'] == true) _other[i] = _textEntry(i, q, text: true);
     }
-    // Another phone may have got further already; follow its moves.
-    if (kind == 'question') {
-      _takeSteps();
-      widget.state.addListener(_stateChanged);
-    }
+    // Another phone may have got further already; follow its moves. Any
+    // card may go to the terminal ("Both").
+    if (kind == 'question') _takeSteps();
+    _wasTerm = _inTerminal;
+    widget.state.addListener(_stateChanged);
     Dictation.available.then((v) {
       if (mounted && v) setState(() => _mic = true);
     });
@@ -425,11 +425,18 @@ class _AgentAskCardState extends State<AgentAskCard> {
 
   // ---------------------------------------------------------------- layout
 
+  /// Claude Code's own box has this ask now ("Both": the glance ran out
+  /// untouched): the card only says so, and folds once it's answered there.
+  bool get _inTerminal => widget.frozen == null && widget.state.askInTerminal.contains(id);
+  bool _wasTerm = false;
+
   @override
   Widget build(BuildContext context) {
     final entry = _entry;
     final Widget body;
-    if (widget.docked && entry != null) {
+    if (_inTerminal) {
+      body = _terminal();
+    } else if (widget.docked && entry != null) {
       body = _compact(entry);
     } else {
       body = switch (kind) {
@@ -619,6 +626,46 @@ class _AgentAskCardState extends State<AgentAskCard> {
   Widget _scroll(Widget child) => Flexible(
     child: SingleChildScrollView(padding: const EdgeInsets.fromLTRB(18, 2, 18, 0), child: child),
   );
+
+  // ------------------------------------------------------------- terminal
+
+  /// The card once Claude Code's own box has the ask: what it asks, and
+  /// that it's answered at the PC. No buttons and no clock: nothing here
+  /// reaches it any more.
+  Widget _terminal() {
+    final heads = [for (final q in _qs) '${q['header'] ?? ''}'.trim()]..removeWhere((h) => h.isEmpty);
+    final what = switch (kind) {
+      'question' when _qs.length == 1 => '${_qs.first['question']}',
+      'question' => heads.isEmpty ? '${a['title'] ?? ''}' : heads.join(' · '),
+      'plan' => 'Plan ready for review',
+      _ => '${a['title'] ?? ''}',
+    };
+    return Column(
+      key: const ValueKey('ask-in-terminal'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _head(timer: false),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 2, 18, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(what, maxLines: 3, overflow: TextOverflow.ellipsis, style: W.title(17)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Icon(Icons.desktop_windows_outlined, size: 16, color: A.amber),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Answering in the terminal', style: W.body(13, color: A.ink2))),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
   // ------------------------------------------------------------ permission
 
@@ -909,7 +956,14 @@ class _AgentAskCardState extends State<AgentAskCard> {
   int _moved = 0;
 
   void _stateChanged() {
-    if (!mounted || (widget.state.askMoved[id] ?? 0) == _moved) return;
+    if (!mounted) return;
+    final term = _inTerminal;
+    if (term != _wasTerm) {
+      _wasTerm = term;
+      if (term) _unfocus();
+      setState(() {});
+    }
+    if (kind != 'question' || (widget.state.askMoved[id] ?? 0) == _moved) return;
     _advance?.cancel();
     setState(_takeSteps);
   }

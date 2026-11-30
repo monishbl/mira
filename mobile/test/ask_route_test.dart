@@ -61,7 +61,7 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('ask-route-mov')));
     await tester.pumpAndSettle();
     expect(find.text('AI questions go to'), findsOneWidget);
-    expect(find.text('Both: the terminal and the phone at once (answer either). Permission prompts and plans: phone first.'), findsOneWidget);
+    expect(find.text(askRouteLine('both')), findsOneWidget);
     expect(find.text('Profile sol'), findsOneWidget);
     expect(find.text('Only the terminal; the phone shows a short note'), findsOneWidget, reason: "sol's own");
     expect(find.text('Default: Both'), findsNWidgets(2), reason: 'default and mov follow it');
@@ -77,7 +77,7 @@ void main() {
     await tester.tap(find.descendant(of: find.byKey(const ValueKey('ask-route')), matching: find.text('Terminal')));
     await tester.pump();
     expect(_msgs(sent).last, {'SetAskRoute': {'profile': '', 'route': 'terminal'}});
-    expect(find.text('Both: the terminal and the phone at once (answer either). Permission prompts and plans: phone first.'), findsNothing);
+    expect(find.text(askRouteLine('both')), findsNothing);
     expect(find.text('Default: Terminal'), findsOneWidget, reason: 'only default follows it now');
   });
 

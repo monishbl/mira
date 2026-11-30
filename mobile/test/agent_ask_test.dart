@@ -224,6 +224,28 @@ void main() {
     expect((s.lastToast, s.toastSeq), ('Asked in the terminal · Run the tests', 2));
   });
 
+  testWidgets('"Both": once the terminal has it, the card only says so', (tester) async {
+    final sent = <String>[];
+    final s = _state(sent, [_ask('question', questions: [_q('Which framework?')])]);
+    await _card(tester, s);
+    expect(find.text('React'), findsOneWidget, reason: 'answerable while the phone has it');
+    expect(find.byKey(const ValueKey('ask-in-terminal')), findsNothing);
+    s.applyMessage({'AgentInTerminal': ['a1']});
+    await tester.pump();
+    expect(s.askInTerminal, {'a1'});
+    expect(find.byKey(const ValueKey('ask-in-terminal')), findsOneWidget);
+    expect(find.text('Which framework?'), findsOneWidget);
+    expect(find.text('Answering in the terminal'), findsOneWidget);
+    expect(find.text('React'), findsNothing, reason: 'nothing to answer here');
+    expect(find.byKey(const ValueKey('ask-pc')), findsNothing);
+    expect(_answers(sent), isEmpty);
+    // The whole list each time: gone from it, the card is as before.
+    s.applyMessage({'AgentInTerminal': <String>[]});
+    await tester.pump();
+    expect(find.byKey(const ValueKey('ask-in-terminal')), findsNothing);
+    expect(find.text('React'), findsOneWidget);
+  });
+
   test('the full queue wins over the plain list', () {
     final s = DeckState()..pressSink = (_) {};
     s.applyMessage({'AgentAsks': [_ask('permission')['ask']]});

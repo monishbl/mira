@@ -965,6 +965,8 @@ where
     send(ServerMsg::AgentAsks(q.asks.iter().map(|a| a.ask.clone()).collect())).await;
     // Before the queue, so a card shows its profile from the first frame.
     send(ServerMsg::AgentProfiles { sessions: q.profiles }).await;
+    // Before the queue too: a card the terminal has never shows answerable.
+    send(ServerMsg::AgentInTerminal(q.in_terminal)).await;
     send(ServerMsg::AgentQueue { asks: q.asks, ended: q.ended }).await;
     // After the queue: phones match the steps to the asks it listed.
     send(ServerMsg::AgentSteps(q.steps)).await;

@@ -72,9 +72,10 @@
 	// profile without the hooks never asks on the phone. "outdated": Mira's
 	// hooks from an older build or another mirad path; Update replaces them.
 	// statusline: Mira's ("mira"), the user's own ("other", never replaced) or none.
-	// mcp: Mira's MCP server in that profile's .claude.json (what "Both" asks
-	// through); a profile without it reads as "outdated" until Update.
-	type HookProfile = { name: string; path: string; state: 'installed' | 'outdated' | 'not installed'; statusline?: string; mcp?: 'installed' | 'missing' | 'outdated' };
+	// mcp: what's left of Mira's old MCP server (1.15–1.16): "registered" (in
+	// that profile's .claude.json) or "allowed" (only its allow rule) makes
+	// the profile "outdated", and Update removes it; "none" once it's gone.
+	type HookProfile = { name: string; path: string; state: 'installed' | 'outdated' | 'not installed'; statusline?: string; mcp?: string };
 	let hookProfiles = $state<HookProfile[] | null>(null);
 	async function loadHooks() {
 		const s = await fetch('/api/claude-hooks').then((r) => r.json()).catch(() => null);
@@ -90,12 +91,13 @@
 			: null;
 	}
 	onMount(loadHooks);
+	// Only the old server's leftovers are worth a line ("none" or an older
+	// daemon's words say nothing).
+	const oldMcp = (m?: string) => m === 'registered' || m === 'allowed';
 	const mcpText = (m?: string) =>
-		m === 'installed'
-			? 'MCP server: installed ("Both" asks in the terminal and on the phone)'
-			: m === 'outdated'
-				? 'MCP server: outdated (another mirad path, or not allowed yet): Update'
-				: 'MCP server: missing ("Both" asks phone first here): Update';
+		m === 'registered'
+			? "Mira's old MCP server is still registered (no longer used): Update removes it"
+			: "Mira's old mcp__mira__ask allow rule is still there (no longer used): Update removes it";
 	const lineText = (l?: string) =>
 		l === 'mira' ? "Mira's status line" : l === 'other' ? "your own status line (kept; Mira's is not added)" : 'no status line';
 	// Adds (or removes) only Mira's entries in that profile's settings.json
@@ -110,14 +112,15 @@
 		msg = r.error
 			? r.error
 			: on
-				? `${which} connected. New sessions ask on the phone, and with "Both" in the terminal too (backup saved next to settings.json).`
+				? `${which} connected. New sessions ask on the phone, through Claude Code's own question box (backup saved next to settings.json).`
 				: `${which} disconnected. Mira's hooks are gone; your other hooks are untouched.`;
 		await loadHooks();
 	}
 
 	// "Both" types the phone's answer into Claude Code's own question box when
 	// the session runs in a terminal Mira can drive (kitty with remote control,
-	// tmux, WezTerm); elsewhere it asks through Mira's MCP form. kinds: each
+	// tmux, WezTerm); elsewhere the phone has it for 10 s, then the same box
+	// shows in the terminal. kinds: each
 	// terminal type on this PC; sessions: what each recent session runs in
 	// (from its hooks and status line).
 	type TermKind = { kind: string; found: boolean; ready: boolean; can_enable?: boolean; config?: string | null; note: string };
@@ -146,7 +149,7 @@
 	const routeNames: Record<string, string> = { both: 'Both', phone_first: 'Phone first', terminal: 'Terminal', phone: 'Phone' };
 	const routeLine = (r: string) =>
 		({
-			both: "Both: the terminal and the phone at once (answer either; the phone's answer is typed into Claude Code's box where the terminal allows). Permission prompts and plans: phone first.",
+			both: "Both: Claude Code's own question box and the phone. In kitty, tmux or WezTerm at once (answer either; the phone's answer is typed into the box); elsewhere the phone for 10 s (touch it to answer there), then the box, while the phone shows it's answered in the terminal. Permission prompts: phone first.",
 			phone_first: 'The phone for 10 s; touching the card keeps it there, 2 min per question.',
 			terminal: 'Only the terminal; the phone shows a short note.',
 			phone: 'The phone, 2 min per question even untouched, then the terminal.'
@@ -608,10 +611,12 @@
 		countdown) to each profile that has none of its own.
 	</p>
 	<p class="muted">
-		With "Both", questions show in the terminal and on the phone at the same time; answer either and the other closes.
-		For that, connecting also registers Mira's MCP server (<code>mirad mcp</code>, user scope, via
-		<code>claude mcp add</code>) and allows its <code>mcp__mira__ask</code> tool in each profile; sessions started
-		before that need a restart. Permission prompts and plans stay phone first.
+		"Both" always uses Claude Code's own question box (AskUserQuestion), never a second tool. In a terminal Mira can
+		type into (below) the box and the phone card show at once; answer either. Anywhere else the phone has it for 10 s:
+		touch the card and it stays (2 minutes per question) and your answers go straight to Claude; untouched, the box
+		shows in the terminal and the card says it's being answered there until it is. Plans work the same way;
+		permission prompts stay phone first. Update also removes Mira's old MCP server (<code>mirad mcp</code>) and its
+		<code>mcp__mira__ask</code> allow rule where 1.15–1.16 added them.
 	</p>
 	<label class="inline">
 		AI questions go to
@@ -635,8 +640,8 @@
 			<tbody>
 				{#each hookProfiles as p (p.path)}
 					<tr>
-						<td><b>{p.name}</b><br /><code class="small">{p.path}</code>{#if p.statusline}<br /><span class="muted small">{lineText(p.statusline)}</span>{/if}{#if p.mcp && p.state !== 'not installed'}<br /><span class="muted small">{mcpText(p.mcp)}</span>{/if}</td>
-						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span>{#if p.mcp && p.state !== 'not installed'}<br /><span class="badge" class:off={p.mcp !== 'installed'} title={mcpText(p.mcp)}>MCP {p.mcp}</span>{/if}</td>
+						<td><b>{p.name}</b><br /><code class="small">{p.path}</code>{#if p.statusline}<br /><span class="muted small">{lineText(p.statusline)}</span>{/if}{#if oldMcp(p.mcp)}<br /><span class="muted small">{mcpText(p.mcp)}</span>{/if}</td>
+						<td><span class="badge" class:off={p.state !== 'installed'}>{p.state}</span>{#if oldMcp(p.mcp)}<br /><span class="badge off" title={mcpText(p.mcp)}>old MCP</span>{/if}</td>
 						<td>
 							<select
 								title={routeLine(profileRoute(p.name) || routeOf())}
@@ -668,8 +673,9 @@
 		<h3>Terminals for "Both"</h3>
 		<p class="muted small">
 			In kitty (with remote control), tmux or WezTerm, "Both" leaves Claude Code's own question box up and types the
-			phone's answer into it, only into the window that asked and only while that box still waits; anywhere else it asks
-			through Mira's form. The status line says which ("📱 Mira · both (kitty)").
+			phone's answer into it, only into the window that asked and only while that box still waits; anywhere else the
+			phone has it for 10 s, then the box shows. The status line says which ("📱 Mira · both (kitty)" or
+			"📱 Mira · phone 10 s → terminal").
 		</p>
 		<table class="hook-profiles">
 			<tbody>
@@ -689,8 +695,8 @@
 					{#each terms.sessions as t (t.session)}
 						<tr>
 							<td><b>{t.title || t.cwd || t.session.slice(0, 8)}</b><br /><span class="muted small">{t.profile}{t.cwd ? ` · ${t.cwd}` : ''}</span></td>
-							<td><span class="badge" class:off={!t.drivable}>{t.drivable ? kindName[t.kind] ?? t.kind : 'form'}</span></td>
-							<td class="muted small">{t.drivable ? "the phone's answer is typed into Claude Code's box" : t.note || 'no terminal Mira can type into'}</td>
+							<td><span class="badge" class:off={!t.drivable}>{t.drivable ? kindName[t.kind] ?? t.kind : 'phone first'}</span></td>
+							<td class="muted small">{t.drivable ? "the phone's answer is typed into Claude Code's box" : `${t.note || 'no terminal Mira can type into'}: the phone for 10 s, then the box`}</td>
 							<td></td>
 						</tr>
 					{/each}

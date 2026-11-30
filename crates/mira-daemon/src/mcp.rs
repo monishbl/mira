@@ -9,18 +9,17 @@
 //! daemon. The first answer wins; when it's the phone's, the form is
 //! withdrawn with `notifications/cancelled` (Claude Code closes it).
 //!
-//! In "both" mode the PreToolUse hook denies AskUserQuestion and tells
-//! Claude to call this tool with the same arguments (see
-//! [`crate::asks::both_redirect`]). The other routes work here too, so it
-//! behaves the same whichever tool Claude picks (see [`Flow`]).
+//! Deprecated: 1.15–1.16 had the PreToolUse hook deny AskUserQuestion in
+//! "both" mode and send Claude here. Now "both" always uses Claude Code's
+//! own AskUserQuestion (see [`crate::asks::decide`]), the installer no
+//! longer registers this server and its Update unregisters it. It still
+//! answers, so a session started with an old registration keeps working;
+//! its instructions and description send Claude back to AskUserQuestion.
+//! All routes work here (see [`Flow`]).
 //!
 //! Like `mirad hook` it runs without tokio, clap or logging (Claude Code
 //! starts one per session): std threads, and plain HTTP to the daemon on
 //! loopback. The daemon half is [`stream`], behind `/api/claude-mcp-ask`.
-//!
-//! Since 1.16, "both" in a terminal Mira can type into skips this server:
-//! Claude Code's own box shows and the phone's answer is typed into it (see
-//! [`crate::termdrive`]). This form is the fallback everywhere else.
 //!
 //! Claude Code's form takes only flat primitive fields (string, number,
 //! integer, boolean, plain string enum): `oneOf`, `anyOf` and arrays turn
@@ -43,12 +42,11 @@ use std::time::Duration;
 /// Newest first; an older client gets its own version back.
 const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
-// Not "use this instead of AskUserQuestion": in a terminal Mira can type
-// into, AskUserQuestion itself shows on the phone too (and looks better in
-// the terminal). Mira's hook says when to come here instead.
-const INSTRUCTIONS: &str = "Mira shows the user's questions in the terminal and on their phone at once. Use \
-AskUserQuestion as usual. When a hook denies it and says to use mcp__mira__ask, call this server's `ask` tool with \
-exactly the same arguments: the user can answer whichever is at hand, and you get the answers the same way.";
+// Mira no longer points Claude here: AskUserQuestion itself shows on
+// the phone (through Mira's hook). This only keeps a server registered by
+// 1.15–1.16 from steering Claude away from it until Update removes it.
+const INSTRUCTIONS: &str = "Use AskUserQuestion to ask the user questions: Mira already shows them on the \
+user's phone. This server's `ask` tool is deprecated and only kept for older setups.";
 
 const CHAT_INSTEAD: &str = "Mira can't show this question: this client doesn't support MCP elicitation (forms) and \
 no phone is connected. Ask the user in chat instead.";
@@ -132,11 +130,10 @@ pub fn questions(args: &Value) -> Vec<Q> {
 pub fn tool() -> Value {
     json!({
         "name": "ask",
-        "title": "Ask the user (in the terminal and on the phone)",
-        "description": "Ask the user one to four multiple-choice questions, with exactly AskUserQuestion's input. Use \
-            it when Mira's hook redirects AskUserQuestion here (instead of AskUserQuestion). The questions show in the \
-            terminal (Claude Code's form) AND on the user's phone (Mira) at the same time; whichever is answered \
-            first wins, the other closes. Returns the chosen option label(s) per question, or the user's own words.",
+        "title": "Ask the user (old Mira form; use AskUserQuestion)",
+        "description": "Deprecated: use AskUserQuestion, which Mira already shows on the user's phone. Kept only for \
+            older setups. Takes exactly AskUserQuestion's input, shows it as a form in the terminal and on the phone, \
+            and returns the chosen option label(s) per question, or the user's own words.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1080,20 +1077,20 @@ mod tests {
         assert_eq!(t.as_array().unwrap().len(), 1);
         assert_eq!(t[0]["name"], "ask");
         let title = t[0]["title"].as_str().unwrap();
-        assert!(title.contains("terminal") && title.contains("phone"), "{title}");
-        assert!(t[0]["description"].as_str().unwrap().contains("instead of AskUserQuestion"));
+        assert!(title.contains("use AskUserQuestion"), "{title}");
+        let desc = t[0]["description"].as_str().unwrap();
+        assert!(desc.starts_with("Deprecated: use AskUserQuestion") && !desc.contains("instead of AskUserQuestion"), "{desc}");
         assert_eq!(t[0]["inputSchema"]["properties"]["questions"]["items"]["required"], json!(["question", "header", "options", "multiSelect"]));
         c.send(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }));
         assert_eq!(c.recv()["result"], json!({}));
-        // An older client gets its own protocol; the instructions point
-        // away from AskUserQuestion.
+        // An older client gets its own protocol.
         let mut old = Client::start(json!({}), "both", true);
         old.send(json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
         let r = old.recv();
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
-        // AskUserQuestion stays Claude's tool; this one only when redirected.
+        // AskUserQuestion is Claude's tool; nothing points here any more.
         let i = r["result"]["instructions"].as_str().unwrap();
-        assert!(i.contains("Use AskUserQuestion as usual") && i.contains("mcp__mira__ask"), "{i}");
+        assert!(i.contains("Use AskUserQuestion") && !i.contains("mcp__mira__ask") && !i.contains("hook"), "{i}");
         assert_eq!(r["result"]["serverInfo"]["name"], "mira");
     }
 

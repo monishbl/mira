@@ -94,12 +94,22 @@ fn short(s: &str, n: usize) -> String {
     t
 }
 
+/// How "both" works in a session's terminal, for the idle line (see
+/// [`text`]): "both (kitty)" where Mira types the phone's answers into
+/// Claude Code's own box (questions show in both places at once), else
+/// "phone 10 s → terminal" (the phone's glance first, then Claude Code's
+/// box). `found`: the terminal, if the status line or a hook told.
+pub fn both_label(found: Option<&crate::termdrive::Found>) -> String {
+    match found.and_then(|f| f.target.as_ref()) {
+        Some(t) => format!("both ({})", t.kind()),
+        None => format!("phone {} s → terminal", crate::asks::GLANCE.as_secs()),
+    }
+}
+
 /// The status line for this session: amber while the phone has the
 /// question, green for a moment after it answered, else a dim marker
 /// (`terminal`: this profile's questions stay in the terminal; `both`:
-/// the route is "both", and how: "kitty", "tmux"… when Mira types the
-/// phone's answers into Claude Code's own box, "form…" when it asks
-/// through its MCP form; empty otherwise).
+/// the route is "both", and how, from [`both_label`]; empty otherwise).
 pub fn text(live: Option<&Live>, link: Link, terminal: bool, both: &str) -> String {
     match live {
         // The terminal shows the same question, so there's no clock to
@@ -151,7 +161,7 @@ pub fn text(live: Option<&Live>, link: Link, terminal: bool, both: &str) -> Stri
                 Link::Remote => " · remote",
                 Link::Phone => "",
             };
-            let both = if both.is_empty() { String::new() } else { format!(" · both ({both})") };
+            let both = if both.is_empty() { String::new() } else { format!(" · {both}") };
             format!("{DIM}📱 Mira{tail}{both}{RESET}")
         }
     }
@@ -255,8 +265,13 @@ mod tests {
         }
         assert_eq!(plain(text(Some(&q), Link::Usb, false, "")), "📱 Mira · in the terminal and on your phone (kitty)");
         // Idle, "both" says how it asks in this session.
-        assert_eq!(plain(text(None, Link::Phone, false, "kitty")), "📱 Mira · both (kitty)");
-        assert_eq!(plain(text(None, Link::Usb, false, "form: kitty remote control off")), "📱 Mira · USB · both (form: kitty remote control off)");
+        assert_eq!(plain(text(None, Link::Phone, false, "both (kitty)")), "📱 Mira · both (kitty)");
+        assert_eq!(plain(text(None, Link::Usb, false, "phone 10 s → terminal")), "📱 Mira · USB · phone 10 s → terminal");
+        let kitty = crate::termdrive::detect(&serde_json::json!({ "KITTY_WINDOW_ID": "3", "KITTY_LISTEN_ON": "unix:@k" }), |_| Some("/usr/bin/kitten".into()));
+        assert_eq!(both_label(Some(&kitty)), "both (kitty)");
+        let off = crate::termdrive::detect(&serde_json::json!({ "KITTY_WINDOW_ID": "3" }), |_| Some("/usr/bin/kitten".into()));
+        assert_eq!(both_label(Some(&off)), "phone 10 s → terminal");
+        assert_eq!(both_label(None), "phone 10 s → terminal");
         assert!(text(Some(&q), Link::Usb, false, "").starts_with(AMBER));
         assert!(is_line(&text(Some(&q), Link::Usb, false, "")));
     }
