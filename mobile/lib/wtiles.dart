@@ -793,7 +793,10 @@ class WStat extends StatelessWidget {
           final head = Row(
             children: [
               Expanded(child: Text(m.label.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(11))),
-              if (m.sub != null && style != 'number' && c.maxWidth > 230) Text(m.sub!, style: W.body(11.5, color: W.ink3)),
+              // Fades in with the width (opening as a card grows it past
+              // this: it used to pop in all at once).
+              if (m.sub != null && style != 'number' && c.maxWidth > 230)
+                Opacity(opacity: ((c.maxWidth - 230) / 30).clamp(0.0, 1.0), child: Text(m.sub!, style: W.body(11.5, color: W.ink3))),
             ],
           );
           switch (style) {

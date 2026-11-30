@@ -28,6 +28,7 @@ import java.security.MessageDigest
  *   version → this app's versionName;  apkPath → where to save the download
  *   frameRate {fps, save} → ask for the display mode nearest fps
  *   brightness {level} → this window's backlight (0..1, negative = system)
+ *   lightSensor → whether there is one;  lux → one reading of it (or null)
  *   locks {cpu, wifi} → what the link needs held right now (see Locks)
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
@@ -48,6 +49,8 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                     (activity as? MainActivity)?.setBacklight((call.argument<Number>("level") ?: -1).toFloat())
                     result.success(null)
                 }
+                "lightSensor" -> result.success(Light.available(activity))
+                "lux" -> Light.read(activity) { v -> result.success(v?.toDouble()) }
                 "locks" -> {
                     Locks.want(activity, call.argument<Boolean>("cpu") ?: false, call.argument<Boolean>("wifi") ?: false)
                     result.success(null)

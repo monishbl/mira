@@ -28,6 +28,7 @@ import 'expand.dart'
         openKind,
         rectOf,
         saverKind,
+        saverNight,
         saverOn,
         saverState,
         saverRequest,
@@ -35,6 +36,7 @@ import 'expand.dart'
 import 'side_menu.dart';
 import 'theme.dart';
 import 'tiles.dart';
+import 'wobble.dart';
 import 'wsheets.dart';
 import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
@@ -512,7 +514,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   // Screensaver: backlight down, display at its slowest.
   void _onSaver() {
-    state.saverBacklight(saverState.value);
+    state.saverBacklight(saverState.value, night: saverNight.value);
     if (saverState.value) {
       _slowDown?.cancel();
       _fast = false;
@@ -550,6 +552,8 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
           curve: Curves.easeInOutCubic,
         );
       }
+      // Night mode by the room's light: one reading before it picks a view.
+      await state.readRoomLight();
       // Touched while it slid back to Home: not idle any more.
       if (mounted && !saverOn && touches == _touches)
         _widgetSaver();
@@ -657,6 +661,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     fxUsers.addListener(_syncFx);
     fxAwake.addListener(_syncAmbient);
     saverState.addListener(_onSaver);
+    saverNight.addListener(_onSaver);
     askShowing.addListener(_onAskShowing);
     WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
@@ -690,6 +695,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     fxUsers.removeListener(_syncFx);
     fxAwake.removeListener(_syncAmbient);
     saverState.removeListener(_onSaver);
+    saverNight.removeListener(_onSaver);
     askShowing.removeListener(_onAskShowing);
     _saverBack?.cancel();
     _slowDown?.cancel();
@@ -742,7 +748,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
     _saverBack = Timer(const Duration(seconds: 4), () {
       if (!saverState.value || askShowing.value) return;
-      state.saverBacklight(true);
+      state.saverBacklight(true, night: saverNight.value);
       _slowDown?.cancel();
       _fast = false;
       state.applyFrameRate(60);
@@ -2472,15 +2478,19 @@ class _DeckGridState extends State<DeckGrid>
       final phase = (t.id.hashCode % 7) / 7;
       // Same ~1.2 px wobble at the corners whatever the tile's size.
       final amp = 1.2 / (math.max(rect.width, rect.height) / 2);
-      child = AnimatedBuilder(
-        animation: _jiggle,
-        builder: (_, w) => Transform.rotate(
-          angle: active
-              ? 0
-              : math.sin((_jiggle.value + phase) * math.pi * 2) * amp,
-          child: w,
+      // Both sides of the wobble are their own layers, so a frame of it
+      // repaints just the turn (not the tile, nor the edit chrome around).
+      // Turned at paint time, the tile and the turn each on their own
+      // layer: a frame of the wobble repaints the turn alone (it was a
+      // rebuild that relaid the grid and repainted the whole screen, about
+      // 300 render objects every frame while editing). See wobble.dart.
+      child = RepaintBoundary(
+        child: Wobble(
+          animation: _jiggle,
+          phase: phase,
+          amp: active ? 0 : amp,
+          child: RepaintBoundary(child: IgnorePointer(child: child)),
         ),
-        child: IgnorePointer(child: child),
       );
       final small = rect.shortestSide < 70;
       child = Stack(

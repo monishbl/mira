@@ -607,6 +607,75 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- screensaver (Settings → Screensaver) ----
+
+  /// The backlight while the screensaver shows (the window's brightness, 0..1).
+  double saverBrightness = 0.12;
+
+  /// Burn-in care (OLED): the screensaver's content moves a few pixels each minute.
+  bool saverShift = true;
+
+  /// Night mode: 'off', 'hours' (between [nightFrom] and [nightTo]) or
+  /// 'dark' (when the room is dark; by the hours if there's no light sensor).
+  /// At night the screensaver is dimmer, red, and only the clock.
+  String saverNight = 'hours';
+  int nightFrom = 22, nightTo = 7;
+
+  /// The phone has a light sensor (asked once; null = not known yet).
+  bool? hasLightSensor;
+
+  /// The room's light at the last reading (lux), null = none yet.
+  double? roomLux;
+
+  /// The room counts as dark below this (a lamp across the room reads ~10).
+  static const darkLux = 4.0;
+
+  Future<void> setSaver({double? brightness, bool? shift, String? night, int? from, int? to}) async {
+    if (brightness != null) saverBrightness = brightness;
+    if (shift != null) saverShift = shift;
+    if (night != null) saverNight = night;
+    if (from != null) nightFrom = from;
+    if (to != null) nightTo = to;
+    notifyListeners();
+    await _prefs?.setDouble('saver_brightness', saverBrightness);
+    await _prefs?.setBool('saver_shift', saverShift);
+    await _prefs?.setString('saver_night', saverNight);
+    await _prefs?.setInt('night_from', nightFrom);
+    await _prefs?.setInt('night_to', nightTo);
+  }
+
+  /// Night mode applies now (at [now], with the room at [lux]).
+  bool nightAt(DateTime now, {double? lux}) {
+    bool hours() {
+      final h = now.hour;
+      return nightFrom == nightTo || (nightFrom < nightTo ? h >= nightFrom && h < nightTo : h >= nightFrom || h < nightTo);
+    }
+
+    return switch (saverNight) {
+      'off' => false,
+      // No sensor (or no reading yet): by the hours.
+      'dark' => hasLightSensor == true && lux != null ? lux < darkLux : hours(),
+      _ => hours(),
+    };
+  }
+
+  bool get nightNow => nightAt(clockNow(), lux: roomLux);
+
+  /// Asks the phone whether it has a light sensor (once).
+  Future<void> checkLightSensor() async {
+    if (hasLightSensor != null) return;
+    hasLightSensor = await _native.invokeMethod<bool>('lightSensor').catchError((_) => false) ?? false;
+    notifyListeners();
+  }
+
+  /// One reading of the room's light (only in "when the room is dark" mode).
+  Future<double?> readRoomLight() async {
+    if (saverNight != 'dark' || hasLightSensor != true) return null;
+    final v = await _native.invokeMethod<double>('lux').catchError((_) => null);
+    if (v != null) roomLux = v;
+    return v;
+  }
+
   /// Ambient motion at rest: 'static' (only when touched) or 'living'.
   String motion = 'static';
 
@@ -693,9 +762,14 @@ class DeckState extends ChangeNotifier {
     super.notifyListeners();
   }
 
-  /// Screensaver: the backlight dims (null = back to the system's).
-  void saverBacklight(bool on) =>
-      _native.invokeMethod('brightness', {'level': on ? 0.12 : -1.0}).catchError((_) => null);
+  /// Screensaver: the backlight dims to [saverBrightness] (less again at
+  /// [night]); off = back to the system's.
+  void saverBacklight(bool on, {bool night = false}) => _native
+      .invokeMethod('brightness', {'level': on ? saverLevel(night: night) : -1.0})
+      .catchError((_) => null);
+
+  /// The screensaver's backlight: night is a third of it (never quite off).
+  double saverLevel({bool night = false}) => night ? (saverBrightness / 3).clamp(0.01, 0.05) : saverBrightness;
 
   /// Touch feedback strengths (0 = off … 1), see feedback.dart.
   Future<void> setFeedback({double? haptic, double? sound}) async {
@@ -1011,6 +1085,11 @@ class DeckState extends ChangeNotifier {
     _prefs ??= await SharedPreferences.getInstance();
     allowPortrait = _prefs!.getBool('allow_portrait') ?? false;
     dimAfter = _prefs!.getInt('dim_after') ?? 30;
+    saverBrightness = _prefs!.getDouble('saver_brightness') ?? 0.12;
+    saverShift = _prefs!.getBool('saver_shift') ?? true;
+    saverNight = _prefs!.getString('saver_night') ?? 'hours';
+    nightFrom = _prefs!.getInt('night_from') ?? 22;
+    nightTo = _prefs!.getInt('night_to') ?? 7;
     homeControls = _prefs!.getStringList('home_controls') ?? homeControls;
     motion = _prefs!.getString('motion') ?? 'static';
     canvas = _prefs!.getString('canvas') ?? 'black';
