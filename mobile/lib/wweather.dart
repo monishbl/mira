@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'deck_state.dart';
 import 'theme.dart';
 import 'tiles.dart' show wmo;
+import 'zoom_morph.dart';
 
 // ---- the effects clock ------------------------------------------------------------------------
 
@@ -98,11 +99,44 @@ class _Scene {
   };
 }
 
-class WSky extends StatefulWidget {
+class WSky extends StatefulWidget implements SelfZooming {
   const WSky({super.key, required this.state});
   final DeckState state;
   @override
   State<WSky> createState() => _WSkyState();
+}
+
+/// Where the sky's parts go in a box of [size] (Home's widget at its size,
+/// or the full view). A zoom draws between two of these (see [ZoomMorph]).
+class _SkyLay {
+  _SkyLay(this.size)
+    : pad = size.shortestSide * 0.11,
+      wide = size.width > size.height * 1.45,
+      tall = size.height > 300 || size.height > size.width * 1.3;
+  final Size size;
+  final double pad;
+  final bool wide, tall;
+
+  double get tempSize => math.min(size.height * (tall ? 0.2 : 0.34), size.width * 0.32);
+
+  /// The art: bottom-right when small, the right half when wide, the
+  /// middle when tall.
+  Alignment get focus => tall ? const Alignment(0, 0.05) : (wide ? const Alignment(0.55, 0.05) : const Alignment(0.62, 0.62));
+  Offset get artAt => focus.alongSize(size);
+  double get artSize => size.shortestSide * (tall || wide ? 0.62 : 0.5);
+  Alignment get glowAt => wide ? const Alignment(0.9, -0.2) : const Alignment(0.8, 0.9);
+
+  /// The line under the temperature: with the place when there's room.
+  bool get place => wide || tall;
+  double get descSize => place ? 13.5 : 13;
+  int get descLines => wide && !tall ? 1 : 2;
+  double get descWidth => tall ? size.width - pad * 2 : size.width * (wide ? 0.5 : 0.62);
+  double get gap => tall ? 0 : 2;
+
+  /// High/low at the foot when short; the next hours when tall.
+  bool get highLow => !tall;
+  bool get hourRow => tall;
+  int get hours => size.width > 300 ? 5 : 4;
 }
 
 class _WSkyState extends State<WSky> with FxUser {
@@ -119,6 +153,7 @@ class _WSkyState extends State<WSky> with FxUser {
   @override
   Widget build(BuildContext context) {
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final zoom = ZoomMorph.of(context);
     final w = widget.state.weather;
     if (w == null) return _noWeather(widget.state);
     final code = (w['code'] as num).toInt();
@@ -127,32 +162,48 @@ class _WSkyState extends State<WSky> with FxUser {
     final scene = _Scene(code, day);
     final place = '${w['place']}'.split(',').first;
     final animate = look.effects && look.gradient != 'off';
-    Widget art(Alignment focus, double scale) => RepaintBoundary(
-      child: animate
-          ? ValueListenableBuilder<double>(valueListenable: fxClock, builder: (context, t, _) => CustomPaint(painter: _ArtPainter(scene, t, focus, scale, _sprites, dpr)))
-          : CustomPaint(painter: _ArtPainter(scene, 3.3, focus, scale, _sprites, dpr)),
-    );
+    final hours = ((widget.state.forecast?['hourly'] as List?) ?? const []).cast<Map>();
     return LayoutBuilder(
       builder: (context, c) {
-        final pad = c.biggest.shortestSide * 0.11;
-        final wide = c.maxWidth > c.maxHeight * 1.45;
-        final tall = c.maxHeight > 300 || c.maxHeight > c.maxWidth * 1.3;
-        final hours = ((widget.state.forecast?['hourly'] as List?) ?? const []).cast<Map>();
-        final temp = Text(_deg(w, w['temp'] as num), style: W.display(math.min(c.maxHeight * (tall ? 0.2 : 0.34), c.maxWidth * 0.32), weight: FontWeight.w300));
-        final sub = Text('$desc – $place', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(13.5, color: W.ink2));
-        final hl = Text('H:${_deg(w, w['high'] as num)}  L:${_deg(w, w['low'] as num)}', style: W.body(12.5, color: W.ink3));
+        // At rest: one layout. Zooming: the Home layout and the full one,
+        // and every part placed between them. The temperature and the art
+        // are the same ones all the way (moving, growing); what only one
+        // layout has fades where it sits.
+        final l = zoom == null ? Between.rest(_SkyLay(c.biggest)) : Between(_SkyLay(zoom.from), _SkyLay(zoom.to), zoom.t.clamp(0.0, 1.0));
+        final pad = l.d((l) => l.pad);
+        final artAt = l.o((l) => l.artAt), artSize = l.d((l) => l.artSize);
+        // Zooming: the art's shapes drawn once at the larger size and
+        // scaled (not redrawn every few frames as it grows).
+        final raster = zoom == null ? null : math.max(l.a.artSize, l.b.artSize);
+        Widget art() => RepaintBoundary(
+          child: animate
+              ? ValueListenableBuilder<double>(valueListenable: fxClock, builder: (context, t, _) => CustomPaint(painter: _ArtPainter(scene, t, Alignment.center, 0.62, _sprites, dpr, artAt, artSize, raster)))
+              : CustomPaint(painter: _ArtPainter(scene, 3.3, Alignment.center, 0.62, _sprites, dpr, artAt, artSize, raster)),
+        );
+        final temp = Text(_deg(w, w['temp'] as num), style: W.display(l.d((l) => l.tempSize), weight: FontWeight.w300));
+        Text descOf(_SkyLay l) => Text(l.place ? '$desc – $place' : desc, maxLines: l.descLines, overflow: TextOverflow.ellipsis, style: W.body(l.descSize, color: W.ink2));
+        // The same line in both layouts: one line, moving. Otherwise the
+        // two hand over where they sit.
+        final Widget line = l.a.place == l.b.place
+            ? descOf(l.t < 0.5 ? l.a : l.b)
+            : Stack(
+                children: [
+                  Opacity(opacity: 1 - smoothStep(0.15, 0.55, l.t), child: descOf(l.a)),
+                  Opacity(opacity: smoothStep(0.45, 0.85, l.t), child: descOf(l.b)),
+                ],
+              );
         final rain = scene.kind == _Sky.rain || scene.kind == _Sky.storm;
+        final hl = l.shown((l) => l.highLow);
+        final row = hours.isEmpty ? 0.0 : l.shown((l) => l.hourRow);
         return Surface(
           glow: scene.tint,
-          glowAt: wide ? const Alignment(0.9, -0.2) : const Alignment(0.8, 0.9),
+          glowAt: l.al((l) => l.glowAt),
           glowSize: 1.3,
           glowStrength: 0.75,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // The art: bottom-right when small, the right half when wide,
-              // the middle when tall.
-              Positioned.fill(child: art(tall ? const Alignment(0, 0.05) : (wide ? const Alignment(0.55, 0.05) : const Alignment(0.62, 0.62)), tall || wide ? 0.62 : 0.5)),
+              Positioned.fill(child: art()),
               // Rain on the glass, over everything.
               if (rain)
                 Positioned.fill(
@@ -164,29 +215,35 @@ class _WSkyState extends State<WSky> with FxUser {
                     ),
                   ),
                 ),
-              Padding(
-                padding: EdgeInsets.all(pad),
-                child: tall
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          temp,
-                          Text('$desc – $place', maxLines: 2, overflow: TextOverflow.ellipsis, style: W.body(13.5, color: W.ink2)),
-                          const Spacer(),
-                          if (hours.isNotEmpty) _HourRow(hours: hours.take(c.maxWidth > 300 ? 5 : 4).toList(), deg: (v) => _deg(w, v)),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          temp,
-                          const SizedBox(height: 2),
-                          SizedBox(width: c.maxWidth * (wide ? 0.5 : 0.62), child: wide ? sub : Text(desc, maxLines: 2, overflow: TextOverflow.ellipsis, style: W.body(13, color: W.ink2))),
-                          const Spacer(),
-                          hl,
-                        ],
-                      ),
+              Positioned(
+                left: pad,
+                top: pad,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    temp,
+                    SizedBox(height: l.d((l) => l.gap)),
+                    SizedBox(width: l.d((l) => l.descWidth), child: line),
+                  ],
+                ),
               ),
+              if (hl > 0.001)
+                Positioned(
+                  left: pad,
+                  bottom: pad,
+                  child: Opacity(opacity: hl, child: Text('H:${_deg(w, w['high'] as num)}  L:${_deg(w, w['low'] as num)}', style: W.body(12.5, color: W.ink3))),
+                ),
+              if (row > 0.001)
+                Positioned(
+                  left: pad,
+                  right: pad,
+                  bottom: pad,
+                  child: Opacity(
+                    opacity: row,
+                    child: _HourRow(hours: hours.take((l.b.hourRow ? l.b : l.a).hours).toList(), deg: (v) => _deg(w, v)),
+                  ),
+                ),
             ],
           ),
         );
@@ -228,8 +285,14 @@ class _HourRow extends StatelessWidget {
 /// sun with thin rays, a soft moon, falling rain and snow, lightning that
 /// lights the cloud from inside. No hard edges. [focus] places the art.
 class _ArtPainter extends CustomPainter {
-  _ArtPainter(this.scene, this.t, this.focus, [this.scale = 0.62, this.sprites, this.dpr = 2]);
+  _ArtPainter(this.scene, this.t, this.focus, [this.scale = 0.62, this.sprites, this.dpr = 2, this.at, this.size, this.rasterSize]);
   final _Scene scene;
+
+  /// Placed exactly (a zoom between two layouts): the art's centre and
+  /// size, instead of [focus] and [scale]. [rasterSize]: drawn at that size
+  /// and scaled to [size], so its shapes aren't redrawn as it grows.
+  final Offset? at;
+  final double? size, rasterSize;
   final double t;
   final Alignment focus;
   final double scale;
@@ -340,8 +403,23 @@ class _ArtPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final s = math.min(size.width, size.height) * scale;
-    final c = focus.alongSize(size) + Offset(math.sin(t * 0.15) * s * 0.03, 0);
+    final at = this.at, want = this.size, raster = rasterSize;
+    if (at != null && want != null && raster != null && (raster - want).abs() > 0.01) {
+      canvas.save();
+      canvas.translate(at.dx, at.dy);
+      canvas.scale(want / raster);
+      canvas.translate(-at.dx, -at.dy);
+      _paint(canvas, size, at, raster, raster / want);
+      canvas.restore();
+      return;
+    }
+    _paint(canvas, size, at ?? focus.alongSize(size), want ?? math.min(size.width, size.height) * scale);
+  }
+
+  /// [unscale]: the canvas is scaled about [at] by 1 / this (the stars
+  /// stay put on the screen all the same).
+  void _paint(Canvas canvas, Size size, Offset at, double s, [double unscale = 1]) {
+    final c = at + Offset(math.sin(t * 0.15) * s * 0.03, 0);
     final k = scene.kind;
     final day = scene.day;
     if (k == _Sky.clear && !scene.partly) {
@@ -349,9 +427,9 @@ class _ArtPainter extends CustomPainter {
         _sun(canvas, c, s * 0.24);
       } else {
         for (var i = 0; i < 34; i++) {
-          final p = Offset(_r(i, 1) * size.width, _r(i, 2) * size.height * 0.8);
+          final p = at + (Offset(_r(i, 1) * size.width, _r(i, 2) * size.height * 0.8) - at) * unscale;
           final tw = 0.3 + 0.7 * (0.5 + 0.5 * math.sin(t * (0.6 + _r(i, 3) * 1.4) + i));
-          canvas.drawCircle(p, 0.5 + _r(i, 4), Paint()
+          canvas.drawCircle(p, (0.5 + _r(i, 4)) * unscale, Paint()
             ..color = Colors.white.withValues(alpha: 0.7 * tw)
             ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.6));
         }
@@ -407,7 +485,7 @@ class _ArtPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ArtPainter old) => old.t != t || old.scene.kind != scene.kind || old.scene.day != scene.day || old.focus != focus;
+  bool shouldRepaint(_ArtPainter old) => old.t != t || old.scene.kind != scene.kind || old.scene.day != scene.day || old.focus != focus || old.at != at || old.size != size || old.rasterSize != rasterSize || old.scale != scale;
 }
 
 /// The sky art's blurred shapes as images, drawn once per size and tone.

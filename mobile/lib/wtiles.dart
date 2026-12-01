@@ -14,6 +14,7 @@ import 'fullscreen.dart' show skyFor;
 import 'theme.dart';
 import 'tiles.dart' show EagerPan;
 import 'feedback.dart';
+import 'zoom_morph.dart' show SharedSlot, laidFor;
 
 enum Size3 { s, m, l }
 
@@ -739,7 +740,9 @@ class WStat extends StatelessWidget {
       final style = state.tileStyle(tileId ?? '', defaultStatStyle(metric));
       return LayoutBuilder(
         builder: (context, c) {
-          final short = c.maxHeight < 110;
+          // Its steps by the locked size while a card grows (see LayoutLock).
+          final lk = laidFor(context, c);
+          final short = lk.height < 110;
           final pad = math.min(c.maxWidth, c.maxHeight) * (short ? 0.2 : 0.11);
           if (m.value == null) {
             return Surface(
@@ -754,17 +757,18 @@ class WStat extends StatelessWidget {
               ),
             );
           }
+          final span = TextSpan(
+            children: [
+              TextSpan(text: m.value, style: W.display(short ? 34 : (c.maxHeight * 0.3).clamp(36, 72))),
+              TextSpan(text: m.unit, style: W.display(short ? 16 : 22, color: W.ink3, weight: FontWeight.w400)),
+            ],
+          );
+          // (One number while a card hands over between a short layout and
+          // a tall one, where it sits elsewhere: see SharedSlot.)
           final number = FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text.rich(
-              TextSpan(
-                children: [
-                  TextSpan(text: m.value, style: W.display(short ? 34 : (c.maxHeight * 0.3).clamp(36, 72))),
-                  TextSpan(text: m.unit, style: W.display(short ? 16 : 22, color: W.ink3, weight: FontWeight.w400)),
-                ],
-              ),
-            ),
+            child: SharedSlot(tag: 'number', span: span, child: Text.rich(span)),
           );
           if (short) {
             // Short tiles: the history runs faintly behind the number.
@@ -793,10 +797,9 @@ class WStat extends StatelessWidget {
           final head = Row(
             children: [
               Expanded(child: Text(m.label.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(11))),
-              // Fades in with the width (opening as a card grows it past
-              // this: it used to pop in all at once).
-              if (m.sub != null && style != 'number' && c.maxWidth > 230)
-                Opacity(opacity: ((c.maxWidth - 230) / 30).clamp(0.0, 1.0), child: Text(m.sub!, style: W.body(11.5, color: W.ink3))),
+              // (Opening as a card, the open layout brings it in.)
+              if (m.sub != null && style != 'number' && lk.width > 230)
+                Text(m.sub!, style: W.body(11.5, color: W.ink3)),
             ],
           );
           switch (style) {
@@ -845,9 +848,9 @@ class WStat extends StatelessWidget {
               );
           }
           // Graph: rows (temps, fans), per-core bars, or a sparkline.
-          final wide = c.maxWidth > c.maxHeight * 1.45;
+          final wide = lk.width > lk.height * 1.45;
           Widget body;
-          if (m.rows.isNotEmpty && (wide || c.maxHeight > 220)) {
+          if (m.rows.isNotEmpty && (wide || lk.height > 220)) {
             final cols = wide && m.rows.length > 4 ? 2 : 1;
             final perCol = (m.rows.length / cols).ceil();
             body = Row(

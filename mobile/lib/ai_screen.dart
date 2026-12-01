@@ -10,6 +10,7 @@ import 'deck_state.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart' show showBigCard;
+import 'zoom_morph.dart' show laidFor;
 
 String tokens(num n) => n >= 1e9
     ? '${(n / 1e9).toStringAsFixed(1)}B'
@@ -604,7 +605,7 @@ class _AiUsageBody extends StatelessWidget {
       padding: 14,
       child: LayoutBuilder(
         builder: (context, c) {
-          final tall = c.maxHeight > 260;
+          final tall = laidFor(context, c).height > 260;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
