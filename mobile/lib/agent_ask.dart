@@ -350,6 +350,9 @@ class _AgentAskCardState extends State<AgentAskCard> {
   // Plan.
   _Entry? _feedback;
 
+  // Options show their whole descriptions.
+  bool _details = false;
+
   Map<String, dynamic> get a => widget.ask;
   String get id => a['id'] as String;
   String get kind => a['kind'] as String? ?? 'permission';
@@ -483,13 +486,13 @@ class _AgentAskCardState extends State<AgentAskCard> {
                   who ?? askWho(a),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: W.title(13, weight: FontWeight.w600),
+                  style: W.title(14, weight: FontWeight.w600),
                 ),
                 Text(
                   sub ?? [if (title.isNotEmpty) '“$title”', 'waiting ${_mmss(waited)}'].join(' · '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: W.body(11.5, color: A.ink3),
+                  style: W.body(12, color: A.ink3),
                 ),
               ],
             ),
@@ -502,6 +505,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
               onPointerDown: (_) => _laterDown = true,
               child: _Round(
                 key: const ValueKey('ask-later'),
+                size: 34,
                 onTap: () {
                   Fb.tick();
                   _unfocus();
@@ -698,6 +702,27 @@ class _AgentAskCardState extends State<AgentAskCard> {
     final scopes = _scopes;
     final deny = _deny;
     final cwd = '${a['cwd'] ?? ''}';
+    return LayoutBuilder(builder: (context, box) {
+    final twoRows = _twoRows(context, box.maxWidth - 32, scopes, risky);
+    final denyBtn = _Btn(
+      key: const ValueKey('ask-deny'),
+      label: 'Deny…',
+      style: _B.danger,
+      onTap: () {
+        Fb.tick();
+        setState(() {
+          _scopesOpen = false;
+          _deny = _Entry(
+            purpose: 'Deny',
+            prompt: 'Tell ${agentName(a).split(' ').first} what to do instead',
+            hint: 'Tell ${agentName(a).split(' ').first} what to do instead (optional)',
+            sendLabel: 'Deny',
+            onSend: (t) => _send({'DenyWith': t}),
+          );
+        });
+      },
+    );
+    final allowBtn = _Btn(key: const ValueKey('ask-allow'), label: risky ? 'Allow once' : 'Allow', style: _B.primary, onTap: () => _send('Allow'));
     return Stack(
       children: [
         Column(
@@ -754,58 +779,79 @@ class _AgentAskCardState extends State<AgentAskCard> {
                   },
                 ),
               ])
+            else if (twoRows)
+              // A narrow card (a phone held upright): "Always allow …" gets
+              // a row of its own, so its scope reads; Allow stays bottom
+              // right, under the thumb.
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(mainAxisAlignment: MainAxisAlignment.end, children: [Flexible(child: _always(scopes))]),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        _pcButton(compact: !_rowFits(context, box.maxWidth - 32, risky)),
+                        const Spacer(),
+                        denyBtn,
+                        const SizedBox(width: 8),
+                        allowBtn,
+                      ],
+                    ),
+                  ],
+                ),
+              )
             else
               // The right group packs to the right. "Always allow …" takes
               // the room it needs: when the row is short, Open on PC shrinks
               // to its icon first, then the scope gives way in its middle.
-              LayoutBuilder(
-                builder: (context, c) => _actions([
-                _pcButton(compact: !_actionsFit(context, c.maxWidth - 32, scopes, risky)),
+              _actions([
+                _pcButton(compact: !_actionsFit(context, box.maxWidth - 32, scopes, risky)),
                 Expanded(
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
-                      _Btn(
-                        key: const ValueKey('ask-deny'),
-                        label: 'Deny…',
-                        style: _B.danger,
-                        onTap: () {
-                          Fb.tick();
-                          setState(() {
-                            _scopesOpen = false;
-                            _deny = _Entry(
-                              purpose: 'Deny',
-                              prompt: 'Tell ${agentName(a).split(' ').first} what to do instead',
-                              hint: 'Tell ${agentName(a).split(' ').first} what to do instead (optional)',
-                              sendLabel: 'Deny',
-                              onSend: (t) => _send({'DenyWith': t}),
-                            );
-                          });
-                        },
-                      ),
+                      denyBtn,
                       if (scopes.isNotEmpty || a['can_always'] == true) ...[const SizedBox(width: 8), Flexible(child: _always(scopes))],
                       const SizedBox(width: 8),
-                      _Btn(key: const ValueKey('ask-allow'), label: risky ? 'Allow once' : 'Allow', style: _B.primary, onTap: () => _send('Allow')),
+                      allowBtn,
                     ],
                   ),
                 ),
               ]),
-              ),
           ],
         ),
         // Above the split button, kept inside the card between the header
-        // (the ring and ✕ end 43 dp down and stay in sight) and the top of
-        // the buttons (58 dp up); a long list scrolls. The card clips:
+        // (the ring and ✕ end 48 dp down and stay in sight) and the top of
+        // the buttons (58 dp up, or 110 with them on two rows); a long list
+        // scrolls. The card clips:
         // anything outside it would be cut off.
         if (_scopesOpen)
           Positioned.fill(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 46, 16, 58),
+              padding: EdgeInsets.fromLTRB(16, 52, 16, twoRows ? 110 : 58),
               child: Align(alignment: Alignment.bottomRight, child: _scopeMenu(scopes)),
             ),
           ),
       ],
     );
+    });
+  }
+
+  double _w(BuildContext context, String label, {IconData? icon, _B style = _B.plain, _Split? split}) => _Btn.widthOf(context, label, icon: icon, style: style, split: split);
+
+  /// Whether Open on PC (spelled out), Deny… and Allow fit in [room].
+  bool _rowFits(BuildContext context, double room, bool risky) =>
+      _w(context, 'Open on PC', icon: Icons.desktop_windows_outlined, style: _B.ghost) + 8 + _w(context, 'Deny…') + 8 + _w(context, risky ? 'Allow once' : 'Allow') <= room;
+
+  /// Whether "Always allow …" needs a row of its own: in one row with the
+  /// others (Open on PC as its icon) it would have under 150 dp, too little
+  /// to say what it allows.
+  bool _twoRows(BuildContext context, double room, List<Map<String, dynamic>> scopes, bool risky) {
+    if (scopes.isEmpty && a['can_always'] != true) return false;
+    final rest = _w(context, '', icon: Icons.desktop_windows_outlined, style: _B.ghost) + 8 + _w(context, 'Deny…') + 8 + _w(context, risky ? 'Allow once' : 'Allow') + 8;
+    return room - rest < 150;
   }
 
   /// Whether the permission buttons fit in [room] with "Open on PC" spelled
@@ -1093,31 +1139,49 @@ class _AgentAskCardState extends State<AgentAskCard> {
     final opts = [for (final o in (q['options'] as List? ?? const [])) Map<String, dynamic>.from(o)];
     final other = _other[i];
     final text = _isText(i);
+    final head = '${q['header'] ?? ''}'.trim();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(padding: const EdgeInsets.only(top: 2, bottom: 8), child: Text('${q['question']}', style: W.title(19))),
+        // One question: its header ("MUSIC SOURCE") says what it's about,
+        // as the step chips do for several.
+        if (_qs.length == 1 && head.isNotEmpty)
+          Padding(padding: const EdgeInsets.only(top: 2, bottom: 4), child: Text(head.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: W.eyebrow(10.5))),
+        Padding(padding: const EdgeInsets.only(top: 2, bottom: 10), child: Text('${q['question']}', style: W.title(19))),
         if (!text)
           LayoutBuilder(
             builder: (context, c) {
-              final w = (c.maxWidth - 8) / 2;
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              // Two columns where each gets a readable line (landscape, a
+              // tablet); one under the other on a phone held upright.
+              final cols = c.maxWidth >= 440 ? 2 : 1;
+              final w = (c.maxWidth - 8 * (cols - 1)) / cols;
+              // Descriptions are the small print: two lines each, the rest
+              // behind "More detail" (four long ones would need a scroll).
+              final cut = !_details && opts.any((o) => _Option.cuts(context, '${o['description'] ?? ''}', w));
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final o in opts)
-                    SizedBox(
-                      width: w,
-                      child: _Option(
-                        key: ValueKey('ask-opt-${o['label']}'),
-                        label: '${o['label']}'.replaceAll(_rec, ' ').trim(),
-                        sub: '${o['description'] ?? ''}',
-                        recommended: _rec.hasMatch('${o['label']}'),
-                        multi: multi,
-                        on: _picks[i].contains(o['label']),
-                        onTap: () => _pick(i, '${o['label']}'),
-                      ),
-                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final o in opts)
+                        SizedBox(
+                          width: w,
+                          child: _Option(
+                            key: ValueKey('ask-opt-${o['label']}'),
+                            label: '${o['label']}'.replaceAll(_rec, ' ').trim(),
+                            sub: '${o['description'] ?? ''}',
+                            subLines: _details ? null : _Option.subMax,
+                            recommended: _rec.hasMatch('${o['label']}'),
+                            multi: multi,
+                            on: _picks[i].contains(o['label']),
+                            onTap: () => _pick(i, '${o['label']}'),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (cut || _details) _detailsToggle(),
                 ],
               );
             },
@@ -1127,6 +1191,30 @@ class _AgentAskCardState extends State<AgentAskCard> {
       ],
     );
   }
+
+  /// "More detail" / "Less detail": every option's whole description.
+  Widget _detailsToggle() => Align(
+    alignment: Alignment.centerRight,
+    child: GestureDetector(
+      key: const ValueKey('ask-details'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        Fb.tick();
+        setState(() => _details = !_details);
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 4, 0),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_details ? 'Less detail' : 'More detail', style: W.body(12.5, color: A.ink2, weight: FontWeight.w600)),
+            const SizedBox(width: 2),
+            Icon(_details ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded, size: 18, color: A.ink2),
+          ],
+        ),
+      ),
+    ),
+  );
 
   /// Scene 5's quick replies: one tap answers.
   Widget _quick(int i, List<Map<String, dynamic>> opts) => Padding(
@@ -1143,9 +1231,9 @@ class _AgentAskCardState extends State<AgentAskCard> {
               _next();
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               decoration: BoxDecoration(color: A.raised, borderRadius: BorderRadius.circular(999)),
-              child: Text('${o['label']}', style: W.body(12.5, color: A.ink2)),
+              child: Text('${o['label']}', style: W.body(13, color: A.ink2)),
             ),
           ),
       ],
@@ -1225,20 +1313,24 @@ class _AgentAskCardState extends State<AgentAskCard> {
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.only(left: 12),
+            constraints: const BoxConstraints(minHeight: 40),
             decoration: BoxDecoration(color: A.raised, borderRadius: BorderRadius.circular(14)),
             child: Row(
               children: [
                 Text('${q['header'] ?? ''}'.isEmpty ? 'Question ${i + 1}' : '${q['header']}', style: W.body(13.5, color: A.ink3)),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(_answer(i) ?? '—', maxLines: 2, overflow: TextOverflow.ellipsis, style: W.body(13.5, color: W.ink, weight: FontWeight.w600)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    child: Text(_answer(i) ?? '—', maxLines: 2, overflow: TextOverflow.ellipsis, style: W.body(13.5, color: W.ink, weight: FontWeight.w600)),
+                  ),
                 ),
-                const SizedBox(width: 12),
                 GestureDetector(
                   key: ValueKey('ask-change-$i'),
+                  behavior: HitTestBehavior.opaque,
                   onTap: () => _go(i),
-                  child: Text('Change', style: W.body(12.5, color: A.blue)),
+                  child: Padding(padding: const EdgeInsets.fromLTRB(16, 11, 12, 11), child: Text('Change', style: W.body(13, color: A.blue, weight: FontWeight.w600))),
                 ),
               ],
             ),
@@ -1262,104 +1354,136 @@ class _AgentAskCardState extends State<AgentAskCard> {
     final (waited, _, _) = _clock;
     final title = '${a['session_title'] ?? ''}';
     final fb = _feedback;
-    return LayoutBuilder(
-      builder: (context, c) => SizedBox(
-        height: c.maxHeight.isFinite ? c.maxHeight.clamp(0, 330).toDouble() : 330,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final body = Container(
+      decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(18), border: Border.all(color: A.hair)),
+      clipBehavior: Clip.antiAlias,
+      child: SelectionArea(
+        child: SingleChildScrollView(
+          key: const ValueKey('ask-plan-body'),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: PlanMarkdown(plan),
+        ),
+      ),
+    );
+    final pc = _Btn(key: const ValueKey('ask-pc'), label: 'Open on PC', icon: Icons.desktop_windows_outlined, style: _B.ghost, grow: true, onTap: _openOnPc);
+    final auto = _Btn(key: const ValueKey('ask-approve-auto'), label: 'Approve · auto-accept edits', style: _B.primary, grow: true, onTap: () => _send('ApproveAcceptEdits'));
+    final ask = _Btn(key: const ValueKey('ask-approve'), label: 'Approve · ask before edits', grow: true, onTap: () => _send('Approve'));
+    final keep = _Btn(
+      key: const ValueKey('ask-keep'),
+      label: 'Keep planning…',
+      grow: true,
+      onTap: () {
+        Fb.tick();
+        setState(() {
+          _feedback = _Entry(
+            purpose: 'Keep planning',
+            prompt: 'What should change in the plan?',
+            hint: 'What to change (optional)',
+            lines: 3,
+            onSend: (t) => _send({'KeepPlanningWith': t}),
+          );
+        });
+      },
+    );
+    Widget feedback(_Entry fb) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('What should change?', style: W.body(13, color: A.ink2)),
+        const SizedBox(height: 8),
+        Flexible(child: _field(fb, autofocus: true, mic: false)),
+        const SizedBox(height: 8),
+        Row(
           children: [
-            _head(
-              who: '${askWho(a)} — plan ready',
-              sub: [if (title.isNotEmpty) '“$title”', if (steps > 0) '$steps steps', 'waiting ${_mmss(waited)}'].join(' · '),
-            ),
+            if (_mic) ...[_micButton(fb), const SizedBox(width: 8)],
+            Expanded(child: _Btn(key: const ValueKey('ask-keep-back'), label: 'Back', grow: true, onTap: () => setState(() => _feedback = null))),
+            const SizedBox(width: 8),
             Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Expanded(
-                      flex: 14,
-                      child: Container(
-                        decoration: BoxDecoration(color: A.well, borderRadius: BorderRadius.circular(18), border: Border.all(color: A.hair)),
-                        clipBehavior: Clip.antiAlias,
-                        child: SelectionArea(
-                          child: SingleChildScrollView(
-                            key: const ValueKey('ask-plan-body'),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            child: PlanMarkdown(plan),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      flex: 10,
-                      child: fb != null
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text('What should change?', style: W.body(13, color: A.ink2)),
-                                const SizedBox(height: 8),
-                                Flexible(child: _field(fb, autofocus: true, mic: false)),
-                                const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    if (_mic) ...[_micButton(fb), const SizedBox(width: 8)],
-                                    Expanded(child: _Btn(key: const ValueKey('ask-keep-back'), label: 'Back', grow: true, onTap: () => setState(() => _feedback = null))),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _Btn(
-                                        key: const ValueKey('ask-keep-send'),
-                                        label: 'Send',
-                                        style: _B.primary,
-                                        grow: true,
-                                        onTap: () {
-                                          final t = fb.controller.text.trim();
-                                          _send(t.isEmpty ? 'KeepPlanning' : {'KeepPlanningWith': t});
-                                        },
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            )
-                          : Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _Btn(key: const ValueKey('ask-approve-auto'), label: 'Approve · auto-accept edits', style: _B.primary, grow: true, onTap: () => _send('ApproveAcceptEdits')),
-                                const SizedBox(height: 8),
-                                _Btn(key: const ValueKey('ask-approve'), label: 'Approve · ask before edits', grow: true, onTap: () => _send('Approve')),
-                                const SizedBox(height: 8),
-                                _Btn(
-                                  key: const ValueKey('ask-keep'),
-                                  label: 'Keep planning…',
-                                  grow: true,
-                                  onTap: () {
-                                    Fb.tick();
-                                    setState(() {
-                                      _feedback = _Entry(
-                                        purpose: 'Keep planning',
-                                        prompt: 'What should change in the plan?',
-                                        hint: 'What to change (optional)',
-                                        lines: 3,
-                                        onSend: (t) => _send({'KeepPlanningWith': t}),
-                                      );
-                                    });
-                                  },
-                                ),
-                                const Spacer(),
-                                _Btn(key: const ValueKey('ask-pc'), label: 'Open on PC', icon: Icons.desktop_windows_outlined, style: _B.ghost, grow: true, onTap: _openOnPc),
-                              ],
-                            ),
-                    ),
-                  ],
-                ),
+              child: _Btn(
+                key: const ValueKey('ask-keep-send'),
+                label: 'Send',
+                style: _B.primary,
+                grow: true,
+                onTap: () {
+                  final t = fb.controller.text.trim();
+                  _send(t.isEmpty ? 'KeepPlanning' : {'KeepPlanningWith': t});
+                },
               ),
             ),
           ],
         ),
-      ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, c) {
+        // A plan is a document: it takes the height there is (up to a
+        // tablet's comfortable reading block), not a fixed 330 dp.
+        // Upright, the plan reads full width and the buttons go under it.
+        final narrow = c.maxWidth < 560;
+        final cap = narrow ? 680.0 : 540.0;
+        return SizedBox(
+          height: c.maxHeight.isFinite ? c.maxHeight.clamp(0, cap).toDouble() : 330,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _head(
+                who: '${askWho(a)} — plan ready',
+                sub: [if (title.isNotEmpty) '“$title”', if (steps > 0) '$steps steps', 'waiting ${_mmss(waited)}'].join(' · '),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+                  child: narrow
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: body),
+                            const SizedBox(height: 12),
+                            if (fb != null)
+                              feedback(fb)
+                            else ...[
+                              ask,
+                              const SizedBox(height: 8),
+                              Row(children: [Expanded(child: pc), const SizedBox(width: 8), Expanded(child: keep)]),
+                              const SizedBox(height: 8),
+                              auto,
+                            ],
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(flex: 14, child: body),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              flex: 10,
+                              // The answers sit at the bottom, under the
+                              // thumb of a phone held sideways, Approve
+                              // lowest.
+                              child: fb != null
+                                  ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [Flexible(child: feedback(fb))])
+                                  : Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        const Spacer(),
+                                        pc,
+                                        const SizedBox(height: 4),
+                                        keep,
+                                        const SizedBox(height: 8),
+                                        ask,
+                                        const SizedBox(height: 8),
+                                        auto,
+                                      ],
+                                    ),
+                            ),
+                          ],
+                        ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -1524,9 +1648,9 @@ class _Chip extends StatelessWidget {
       _Tone.plain => (A.raised, A.ink2),
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
-      child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(11, color: fg)),
+      child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: W.body(11.5, color: fg)),
     );
   }
 }
@@ -1554,14 +1678,14 @@ class _StepChip extends StatelessWidget {
       final off = done ? W.ink : A.ink3;
       final light = _contrast(Colors.black, bg) >= _contrast(Color.alphaBlend(off, bg), bg);
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(999)),
         child: Text.rich(
           TextSpan(children: [
             if (done) const TextSpan(text: '✓ ', style: TextStyle(color: A.green)),
             TextSpan(text: label),
           ]),
-          style: W.body(11.5, color: light ? Colors.black : off, weight: light ? FontWeight.w600 : FontWeight.w400),
+          style: W.body(12, color: light ? Colors.black : off, weight: light ? FontWeight.w600 : FontWeight.w400),
         ),
       );
     },
@@ -1576,13 +1700,14 @@ class _Ring extends StatelessWidget {
   @override
   Widget build(BuildContext context) => SizedBox(
     key: const ValueKey('ask-timer'),
-    width: 30,
-    height: 30,
+    width: 34,
+    height: 34,
     child: CustomPaint(
       painter: _RingPainter(left / total),
       // "1:56" as the design has it (mono), on one line inside the ring's
-      // hole (19 of its 21.5 dp, for air): with a large system font it
-      // shrinks to fit rather than wrapping or losing its minutes.
+      // hole (19 of its 25 dp, for air): with a large system font it
+      // shrinks to fit rather than wrapping or losing its minutes. Bright
+      // enough to read at arm's length on a desk; amber in the last 10 s.
       child: Center(
         child: SizedBox(
           width: 19,
@@ -1594,7 +1719,7 @@ class _Ring extends StatelessWidget {
               key: const ValueKey('ask-timer-label'),
               maxLines: 1,
               softWrap: false,
-              style: A.mono(9, color: A.ink3, height: 1).copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.5),
+              style: A.mono(left >= 60 ? 9.5 : 11.5, color: left <= 10 ? A.amber : A.ink2, height: 1).copyWith(fontWeight: FontWeight.w600, letterSpacing: -0.5),
             ),
           ),
         ),
@@ -1609,11 +1734,12 @@ class _RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = Rect.fromCircle(center: size.center(Offset.zero), radius: 12);
+    final r = Rect.fromCircle(center: size.center(Offset.zero), radius: 14.5);
     final p = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5;
-    canvas.drawArc(r, 0, 6.2832, false, p..color = const Color(0xFF333333));
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.75;
+    canvas.drawArc(r, 0, 6.2832, false, p..color = const Color(0xFF3A3A3E));
     canvas.drawArc(r, -1.5708, 6.2832 * f.clamp(0, 1), false, p..color = A.amber);
   }
 
@@ -1623,13 +1749,33 @@ class _RingPainter extends CustomPainter {
 
 /// An answer to pick: tick (or checkbox), label, description.
 class _Option extends StatefulWidget {
-  const _Option({super.key, required this.label, required this.sub, required this.on, required this.onTap, this.multi = false, this.recommended = false, this.flat = false, this.lines});
+  const _Option({super.key, required this.label, required this.sub, required this.on, required this.onTap, this.multi = false, this.recommended = false, this.flat = false, this.lines, this.subLines});
   final String label, sub;
   final bool on, multi, recommended, flat;
 
   /// Most lines for the label and for the description (null: all).
   final int? lines;
+
+  /// Most lines for the description alone (else [lines]).
+  final int? subLines;
   final VoidCallback onTap;
+
+  static const subMax = 2;
+  static final subStyle = W.body(12, color: A.ink3);
+
+  /// Whether [sub] in an option [width] wide runs past [subMax] lines.
+  static bool cuts(BuildContext context, String sub, double width) {
+    if (sub.isEmpty) return false;
+    final p = TextPainter(
+      text: TextSpan(text: sub, style: DefaultTextStyle.of(context).style.merge(subStyle)),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: subMax,
+    )..layout(maxWidth: (width - 12 * 2 - 3 - 20 - 10).clamp(1, double.infinity));
+    final cut = p.didExceedMaxLines;
+    p.dispose();
+    return cut;
+  }
 
   @override
   State<_Option> createState() => _OptionState();
@@ -1694,8 +1840,13 @@ class _OptionState extends State<_Option> {
                     ),
                     if (widget.sub.isNotEmpty)
                       Padding(
-                        padding: const EdgeInsets.only(top: 1),
-                        child: Text(widget.sub, maxLines: widget.lines, overflow: widget.lines == null ? null : TextOverflow.ellipsis, style: W.body(12, color: A.ink3)),
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          widget.sub,
+                          maxLines: widget.subLines ?? widget.lines,
+                          overflow: (widget.subLines ?? widget.lines) == null ? null : TextOverflow.ellipsis,
+                          style: _Option.subStyle,
+                        ),
                       ),
                   ],
                 ),

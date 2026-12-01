@@ -895,11 +895,15 @@ class _AgentAskLayerState extends State<AgentAskLayer> with TickerProviderStateM
   double _width(Map<String, dynamic> a, MediaQueryData mq, {required bool docked}) {
     final room = _screen.width - mq.padding.left - mq.padding.right - 20;
     final kind = a['kind'];
+    final qs = a['questions'] as List? ?? const [];
+    // Several questions, or more than two options: the wider card keeps
+    // two columns of options readable and the card short enough for a
+    // phone on its side.
     final w = docked
         ? A.wide
         : kind == 'plan'
         ? A.plan
-        : kind == 'question' && ((a['questions'] as List?)?.length ?? 0) > 1
+        : kind == 'question' && (qs.length > 1 || qs.any((q) => ((q as Map)['options'] as List? ?? const []).length > 2))
         ? A.wide
         : A.width;
     return lerpDouble(w.clamp(0, room).toDouble(), room, _grow.value)!;
