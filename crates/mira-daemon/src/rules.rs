@@ -515,30 +515,42 @@ fn spawn_app_watch(hub: Arc<Hub>) {
 
 // ---- incoming webhooks --------------------------------------------------------------
 
+/// What a `POST /hooks/<name>` on the device port is to rules: always
+/// "from the LAN", even over loopback. A web page in this PC's browser can
+/// POST here (this port has no Host check and takes any body type), so
+/// only rules with a secret fire; local programs without one use the admin
+/// port's /hooks/.
+fn device_port_hook(
+    name: String,
+    q: &std::collections::HashMap<String, String>,
+    headers: &axum::http::HeaderMap,
+    body: &[u8],
+) -> Happening {
+    let secret = headers
+        .get("x-mira-secret")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from)
+        .or_else(|| q.get("secret").cloned());
+    Happening::Webhook {
+        name,
+        secret,
+        lan: true,
+        body: String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]).to_string(),
+    }
+}
+
 /// `POST /hooks/<name>` on the device port (LAN). Only fires rules whose
 /// webhook trigger has a secret that this request carries (header
 /// `X-Mira-Secret` or `?secret=`); anything else is refused.
 pub async fn lan_hook(
     axum::extract::State(st): axum::extract::State<Arc<crate::AppState>>,
     axum::extract::Path(name): axum::extract::Path<String>,
-    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let secret = headers
-        .get("x-mira-secret")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from)
-        .or_else(|| q.get("secret").cloned());
-    let body = String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]).to_string();
-    let h = Happening::Webhook {
-        name,
-        secret,
-        lan: !remote.ip().is_loopback(),
-        body,
-    };
+    let h = device_port_hook(name, &q, &headers, &body);
     let n = count_matching(&st.hub, &h);
     if n == 0 {
         return (
@@ -601,6 +613,21 @@ mod tests {
             &Trigger::ObsRecording { on: true },
             &Happening::Recording(true)
         ));
+    }
+
+    #[test]
+    fn device_port_hooks_need_a_secret_even_from_loopback() {
+        let open = Trigger::Webhook { name: "deploy".into(), secret: None };
+        let locked = Trigger::Webhook { name: "deploy".into(), secret: Some("s3cret-value".into()) };
+        let none = std::collections::HashMap::new();
+        let h = device_port_hook("deploy".into(), &none, &axum::http::HeaderMap::new(), b"x");
+        assert!(!matches(&open, &h), "a browser page can POST to 127.0.0.1:7701");
+        assert!(!matches(&locked, &h));
+        let mut hdr = axum::http::HeaderMap::new();
+        hdr.insert("x-mira-secret", "s3cret-value".parse().unwrap());
+        assert!(matches(&locked, &device_port_hook("deploy".into(), &none, &hdr, b"")));
+        let q = std::collections::HashMap::from([("secret".to_string(), "s3cret-value".to_string())]);
+        assert!(matches(&locked, &device_port_hook("deploy".into(), &q, &axum::http::HeaderMap::new(), b"")));
     }
 
     #[test]

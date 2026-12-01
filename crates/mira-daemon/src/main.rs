@@ -373,8 +373,16 @@ async fn stop_signal() {
 async fn link(
     ws: WebSocketUpgrade,
     axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
     State(st): State<Arc<AppState>>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
+    // Browsers always send Origin on a WebSocket (and CORS doesn't cover
+    // them): without this, any web page could open ws://127.0.0.1:7701 and
+    // be "local" (no pairing). Phones, the USB bridges and mira-sim don't.
+    if headers.contains_key(axum::http::header::ORIGIN) {
+        warn!(%remote, "refused a link from a web page");
+        return (axum::http::StatusCode::FORBIDDEN, "not for browsers\n").into_response();
+    }
     ws.on_upgrade(move |socket| async move {
         let queue = LinkConfig::default().path_queue;
         let io = mira_link::ws_axum::path(socket, queue);
@@ -401,6 +409,7 @@ async fn link(
             warn!(%e, "path handshake failed");
         }
     })
+    .into_response()
 }
 
 /// Seconds since 1970.

@@ -1599,7 +1599,9 @@ pub fn hypr_combo(s: &str) -> Option<(String, String, u32)> {
         "insert" => "Insert".into(),
         "delete" | "del" => "Delete".into(),
         "pause" => "Pause".into(),
-        k if k.starts_with("kp_") || k.starts_with("xf86") => k.to_string(),
+        // Key names only: the key goes into a Hyprland `bind` line (and a
+        // Lua string), where a comma or quote would add its own command.
+        k if (k.starts_with("kp_") || k.starts_with("xf86")) && k.len() <= 32 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => k.to_string(),
         _ => return None,
     };
     Some((names.join(" "), key, mask))
@@ -1953,6 +1955,15 @@ mod tests {
         assert_eq!(hypr_combo("hyper+x"), None);
         assert_eq!(hypr_combo("ctrl+"), None);
         assert_eq!(hypr_combo("ctrl+f99"), None);
+    }
+
+    #[test]
+    fn hotkey_keys_cant_carry_commands() {
+        assert!(hypr_combo("ctrl+kp_add").is_some());
+        assert!(hypr_combo("xf86audioplay").is_some());
+        for bad in ["ctrl+kp_x,exec,touch /tmp/x", "alt+xf86\",x", "kp_a;b", "ctrl+xf86 a"] {
+            assert_eq!(hypr_combo(bad), None, "{bad}");
+        }
     }
 
     #[test]
