@@ -1249,7 +1249,10 @@ class _WAudioControlState extends State<WAudioControl> {
 
   // The rail: sliding sets the volume (relative, like Control Center).
   void _slide(double delta, double length) {
-    final start = _vol ?? _stream?.volume ?? 0;
+    // Relative to the PC's volume: until that's known, a slide would start
+    // from 0 and silence the device.
+    final start = _vol ?? _stream?.volume;
+    if (start == null) return;
     final v = (start + delta / length).clamp(0.0, 1.0);
     _moved += delta.abs();
     if (_moved < 6) return; // still: maybe a long-press (the panel)
@@ -1269,7 +1272,8 @@ class _WAudioControlState extends State<WAudioControl> {
 
   void _slideEnd() {
     Fb.slideEnd();
-    if (_vol != null) s.setVolume(widget.target, _vol!);
+    // Only a touch that slid sends (not a tap or hold the rail let go of).
+    if (_sliding && _vol != null) s.setVolume(widget.target, _vol!);
     if (mounted) setState(() => _sliding = false);
     _released = DateTime.now();
     _longT?.cancel();
