@@ -306,6 +306,9 @@ pub struct Sound {
     sleep_gen: AtomicU64,
     /// Stream index → (volume before, volume set) for ducked streams.
     ducked: std::sync::Mutex<HashMap<u32, (f32, f32)>>,
+    /// The same for streams the sleep timer is fading (put back on
+    /// cancel, when it's done, and at daemon exit).
+    faded: std::sync::Mutex<HashMap<u32, (f32, f32)>>,
     /// Hyprland binds Mira added: "MODS,KEY" → (clip id, the request that
     /// removes it again).
     binds: std::sync::Mutex<HashMap<String, (String, String)>>,
@@ -332,6 +335,7 @@ impl Default for Sound {
             sleep: Default::default(),
             sleep_gen: AtomicU64::new(0),
             ducked: Default::default(),
+            faded: Default::default(),
             binds: Default::default(),
         }
     }
@@ -577,21 +581,7 @@ impl Sound {
         let audio = hub.audio.as_ref().ok_or_else(|| anyhow!("Audio control isn't available on this PC"))?;
         let mut saved = self.panic.lock().await;
         if let Some(s) = saved.take() {
-            for t in &s.unmuted {
-                if let Err(e) = audio.set_mute(t, Some(false)).await {
-                    debug!(%e, t, "unmute after emergency mute");
-                }
-            }
-            if s.discord_deafened && hub.discord.state.borrow().deaf {
-                if let Err(e) = hub.discord.rpc(DiscordAct::Deafen).await {
-                    warn!("Discord undeafen: {e:#}");
-                }
-            }
-            self.state.send_modify(|st| {
-                st.panic = false;
-                st.panic_muted.clear();
-            });
-            info!("emergency mute off");
+            self.panic_restore(hub, s).await;
             hub.toast("Sound is back");
             return Ok(());
         }
@@ -631,6 +621,27 @@ impl Sound {
             st.panic_muted = what;
         });
         Ok(())
+    }
+
+    /// Unmutes what emergency mute muted (and undeafens Discord).
+    async fn panic_restore(&self, hub: &Hub, s: Saved) {
+        if let Some(audio) = hub.audio.as_ref() {
+            for t in &s.unmuted {
+                if let Err(e) = audio.set_mute(t, Some(false)).await {
+                    debug!(%e, t, "unmute after emergency mute");
+                }
+            }
+        }
+        if s.discord_deafened && hub.discord.state.borrow().deaf {
+            if let Err(e) = hub.discord.rpc(DiscordAct::Deafen).await {
+                warn!("Discord undeafen: {e:#}");
+            }
+        }
+        self.state.send_modify(|st| {
+            st.panic = false;
+            st.panic_muted.clear();
+        });
+        info!("emergency mute off");
     }
 
     // ---- sleep timer -------------------------------------------------------------
@@ -674,7 +685,7 @@ impl Sound {
         info!(minutes, suspend, "sleep timer on");
         let (me, hub) = (self.clone(), hub.clone());
         tokio::spawn(async move {
-            let done = sleep_run(&hub, Duration::from_secs(total), rx).await;
+            let done = sleep_run(&hub, &me.faded, Duration::from_secs(total), rx).await;
             // A newer timer may have replaced this one meanwhile.
             if me.sleep_gen.load(Ordering::Relaxed) == generation {
                 if done {
@@ -731,15 +742,20 @@ impl Sound {
 
     // ---- shutdown ----------------------------------------------------------------
 
-    /// Daemon exit: stop clips, put ducked/faded volumes back, remove the
-    /// virtual mic and the hotkeys.
-    pub async fn shutdown(&self) {
+    /// Daemon exit: stop clips, undo emergency mute, put ducked/faded
+    /// volumes back, remove the virtual mic and the hotkeys. (Nothing of
+    /// it survives a restart, so nothing may stay muted or quiet.)
+    pub async fn shutdown(&self, hub: &Hub) {
         self.stop_all();
         if let Some(c) = self.sleep.lock().unwrap().take() {
             let _ = c.send(());
         }
-        let ducked: Vec<_> = self.ducked.lock().unwrap().drain().collect();
-        restore_volumes(ducked.into_iter()).await;
+        if let Some(s) = self.panic.lock().await.take() {
+            self.panic_restore(hub, s).await;
+        }
+        let mut saved: Vec<_> = self.ducked.lock().unwrap().drain().collect();
+        saved.extend(self.faded.lock().unwrap().drain());
+        restore_volumes(saved.into_iter()).await;
         if let Some(d) = self.devices.lock().await.take() {
             remove_devices(d).await;
             self.state.send_modify(|s| s.mic_ready = false);
@@ -1125,16 +1141,18 @@ async fn restore_volumes(saved: impl Iterator<Item = (u32, (f32, f32))>) {
 }
 
 /// Fades the music out over `total`. True when it ran out (not cancelled).
-async fn sleep_run(hub: &Arc<Hub>, total: Duration, mut cancel: oneshot::Receiver<()>) -> bool {
+/// `orig`: stream → (volume before, volume set), shared with
+/// [`Sound::shutdown`] so an exit mid-fade puts them back too.
+async fn sleep_run(hub: &Arc<Hub>, orig: &std::sync::Mutex<HashMap<u32, (f32, f32)>>, total: Duration, mut cancel: oneshot::Receiver<()>) -> bool {
     let start = tokio::time::Instant::now();
     // About 100 steps, 1–20 s apart: a slow fade needs no fast timer.
     let step = (total / 100).clamp(Duration::from_secs(1), Duration::from_secs(20));
-    let mut orig: HashMap<u32, (f32, f32)> = HashMap::new();
     loop {
         tokio::select! {
             _ = &mut cancel => {
                 info!("sleep timer cancelled");
-                restore_volumes(orig.into_iter()).await;
+                let saved: Vec<_> = orig.lock().unwrap().drain().collect();
+                restore_volumes(saved.into_iter()).await;
                 return false;
             }
             _ = tokio::time::sleep(step) => {}
@@ -1144,12 +1162,14 @@ async fn sleep_run(hub: &Arc<Hub>, total: Duration, mut cancel: oneshot::Receive
             if !is_music(&s.app, &[], false) {
                 continue;
             }
-            let e = orig.entry(s.index).or_insert((s.volume, s.volume));
+            let (before, set) = *orig.lock().unwrap().entry(s.index).or_insert((s.volume, s.volume));
             // Ease out: most of the drop near the end sounds even.
-            let v = e.0 * (1.0 - frac).powf(1.5);
-            if (v - e.1).abs() >= 0.005 {
+            let v = before * (1.0 - frac).powf(1.5);
+            if (v - set).abs() >= 0.005 {
                 let _ = mira_platform::audio::pulse::set_stream_volume(s.index, v).await;
-                e.1 = v;
+                if let Some(e) = orig.lock().unwrap().get_mut(&s.index) {
+                    e.1 = v;
+                }
             }
         }
         if frac >= 1.0 {
@@ -1162,7 +1182,8 @@ async fn sleep_run(hub: &Arc<Hub>, total: Duration, mut cancel: oneshot::Receive
         debug!(%e, "sleep timer: pause");
     }
     tokio::time::sleep(Duration::from_millis(800)).await;
-    restore_volumes(orig.into_iter()).await;
+    let saved: Vec<_> = orig.lock().unwrap().drain().collect();
+    restore_volumes(saved.into_iter()).await;
     info!("sleep timer done");
     true
 }

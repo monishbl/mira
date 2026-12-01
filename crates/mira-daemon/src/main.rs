@@ -343,8 +343,12 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         _ = stop_signal() => info!("stopping"),
     }
     state.hub.ai.persist();
-    // Remove the soundboard mic, put ducked volumes back, drop the hotkeys.
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), state.hub.sound.shutdown()).await;
+    // Stop dev tasks; remove the soundboard mic, put muted / ducked /
+    // faded volumes back, drop the hotkeys.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(dev::shutdown(), state.hub.sound.shutdown(&state.hub))
+    })
+    .await;
     Ok(())
 }
 

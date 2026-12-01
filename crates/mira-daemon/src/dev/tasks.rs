@@ -389,7 +389,6 @@ impl Runner {
             .map_err(|e| anyhow!("can't start `{}`: {e}", def.cmd))?;
         let pid = child.id().map(|p| p as i32);
         info!(task = %def.id, pid, "task started");
-        install_exit_handler();
         {
             let mut runs = self.runs.lock().unwrap();
             let r = runs.entry(def.id.clone()).or_default();
@@ -565,37 +564,6 @@ pub fn clean_line(raw: &[u8]) -> String {
         out = out.chars().take(LINE_MAX).collect::<String>() + "…";
     }
     out
-}
-
-/// On SIGINT/SIGTERM: stop every task's group, then exit (installed when
-/// the first task starts, so mirad's exit is unchanged otherwise).
-fn install_exit_handler() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        tokio::spawn(async {
-            #[cfg(unix)]
-            {
-                use tokio::signal::unix::{SignalKind, signal};
-                let (Ok(mut term), Ok(mut int)) = (
-                    signal(SignalKind::terminate()),
-                    signal(SignalKind::interrupt()),
-                ) else {
-                    return;
-                };
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = int.recv() => {}
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = tokio::signal::ctrl_c().await;
-            }
-            info!("exiting: stopping dev tasks");
-            super::runner().kill_all();
-            std::process::exit(0);
-        });
-    });
 }
 
 #[cfg(test)]

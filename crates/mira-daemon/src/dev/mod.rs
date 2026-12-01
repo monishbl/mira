@@ -53,6 +53,12 @@ pub fn runner() -> &'static tasks::Runner {
     &RUNNER
 }
 
+/// Daemon exit: stops every running task's process group (TERM, then
+/// KILL). Part of mirad's own shutdown, so nothing else is cut short.
+pub async fn shutdown() {
+    let _ = tokio::task::spawn_blocking(|| runner().kill_all()).await;
+}
+
 static PHONES: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::Sender::new(0));
 
 /// How many phones are connected (pollers like GitHub only run then).

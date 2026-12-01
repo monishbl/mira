@@ -832,7 +832,14 @@ impl Hub {
             .audio
             .as_ref()
             .ok_or_else(|| anyhow!("audio unavailable"))?;
-        audio.set_volume(target, v.clamp(0.0, 1.0)).await?;
+        let v = v.clamp(0.0, 1.0);
+        // Silencing a device is worth a line in the log (who turned the
+        // speakers to 0% is otherwise invisible: phones send dozens of
+        // these per drag).
+        if v <= 0.01 && (target.starts_with("out:") || target.starts_with("in:")) {
+            info!(target, "volume set to {:.0}%", v * 100.0);
+        }
+        audio.set_volume(target, v).await?;
         Ok(())
     }
 
