@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'deck_state.dart';
 import 'tiles.dart';
 import 'morph.dart' show showSheet;
+import 'zoom_morph.dart' show laidFor;
 
 /// Feeds whose rows are dev targets (taps carry `toggle:<source>`).
 bool isDevFeed(String id) => id.startsWith('dev:') || id.startsWith('task:');
@@ -60,7 +61,7 @@ class TaskTile extends StatelessWidget {
         circle: false,
         padding: 12,
         child: LayoutBuilder(builder: (context, c) {
-          final short = c.maxHeight < 80;
+          final short = laidFor(context, c).height < 80;
           final btn = math.min(c.maxHeight, 56.0).clamp(32.0, 56.0);
           final button = Semantics(
             button: true,

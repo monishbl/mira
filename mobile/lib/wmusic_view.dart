@@ -19,6 +19,7 @@ import 'wsheets.dart' show showSoundSheet;
 import 'wweather.dart' show fxAwake;
 import 'expand.dart' show saverOn;
 import 'feedback.dart';
+import 'zoom_morph.dart';
 
 /// Any touch on the open music view (the controls show for 4 s after).
 final musicTouch = ValueNotifier<int>(0);
@@ -491,7 +492,7 @@ Widget _miniTransport(DeckState s, double d) {
 
 /// A record on a deck: the album art is its label; it spins while playing
 /// (Widget effects on) and eases to a stop on pause; the tonearm rests on it.
-class WVinyl extends StatefulWidget {
+class WVinyl extends StatefulWidget implements SelfZooming {
   const WVinyl({super.key, required this.state});
   final DeckState state;
   @override
@@ -547,11 +548,15 @@ class _WVinylState extends State<WVinyl> {
     final np = _np(s);
     final art = _art(s);
     final playing = np?.playing ?? false;
+    final zoom = ZoomMorph.of(context);
     return LayoutBuilder(
       builder: (context, c) {
-        final wide = c.maxWidth > c.maxHeight * 1.45;
-        final pad = c.biggest.shortestSide * 0.09;
-        final d = (wide ? c.maxHeight : c.biggest.shortestSide) - pad * 2;
+        // At rest: one layout. Zooming (see [ZoomMorph]): the record is the
+        // same one all the way, moving and growing from its Home place to
+        // the full view's; the song and its buttons come in beside it.
+        final l = zoom == null ? Between.rest(_VinylLay(c.biggest)) : Between(_VinylLay(zoom.from), _VinylLay(zoom.to), zoom.t.clamp(0.0, 1.0));
+        final rec = l.r((l) => l.record);
+        final d = rec.width;
         final record = SizedBox.square(
           dimension: d,
           child: Stack(
@@ -577,30 +582,64 @@ class _WVinylState extends State<WVinyl> {
             ],
           ),
         );
+        // The song and its buttons: laid out at the size of the layout that
+        // has them (never re-flowed while it moves), beside the record.
+        final shown = l.shown((l) => l.wide);
+        final side = l.b.wide ? l.b : l.a;
+        final both = l.a.wide && l.b.wide;
+        final info = shown < 0.001
+            ? null
+            : Positioned(
+                left: rec.right + l.d((l) => l.pad) * 1.2,
+                top: 0,
+                bottom: 0,
+                width: both ? l.d((l) => l.sideWidth) : side.sideWidth,
+                child: Opacity(
+                  opacity: shown,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _titleBlock(np, size: 16),
+                      SizedBox(height: both ? l.d((l) => l.pad) : side.pad),
+                      _miniTransport(s, both ? l.d((l) => l.button) : side.button),
+                    ],
+                  ),
+                ),
+              );
         return Surface(
           rich: true,
           glow: const Color(0xFF8E2DE2),
           glowAt: const Alignment(-0.6, 1.3),
-          padding: EdgeInsets.all(pad),
-          child: wide
-              ? Row(
-                  children: [
-                    record,
-                    SizedBox(width: pad * 1.2),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [_titleBlock(np, size: 16), SizedBox(height: pad), _miniTransport(s, math.min(42, c.maxHeight * 0.22))],
-                      ),
-                    ),
-                  ],
-                )
-              : Center(child: record),
+          child: Stack(
+            children: [
+              Positioned.fromRect(rect: rec, child: record),
+              ?info,
+            ],
+          ),
         );
       },
     );
   }
+}
+
+/// Where the vinyl's parts go in a box of [size]: square, the record in
+/// the middle; wide, the record at the left with the song beside it.
+class _VinylLay {
+  _VinylLay(this.size)
+    : wide = size.width > size.height * 1.45,
+      pad = size.shortestSide * 0.09;
+  final Size size;
+  final bool wide;
+  final double pad;
+
+  Rect get record {
+    final d = (wide ? size.height : size.shortestSide) - pad * 2;
+    return wide ? Rect.fromLTWH(pad, (size.height - d) / 2, d, d) : Rect.fromCenter(center: size.center(Offset.zero), width: d, height: d);
+  }
+
+  double get sideWidth => math.max(0, size.width - record.right - pad * 2.2);
+  double get button => math.min(42, size.height * 0.22);
 }
 
 class _Record extends CustomPainter {

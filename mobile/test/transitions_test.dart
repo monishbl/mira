@@ -122,9 +122,9 @@ void main() {
       expect(fullOpen.value, 0);
       // The tail of the close: no single step stands out.
       final tail = steps.sublist(steps.length - 12);
-      // (A card is the widget itself laid out at each size: its last few
-      // pixels of growth re-fit a line or two of text, ~1.5.)
-      expect(tail.reduce((a, b) => a > b ? a : b), lessThan(kind == 'ai' ? 2.0 : 1.0), reason: '$kind: the hand-back jumped (tail steps $tail)');
+      // (Cards too: their last few pixels used to re-fit a line of text,
+      // ~1.5; now they're scaled, not re-laid out, that close to the end.)
+      expect(tail.reduce((a, b) => a > b ? a : b), lessThan(1.0), reason: '$kind: the hand-back jumped (tail steps $tail)');
       await golden('close-end');
       expect(tester.takeException(), isNull);
 

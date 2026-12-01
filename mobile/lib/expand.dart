@@ -36,6 +36,7 @@ import 'wmusic_view.dart';
 import 'wweather.dart' show WHourly, WWeek;
 import 'wtiles.dart' show AudioOverlay, WMusic;
 import 'feedback.dart';
+import 'zoom_morph.dart';
 
 // ---- shared state ------------------------------------------------------------------------
 
@@ -132,7 +133,11 @@ double _ramp(double a, double b, double x) {
 const kTake = Cubic(0.22, 0.75, 0.2, 1);
 
 // Phases (p is already eased in time by [kTake]):
-double _out(double p) => _ramp(0, 0.42, p); // the rest of Home fades out
+// The rest of Home fades out (and recedes). Not in the last 2 % of a close:
+// Home is back at exactly full size before the view is handed back (it
+// used to be ~0.2 % small and snapped up, shifting all of Home by half a
+// pixel in the hand-back frame).
+double _out(double p) => _ramp(0.02, 0.42, p);
 // All geometry rides ONE curve (the spring's p): the card's position, size,
 // corners and every element inside move in straight lines, in sync, with no
 // direction changes. (Separate glide-to-centre and grow phases made content
@@ -403,7 +408,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       _p.value,
       to,
       velocity,
-      tolerance: const Tolerance(distance: 0.002, velocity: 0.02),
+      // Settles within 0.05 % (a few tenths of a pixel even across the
+      // screen): it used to stop up to 0.2 % short and the hand-back frame
+      // made up the rest in one step (a card of text visibly shifting).
+      tolerance: const Tolerance(distance: 0.0005, velocity: 0.01),
     );
     return _p.animateWith(sim)..whenCompleteOrCancel(() {
       if (mounted && (_p.value - to).abs() < 0.002 && !_p.isAnimating)
@@ -641,11 +649,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                       rect: r,
                       child: _clip(
                         radius,
-                        // The widget itself, laid out at the card's size as it grows.
-                        child: KeyedSubtree(
-                          key: widget.content,
-                          child: widget.card!,
-                        ),
+                        child: _cardLayers(r.size, from.size, full.size, g),
                       ),
                     );
                   }
@@ -744,6 +748,74 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     );
   }
 
+  /// A card on its way. A widget re-fits itself at each size, and every
+  /// size step it has (a line that wraps, a row that appears, a second
+  /// column) used to pop mid-way. Now it's laid out at the card's size as
+  /// it grows (so the number, the title, the rows grow and move as one
+  /// thing), but its steps are locked (see [LayoutLock]): to Home's layout
+  /// for the first half of the way, to the open card's for the second,
+  /// handing over in place around the middle (what both share sits in
+  /// the same spot in both; only what differs fades). Near either end it
+  /// isn't re-laid out at all, just scaled the last few pixels (a line of
+  /// text re-fitting in the last frames used to flick as it landed). The
+  /// open one is the widget itself, moved here from Home; Home's is a
+  /// copy that goes once the open one is opaque.
+  Widget _cardLayers(Size at, Size home, Size open, double g) {
+    final fin = _smooth(0.4, 0.6, g);
+    // A part both layouts show in different places (see [SharedSlot]) is
+    // drawn once while they hand over, gliding between its two places.
+    final flying = fin > 0 && fin < 1;
+    Widget layer(ValueKey<String> key, Size lock, bool live, Widget child) {
+      final laid = live ? at : lock;
+      return Positioned(
+        key: key,
+        left: 0,
+        top: 0,
+        width: laid.width,
+        height: laid.height,
+        child: Transform(
+          transform: Matrix4.diagonal3Values(at.width / laid.width, at.height / laid.height, 1),
+          child: LayoutLock(
+            lock: lock,
+            actual: laid,
+            child: FlightScope(flight: _flight, open: key.value == 'open', flying: flying, child: child),
+          ),
+        ),
+      );
+    }
+
+    return Stack(
+      clipBehavior: Clip.hardEdge,
+      children: [
+        if (fin < 1)
+          layer(
+            const ValueKey('home'),
+            home,
+            g > 0.03,
+            IgnorePointer(child: widget.card!),
+          ),
+        layer(
+          const ValueKey('open'),
+          open,
+          // (Unseen until the hand-over: kept at its own size till then.)
+          fin > 0 && g < 0.97,
+          Opacity(
+            opacity: fin,
+            child: KeyedSubtree(key: widget.content, child: widget.card!),
+          ),
+        ),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(key: _flightHost, painter: flying ? FlightPainter(_flight, fin, _flightHost) : null),
+          ),
+        ),
+      ],
+    );
+  }
+
+  final _flight = Flight();
+  final _flightHost = GlobalKey();
+
   /// The music view rides up with its pages (lyrics, queue below).
   Widget _lifted(Widget child) => AnimatedBuilder(
     animation: _musicPages,
@@ -769,6 +841,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   /// A look of its own opens by zooming: the view is never re-laid out
   /// while it moves.
   bool get _zoom => widget.fullCard && !_saver && _kind == widget.kind;
+
+  /// ...and it draws that zoom itself (see [ZoomMorph]).
+  late final bool _selfZoom = widget.content != null && selfZooms(widget.card);
 
   /// iOS-like: the widget's picture zooms up out of its spot while the
   /// finished view, scaled to the same box, fades in over it. Both are
@@ -800,9 +875,31 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           child: SizedBox.fromSize(size: laid, child: child),
         ),
       );
+      final pad = MediaQuery.paddingOf(context);
       final body = Stack(
         children: [
-          if (_card && widget.preview != null) ...[
+          if (_selfZoom)
+            // A look that draws its own zoom (the sky, the vinyl): the
+            // widget itself, moved here from Home, laid out in the growing
+            // box and placing its parts between its Home layout and its
+            // full one. One picture all the way: what both layouts show
+            // (the temperature, the sky, the record) moves and grows.
+            Positioned.fill(
+              child: Padding(
+                // Full screen, but its content stays clear of the cutout.
+                padding: EdgeInsets.lerp(EdgeInsets.zero, pad, g)!,
+                child: ZoomMorph(
+                  t: g,
+                  from: from.size,
+                  to: pad.deflateSize(full.size),
+                  child: IgnorePointer(
+                    ignoring: !settled,
+                    child: KeyedSubtree(key: widget.content, child: widget.card!),
+                  ),
+                ),
+              ),
+            )
+          else if (_card && widget.preview != null) ...[
             // The widget's look, full screen: its Home picture hands over to
             // the same look laid out once at the full size.
             scaled(
@@ -2385,6 +2482,9 @@ class _ExpandableState extends State<Expandable> {
     // A look of its own (sky, vinyl, lyrics…) isn't the view's morph: its
     // picture hands over to the view (cross-fades as it grows).
     final picture = widget.child != null && widget.pictureOnly;
+    // ...unless it draws its own zoom (the sky, the vinyl): then it's the
+    // widget itself that moves into the view and grows (one element).
+    final zooms = picture && selfZooms(widget.child);
     expand(
       context,
       widget.state,
@@ -2394,7 +2494,7 @@ class _ExpandableState extends State<Expandable> {
       source: _token,
       saver: saver,
       preview: picture ? widget.child : null,
-      content: picture ? null : _content,
+      content: picture && !zooms ? null : _content,
       contentIsMorph: widget.child == null,
       // Its own look opens as that look, full screen.
       card: widget.card || picture ? widget.child : null,

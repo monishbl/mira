@@ -22,6 +22,7 @@ import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 import 'feedback.dart';
 import 'wsheets.dart' show askText;
+import 'zoom_morph.dart' show laidFor;
 
 // StandBy / Control Center palette: true black (OLED), iOS dark grays,
 // white for "on".
@@ -606,7 +607,7 @@ class WeatherTile extends StatelessWidget {
       circle: false,
       child: LayoutBuilder(
         builder: (context, c) {
-          final tall = c.maxHeight > 150;
+          final tall = laidFor(context, c).height > 150;
           final big = (c.maxHeight * (tall ? 0.26 : 0.42)).clamp(28.0, 84.0);
           final head = Row(
             children: [
@@ -699,7 +700,7 @@ class AiSessionsTile extends StatelessWidget {
                 ? const Center(child: Text('No recent Claude Code sessions', style: TextStyle(color: kMuted)))
                 : LayoutBuilder(
                     builder: (context, c) {
-                      final cols = (c.maxWidth / 260).floor().clamp(1, 4);
+                      final cols = (laidFor(context, c).width / 260).floor().clamp(1, 4);
                       return GridView.count(
                         physics: embedded ? const NeverScrollableScrollPhysics() : null,
                         primary: embedded ? false : null,
@@ -957,7 +958,7 @@ class CardTile extends StatelessWidget {
       circle: false,
       child: LayoutBuilder(
         builder: (context, c) {
-          final short = c.maxHeight < 64;
+          final short = laidFor(context, c).height < 64;
           final titleW = Text(
             title.toUpperCase(),
             maxLines: 1,
@@ -1044,7 +1045,7 @@ class FeedTile extends StatelessWidget {
       circle: false,
       padding: 14,
       child: LayoutBuilder(builder: (context, c) {
-        final compact = c.maxHeight < 90;
+        final compact = laidFor(context, c).height < 90;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

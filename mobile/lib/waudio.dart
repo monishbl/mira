@@ -19,6 +19,7 @@ import 'morph.dart' show showSheet;
 import 'tiles.dart' show Module, iconFor;
 import 'wsheets.dart' show showBigCard, showCard, WSheet;
 import 'wtiles.dart' as wt show Ticker;
+import 'zoom_morph.dart' show laidFor;
 
 /// `a=1;b=x` → {a: 1, b: x}.
 Map<String, String> feedMeta(String? s) => {
@@ -119,9 +120,10 @@ class SoundboardTile extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
     final f = state.feeds['soundboard'];
     final pads = _pads(state);
-    final tiny = c.maxWidth < 150 && c.maxHeight < 150;
+    final lk = laidFor(context, c);
+    final tiny = lk.width < 150 && lk.height < 150;
     if (tiny) return _OnePad(state: state, pads: pads, waiting: f == null);
-    final narrow = c.maxWidth < 300;
+    final narrow = lk.width < 300;
     final playing = pads.any((p) => p.playing);
     final mic = pads.any((p) => p.mic);
     return Module(
@@ -899,7 +901,7 @@ class SleepTile extends StatelessWidget {
                         ]),
                       ),
                     ),
-                    if (c.maxWidth > 260) ...[
+                    if (laidFor(context, c).width > 260) ...[
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -911,7 +913,7 @@ class SleepTile extends StatelessWidget {
                     ],
                   ]),
           ),
-          if (left != null && c.maxWidth <= 260) ...[
+          if (left != null && laidFor(context, c).width <= 260) ...[
             const SizedBox(height: 8),
             Center(child: _CancelChip(onTap: () => _sleepCancel(state))),
           ],
@@ -985,7 +987,7 @@ class _Presets extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) {
     const gap = 8.0;
-    final wide = c.maxWidth > 260;
+    final wide = laidFor(context, c).width > 260;
     final cols = wide ? 4 : 2;
     final w = (c.maxWidth - gap * (cols - 1)) / cols;
     final h = math.min(wide ? c.maxHeight : (c.maxHeight - gap) / 2, 64.0);
