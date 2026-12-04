@@ -535,7 +535,14 @@ mod tests {
         let (synced, l) = local(&song).unwrap();
         assert!(synced);
         assert_eq!((texts(&l), l[1].ms), (vec!["one", "two"], 2_500));
+        #[cfg(not(windows))]
         assert_eq!(file_of("file:///x/My%20Song.flac").as_deref(), Some(Path::new("/x/My Song.flac")));
+        // Windows: file:///C:/… is the drive path, file://host/… a share.
+        #[cfg(windows)]
+        {
+            assert_eq!(file_of("file:///C:/x/My%20Song.flac").as_deref(), Some(Path::new("C:/x/My Song.flac")));
+            assert_eq!(file_of("file://nas/music/a.flac").as_deref(), Some(Path::new(r"\\nas\music\a.flac")));
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

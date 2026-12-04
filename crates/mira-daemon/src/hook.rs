@@ -107,6 +107,9 @@ pub fn ask_wait() -> Duration {
 pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Duration) -> Option<Vec<u8>> {
     let deadline = Instant::now() + wait;
     let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero());
+    if nobody_listens(addr) {
+        return None;
+    }
     let mut s = TcpStream::connect_timeout(&addr, left()?).ok()?;
     let _ = s.set_nodelay(true);
     s.set_write_timeout(left()).ok()?;
@@ -136,6 +139,57 @@ pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Du
             return None;
         }
     }
+}
+
+/// Whether nothing on this PC listens on `addr`'s port. Windows answers a
+/// connect to a closed loopback port only after retrying for ~2 s (2.0–2.5 s
+/// measured on Windows 11), which would hold up every Claude Code tool call
+/// while Mira isn't running; its listener table tells at once. Elsewhere
+/// the refusal is immediate, so this is always false.
+#[cfg(windows)]
+fn nobody_listens(addr: SocketAddr) -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    /// The local ports (network byte order in the low 16 bits) of the
+    /// listening sockets of one address family; `None` if it can't be read.
+    fn ports<R: Copy>(af: u32, port: fn(&R) -> u32) -> Option<Vec<u16>> {
+        let mut size = 0u32;
+        let mut buf: Vec<u32> = Vec::new();
+        for _ in 0..4 {
+            let p = (!buf.is_empty()).then(|| buf.as_mut_ptr().cast());
+            // SAFETY: `size` bytes of `buf` (or none) are writable.
+            match unsafe { GetExtendedTcpTable(p, &mut size, false, af, TCP_TABLE_OWNER_PID_LISTENER, 0) } {
+                0 if !buf.is_empty() => {
+                    let n = buf[0] as usize;
+                    // dwNumEntries, then the rows (4-byte aligned).
+                    if 4 + n * size_of::<R>() > buf.len() * 4 {
+                        return None;
+                    }
+                    // SAFETY: the table the call filled in, bounds checked above.
+                    let rows = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<R>(), n) };
+                    return Some(rows.iter().map(|r| u16::from_be(port(r) as u16)).collect());
+                }
+                122 => buf = vec![0; (size as usize).div_ceil(4) + 16], // ERROR_INSUFFICIENT_BUFFER
+                _ => return None,
+            }
+        }
+        None
+    }
+    if !addr.ip().is_loopback() {
+        return false;
+    }
+    // A dual-stack listener shows up only in the IPv6 table: ask both.
+    let v4 = ports::<MIB_TCPROW_OWNER_PID>(2, |r| r.dwLocalPort);
+    let v6 = ports::<MIB_TCP6ROW_OWNER_PID>(23, |r| r.dwLocalPort);
+    match (v4, v6) {
+        (Some(a), Some(b)) => !a.iter().chain(&b).any(|&p| p == addr.port()),
+        _ => false, // unknown: just try
+    }
+}
+#[cfg(not(windows))]
+fn nobody_listens(_: SocketAddr) -> bool {
+    false
 }
 
 /// `None`: not complete yet. `Some(None)`: complete, but no answer (not a

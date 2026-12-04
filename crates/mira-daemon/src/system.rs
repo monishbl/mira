@@ -219,7 +219,10 @@ mod tests {
     #[test]
     fn every_action_has_a_command() {
         for c in [SystemCmd::Lock, SystemCmd::DisplayOff, SystemCmd::DisplayOn, SystemCmd::DndOn, SystemCmd::DndOff] {
-            assert!(!commands(c).is_empty());
+            // Windows' Focus assist has no public API: no command, and the
+            // phone gets `Dnd { on: None }` (no way to toggle it).
+            let dnd = matches!(c, SystemCmd::DndOn | SystemCmd::DndOff);
+            assert_eq!(commands(c).is_empty(), dnd && cfg!(windows), "{c:?}");
         }
     }
 

@@ -93,6 +93,12 @@ fn run(
 ) {
     let mgr = match Manager::RequestAsync().and_then(|op| op.join()) {
         Ok(m) => m,
+        // 0x80070424 ("service does not exist"): no media session manager
+        // in this logon session (ssh, a service, session 0).
+        Err(e) if e.code().0 as u32 == 0x8007_0424 => {
+            let _ = ready.send(Err(PlatformError::Unsupported("media sessions: only in a desktop session (not over ssh or as a service)")));
+            return;
+        }
         Err(e) => {
             let _ = ready.send(Err(e.into()));
             return;

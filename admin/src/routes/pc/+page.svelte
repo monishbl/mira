@@ -199,7 +199,10 @@
 			{/each}
 			<p class="muted small">
 				Power profiles:
-				{#if r.power_profiles.daemon}{r.power_profiles.daemon}{r.power_profiles.active ? `, now ${r.power_profiles.active}` : ''}{:else}none (install power-profiles-daemon or tuned-ppd){/if}
+				{#if r.power_profiles.daemon}{r.power_profiles.daemon}{r.power_profiles.active ? `, now ${r.power_profiles.active}` : ''}
+				{:else if r.machine.os === 'windows'}{r.power_profiles.active ? `Windows power mode, now ${r.power_profiles.active}` : 'power mode not readable'}
+				{:else if r.machine.os === 'macos'}not on macOS
+				{:else}none (install power-profiles-daemon or tuned-ppd){/if}
 			</p>
 		</section>
 

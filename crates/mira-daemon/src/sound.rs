@@ -2488,6 +2488,7 @@ mod live {
     //! cargo test -p mira-daemon soundboard_devices -- --ignored --nocapture`
     use super::*;
 
+    #[cfg(target_os = "linux")]
     async fn defaults() -> (String, String) {
         let get = |a: &'static str| async move {
             let o = Command::new("pactl").arg(a).output().await.unwrap();
@@ -2496,6 +2497,7 @@ mod live {
         (get("get-default-sink").await, get("get-default-source").await)
     }
 
+    #[cfg(target_os = "linux")]
     async fn ours() -> Vec<String> {
         mira_platform::audio::pulse::modules()
             .await

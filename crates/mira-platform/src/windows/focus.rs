@@ -137,24 +137,47 @@ unsafe fn with_foreground_input(f: impl FnOnce() -> bool) -> bool {
     }
 }
 
-/// pid → parent pid, for every process now.
-pub fn parents() -> std::collections::HashMap<u32, u32> {
+/// Every process now, from a ToolHelp snapshot.
+fn each_process(mut f: impl FnMut(&::windows::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W)) {
     use ::windows::Win32::Foundation::CloseHandle;
     use ::windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
-    let mut out = std::collections::HashMap::new();
     // SAFETY: a snapshot handle we close; the entry is sized for the API.
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut ok = Process32FirstW(snap, &mut e).is_ok();
         while ok {
-            out.insert(e.th32ProcessID, e.th32ParentProcessID);
+            f(&e);
             ok = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
     }
+}
+
+/// pid → parent pid, for every process now.
+pub fn parents() -> std::collections::HashMap<u32, u32> {
+    let mut out = std::collections::HashMap::new();
+    each_process(|e| {
+        out.insert(e.th32ProcessID, e.th32ParentProcessID);
+    });
+    out
+}
+
+/// The name of every running process ("chrome", lowercase, no ".exe"),
+/// once per process.
+pub fn process_names() -> Vec<String> {
+    let mut out = Vec::new();
+    each_process(|e| {
+        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        let name = String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // The idle and system pseudo-processes.
+        if e.th32ProcessID > 4 && !name.is_empty() {
+            out.push(name.to_string());
+        }
+    });
     out
 }
 

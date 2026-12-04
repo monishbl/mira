@@ -288,9 +288,9 @@
 
 	const os = $derived(status?.os ?? '');
 	const builtin = $derived([
-		{ name: 'Audio & mixer', on: status?.features.audio, how: os === 'windows' ? 'WASAPI' : 'PipeWire / PulseAudio' },
-		{ name: 'Now playing', on: status?.features.media, how: os === 'windows' ? 'Windows media session' : 'MPRIS (any player)' },
-		{ name: 'Hotkeys & typing', on: true, how: os === 'windows' ? 'SendInput' : 'uinput virtual keyboard' },
+		{ name: 'Audio & mixer', on: status?.features.audio, how: os === 'windows' ? 'WASAPI' : os === 'macos' ? 'Core Audio' : 'PipeWire / PulseAudio' },
+		{ name: 'Now playing', on: status?.features.media, how: os === 'windows' ? 'Windows media session' : os === 'macos' ? 'Apple Music and Spotify' : 'MPRIS (any player)' },
+		{ name: 'Hotkeys & typing', on: true, how: os === 'windows' ? 'SendInput' : os === 'macos' ? 'Quartz events' : 'uinput virtual keyboard' },
 		{ name: 'Launch apps & URLs', on: true, how: 'system handler' },
 		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
 	]);

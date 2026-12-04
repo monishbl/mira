@@ -26,7 +26,9 @@ cd dist\mira-windows-*; powershell -ExecutionPolicy Bypass -File .\install.ps1
       (+ adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll when adb was found).
 - [ ] install.ps1 asks for UAC once; `%ProgramFiles%\Mira` holds the files.
 - [ ] `Get-NetFirewallRule -DisplayName "Mira (phones over Wi-Fi)" | Get-NetFirewallPortFilter`
-      shows TCP 7701; the rule's profile is Private only.
+      shows TCP 7701; the rule's profile is Private only, and
+      "Mira (not on public networks)" blocks mirad on Public ones. On a
+      Public network Windows shows **no** "allow access" prompt.
 - [ ] `reg query HKLM\SOFTWARE\Classes\CLSID /s /f mira_vcam.dll` finds the
       camera source registration (InprocServer32).
 - [ ] `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Mira`
@@ -186,3 +188,42 @@ Claude Code on Windows runs hooks through Git Bash.
 - [ ] Ducking during a Discord call; sleep timer fade → pause → volumes
       back, and suspend when asked; emergency mute and exact restore.
 - [ ] Meetings: a Teams/Zoom call with the mic active shows "Mic in use".
+
+## VM results 2026-12-05
+
+Headless Windows 11 Enterprise eval VM (build 26100, QEMU, no GPU, no
+audio device, no camera, no phone; network profile Public). The phone
+was `mira-sim` over loopback (`send`/`camera` commands drive ClientMsgs
+and a looped H.264 file). PASS = checked live in the VM; N/T = not
+testable here.
+
+| Area | Check | Result |
+|---|---|---|
+| Tests | mira-daemon / platform / proto / link / vcam / sim / rust_lib_mira | PASS (after the fixes below; 5 daemon failures before) |
+| 0 Build | `build-windows.ps1 -NoAdmin` → zip with mirad, mira_vcam.dll, scripts, README, LICENSE, SHA256SUMS | PASS (no adb in the VM, so none bundled; the admin panel can't be built in the VM: no node) |
+| 0 Install | one UAC prompt, files in `%ProgramFiles%\Mira` | PASS |
+| 0 Install | firewall: Private TCP 7701 rule | PASS |
+| 0 Install | no firewall prompt on a Public network | **FAIL → fixed** (install.ps1 now adds a Public block rule; re-verified: no prompt) |
+| 0 Install | CLSID InprocServer32 → mira_vcam.dll; Run key with headless conhost | PASS |
+| 0 Install | tray icon, no console window; sign out/in restarts it, no window | PASS (Windows Terminal as default terminal: N/T) |
+| 0 Install | tray: Open admin panel (opens the browser), Start at login toggles the Run key, Quit | PASS (quit also removes the camera device) |
+| 0 Install | uninstall removes Run key, both firewall rules, camera registration, folder; `%APPDATA%\mira` stays | PASS |
+| 1 Link | Wi-Fi pairing, USB/adb, adb console flashes | N/T (no phone, no adb) |
+| 2 Camera | `vcam status` ready; dumpbin exports; `vcam register` refuses a DLL under the profile | PASS |
+| 2 Camera | MediaOpen → "Mira Phone Camera" appears, Camera app opens it | PASS |
+| 2 Camera | H.264 frames show in the Camera app | **FAIL → fixed** (picture stayed black: mirad asked for all access to the shared section, which only grants signed-in users read/write; now opens read/write, test pattern shows live) |
+| 2 Camera | Teams/Zoom/OBS/Chrome, resolution changes | N/T |
+| 3 Presence | Lock, unlock, display off/on, idle → phone states | PASS |
+| 3 Presence | sleep/wake, Modern Standby | N/T |
+| 4 Power | Windows power mode reported on This PC | PASS; brightness/DDC, fans, temps N/T (no hardware) |
+| 5 Dev tools | Claude Code statusline hook while mirad is down | **FAIL → fixed** (each call waited ~2.5 s for a refused loopback connect; now checks the listener table first) |
+| 5 Dev tools | AI-session log rotation detection | **FAIL → fixed** (no file identity on Windows; now volume serial + file index) |
+| 5 Dev tools | `file://C:\…` update manifests | **FAIL → fixed** |
+| 7 Desktop | window feed with icons, focus, snaps (exact at 100 %), virtual desktops (feed, tap, next/prev) | PASS (focus is refused while Start is open; desktop rename N/T) |
+| 7 Desktop | app launched/closed rules | **FAIL → fixed** (process list was Linux-only) |
+| 7 Notifications | toast from mirad (low phone battery) | PASS (shown as "Windows PowerShell": no AUMID); mirroring PC notifications is unsupported by design |
+| 7 Hotkeys | global clip hotkey fires; a hotkey Windows owns (super+e) is reported as a conflict | PASS |
+| 7 Media | now playing (GSMTC) | PASS in the desktop session; from ssh/a service it fails (0x80070424), now with a clear message |
+| 8 Audio | volume, mixer, default device, mic, soundboard, ducking, meetings | N/T (no audio device; without a default output the audio state used to fail every 500 ms, now app sessions are just skipped: not re-verified) |
+| System | DND tile | by design: Focus assist has no public API, so the phone gets no DND state |
+

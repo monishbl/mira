@@ -4,8 +4,9 @@
 
   As you:            start at login (HKCU Run key, headless conhost) and start Mira.
   As administrator:  (one UAC prompt, -Machine) copy to %ProgramFiles%\Mira,
-                     register the virtual camera source, firewall rule for
-                     TCP 7701 on private networks.
+                     register the virtual camera source, firewall rules:
+                     TCP 7701 allowed on private networks, blocked on
+                     public ones (so Windows doesn't ask).
 #>
 param(
     [switch]$Machine,
@@ -16,6 +17,7 @@ $dest = Join-Path $env:ProgramFiles "Mira"
 $exe = Join-Path $dest "mirad.exe"
 $dll = Join-Path $dest "mira_vcam.dll"
 $rule = "Mira (phones over Wi-Fi)"
+$publicRule = "Mira (not on public networks)"
 
 function Stop-InstalledMira {
     Get-Process mirad -ErrorAction SilentlyContinue |
@@ -48,9 +50,14 @@ if ($Machine) {
             if ($p.ExitCode -ne 0) { Write-Warning "registering the virtual camera failed (regsvr32 exit $($p.ExitCode))" }
         }
 
-        Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        Get-NetFirewallRule -DisplayName $rule, $publicRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
         New-NetFirewallRule -DisplayName $rule -Direction Inbound -Action Allow -Protocol TCP -LocalPort 7701 `
             -Profile Private -Program $exe | Out-Null
+        # On a Public network no rule above applies, so Windows would ask
+        # "allow public and private networks?" when Mira starts listening,
+        # and "Allow" would open it on public Wi-Fi too. Say no up front.
+        New-NetFirewallRule -DisplayName $publicRule -Direction Inbound -Action Block -Profile Public `
+            -Program $exe | Out-Null
         exit 0
     } catch {
         Write-Error $_
