@@ -3,6 +3,7 @@ pub mod focus;
 pub mod input;
 pub mod media;
 pub mod pcm;
+pub mod power;
 pub mod presence;
 
 use crate::PlatformError;

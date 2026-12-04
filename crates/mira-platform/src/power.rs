@@ -169,3 +169,15 @@ pub async fn inhibit_notifications(reason: &str) -> Result<Hold> {
         Err(PlatformError::Unsupported("notification inhibit"))
     }
 }
+
+/// Suspends the PC now (Linux: `systemctl suspend`; Windows:
+/// `SetSuspendState`).
+pub async fn suspend() -> Result<()> {
+    #[cfg(windows)]
+    return crate::windows::power::suspend();
+    #[cfg(not(windows))]
+    {
+        let st = tokio::process::Command::new("systemctl").arg("suspend").status().await?;
+        if st.success() { Ok(()) } else { Err(crate::PlatformError::Other("systemctl suspend failed".into())) }
+    }
+}
