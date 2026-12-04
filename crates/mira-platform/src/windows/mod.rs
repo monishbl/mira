@@ -1,5 +1,8 @@
 pub mod audio;
+pub mod clip;
+pub mod desktop;
 pub mod focus;
+pub mod icons;
 pub mod input;
 pub mod media;
 pub mod pcm;

@@ -72,6 +72,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Shutdown",
     "Win32_System_SystemServices",
     "Win32_System_Wmi",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
 ] }
