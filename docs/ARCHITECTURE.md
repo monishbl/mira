@@ -108,19 +108,23 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ AppleScript (default devices) |
 | Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
 | Now playing + art | ✅ MPRIS | ☑️ GSMTC | — (MediaRemote restricted) |
-| PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — |
-| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | — |
-| Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — |
+| PC notifications → phone | ✅ D-Bus monitor | — (needs a packaged MSIX app for UserNotificationListener) | — |
+| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual cable, found automatically (VB-CABLE, Virtual-Audio-Driver, VoiceMeeter…) | — |
+| Phone camera → PC | ✅ v4l2loopback + ffmpeg | ☑️ Windows 11 `MFCreateVirtualCamera` + Mira's media source DLL (`crates/mira-vcam`, registered once by the installer; no driver, no signing) | — |
 | PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
-| Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | — | — |
-| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | — / ☑️ LaunchAgent |
+| Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | ☑️ Media Foundation decode, WASAPI into the cable + real-mic forward, audio sessions, IAudioPolicyConfig routing (undocumented), RegisterHotKey | — |
+| Sleep with the PC (presence) | ✅ logind, ScreenSaver, DPMS, ext-idle-notify | ☑️ session lock events, GUID_CONSOLE_DISPLAY_STATE, PBT_APMSUSPEND (held ~1 s), GetLastInputInfo | — |
+| Dev tools: tasks, containers, services | ✅ sh, Docker/Podman socket, systemd D-Bus | ☑️ cmd.exe + taskkill /T, Docker Desktop named pipe, Service Control Manager (start/stop need admin) | — |
+| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key (headless conhost); `scripts/build-windows.ps1` → zip with install.ps1 | — / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
-| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | — |
-| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | — |
-| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | — |
-| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | — |
+| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | ☑️ EnumWindows + WinEvent hooks, SetWindowPos, virtual desktops via Explorer's registry + Ctrl+Win+arrows (moving other apps' windows between desktops: no public API), ChangeDisplaySettingsEx | — |
+| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | ☑️ WMI (laptop panels), DDC/CI via dxva2 | — |
+| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | ☑️ power mode overlays (powrprof, undocumented) or classic plans, power requests; no notification hold (Focus assist has no API) | — |
+| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | ☑️ Win32 clipboard + format listener, GDI capture → PNG (WIC); area = Snipping Tool (clipboard only) | — |
+
+Windows: what to run on a real machine is in [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 
 ### Audio extras (Linux)
 

@@ -164,3 +164,25 @@ Claude Code on Windows runs hooks through Git Bash.
 - [ ] Clipboard: send emoji and non-Latin text from the phone, paste on the
       PC; history updates on each copy; KeePassXC / 1Password copies are
       left out.
+
+## 8. Phone mic, PC audio, soundboard
+
+- [ ] No virtual cable installed: Phone mic gives the VB-CABLE /
+      Virtual-Audio-Driver error; Admin → Audio shows the setup help.
+- [ ] With VB-CABLE: phone mic plays into "CABLE Input"; Sound Recorder on
+      "CABLE Output" hears the phone; the Audio page names the cable and the
+      mic to pick. Repeat with Virtual-Audio-Driver (does its speaker feed
+      its mic?).
+- [ ] PC audio → phone with the default output at 44.1 kHz and at 48 kHz.
+- [ ] Soundboard: upload mp3, wav, m4a (lengths show without ffmpeg); a tap
+      plays on the speakers and in "CABLE Output" mixed with the real mic;
+      stop cuts at once; loop and trim work; a > 65 s clip streams;
+      changing the default mic moves the forward.
+- [ ] Clip hotkeys (e.g. ctrl+alt+1) play; a taken combo (win+e) shows a
+      conflict; quitting mirad frees them.
+- [ ] App routing: Spotify + Chrome listed; move Chrome to another output,
+      restart Chrome, it stays; "default" moves it back (IAudioPolicyConfig,
+      undocumented — note the Windows build if it fails).
+- [ ] Ducking during a Discord call; sleep timer fade → pause → volumes
+      back, and suspend when asked; emergency mute and exact restore.
+- [ ] Meetings: a Teams/Zoom call with the mic active shows "Mic in use".
