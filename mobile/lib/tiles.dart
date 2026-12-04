@@ -11,6 +11,7 @@ import 'apps_tiles.dart';
 import 'deck_state.dart';
 import 'dev_tiles.dart';
 import 'glance.dart';
+import 'phone_media.dart' show PhoneMediaTile;
 import 'controls.dart' show ControlsGroup;
 import 'theme.dart';
 import 'timers.dart';
@@ -150,7 +151,8 @@ Widget _tileOf(TileDef t, DeckState s) {
     'Button' => PressTile(tile: t, state: s),
     'Toggle' => PressTile(tile: t, state: s, toggle: true),
     'Touchpad' => PressTile(tile: t, state: s, opensTouchpad: true),
-    'PhoneMic' || 'PhoneCamera' || 'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
+    'PhoneMic' || 'PhoneCamera' => PhoneMediaTile(tile: t, state: s),
+    'PcAudioHere' => PressTile(tile: t, state: s, toggle: true),
     'Slider' => SliderTile(tile: t, state: s),
     'Mixer' => MixerTile(state: s),
     'Plugin' || 'Display' => CardTile(tile: t, state: s),
