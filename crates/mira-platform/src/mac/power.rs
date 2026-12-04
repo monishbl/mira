@@ -70,7 +70,7 @@ pub fn backlights() -> Vec<Backlight> {
         .filter(|&id| CGDisplay::new(id).is_builtin())
         .filter_map(|id| {
             let v = get_brightness(id)?;
-            Some(Backlight { name: format!("display-{id}"), value: (v.clamp(0.0, 1.0) * MAX as f32).round() as u32, max: MAX })
+            Some(Backlight { name: format!("display-{id}"), value: (v.clamp(0.0, 1.0) * MAX as f32).round() as u32, max: MAX, kind: "raw".into() })
         })
         .collect()
 }
@@ -134,7 +134,7 @@ pub fn parse_list(out: &str) -> Vec<DdcDisplay> {
             let (n, rest) = l.split_once(']')?;
             let model = rest.trim();
             let model = model.rsplit_once(" (").map(|(m, _)| m).unwrap_or(model).trim();
-            Some(DdcDisplay { display: n.trim().parse().ok()?, model: if model.is_empty() { format!("Display {n}") } else { model.to_string() } })
+            Some(DdcDisplay { display: n.trim().parse().ok()?, model: if model.is_empty() { format!("Display {n}") } else { model.to_string() }, bus: None, connector: String::new() })
         })
         .collect()
 }

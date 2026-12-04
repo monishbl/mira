@@ -30,6 +30,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let (mut ai_last_key, mut ai_last_at, mut ai_due) = (String::new(), tokio::time::Instant::now(), None);
     let mut stats_rx = hub.stats.clone();
     let mut sensors_rx = hub.sensors.clone();
+    let mut hardware_rx = hub.hardware.subscribe();
+    let mut lite_sent = hardware_rx.borrow().lite;
     let mut extras_rx = hub.extras.subscribe();
     let mut lyrics_rx = hub.lyrics.subscribe();
     let mut services_rx = hub.music_services.subscribe();
@@ -353,6 +355,20 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Levels { bands }).await;
                 }
             }
+            Ok(()) = hardware_rx.changed() => {
+                let hw = hardware_rx.borrow_and_update().clone();
+                // GPU and battery figures while stats are on show; lite
+                // mode whenever it flips.
+                let lite_changed = hw.lite != lite_sent;
+                if media.stats.is_some() || lite_changed {
+                    lite_sent = hw.lite;
+                    send(ServerMsg::Hardware(hw)).await;
+                }
+                // Lite mode hides the visualizer and lyrics.
+                if lite_changed && form.is_some() {
+                    send_unsupported(&hub, &send, &mut sent).await;
+                }
+            }
             Ok(()) = sensors_rx.changed() => {
                 let se = sensors_rx.borrow_and_update().clone();
                 if media.stats.is_some() {
@@ -455,6 +471,10 @@ async fn handle<F, Fut>(
             send_view(hub, send, &cfg, &device_form, sent).await;
             let on = *hub.dnd.borrow();
             send(ServerMsg::Dnd { on }).await;
+            // Every GPU / battery, and lite mode (the phone may lower its
+            // frame rate).
+            let hw = hub.hardware.borrow().clone();
+            send(ServerMsg::Hardware(hw)).await;
             let offer = hub.apk.borrow().clone();
             if let Some(a) = offer {
                 send(offer_of(&a)).await;

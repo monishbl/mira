@@ -17,6 +17,14 @@
 //! Feed items: `title` the friendly name, `sub` the device's own
 //! description when different, `trailing` `dir=out|in;kind=<kind>;default=1`,
 //! `tap` `out:<name>` / `in:<name>`. Taps `next:out` / `next:in` cycle.
+//!
+//! Bluetooth headsets: picking one's microphone switches the headset from
+//! music quality (A2DP) to call quality (HFP/HSP) for everything it plays,
+//! which is how Bluetooth works. Mira doesn't switch profiles itself; it
+//! says so on the device (`sub`), and on an output already in call mode.
+//!
+//! Without PipeWire / PulseAudio (plain ALSA) the list comes from the
+//! mixer state and switching says it can't.
 
 use crate::hub::Hub;
 use anyhow::{Result, anyhow, bail};
@@ -71,6 +79,33 @@ pub struct Device {
     /// PulseAudio object index (streams say which device by it); 0 where
     /// there's no such thing.
     pub index: u32,
+    /// Something to know about it (a Bluetooth headset's call mode).
+    pub note: String,
+}
+
+/// A Bluetooth device's profile from its properties or name: "music"
+/// (A2DP) or "call" (HFP / HSP). None for anything else.
+pub fn bt_mode(props: &Value, name: &str) -> Option<&'static str> {
+    let s = |k: &str| props[k].as_str().unwrap_or_default().to_ascii_lowercase();
+    // PipeWire: api.bluez5.profile; PulseAudio: bluetooth.protocol, and
+    // the profile is in the name ("bluez_sink.XX.a2dp_sink").
+    let prof = [s("api.bluez5.profile"), s("bluetooth.protocol"), s("device.profile.name"), name.to_ascii_lowercase()].into_iter().find(|p| !p.is_empty())?;
+    if prof.contains("a2dp") {
+        Some("music")
+    } else if ["headset", "head_unit", "head-unit", "hfp", "hsp", "handsfree", "hands-free"].iter().any(|k| prof.contains(k)) {
+        Some("call")
+    } else {
+        None
+    }
+}
+
+/// The note for a Bluetooth device, if any.
+pub fn bt_note(out: bool, mode: Option<&str>) -> String {
+    match (out, mode) {
+        (true, Some("call")) => "In call quality: its microphone is on".into(),
+        (false, _) => "Using this mic switches the headset to call quality".into(),
+        _ => String::new(),
+    }
 }
 
 impl Device {
@@ -252,6 +287,7 @@ pub fn from_pulse(sinks: &[Value], sources: &[Value], def_sink: &str, def_source
                 continue;
             }
             let (kind, label) = classify(&f);
+            let note = if kind == Kind::Bluetooth { bt_note(out, bt_mode(p, name)) } else { String::new() };
             v.push(Device {
                 out,
                 name: name.into(),
@@ -260,6 +296,7 @@ pub fn from_pulse(sinks: &[Value], sources: &[Value], def_sink: &str, def_source
                 kind,
                 is_default: name == def,
                 index: d["index"].as_u64().unwrap_or(0) as u32,
+                note,
             });
         }
     }
@@ -286,6 +323,7 @@ pub fn from_state(st: &mira_proto::AudioState) -> Vec<Device> {
                 kind,
                 is_default: d.is_default,
                 index: 0,
+                note: String::new(),
             });
         }
     }
@@ -319,7 +357,13 @@ pub fn feed(devices: &[Device]) -> Feed {
             .iter()
             .map(|d| FeedItem {
                 title: d.label.clone(),
-                sub: if tidy(&d.desc) != d.label && !d.label.contains(" · ") { d.desc.clone() } else { String::new() },
+                sub: if !d.note.is_empty() {
+                    d.note.clone()
+                } else if tidy(&d.desc) != d.label && !d.label.contains(" · ") {
+                    d.desc.clone()
+                } else {
+                    String::new()
+                },
                 trailing: format!(
                     "dir={};kind={}{}",
                     if d.out { "out" } else { "in" },
@@ -478,7 +522,9 @@ impl Backend for Real<'_> {
         if self.0.audio.is_none() {
             bail!("no audio control on this PC");
         }
-        if cfg!(target_os = "linux") {
+        // PipeWire / PulseAudio: their own descriptions and properties.
+        // Plain ALSA (and other systems): the mixer state.
+        if cfg!(target_os = "linux") && self.0.audio.as_ref().is_some_and(|a| a.has_pulse()) {
             use mira_platform::audio::pulse;
             let e = |e: mira_platform::PlatformError| anyhow!("{e}");
             let sinks = pulse::sinks().await.map_err(e)?;
@@ -677,6 +723,25 @@ mod tests {
         assert_eq!(fd.items[0].sub, "Built-in Audio Analog Stereo");
         assert_eq!(fd.items[4].trailing, "dir=in;kind=phone");
         assert_eq!(fd.items[1].sub, "");
+    }
+
+    #[test]
+    fn bluetooth_profiles_are_told_not_forced() {
+        // PipeWire names the profile in a property.
+        assert_eq!(bt_mode(&json!({ "api.bluez5.profile": "a2dp-sink" }), "bluez_output.AC_80.1"), Some("music"));
+        assert_eq!(bt_mode(&json!({ "api.bluez5.profile": "headset-head-unit" }), "bluez_output.AC_80.1"), Some("call"));
+        // PulseAudio: in the name.
+        assert_eq!(bt_mode(&json!({}), "bluez_sink.AC_80.headset_head_unit"), Some("call"));
+        assert_eq!(bt_mode(&json!({ "bluetooth.protocol": "a2dp_sink" }), "x"), Some("music"));
+        let sinks = vec![sink(1, "bluez_output.AC_80.1", "WH-1000XM4", json!({ "device.bus": "bluetooth", "api.bluez5.profile": "headset-head-unit" }))];
+        let sources = vec![sink(2, "bluez_input.AC_80.0", "WH-1000XM4", json!({ "device.bus": "bluetooth" }))];
+        let d = from_pulse(&sinks, &sources, "", "");
+        assert_eq!(d[0].note, "In call quality: its microphone is on");
+        assert_eq!(d[1].note, "Using this mic switches the headset to call quality");
+        assert_eq!(feed(&d).items[1].sub, d[1].note);
+        // Music quality: nothing to say.
+        let sinks = vec![sink(1, "bluez_output.AC_80.1", "WH-1000XM4", json!({ "device.bus": "bluetooth", "api.bluez5.profile": "a2dp-sink" }))];
+        assert_eq!(from_pulse(&sinks, &[], "", "")[0].note, "");
     }
 
     #[test]

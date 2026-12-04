@@ -101,6 +101,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             axum::routing::put(plugin_settings),
         )
         .merge(crate::desktop::admin::router())
+        .merge(crate::hardware::router())
         .merge(crate::sound::routes())
         .merge(crate::dev::admin::routes())
         .fallback(get(static_file))

@@ -115,16 +115,57 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | — | — |
 | Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | ☑️ tray-icon menu bar / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
+| GPUs (several, hybrid) | ✅ DRM/hwmon sysfs (amdgpu, i915/xe, nouveau, ARM devfreq) · ☑️ NVIDIA via NVML (dlopen) or nvidia-smi | ☑️ DXGI + PDH counters | — |
+| Sensors, batteries | ✅ hwmon, thermal zones (ARM), power_supply (2 batteries, UPS) | ☑️ sysinfo, GetSystemPowerStatus | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
 | App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | ☑️ CoreGraphics list + System Events (no Spaces, no display setups) |
-| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | ☑️ built-in (DisplayServices) · ☑️ DDC/CI via m1ddc |
-| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | ☑️ keep awake (`caffeinate`); no profiles |
+| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil (per monitor, hotplug) | — | ☑️ built-in (DisplayServices) · ☑️ DDC/CI via m1ddc |
+| Power / focus profiles, keep awake | ✅ power-profiles-daemon / tuned-ppd, logind + ScreenSaver inhibitors | — | ☑️ keep awake (`caffeinate`); no profiles |
 | Presence (lock, displays off, sleep, idle) | ✅ logind, ScreenSaver, DPMS, ext-idle-notify | ☑️ idle + lock screen | ☑️ HID idle, session lock flag, display sleep, IOKit sleep notifications |
 | Lock, displays off / on | ✅ loginctl, hyprctl / kscreen-doctor / xset | ☑️ LockWorkStation, SC_MONITORPOWER | ☑️ SACLockScreenImmediate, `pmset displaysleepnow`, `caffeinate -u` |
+| Audio without PipeWire/Pulse | ☑️ ALSA mixer via amixer (volume / mute per card) | — | — |
 | Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | ☑️ pbcopy, NSPasteboard watch, `screencapture` |
 
 macOS details and the manual test list: [TESTING-MACOS.md](TESTING-MACOS.md).
+
+### Hardware anywhere
+
+What Mira finds is on the admin panel's **This PC** page (`GET
+/api/hardware`), feature by feature; gallery tiles that can't work on this
+PC are hidden from the phone (`catalog::Can`).
+
+- **GPUs** (`mira-platform/src/gpu.rs`): every card, integrated or not.
+  A GPU whose PCI device is runtime-suspended (a hybrid laptop's idle
+  dGPU) is reported asleep and never read: amdgpu's sysfs files, its
+  hwmon and NVML would all power it up. NVML is opened with `dlopen` and
+  shut down after each read (every 5 s at most), so no handle keeps the
+  dGPU awake; `nvidia-smi` is the fallback. Intel's busy % comes from the
+  RC6 idle residency between two reads. Phones get every GPU and power
+  source in `ServerMsg::Hardware` (old apps keep `Sensors.gpu` / `.battery`:
+  the busiest awake dGPU, and the batteries combined by capacity).
+- **Brightness**: DRM connectors (EDID names), backlights and `ddcutil
+  detect` are matched into one list of monitors (`desktop::screens`);
+  each monitor is a slider in the `desktop:brightness` widget, and those
+  that can't be dimmed say why. DDC calls go by I2C bus (`--bus`, no
+  detection per call), time out after 10 s, and only the newest value of a
+  drag is written. Kernel DRM hotplug uevents (a netlink socket, no
+  polling) re-detect monitors; DDC values are re-read every minute while
+  a brightness tile is placed.
+- **Audio**: without a PipeWire / PulseAudio server (none installed),
+  `amixer` gives one output and one input per sound card, polled every
+  5 s; the per-app mixer, device switching, soundboard and routing are
+  hidden. `pipewire-jack` is PipeWire; a separate `jackd` is reported.
+  A Bluetooth headset's mic is marked "switches the headset to call
+  quality" (Mira never changes its profile).
+- **Lite mode** (`perf.rs`, config `performance`): automatic with ≤ 2 CPUs
+  or ≤ 2 GB memory. One tokio worker (read at start), stats every 3 s,
+  no visualizer or lyrics lookups, plugins off unless asked for, and the
+  phone caps itself at 60 Hz.
+- **ARM**: `aarch64-unknown-linux-gnu` needs the Rust target and a cross
+  toolchain with the target's libpulse, OpenSSL and libusb (or build on the
+  board). armv7: Cranelift has no 32-bit ARM backend, so build without
+  plugins (`--no-default-features`).
 
 ### Audio extras (Linux)
 

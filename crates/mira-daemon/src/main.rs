@@ -15,6 +15,7 @@ mod discord;
 mod extras;
 mod dev;
 mod feeds;
+mod hardware;
 mod hook;
 mod hub;
 mod integrations;
@@ -23,6 +24,7 @@ mod mcp;
 mod media;
 mod meetings;
 mod net;
+mod perf;
 mod plugins;
 mod presence;
 mod radio;
@@ -142,11 +144,12 @@ fn main() -> anyhow::Result<()> {
         hook::run(args.admin, mode);
         return Ok(());
     }
+    let lite = perf::lite_at_start(&args.config.clone().unwrap_or_else(config::Config::path));
     #[cfg(target_os = "macos")]
     if !args.no_tray {
-        return tray::run_daemon_with_menu_bar(move || runtime().block_on(daemon(args)));
+        return tray::run_daemon_with_menu_bar(move || runtime(lite).block_on(daemon(args)));
     }
-    runtime().block_on(daemon(args))
+    runtime(lite).block_on(daemon(args))
 }
 
 /// The daemon's runtime. Two workers are plenty: the work is many small
@@ -155,14 +158,15 @@ fn main() -> anyhow::Result<()> {
 /// switches and ~2 ms CPU per /api/catalog request under load, against
 /// ~1 and ~0.2 ms with two. Blocking work (pactl, plugins, sensors) goes to
 /// the blocking pool, capped so a burst can't grow hundreds of threads.
-/// TOKIO_WORKER_THREADS still overrides the worker count.
-fn runtime() -> tokio::runtime::Runtime {
+/// TOKIO_WORKER_THREADS still overrides the worker count. Lite mode (see
+/// perf.rs): one worker.
+fn runtime(lite: bool) -> tokio::runtime::Runtime {
     let mut b = tokio::runtime::Builder::new_multi_thread();
     if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
         let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
-        b.worker_threads(cpus.clamp(1, 2));
+        b.worker_threads(if lite { 1 } else { cpus.clamp(1, 2) });
     }
-    b.max_blocking_threads(64)
+    b.max_blocking_threads(if lite { 16 } else { 64 })
         .enable_all()
         .build()
         .expect("building the tokio runtime")
@@ -207,6 +211,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     )
     .await?;
     hub.spawn_plugin_refresh();
+    perf::spawn(hub.clone());
+    hardware::spawn(hub.clone());
     weather::spawn(hub.clone());
     extras::spawn(hub.clone());
     hub.spawn_notifications();

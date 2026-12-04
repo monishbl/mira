@@ -86,6 +86,53 @@ pub fn kind_name(kind: &str) -> &'static str {
     }
 }
 
+/// A UPower device that is a UPS, as a power source (USB UPSes are only
+/// known to UPower, not to the kernel's power_supply class).
+#[allow(clippy::too_many_arguments)]
+pub fn ups_from_upower(id: &str, kind: u32, present: bool, vendor: &str, model: &str, pct: f64, state: u32, rate_w: f64, to_empty_s: i64) -> Option<mira_proto::PowerSource> {
+    if kind != 3 || !present {
+        return None;
+    }
+    let name = format!("{} {}", vendor.trim(), model.trim()).trim().to_string();
+    Some(mira_proto::PowerSource {
+        id: format!("upower:{}", id.rsplit('/').next().unwrap_or(id)),
+        name: if name.is_empty() { "UPS".into() } else { name },
+        kind: "ups".into(),
+        pct: pct.clamp(0.0, 100.0) as f32,
+        // 1 charging, 2 discharging, 4 fully charged, 5 pending charge.
+        charging: state == 1,
+        plugged: state != 2 && state != 3,
+        power_w: (rate_w > 0.0).then_some(rate_w as f32),
+        minutes: (state == 2 && to_empty_s > 0).then_some((to_empty_s / 60) as u32),
+    })
+}
+
+/// UPSes UPower knows (USB / HID ones). Empty without UPower.
+pub async fn ups() -> Vec<mira_proto::PowerSource> {
+    #[cfg(target_os = "linux")]
+    return linux::ups().await.unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// Is there a UPower (or OpenRazer) service to ask? From the D-Bus service
+/// files, so nothing is started to find out.
+pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let dirs = ["/usr/share/dbus-1/system-services", "/usr/local/share/dbus-1/system-services", "/usr/share/dbus-1/services"];
+            let files = ["org.freedesktop.UPower.service", "org.razer.service"];
+            dirs.iter().any(|d| files.iter().any(|f| std::path::Path::new(d).join(f).exists()))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Every peripheral with a battery now (UPower and OpenRazer together; a
 /// Razer device seen by both is listed once, from OpenRazer).
 pub async fn list() -> Vec<Peripheral> {
@@ -193,6 +240,36 @@ mod linux {
         Some(out)
     }
 
+    pub async fn ups() -> Option<Vec<mira_proto::PowerSource>> {
+        let conn = system().await?;
+        let up = proxy(&conn, UPOWER, "/org/freedesktop/UPower".into(), UPOWER).await?;
+        let paths: Vec<OwnedObjectPath> = up.call("EnumerateDevices", &()).await.ok()?;
+        let mut out = Vec::new();
+        for p in paths {
+            let Some(props) = zbus::fdo::PropertiesProxy::builder(&conn)
+                .destination(UPOWER)
+                .ok()
+                .and_then(|b| b.path(p.clone()).ok())
+                .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
+            else {
+                continue;
+            };
+            let Ok(props) = props.build().await else { continue };
+            let Ok(iface) = zbus::names::InterfaceName::try_from("org.freedesktop.UPower.Device") else { continue };
+            let Ok(all) = props.get_all(iface).await else { continue };
+            let all: HashMap<String, OwnedValue> = all.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            let u32_of = |k: &str| all.get(k).and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+            let f64_of = |k: &str| all.get(k).and_then(|v| f64::try_from(v).ok()).unwrap_or(0.0);
+            let str_of = |k: &str| all.get(k).and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").to_string();
+            let present = all.get("IsPresent").and_then(|v| bool::try_from(v).ok()).unwrap_or(true);
+            let to_empty = all.get("TimeToEmpty").and_then(|v| i64::try_from(v).ok()).unwrap_or(0);
+            if let Some(u) = ups_from_upower(p.as_str(), u32_of("Type"), present, &str_of("Vendor"), &str_of("Model"), f64_of("Percentage"), u32_of("State"), f64_of("EnergyRate"), to_empty) {
+                out.push(u);
+            }
+        }
+        Some(out)
+    }
+
     pub async fn razer() -> Option<Vec<Peripheral>> {
         let conn = session().await?;
         let devices = proxy(&conn, "org.razer", "/org/razer".into(), "razer.devices").await?;
@@ -260,6 +337,21 @@ mod tests {
         // Gone, or no level known.
         assert!(from_upower("/d/k", 6, false, false, "K380", 50.0, 2).is_none());
         assert_eq!(from_upower("/d/k", 6, false, true, "K380", 0.0, 0).unwrap().pct, None);
+    }
+
+    #[test]
+    fn upower_ups() {
+        let u = ups_from_upower("/org/freedesktop/UPower/devices/ups_hiddev0", 3, true, "APC", "Back-UPS ES 700", 87.0, 2, 120.0, 1800).unwrap();
+        assert_eq!((u.id.as_str(), u.name.as_str(), u.kind.as_str()), ("upower:ups_hiddev0", "APC Back-UPS ES 700", "ups"));
+        assert!(!u.plugged && !u.charging);
+        assert_eq!(u.minutes, Some(30));
+        assert_eq!(u.power_w, Some(120.0));
+        // On mains, full.
+        let u = ups_from_upower("/d/ups", 3, true, "", "", 100.0, 4, 0.0, 0).unwrap();
+        assert!(u.plugged);
+        assert_eq!((u.name.as_str(), u.minutes), ("UPS", None));
+        // A laptop battery or a mouse isn't one.
+        assert!(ups_from_upower("/d/bat", 2, true, "", "", 50.0, 2, 0.0, 0).is_none());
     }
 
     #[test]

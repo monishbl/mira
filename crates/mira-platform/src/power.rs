@@ -15,6 +15,9 @@ pub struct Backlight {
     pub name: String,
     pub value: u32,
     pub max: u32,
+    /// sysfs `type`: "raw" (the GPU driver), "platform" or "firmware"
+    /// (ACPI; usually a duplicate of the raw one).
+    pub kind: String,
 }
 
 /// Laptop panels (`/sys/class/backlight`).
@@ -58,6 +61,58 @@ pub struct DdcDisplay {
     /// ddcutil's display number.
     pub display: u32,
     pub model: String,
+    /// Its I2C bus (`/dev/i2c-N`): talking to it by bus skips ddcutil's
+    /// own detection (a second or more per call).
+    pub bus: Option<u32>,
+    /// DRM connector ("card1-DP-1"), when ddcutil says.
+    pub connector: String,
+}
+
+/// What `ddcutil detect` found: monitors that answer, and connected ones
+/// that don't (DDC/CI off in the monitor's menu, a dock or KVM in the way,
+/// a laptop panel).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DdcDetect {
+    pub ok: Vec<DdcDisplay>,
+    pub without: Vec<DdcDisplay>,
+}
+
+/// A display output with something plugged in (or a laptop's panel), from
+/// the kernel's DRM connectors.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Monitor {
+    /// "card1-DP-1".
+    pub connector: String,
+    /// "DP-1".
+    pub output: String,
+    /// The monitor's own name from its EDID ("DELL U2720Q"), if it has one.
+    pub name: Option<String>,
+    /// A laptop panel (eDP / LVDS / DSI).
+    pub internal: bool,
+    /// The backlight device driving it ("intel_backlight"), if any.
+    pub backlight: Option<String>,
+    pub enabled: bool,
+}
+
+/// Connected monitors (Linux: `/sys/class/drm`; cached by the kernel, so
+/// this is cheap and wakes nothing).
+pub fn monitors() -> Vec<Monitor> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::power::monitors(std::path::Path::new("/sys/class/drm"), std::path::Path::new(BACKLIGHT_DIR));
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+const BACKLIGHT_DIR: &str = "/sys/class/backlight";
+
+/// Wakes on monitor hotplug (a display connected or disconnected; Linux:
+/// the kernel's uevents, no polling). None where there's no such event.
+pub fn hotplug() -> Option<mpsc::Receiver<()>> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::power::drm_hotplug();
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// What DDC/CI needs, for the admin panel's setup guide.
@@ -79,12 +134,13 @@ pub fn ddc_setup() -> DdcSetup {
     DdcSetup::default()
 }
 
-/// Monitors that answer DDC/CI (slow: a second or two).
-pub async fn ddc_detect() -> Result<Vec<DdcDisplay>> {
+/// Monitors that answer DDC/CI, and those that don't (slow: a second or
+/// two).
+pub async fn ddc_detect() -> Result<DdcDetect> {
     #[cfg(target_os = "linux")]
     return crate::linux::power::ddc_detect().await;
     #[cfg(target_os = "macos")]
-    return crate::mac::power::ddc_detect().await;
+    return crate::mac::power::ddc_detect().await.map(|ok| DdcDetect { ok, without: Vec::new() });
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Err(PlatformError::Unsupported("DDC/CI"))
 }
@@ -112,6 +168,15 @@ pub async fn ddc_set(display: u32, value: u32) -> Result<()> {
         let _ = (display, value);
         Err(PlatformError::Unsupported("DDC/CI"))
     }
+}
+
+/// Which service answers the power profiles D-Bus API:
+/// "power-profiles-daemon", "tuned-ppd", another process name, or None.
+pub async fn power_profiles_daemon() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::power::profiles_daemon().await;
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// power-profiles-daemon's state.

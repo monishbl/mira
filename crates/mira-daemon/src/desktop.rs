@@ -7,7 +7,8 @@
 //! power-profile signals, the backlight file) only runs while a tile that
 //! shows it is placed on some screen, so an idle daemon does nothing for it.
 //! Lists go to phones as feeds (`desktop:windows`, `desktop:spaces`,
-//! `desktop:clipboard`, `desktop:snippets`, `desktop:presenter`) and taps
+//! `desktop:clipboard`, `desktop:snippets`, `desktop:presenter`,
+//! `desktop:brightness`) and taps
 //! come back as feed taps; on/off and slider values are bound tiles
 //! (`power:…`, `focus:…`, `keepawake`, `brightness:…`). No new wire
 //! messages.
@@ -232,6 +233,23 @@ pub struct State {
     pub brightness: BTreeMap<String, f32>,
     /// Displays found (target, name).
     pub displays: Vec<(String, String)>,
+    /// Every connected monitor, with or without brightness control (the
+    /// brightness widget and "This PC" list them all).
+    pub screens: Vec<Screen>,
+}
+
+/// A connected monitor and how (or whether) its brightness is set.
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct Screen {
+    pub name: String,
+    /// "card1-DP-1" ("" when only ddcutil or the backlight knows it).
+    pub connector: String,
+    /// "backlight:<name>" / "ddc:<n>"; None: no control.
+    pub target: Option<String>,
+    /// "backlight", "ddc" or "none".
+    pub how: &'static str,
+    /// Why there's no control, for people.
+    pub why: String,
 }
 
 #[derive(Default)]
@@ -326,6 +344,7 @@ fn needs(cfg: &crate::config::Config) -> Needs {
                 "desktop:clipboard" => n.clipboard = true,
                 "desktop:snippets" => n.snippets = true,
                 "desktop:presenter" => n.presenter = true,
+                "desktop:brightness" => n.brightness = true,
                 _ => {}
             }
         }
@@ -355,8 +374,22 @@ pub fn spawn(hub: Arc<Hub>) {
     );
     tokio::spawn(async move {
         // Brightness and power-profile tiles are offered in the gallery
-        // from what this PC has: look once (cheap, no polling).
+        // from what this PC has: look once (cheap, no polling), and again
+        // when a monitor is plugged in or out (kernel hotplug events).
         refresh_displays(&hub).await;
+        if let Some(mut hot) = power::hotplug() {
+            let h = hub.clone();
+            tokio::spawn(async move {
+                while hot.recv().await.is_some() {
+                    // The link trains and DDC/CI wakes up a moment after
+                    // the event; a dock sends a burst.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    while hot.try_recv().is_ok() {}
+                    info!("monitors changed");
+                    refresh_displays(&h).await;
+                }
+            });
+        }
         if let Some(rx) = power::power_profiles().await {
             let p = rx.borrow().clone();
             hub.desktop.set_state(&hub, |s| s.power = p);
@@ -548,18 +581,32 @@ async fn run_power(hub: Arc<Hub>) {
     }
 }
 
-/// Keeps the backlight's value fresh when something writes it.
+/// Keeps the backlight's value fresh when something writes it, monitors'
+/// DDC values now and then (their own buttons change them, unannounced),
+/// and the brightness widget's feed.
 async fn run_brightness(hub: Arc<Hub>) {
     let mut w = power::backlight_watch();
+    let mut state_rx = hub.desktop.state.subscribe();
+    let mut ddc_every = tokio::time::interval(Duration::from_secs(60));
+    ddc_every.tick().await;
+    read_backlights(&hub);
+    publish_brightness(&hub);
     loop {
-        read_backlights(&hub);
-        match w.as_mut() {
-            Some(r) => {
-                if r.recv().await.is_none() {
+        tokio::select! {
+            r = async { w.as_mut().unwrap().recv().await }, if w.is_some() => {
+                if r.is_none() {
+                    w = None;
+                }
+                read_backlights(&hub);
+            }
+            _ = ddc_every.tick() => read_ddc_values(&hub).await,
+            r = state_rx.changed() => {
+                if r.is_err() {
                     return;
                 }
+                state_rx.borrow_and_update();
+                publish_brightness(&hub);
             }
-            None => return,
         }
     }
 }
@@ -573,32 +620,182 @@ fn read_backlights(hub: &Hub) {
     });
 }
 
-/// Finds the displays whose brightness can be set.
-pub async fn refresh_displays(hub: &Arc<Hub>) {
-    let mut displays: Vec<(String, String)> = power::backlights()
-        .into_iter()
-        .map(|b| (format!("backlight:{}", b.name), "Built-in display".to_string()))
-        .collect();
-    read_backlights(hub);
-    if power::ddc_setup().ddcutil {
-        match power::ddc_detect().await {
-            Ok(list) => {
-                for d in list {
-                    let target = format!("ddc:{}", d.display);
-                    if let Ok((v, max)) = power::ddc_get(d.display).await {
-                        hub.desktop.inner().ddc_max.insert(d.display, max.max(1));
-                        hub.desktop.set_state(hub, |s| {
-                            s.brightness.insert(target.clone(), v as f32 / max.max(1) as f32);
-                        });
-                    }
-                    displays.push((target, d.model));
-                }
-            }
-            Err(e) => debug!(%e, "ddc detect"),
+/// Re-reads each DDC monitor's brightness (skipped while one is being set).
+async fn read_ddc_values(hub: &Arc<Hub>) {
+    let targets: Vec<String> = hub.desktop.state.borrow().displays.iter().map(|d| d.0.clone()).filter(|t| t.starts_with("ddc:")).collect();
+    for t in targets {
+        let Some(n) = t.strip_prefix("ddc:").and_then(|n| n.parse::<u32>().ok()) else { continue };
+        if let Ok((v, max)) = power::ddc_get(n).await {
+            hub.desktop.inner().ddc_max.insert(n, max.max(1));
+            hub.desktop.set_state(hub, |s| {
+                s.brightness.insert(t.clone(), v as f32 / max.max(1) as f32);
+            });
         }
     }
+}
+
+/// The `desktop:brightness` feed: every monitor, with its value. Items:
+/// `title` name, `sub` how / why not, `trailing` `value=0.42;how=ddc`,
+/// `tap` the target (the phone sends `bright:<target>=<0..1>` while
+/// dragging; `bright:all=<v>` sets every one).
+pub fn brightness_feed(st: &State) -> Feed {
+    let items = st
+        .screens
+        .iter()
+        .map(|sc| {
+            let v = sc.target.as_ref().and_then(|t| st.brightness.get(t)).copied();
+            FeedItem {
+                title: sc.name.clone(),
+                sub: match sc.how {
+                    "backlight" => "Built-in".into(),
+                    "ddc" => "DDC/CI".into(),
+                    _ => sc.why.clone(),
+                },
+                trailing: format!("{}how={}", v.map(|v| format!("value={v:.3};")).unwrap_or_default(), sc.how),
+                accent: String::new(),
+                tap: sc.target.clone(),
+                image: None,
+            }
+        })
+        .collect();
+    let n = st.screens.iter().filter(|s| s.target.is_some()).count();
+    Feed {
+        title: "Brightness".into(),
+        status: match n {
+            0 if st.screens.is_empty() => "No displays found".into(),
+            0 => "No display here can be dimmed".into(),
+            _ => String::new(),
+        },
+        items,
+    }
+}
+
+fn publish_brightness(hub: &Hub) {
+    let f = brightness_feed(&hub.desktop.state.borrow());
+    hub.set_feed("desktop:brightness", f);
+}
+
+/// Matches monitors (DRM connectors), backlights and DDC/CI monitors into
+/// one list. `ddc` is None when DDC/CI can't be used here (with why).
+pub fn screens(monitors: &[power::Monitor], backlights: &[power::Backlight], ddc: Result<&power::DdcDetect, &str>) -> Vec<Screen> {
+    let mut out: Vec<Screen> = Vec::new();
+    let mut used_bl: Vec<&str> = Vec::new();
+    let mut used_ddc: Vec<u32> = Vec::new();
+    for m in monitors {
+        let mut sc = Screen { name: m.name.clone().unwrap_or_else(|| m.output.clone()), connector: m.connector.clone(), target: None, how: "none", why: String::new() };
+        if m.internal {
+            sc.name = "Built-in display".into();
+        }
+        if let Some(b) = m.backlight.as_deref().filter(|b| backlights.iter().any(|x| x.name == *b)) {
+            sc.target = Some(format!("backlight:{b}"));
+            sc.how = "backlight";
+            used_bl.push(b);
+        } else if let Ok(d) = ddc
+            && let Some(x) = d.ok.iter().find(|x| x.connector == m.connector)
+        {
+            sc.target = Some(format!("ddc:{}", x.display));
+            sc.how = "ddc";
+            if m.name.is_none() && !x.model.is_empty() {
+                sc.name = x.model.clone();
+            }
+            used_ddc.push(x.display);
+        } else {
+            sc.why = match ddc {
+                _ if m.internal => "No backlight control".into(),
+                Err(why) => why.to_string(),
+                Ok(d) if d.without.iter().any(|x| x.connector == m.connector) => "Doesn't answer DDC/CI (turn it on in the monitor's menu)".into(),
+                Ok(_) => "No DDC/CI".into(),
+            };
+        }
+        out.push(sc);
+    }
+    // Backlights with no connector to match (older kernels): the one
+    // panel there is. Firmware (ACPI) ones only when there's no other.
+    let raw_exists = backlights.iter().any(|b| b.kind != "firmware");
+    for b in backlights {
+        if used_bl.contains(&b.name.as_str()) || (raw_exists && b.kind == "firmware") || !used_bl.is_empty() {
+            continue;
+        }
+        used_bl.push(&b.name);
+        let target = format!("backlight:{}", b.name);
+        match out.iter_mut().find(|s| s.target.is_none() && s.why == "No backlight control") {
+            Some(sc) => {
+                sc.target = Some(target);
+                sc.how = "backlight";
+                sc.why.clear();
+            }
+            None => out.insert(0, Screen { name: "Built-in display".into(), connector: String::new(), target: Some(target), how: "backlight", why: String::new() }),
+        }
+    }
+    // DDC monitors ddcutil didn't tie to a connector (its older versions,
+    // some docks).
+    if let Ok(d) = ddc {
+        for x in d.ok.iter().filter(|x| !used_ddc.contains(&x.display)) {
+            let target = format!("ddc:{}", x.display);
+            match out.iter_mut().find(|s| s.target.is_none() && !s.connector.contains("eDP") && s.why != "No backlight control" && x.connector.is_empty()) {
+                Some(sc) => {
+                    sc.target = Some(target);
+                    sc.how = "ddc";
+                    sc.why.clear();
+                }
+                None => out.push(Screen { name: x.model.clone(), connector: x.connector.clone(), target: Some(target), how: "ddc", why: String::new() }),
+            }
+        }
+    }
+    // Two "DELL U2720Q": number them.
+    let names: Vec<String> = out.iter().map(|s| s.name.clone()).collect();
+    for (i, sc) in out.iter_mut().enumerate() {
+        if names.iter().filter(|n| **n == names[i]).count() > 1 {
+            let k = names[..i].iter().filter(|n| **n == names[i]).count();
+            sc.name = format!("{} {}", sc.name, k + 1);
+        }
+    }
+    out
+}
+
+/// Finds the displays whose brightness can be set (at start and on every
+/// monitor hotplug). DDC/CI detection takes a second or two; it runs in
+/// the background and nothing waits on it.
+pub async fn refresh_displays(hub: &Arc<Hub>) {
+    let monitors = power::monitors();
+    let backlights = power::backlights();
+    read_backlights(hub);
+    let setup = power::ddc_setup();
+    let externals = monitors.iter().any(|m| !m.internal) || monitors.is_empty();
+    let ddc: Result<power::DdcDetect, String> = if !setup.ddcutil {
+        Err("Needs ddcutil for DDC/CI".into())
+    } else if !setup.i2c_dev {
+        Err("Needs the i2c-dev module for DDC/CI".into())
+    } else if !setup.i2c_access {
+        Err("No access to /dev/i2c-* (the i2c group)".into())
+    } else if !externals {
+        Ok(Default::default()) // a laptop on its own: nothing to ask
+    } else {
+        power::ddc_detect().await.map_err(|e| {
+            debug!(%e, "ddc detect");
+            format!("DDC/CI: {e}")
+        })
+    };
+    if let Ok(d) = &ddc {
+        for x in &d.ok {
+            let target = format!("ddc:{}", x.display);
+            if let Ok((v, max)) = power::ddc_get(x.display).await {
+                hub.desktop.inner().ddc_max.insert(x.display, max.max(1));
+                hub.desktop.set_state(hub, |s| {
+                    s.brightness.insert(target.clone(), v as f32 / max.max(1) as f32);
+                });
+            }
+        }
+    }
+    let list = screens(&monitors, &backlights, ddc.as_ref().map_err(String::as_str));
+    let displays: Vec<(String, String)> = list.iter().filter_map(|s| Some((s.target.clone()?, s.name.clone()))).collect();
     let changed = hub.desktop.state.borrow().displays != displays;
-    hub.desktop.set_state(hub, |s| s.displays = displays);
+    hub.desktop.set_state(hub, |s| {
+        // Monitors that went away take their values with them.
+        s.brightness.retain(|t, _| displays.iter().any(|d| d.0 == *t));
+        s.displays = displays;
+        s.screens = list;
+    });
     if changed {
         hub.config.send_modify(|_| {}); // new gallery entries
     }
@@ -700,6 +897,11 @@ async fn feed_tap(hub: &Arc<Hub>, tap: &str) -> anyhow::Result<()> {
     if let Some(k) = tap.strip_prefix("pres:") {
         return run(hub, DesktopCmd::Presenter { key: k.into() }).await;
     }
+    // The brightness widget's sliders: "bright:ddc:1=0.42", "bright:all=0.5".
+    if let Some((target, v)) = tap.strip_prefix("bright:").and_then(|r| r.rsplit_once('=')) {
+        let v: f32 = v.parse().context("bad brightness")?;
+        return run(hub, DesktopCmd::Brightness { target: target.into(), set: Some(v), step: None }).await;
+    }
     bail!("unknown desktop tap")
 }
 
@@ -794,6 +996,13 @@ pub async fn run(hub: &Arc<Hub>, cmd: DesktopCmd) -> anyhow::Result<()> {
 /// them (DDC takes ~100 ms a write, so most drag steps are skipped).
 pub fn set_brightness(hub: &Arc<Hub>, target: &str, v: f32) {
     let v = v.clamp(0.0, 1.0);
+    if target == "all" {
+        let all: Vec<String> = hub.desktop.state.borrow().displays.iter().map(|d| d.0.clone()).collect();
+        for t in all {
+            set_brightness(hub, &t, v);
+        }
+        return;
+    }
     let raw = if let Some(name) = target.strip_prefix("backlight:") {
         let Some(b) = power::backlights().into_iter().find(|b| b.name == name) else { return };
         // Never fully dark: 0 turns some panels off.
@@ -1035,6 +1244,20 @@ pub fn catalog_items(hub: &Hub) -> Vec<Item> {
         }
     }
     const P: &str = "Power & focus";
+    if !st.displays.is_empty() {
+        // Every monitor in one widget, a slider each.
+        v.push(feed("desktop:brightness", "Brightness: every display", P, 4, 2));
+    }
+    if st.displays.len() > 1 {
+        v.push(item(
+            "desk:brightness:all:4x1".into(),
+            "Brightness: all displays together",
+            P,
+            4,
+            1,
+            TileCfg { bind: Some("brightness:all".into()), ..tile("All displays", Some("brightness"), TileKind::Slider) },
+        ));
+    }
     for (target, name) in &st.displays {
         for (w, h, suffix) in [(1u8, 3u8, ""), (4, 1, " (bar)")] {
             v.push(item(
@@ -1142,6 +1365,7 @@ pub mod admin {
             },
             "ddc": { "ddcutil": ddc.ddcutil, "i2c_dev": ddc.i2c_dev, "i2c_access": ddc.i2c_access, "in_i2c_group": in_i2c },
             "displays": s.displays.iter().map(|(t, n)| json!({ "target": t, "name": n, "value": s.brightness.get(t) })).collect::<Vec<_>>(),
+            "screens": s.screens,
             "power": s.power.as_ref().map(|p| json!({ "active": p.active, "available": p.available })),
             "focus": s.focus,
             "keep_awake": s.keep_awake,
@@ -1205,6 +1429,69 @@ pub mod admin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mon(connector: &str, name: Option<&str>, backlight: Option<&str>) -> power::Monitor {
+        let output = connector.split_once('-').unwrap().1.to_string();
+        power::Monitor {
+            internal: output.starts_with("eDP"),
+            connector: connector.into(),
+            output,
+            name: name.map(Into::into),
+            backlight: backlight.map(Into::into),
+            enabled: true,
+        }
+    }
+
+    fn bl(name: &str, kind: &str) -> power::Backlight {
+        power::Backlight { name: name.into(), value: 50, max: 100, kind: kind.into() }
+    }
+
+    fn ddc(display: u32, connector: &str, model: &str) -> power::DdcDisplay {
+        power::DdcDisplay { display, model: model.into(), bus: Some(display + 3), connector: connector.into() }
+    }
+
+    #[test]
+    fn laptop_and_two_monitors_one_without_ddc() {
+        let monitors = [mon("card1-eDP-1", None, Some("intel_backlight")), mon("card1-DP-1", Some("DELL U2720Q"), None), mon("card1-HDMI-A-1", Some("LG HDR 4K"), None)];
+        let d = power::DdcDetect { ok: vec![ddc(1, "card1-DP-1", "DELL U2720Q")], without: vec![ddc(0, "card1-HDMI-A-1", "LG")] };
+        let s = screens(&monitors, &[bl("intel_backlight", "raw"), bl("acpi_video0", "firmware")], Ok(&d));
+        let got: Vec<(&str, Option<&str>, &str)> = s.iter().map(|s| (s.name.as_str(), s.target.as_deref(), s.how)).collect();
+        assert_eq!(
+            got,
+            [
+                ("Built-in display", Some("backlight:intel_backlight"), "backlight"),
+                ("DELL U2720Q", Some("ddc:1"), "ddc"),
+                ("LG HDR 4K", None, "none"),
+            ]
+        );
+        assert!(s[2].why.contains("DDC/CI"), "{}", s[2].why);
+        let st = State { screens: s, brightness: BTreeMap::from([("ddc:1".to_string(), 0.42)]), ..Default::default() };
+        let f = brightness_feed(&st);
+        assert_eq!(f.items[1].trailing, "value=0.420;how=ddc");
+        assert_eq!(f.items[1].tap.as_deref(), Some("ddc:1"));
+        assert_eq!(f.items[2].tap, None);
+        assert_eq!(f.items[0].trailing, "how=backlight", "no value read yet");
+    }
+
+    #[test]
+    fn desktop_without_ddcutil_and_twin_monitors() {
+        let monitors = [mon("card0-DP-1", Some("DELL P2419H"), None), mon("card0-DP-2", Some("DELL P2419H"), None)];
+        let s = screens(&monitors, &[], Err("Needs ddcutil for DDC/CI"));
+        assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["DELL P2419H 1", "DELL P2419H 2"]);
+        assert!(s.iter().all(|s| s.target.is_none() && s.why == "Needs ddcutil for DDC/CI"));
+        assert_eq!(brightness_feed(&State { screens: s, ..Default::default() }).status, "No display here can be dimmed");
+    }
+
+    #[test]
+    fn backlight_without_a_connector_and_ddc_without_one() {
+        // Older kernels: the panel's backlight isn't under its connector;
+        // older ddcutil: no connector for the monitor.
+        let monitors = [mon("card0-eDP-1", None, None), mon("card0-HDMI-A-1", None, None)];
+        let d = power::DdcDetect { ok: vec![ddc(2, "", "BenQ GW2480")], without: vec![] };
+        let s = screens(&monitors, &[bl("amdgpu_bl0", "raw")], Ok(&d));
+        let got: Vec<(&str, Option<&str>)> = s.iter().map(|s| (s.name.as_str(), s.target.as_deref())).collect();
+        assert_eq!(got, [("Built-in display", Some("backlight:amdgpu_bl0")), ("HDMI-A-1", Some("ddc:2"))]);
+    }
 
     #[test]
     fn action_json() {

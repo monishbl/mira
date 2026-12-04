@@ -28,7 +28,8 @@ pub fn spawn(hub: Arc<Hub>) {
             let np = np_rx.borrow_and_update().clone();
             refresh_extras(&h).await;
             let key = song_key(np.as_ref());
-            if key != last_key && np.as_ref().is_some_and(|n| !n.title.is_empty()) {
+            // Lite mode: no lookups (LRCLIB, file scans) on a small PC.
+            if key != last_key && np.as_ref().is_some_and(|n| !n.title.is_empty()) && !crate::perf::lite() {
                 last_key = key.clone();
                 // A slow lookup (LRCLIB, a big file) for the song before
                 // must not land after this one's; stop it outright.
@@ -62,7 +63,9 @@ pub fn spawn(hub: Arc<Hub>) {
             let woken = h.watch_wake.notify.notified();
             tokio::pin!(woken);
             woken.as_mut().enable();
-            if h.levels_watchers.load(Relaxed) == 0 {
+            // Lite mode: no visualizer (a capture stream and an FFT ~30
+            // times a second).
+            if h.levels_watchers.load(Relaxed) == 0 || crate::perf::lite() {
                 woken.await;
                 continue;
             }

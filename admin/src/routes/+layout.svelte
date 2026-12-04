@@ -4,6 +4,7 @@
 	let { children } = $props();
 	const nav = [
 		{ href: '/', label: 'Overview' },
+		{ href: '/pc', label: 'This PC' },
 		{ href: '/layout', label: 'Layout' },
 		{ href: '/devices', label: 'Devices' },
 		{ href: '/notes', label: 'Notes' },

@@ -651,8 +651,25 @@ class WStat extends StatelessWidget {
         if (t == null) return _Stat(label: 'CPU temp');
         return _Stat(label: 'CPU temp', value: '${t.round()}', unit: '°', sub: state.stats == null ? null : 'Load ${(state.stats!['cpu_pct'] as num).round()}%', frac: ((t - 20) / 80).clamp(0.0, 1.0), hist: state.cpuTempHistory, color: tempColor(t));
       case 'gpu':
-        final g = se?['gpu'] as Map?;
+        final gpus = ((state.hardware?['gpus'] as List?) ?? const []).cast<Map>();
+        final g = se?['gpu'] as Map? ?? (gpus.isEmpty ? null : gpus.first['info'] as Map?);
         if (g == null) return _Stat(label: 'GPU');
+        // Several GPUs (a hybrid laptop, two cards): a row each; a sleeping
+        // dGPU says so instead of being woken for figures.
+        final gpuRows = gpus.length < 2
+            ? const <(String, String, double, Color)>[]
+            : [
+                for (final x in gpus)
+                  () {
+                    final i = (x['info'] as Map?) ?? const {};
+                    final l = (i['load_pct'] as num?)?.toDouble();
+                    final t = (i['temp_c'] as num?)?.toDouble();
+                    final m = (i['mhz'] as num?)?.toDouble();
+                    final asleep = x['asleep'] == true;
+                    final val = asleep ? 'Asleep' : (l != null ? '${l.round()}%' : (t != null ? '${t.round()}°' : (m != null ? '${m.round()} MHz' : '–')));
+                    return ('${i['name'] ?? 'GPU'}', val, asleep ? 0.0 : ((l ?? 0) / 100).clamp(0.0, 1.0).toDouble(), asleep ? W.ink3 : (t != null ? tempColor(t) : W.indigo));
+                  }(),
+              ];
         final load = (g['load_pct'] as num?)?.toDouble(), temp = (g['temp_c'] as num?)?.toDouble(), mhz = (g['mhz'] as num?)?.toDouble();
         final vram = g['vram_total'] == null ? null : '${_bytes(g['vram_used'] ?? 0)} of ${_bytes(g['vram_total'])}';
         final subs = [if (load != null && temp != null) '${temp.round()}°', ?vram, if (g['power_w'] != null) '${(g['power_w'] as num).round()} W', if (load == null && mhz != null && temp != null) '${mhz.round()} MHz'];
@@ -670,6 +687,7 @@ class WStat extends StatelessWidget {
           hist: state.gpuHistory,
           max: load != null ? 100 : (temp != null ? 100 : math.max(1600, state.gpuHistory.fold(0.0, math.max))),
           color: temp != null ? tempColor(temp) : W.indigo,
+          rows: gpuRows,
         );
       case 'fans':
         final fans = ((se?['fans'] as List?) ?? const []).cast<Map>();
@@ -684,8 +702,23 @@ class WStat extends StatelessWidget {
           rows: [for (final f in fans) ('${f['label']}', '${(f['value'] as num).round()} rpm', ((f['value'] as num) / 6000).clamp(0.0, 1.0).toDouble(), W.teal)],
         );
       case 'battery':
-        final b = se?['battery'] as Map?;
+        final power = ((state.hardware?['power'] as List?) ?? const []).cast<Map>();
+        final ups = power.where((p) => p['kind'] == 'ups').toList();
+        // A desktop on a UPS: the UPS is the battery.
+        final b = se?['battery'] as Map? ?? (ups.isEmpty ? null : {'pct': ups.first['pct'], 'charging': ups.first['plugged'], 'power_w': ups.first['power_w']});
         if (b == null) return _Stat(label: 'Battery');
+        // Two batteries, or a battery and a UPS: a row each.
+        final powerRows = power.length < 2
+            ? const <(String, String, double, Color)>[]
+            : [
+                for (final p in power)
+                  (
+                    '${p['name']}',
+                    '${(p['pct'] as num).round()}%',
+                    ((p['pct'] as num) / 100).clamp(0.0, 1.0).toDouble(),
+                    p['charging'] == true ? W.green : ((p['pct'] as num) < 20 ? W.red : W.green),
+                  ),
+              ];
         final pct = (b['pct'] as num).toDouble();
         final charging = b['charging'] == true;
         final w = (b['power_w'] as num?)?.toDouble();
@@ -696,6 +729,7 @@ class WStat extends StatelessWidget {
           sub: w == null ? null : '${w.toStringAsFixed(1)} W',
           frac: pct / 100,
           color: charging ? W.green : (pct < 20 ? W.red : (pct < 40 ? W.orange : W.green)),
+          rows: powerRows,
         );
       case 'cores':
         if (st == null) return _Stat(label: 'CPU cores');

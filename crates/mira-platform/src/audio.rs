@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 pub struct Audio {
     #[cfg(target_os = "linux")]
-    imp: crate::linux::audio::Pactl,
+    imp: crate::linux::alsa::Linux,
     #[cfg(windows)]
     imp: crate::windows::audio::Wasapi,
     #[cfg(target_os = "macos")]
@@ -20,7 +20,7 @@ impl Audio {
     pub async fn start() -> Result<Self> {
         #[cfg(target_os = "linux")]
         return Ok(Self {
-            imp: crate::linux::audio::Pactl::start().await?,
+            imp: crate::linux::alsa::Linux::start().await?,
         });
         #[cfg(windows)]
         return Ok(Self {
@@ -36,6 +36,26 @@ impl Audio {
 
     pub fn state(&self) -> watch::Receiver<AudioState> {
         self.imp.state()
+    }
+
+    /// What drives it: "pipewire", "pulseaudio", "alsa" (Linux without
+    /// either: no per-app mixer, virtual devices or stream moves),
+    /// "wasapi" or "coreaudio".
+    pub fn backend(&self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        return if self.imp.is_pulse() { crate::linux::alsa::server_or_pulse() } else { "alsa" };
+        #[cfg(windows)]
+        return "wasapi";
+        #[cfg(target_os = "macos")]
+        return "coreaudio";
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+        "none"
+    }
+
+    /// PipeWire / PulseAudio: virtual devices, stream moves, per-app
+    /// mixer (the [pulse] calls work).
+    pub fn has_pulse(&self) -> bool {
+        matches!(self.backend(), "pipewire" | "pulseaudio")
     }
 
     /// `volume` is 0.0..=1.0 (values above 1.0 boost where supported).
@@ -86,6 +106,16 @@ pub fn mic_changes() -> Option<watch::Receiver<u64>> {
 pub async fn source_outputs() -> Option<Vec<serde_json::Value>> {
     #[cfg(target_os = "linux")]
     return crate::linux::audio::list("source-outputs").await.ok();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// JACK on this PC: "pipewire-jack" (PipeWire's JACK, which Mira's
+/// PipeWire support covers), "jackd" (a JACK server of its own: Mira
+/// controls the ALSA or Pulse side only), or None.
+pub fn jack() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    return crate::linux::alsa::jack();
     #[cfg(not(target_os = "linux"))]
     None
 }
