@@ -76,6 +76,7 @@ pub struct Integrations {
     pub world_cities: Vec<String>,
     /// Windows: output device the phone mic plays into (its input side is
     /// the virtual mic). Default: the first one named "Virtual Audio…".
+    /// Also used on macOS (default: "BlackHole…").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub windows_mic_device: String,
     /// Show Claude subscription limits: reads each Claude Code login token

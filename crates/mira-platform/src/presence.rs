@@ -8,7 +8,9 @@
 //! (hyprlock, swaylock…), DPMS from Hyprland (or the DRM connectors in
 //! sysfs), and input idle from the compositor (Wayland `ext-idle-notify-v1`).
 //! Windows: input idle (`GetLastInputInfo`) and the lock screen (the input
-//! desktop can't be opened while it shows). Elsewhere: never changes.
+//! desktop can't be opened while it shows). macOS: HID idle time, the
+//! session's screen-lock flag, display sleep and IOKit sleep notifications.
+//! Elsewhere: never changes.
 
 use tokio::sync::watch;
 
@@ -36,7 +38,9 @@ pub fn watch(idle_secs: watch::Receiver<u32>) -> watch::Receiver<Signals> {
     return crate::linux::presence::watch(idle_secs);
     #[cfg(windows)]
     return crate::windows::presence::watch(idle_secs);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::presence::watch(idle_secs);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         let _ = idle_secs;
         let (tx, rx) = watch::channel(Signals::default());
@@ -51,4 +55,6 @@ pub fn watch(idle_secs: watch::Receiver<u32>) -> watch::Receiver<Signals> {
 pub fn recheck() {
     #[cfg(target_os = "linux")]
     crate::linux::presence::recheck();
+    #[cfg(target_os = "macos")]
+    crate::mac::presence::recheck();
 }

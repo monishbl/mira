@@ -125,6 +125,9 @@
 			<span class="badge" class:off={!st.tools.wl_clipboard}>Clipboard</span>
 			<span class="badge" class:off={!(st.tools.grim || st.tools.spectacle)}>Screenshots</span>
 		</div>
+		{#if st.compositor === 'macOS'}
+			<p class="muted small">On macOS, give <b>mirad</b> Accessibility (moving, snapping and closing windows; hotkeys) and Screen Recording (window titles in the app dock, screenshots) in System Settings → Privacy &amp; Security. macOS has no API for Spaces, so there are no desktop switches.</p>
+		{/if}
 		{#if st.compositor === 'KDE Plasma'}
 			<p class="muted small">On KDE, window actions apply to the focused window, and the app dock and saved layouts aren't available (KWin only lists windows to its own scripts).</p>
 		{/if}
@@ -141,7 +144,12 @@
 		{:else}
 			<p class="muted">No display with adjustable brightness found.</p>
 		{/if}
-		{#if !st.ddc.ddcutil || !st.ddc.i2c_dev || !st.ddc.i2c_access}
+		{#if st.compositor === 'macOS'}
+			{#if !st.ddc.ddcutil}
+				<h3>External monitors (DDC/CI)</h3>
+				<p class="muted small">The built-in display works as is. For external monitors on Apple Silicon, install <code>m1ddc</code> (<code>brew install m1ddc</code>), turn on DDC/CI in the monitor's menu if it has the option, then press <b>Find displays</b>.</p>
+			{/if}
+		{:else if !st.ddc.ddcutil || !st.ddc.i2c_dev || !st.ddc.i2c_access}
 			<h3>External monitors (DDC/CI)</h3>
 			<p class="muted small">Brightness of external monitors goes over DDC/CI with <code>ddcutil</code>. Set it up once:</p>
 			<ol class="steps">

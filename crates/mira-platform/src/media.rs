@@ -2,6 +2,7 @@
 //!
 //! Linux: MPRIS over D-Bus. Windows: Global System Media Transport Controls.
 //! Works with Spotify (free included), Cider, browsers, YouTube Music, etc.
+//! macOS: Music and Spotify over AppleScript (others: media keys only).
 
 use crate::Result;
 use mira_proto::{MediaCmd, NowPlaying};
@@ -12,7 +13,9 @@ pub struct Media {
     imp: crate::linux::media::Mpris,
     #[cfg(windows)]
     imp: crate::windows::media::Gsmtc,
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    imp: crate::mac::media::AppleMedia,
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     imp: crate::stub::NoMedia,
 }
 
@@ -26,7 +29,11 @@ impl Media {
         return Ok(Self {
             imp: crate::windows::media::Gsmtc::start().await?,
         });
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        return Ok(Self {
+            imp: crate::mac::media::AppleMedia::start().await?,
+        });
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         return Ok(Self {
             imp: crate::stub::NoMedia::start().await?,
         });
@@ -43,9 +50,9 @@ impl Media {
 
     /// Shuffle and repeat of the current player (None: unknown/unsupported).
     pub async fn extras(&self) -> (Option<bool>, Option<u8>) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.imp.extras().await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         (None, None)
     }
 
@@ -61,17 +68,17 @@ impl Media {
 
     /// Open players, and the id of the one being controlled.
     pub fn players(&self) -> (Vec<mira_proto::PlayerInfo>, String) {
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         return self.imp.players();
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         (Vec::new(), String::new())
     }
 
     /// Control this player from now on (until it closes).
     pub fn select(&self, id: &str) {
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         self.imp.select(id);
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         let _ = id;
     }
 

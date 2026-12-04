@@ -695,8 +695,8 @@ impl Sound {
             }
             if done && suspend {
                 info!("sleep timer: suspending");
-                if let Err(e) = Command::new("systemctl").arg("suspend").status().await {
-                    warn!(%e, "systemctl suspend");
+                if let Err(e) = mira_platform::power::suspend().await {
+                    warn!(%e, "suspend");
                 }
             }
         });

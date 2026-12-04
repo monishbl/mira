@@ -12,7 +12,13 @@
 //!   window list (KWin only exposes one to scripts).
 //! - **Others** (GNOME…): clipboard and screenshots only.
 //!
-//! Other OSes: not supported yet (everything reports so).
+//! macOS: the window list from CoreGraphics (polled once a second while a
+//! dock tile is placed), focus / close / minimize / halves / placing through
+//! System Events (Accessibility), monitors, `screencapture`, and a
+//! pasteboard watch. No workspaces (no public Spaces API) and no display
+//! setups.
+//!
+//! Windows: not supported yet (everything reports so).
 
 use crate::{PlatformError, Result};
 use serde::{Deserialize, Serialize};
@@ -23,6 +29,8 @@ pub enum Compositor {
     Hyprland,
     Kde,
     Gnome,
+    /// macOS (Quartz / Aqua).
+    MacOs,
     Other,
 }
 
@@ -32,6 +40,7 @@ impl Compositor {
             Compositor::Hyprland => "Hyprland",
             Compositor::Kde => "KDE Plasma",
             Compositor::Gnome => "GNOME",
+            Compositor::MacOs => "macOS",
             Compositor::Other => "other",
         }
     }
@@ -39,6 +48,9 @@ impl Compositor {
 
 /// The desktop this session runs (from the environment).
 pub fn compositor() -> Compositor {
+    if cfg!(target_os = "macos") {
+        return Compositor::MacOs;
+    }
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
         return Compositor::Hyprland;
     }
@@ -204,7 +216,9 @@ pub enum WinOp {
 pub fn windows() -> Vec<Win> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::windows();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::windows();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Vec::new()
 }
 
@@ -219,7 +233,9 @@ pub async fn spaces() -> Vec<Space> {
 pub async fn monitors() -> Vec<Monitor> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::monitors().await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::monitors().await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Vec::new()
 }
 
@@ -228,7 +244,9 @@ pub async fn monitors() -> Vec<Monitor> {
 pub async fn changes() -> Option<watch::Receiver<u64>> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::changes().await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return Some(crate::mac::desktop::changes());
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
@@ -236,7 +254,9 @@ pub async fn changes() -> Option<watch::Receiver<u64>> {
 pub async fn window_op(id: Option<&str>, op: WinOp) -> Result<()> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::window_op(id, op).await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::window_op(id, op).await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (id, op);
         Err(PlatformError::Unsupported("window control"))
@@ -302,6 +322,7 @@ pub fn abilities() -> Abilities {
     let tool = |t: &str| crate::desktop::which(t);
     match compositor() {
         Compositor::Hyprland => Abilities { window_list: true, spaces: true, snap: true, layouts: true, display_setups: true },
+        Compositor::MacOs => Abilities { window_list: true, spaces: false, snap: true, layouts: true, display_setups: false },
         Compositor::Kde => Abilities {
             window_list: false,
             spaces: true,
@@ -325,7 +346,9 @@ pub fn which(tool: &str) -> bool {
 pub fn app_icon(app: &str) -> Option<Vec<u8>> {
     #[cfg(target_os = "linux")]
     return crate::linux::icons::png(app);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::app_icon(app);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = app;
         None
@@ -337,7 +360,9 @@ pub fn app_icon(app: &str) -> Option<Vec<u8>> {
 pub fn app_name(app: &str) -> Option<String> {
     #[cfg(target_os = "linux")]
     return crate::linux::icons::name(app);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::app_name(app);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = app;
         None
@@ -387,7 +412,9 @@ pub async fn copy_text(text: &str) -> Result<()> {
 pub fn clipboard_watch() -> Option<tokio::sync::mpsc::Receiver<String>> {
     #[cfg(target_os = "linux")]
     return crate::linux::clip::watch();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::clipboard_watch();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     None
 }
 
@@ -408,7 +435,9 @@ pub enum Shot {
 pub async fn screenshot(path: &std::path::Path, what: Shot) -> Result<()> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::screenshot(path, what).await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::screenshot(path, what).await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (path, what);
         Err(PlatformError::Unsupported("screenshots"))

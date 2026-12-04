@@ -99,7 +99,7 @@ async fn unload_stale_mic() {
 
 /// Phone mic → "Mira Phone Mic" (a PipeWire virtual source any app can use).
 pub async fn open_mic(rate: u32, channels: u8, windows_device: &str) -> Result<Sink> {
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         return open_mic_wasapi(rate, channels, windows_device);
     }
     if !cfg!(target_os = "linux") {
@@ -181,11 +181,16 @@ pub async fn open_mic(rate: u32, channels: u8, windows_device: &str) -> Result<S
 }
 
 /// Windows: play the phone mic into a virtual audio driver.
+/// Windows (WASAPI) and macOS (an AudioQueue): the phone's audio is
+/// played into a virtual cable's output, whose input apps record from.
+/// macOS: BlackHole (its "BlackHole 2ch" input is then the mic to pick).
 fn open_mic_wasapi(rate: u32, channels: u8, device: &str) -> Result<Sink> {
-    let hint = if device.trim().is_empty() {
-        "Virtual Audio"
-    } else {
+    let hint = if !device.trim().is_empty() {
         device
+    } else if cfg!(target_os = "macos") {
+        "BlackHole"
+    } else {
+        "Virtual Audio"
     };
     let play =
         mira_platform::pcm::play_to(hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
@@ -220,6 +225,12 @@ fn find_camera_device() -> Option<String> {
 
 /// Phone camera (H.264) → "Mira Phone Camera" (v4l2loopback) via ffmpeg.
 pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
+    if cfg!(target_os = "macos") {
+        bail!(
+            "phone camera on macOS needs a signed CoreMediaIO camera extension, which Mira doesn't ship yet. \
+             For now use the phone as a camera through OBS (Media Source + OBS Virtual Camera) or Continuity Camera"
+        );
+    }
     if !cfg!(target_os = "linux") {
         bail!("phone camera on this OS needs a virtual camera (not set up yet)");
     }
@@ -327,6 +338,9 @@ pub fn start_pc_audio(session: mira_link::SessionHandle) -> Result<PcAudio> {
             _task: None,
             _capture: Some(capture),
         });
+    }
+    if cfg!(target_os = "macos") {
+        bail!("PC audio to phone isn't supported on macOS yet (it needs a loopback device such as BlackHole set as a multi-output)");
     }
     if !cfg!(target_os = "linux") {
         bail!("PC audio to phone isn't supported on this OS yet");

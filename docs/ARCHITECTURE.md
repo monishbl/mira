@@ -104,23 +104,27 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Hotkeys / macros / typing | ✅ uinput (no root via logind ACL) | ☑️ SendInput (Unicode typing) | ☑️ CGEvent (Accessibility) |
 | Touchpad | ✅ uinput | ☑️ SendInput | ☑️ CGEvent |
 | Launch apps / URLs | ✅ exec, `.desktop`, `open` | ☑️ detached process / ShellExecute | ☑️ `open` |
-| Screens follow focused app | ✅ Hyprland event socket | ☑️ foreground window (300 ms) | ☑️ AppleScript (1 s) |
-| Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ AppleScript (default devices) |
+| Screens follow focused app | ✅ Hyprland event socket | ☑️ foreground window (300 ms) | ☑️ CoreGraphics window list (750 ms) |
+| Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ CoreAudio: every device, default switching |
 | Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
-| Now playing + art | ✅ MPRIS | ☑️ GSMTC | — (MediaRemote restricted) |
-| PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — |
-| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | — |
-| Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — |
+| Now playing + art | ✅ MPRIS | ☑️ GSMTC | ☑️ Music + Spotify (AppleScript); others: media keys only (MediaRemote) |
+| PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — (no API) |
+| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | ☑️ AudioQueue into BlackHole |
+| Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — (needs a signed CoreMediaIO extension) |
 | PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
 | Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | — | — |
-| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | — / ☑️ LaunchAgent |
+| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | ☑️ tray-icon menu bar / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
-| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | — |
-| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | — |
-| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | — |
-| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | — |
+| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | ☑️ CoreGraphics list + System Events (no Spaces, no display setups) |
+| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | ☑️ built-in (DisplayServices) · ☑️ DDC/CI via m1ddc |
+| Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | ☑️ keep awake (`caffeinate`); no profiles |
+| Presence (lock, displays off, sleep, idle) | ✅ logind, ScreenSaver, DPMS, ext-idle-notify | ☑️ idle + lock screen | ☑️ HID idle, session lock flag, display sleep, IOKit sleep notifications |
+| Lock, displays off / on | ✅ loginctl, hyprctl / kscreen-doctor / xset | ☑️ LockWorkStation, SC_MONITORPOWER | ☑️ SACLockScreenImmediate, `pmset displaysleepnow`, `caffeinate -u` |
+| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | ☑️ pbcopy, NSPasteboard watch, `screencapture` |
+
+macOS details and the manual test list: [TESTING-MACOS.md](TESTING-MACOS.md).
 
 ### Audio extras (Linux)
 

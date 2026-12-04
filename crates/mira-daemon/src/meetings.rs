@@ -47,6 +47,23 @@ impl App {
     /// list, but harmless elsewhere; Meet has no leave shortcut).
     pub fn keys(self, cmd: MeetingCmd) -> Option<&'static str> {
         use MeetingCmd as C;
+        if cfg!(target_os = "macos") {
+            // The Mac apps' own defaults.
+            return Some(match (self, cmd) {
+                (App::Zoom, C::Mute) => "cmd+shift+a",
+                (App::Zoom, C::Camera) => "cmd+shift+v",
+                (App::Zoom, C::Hand) => "option+y",
+                (App::Zoom, C::Leave) => "cmd+w",
+                (App::Teams, C::Mute) => "cmd+shift+m",
+                (App::Teams, C::Camera) => "cmd+shift+o",
+                (App::Teams, C::Hand) => "cmd+shift+k",
+                (App::Teams, C::Leave) => "cmd+shift+h",
+                (App::Meet, C::Mute) => "cmd+d",
+                (App::Meet, C::Camera) => "cmd+e",
+                (App::Meet, C::Hand) => "ctrl+cmd+h",
+                (App::Meet, C::Leave) => return None,
+            });
+        }
         Some(match (self, cmd) {
             (App::Zoom, C::Mute) => "alt+a",
             (App::Zoom, C::Camera) => "alt+v",
@@ -64,7 +81,7 @@ impl App {
     }
 }
 
-const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "msedge", "edge", "vivaldi", "opera", "zen", "librewolf", "floorp"];
+const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "msedge", "edge", "vivaldi", "opera", "zen", "librewolf", "floorp", "safari"];
 
 fn is_browser(app: &str) -> bool {
     BROWSERS.iter().any(|b| app.contains(b))

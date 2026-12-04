@@ -3,6 +3,7 @@
 //! Linux: Hyprland's event socket (instant). Other Linux desktops are not
 //! supported yet (KDE/GNOME need their own scripting hooks).
 //! Windows: the foreground window's process, polled every 300 ms.
+//! macOS: the frontmost window's app from CoreGraphics, every 750 ms.
 
 use mira_proto::FocusInfo;
 use tokio::sync::watch;
@@ -27,7 +28,9 @@ pub fn watch() -> watch::Receiver<Option<FocusInfo>> {
 pub fn focus_process(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     return crate::linux::focus::focus_process(pid);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::focus_pid(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = pid;
         false
@@ -51,7 +54,9 @@ pub fn windows() -> Vec<Window> {
     return crate::linux::focus::windows();
     #[cfg(windows)]
     return crate::windows::focus::windows();
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::focus::windows();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     Vec::new()
 }
 
@@ -71,7 +76,9 @@ pub fn active_window() -> Option<String> {
     return crate::linux::focus::active_id();
     #[cfg(windows)]
     return crate::windows::focus::active_id();
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::focus::active_id();
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     None
 }
 
@@ -81,7 +88,9 @@ pub fn focus_window(id: &str) -> bool {
     return crate::linux::focus::focus_id(id);
     #[cfg(windows)]
     return crate::windows::focus::focus_id(id);
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    return crate::mac::desktop::focus_blocking(id);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         let _ = id;
         false

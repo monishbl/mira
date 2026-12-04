@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>dev.mira.mirad</string>
+	<key>CFBundleName</key><string>Mira</string>
+	<key>CFBundleDisplayName</key><string>Mira</string>
+	<key>CFBundleExecutable</key><string>mirad</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>LSMinimumSystemVersion</key><string>11.0</string>
+	<!-- Menu-bar app: no Dock icon, no app menu. -->
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<!-- Shown when macOS asks for Automation (Music, Spotify, System Events). -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Mira controls Music and Spotify and moves windows when you ask from your phone.</string>
+</dict>
+</plist>

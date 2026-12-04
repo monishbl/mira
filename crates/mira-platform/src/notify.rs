@@ -3,6 +3,8 @@
 //! Linux: a D-Bus monitor connection sees every
 //! `org.freedesktop.Notifications.Notify` call (read-only). Windows'
 //! notification listener needs a packaged app identity: not supported yet.
+//! macOS has no API to read other apps' notifications (only the private
+//! database behind Full Disk Access): not mirrored.
 
 use mira_proto::PcNotification;
 use tokio::sync::mpsc;
@@ -12,7 +14,8 @@ use tokio::sync::mpsc;
 pub const APP_NAME: &str = "Mira";
 
 /// Shows a desktop notification on the PC (Linux: the freedesktop
-/// notification service; Windows: a toast). Best effort: errors are logged
+/// notification service; Windows: a toast; macOS: Notification Center via
+/// `osascript`, shown as "Script Editor"). Best effort: errors are logged
 /// at debug level only.
 pub async fn send(title: &str, body: &str) {
     #[cfg(target_os = "linux")]
@@ -27,7 +30,15 @@ pub async fn send(title: &str, body: &str) {
             tracing::debug!(%e, "desktop notification failed");
         }
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mac::quote;
+        let script = format!("display notification {} with title {}", quote(body), quote(title));
+        if let Err(e) = crate::mac::osascript(&script).await {
+            tracing::debug!(%e, "desktop notification failed");
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let _ = (title, body);
 }
 
