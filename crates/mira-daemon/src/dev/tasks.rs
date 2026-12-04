@@ -636,6 +636,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn runs_and_stops_a_process_group() {
         let runner: &'static Runner = Box::leak(Box::default());

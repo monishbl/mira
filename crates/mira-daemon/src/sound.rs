@@ -2506,6 +2506,7 @@ mod live {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore]
     async fn soundboard_devices() {
