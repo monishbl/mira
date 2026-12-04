@@ -1,10 +1,13 @@
 pub mod audio;
+pub mod decode;
 pub mod focus;
+pub mod hotkeys;
 pub mod input;
 pub mod media;
 pub mod pcm;
 pub mod power;
 pub mod presence;
+pub mod sessions;
 
 use crate::PlatformError;
 

@@ -982,8 +982,10 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
             // Brightness sliders are offered only for displays that were found.
             TileKind::Slider if i.tile.bind.as_deref().is_some_and(|b| b.starts_with("brightness:")) => true,
             TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
-            // PipeWire / PulseAudio virtual devices and stream moves.
-            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(target_os = "linux"),
+            // PipeWire / PulseAudio virtual devices and stream moves; Windows:
+            // a virtual cable (the soundboard says when there's none) and
+            // per-app outputs.
+            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(any(target_os = "linux", windows)),
             // Default device switching: PipeWire / PulseAudio and Windows.
             TileKind::Feed { feed } if feed == crate::audiodev::FEED => hub.audio.is_some() && cfg!(any(target_os = "linux", windows)),
             TileKind::NowPlaying => hub.media.is_some(),

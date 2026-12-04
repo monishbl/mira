@@ -153,10 +153,10 @@ impl MeetingState {
     }
 }
 
-/// Programs recording from the microphone (PipeWire/PulseAudio), or None
-/// where Mira can't tell.
+/// Programs recording from the microphone (PipeWire/PulseAudio; Windows:
+/// active capture sessions), or None where Mira can't tell.
 async fn mic_users() -> Option<Vec<String>> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         // Natively over the audio connection (pactl only as its fallback).
         let v = mira_platform::audio::source_outputs().await?;
@@ -174,7 +174,7 @@ async fn mic_users() -> Option<Vec<String>> {
                 .collect(),
         )
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     None
 }
 
