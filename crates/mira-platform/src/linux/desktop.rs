@@ -1,7 +1,11 @@
-//! Windows, workspaces and monitors: Hyprland over its sockets, KDE Plasma
-//! over KWin's D-Bus API. See `crate::desktop`.
+//! Windows, workspaces and monitors, per desktop: Hyprland over its
+//! sockets (here), Sway / i3 over their IPC (`sway.rs`), KDE Plasma over
+//! KWin's D-Bus API and a KWin script (`kwin.rs`), GNOME over Mutter's
+//! D-Bus API and the optional Shell extension (`gnome.rs`), other X11
+//! desktops through EWMH tools (`x11.rs`). See `crate::desktop`.
 
 use super::focus::{config_call, dispatch, hypr_request, valid_address};
+use super::{gnome, kwin, sway, x11};
 use crate::desktop::{Compositor, Monitor, MonitorSetup, Shot, Snap, Space, Win, WinOp, compositor};
 use crate::{PlatformError, Result};
 use serde_json::Value;
@@ -17,12 +21,23 @@ fn pair(v: &Value) -> (i32, i32) {
     (v[0].as_i64().unwrap_or(0) as i32, v[1].as_i64().unwrap_or(0) as i32)
 }
 
+/// Runs blocking backend calls off the async threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok()
+}
+
 pub fn windows() -> Vec<Win> {
-    if compositor() != Compositor::Hyprland {
-        return Vec::new();
+    match compositor() {
+        Compositor::Hyprland => {
+            let active = json("j/activewindow")["address"].as_str().unwrap_or_default().to_string();
+            parse_clients(&json("j/clients"), &active)
+        }
+        Compositor::Sway | Compositor::I3 => sway::windows(),
+        Compositor::Kde => kwin::windows(),
+        Compositor::Gnome => gnome::windows(),
+        Compositor::X11 => x11::windows(),
+        Compositor::Wayland | Compositor::Other => Vec::new(),
     }
-    let active = json("j/activewindow")["address"].as_str().unwrap_or_default().to_string();
-    parse_clients(&json("j/clients"), &active)
 }
 
 pub(crate) fn parse_clients(v: &Value, active: &str) -> Vec<Win> {
@@ -67,8 +82,18 @@ pub(crate) fn parse_clients(v: &Value, active: &str) -> Vec<Win> {
 pub async fn spaces() -> Vec<Space> {
     match compositor() {
         Compositor::Hyprland => tokio::task::spawn_blocking(|| parse_spaces(&json("j/workspaces"), &json("j/monitors"))).await.unwrap_or_default(),
-        Compositor::Kde => kde::spaces().await.unwrap_or_default(),
-        _ => Vec::new(),
+        Compositor::Sway | Compositor::I3 => blocking(sway::spaces).await.unwrap_or_default(),
+        Compositor::Kde => {
+            let mut s = kde::spaces().await.unwrap_or_default();
+            let wins = kwin::windows();
+            for sp in &mut s {
+                sp.windows = wins.iter().filter(|w| w.space == sp.id).count() as u32;
+            }
+            s
+        }
+        Compositor::Gnome => gnome::spaces().await,
+        Compositor::X11 => blocking(x11::spaces).await.unwrap_or_default(),
+        Compositor::Wayland | Compositor::Other => Vec::new(),
     }
 }
 
@@ -105,8 +130,16 @@ pub(crate) fn parse_spaces(ws: &Value, mons: &Value) -> Vec<Space> {
 pub async fn monitors() -> Vec<Monitor> {
     match compositor() {
         Compositor::Hyprland => tokio::task::spawn_blocking(|| parse_monitors(&json("j/monitors all"))).await.unwrap_or_default(),
-        Compositor::Kde => kde::monitors().await,
-        _ => Vec::new(),
+        Compositor::Sway => blocking(sway::monitors).await.unwrap_or_default(),
+        Compositor::Kde => {
+            let m = kde::monitors().await;
+            *kwin::OUTPUT_IDS.lock().unwrap() = m.iter().map(|m| (m.name.clone(), m.id)).collect();
+            m
+        }
+        Compositor::Gnome => gnome::monitors().await,
+        // i3's outputs lack modes: xrandr has them.
+        Compositor::I3 | Compositor::X11 => blocking(x11::monitors).await.unwrap_or_default(),
+        Compositor::Wayland | Compositor::Other => Vec::new(),
     }
 }
 
@@ -136,11 +169,8 @@ pub(crate) fn parse_monitors(v: &Value) -> Vec<Monitor> {
 }
 
 pub async fn changes() -> Option<watch::Receiver<u64>> {
-    match compositor() {
-        Compositor::Hyprland => super::focus::desktop_changes(),
-        Compositor::Kde => kde::changes().await,
-        _ => None,
-    }
+    // Fed by the backend that `focus::watch` started.
+    super::focus::desktop_changes()
 }
 
 // ---- Hyprland commands ---------------------------------------------------------
@@ -232,9 +262,39 @@ pub async fn window_op(id: Option<&str>, op: WinOp) -> Result<()> {
             let id = id.map(str::to_string);
             tokio::task::spawn_blocking(move || hypr_window_op(id, op)).await.map_err(PlatformError::other)?
         }
-        Compositor::Kde if id.is_none() => kde::window_op(op).await,
-        Compositor::Kde => Err(PlatformError::Unsupported("picking a window on KDE (only the focused one)")),
-        _ => Err(PlatformError::Unsupported("window control on this desktop")),
+        Compositor::Sway | Compositor::I3 => {
+            let id = id.map(str::to_string);
+            blocking(move || sway::window_op(id.as_deref(), op)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
+        Compositor::Kde => {
+            // With the KWin script: any window; without: KWin's shortcuts
+            // on the focused one.
+            let target = match id {
+                Some(i) => Some(i.to_string()),
+                None if kwin::live() => kwin::windows().into_iter().find(|w| w.focused).map(|w| w.id),
+                None => None,
+            };
+            match target {
+                Some(t) => {
+                    let desk = match &op {
+                        WinOp::ToSpace(ws) => {
+                            let (list, _) = kde::desktops().await?;
+                            list.iter().position(|d| d.0 == *ws || d.1 == *ws).map(|i| (list[i].0.clone(), i + 1))
+                        }
+                        _ => None,
+                    };
+                    kwin::window_op(&t, &op, desk.as_ref().map(|(d, i)| (d.as_str(), *i))).await
+                }
+                None if id.is_none() => kde::window_op(op).await,
+                None => Err(PlatformError::Unsupported("picking a window on KDE (only the focused one)")),
+            }
+        }
+        Compositor::Gnome => gnome::window_op(id, op).await,
+        Compositor::X11 => {
+            let id = id.map(str::to_string);
+            blocking(move || x11::window_op(id.as_deref(), op)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
+        Compositor::Wayland | Compositor::Other => Err(PlatformError::Unsupported("window control on this desktop")),
     }
 }
 
@@ -281,8 +341,17 @@ pub async fn switch_space(target: &str) -> Result<()> {
                 .unwrap_or(false);
             if ok { Ok(()) } else { Err(PlatformError::Other("Hyprland refused the workspace switch".into())) }
         }
+        Compositor::Sway | Compositor::I3 => {
+            let t = target.to_string();
+            blocking(move || sway::switch_space(&t)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
         Compositor::Kde => kde::switch_space(target).await,
-        _ => Err(PlatformError::Unsupported("workspaces on this desktop")),
+        Compositor::Gnome => gnome::switch_space(target).await,
+        Compositor::X11 => {
+            let t = target.to_string();
+            blocking(move || x11::switch_space(&t)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
+        Compositor::Wayland | Compositor::Other => Err(PlatformError::Unsupported("workspaces on this desktop")),
     }
 }
 
@@ -324,12 +393,103 @@ pub async fn apply_monitors(setup: &[MonitorSetup]) -> Result<()> {
             .await
             .map_err(PlatformError::other)?
         }
+        Compositor::Sway => {
+            let s = setup.to_vec();
+            blocking(move || sway::apply_monitors(&s)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
         Compositor::Kde => kde::apply_monitors(setup).await,
-        _ => Err(PlatformError::Unsupported("display setups on this desktop")),
+        Compositor::I3 | Compositor::X11 => {
+            let s = setup.to_vec();
+            blocking(move || x11::apply_monitors(&s)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
+        }
+        // GNOME: ApplyMonitorsConfig needs the whole layout at once; not yet.
+        Compositor::Gnome | Compositor::Wayland | Compositor::Other => Err(PlatformError::Unsupported("display setups on this desktop")),
     }
 }
 
 // ---- screenshots -------------------------------------------------------------------
+
+/// How a screenshot is taken here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShotTool {
+    /// wlroots screencopy (Hyprland, Sway, other wlroots): `grim`, with
+    /// `slurp` for areas and the window list for the focused window.
+    Grim,
+    Spectacle,
+    GnomeScreenshot,
+    Maim,
+    Scrot,
+    /// ImageMagick's `import`.
+    Import,
+    Xfce,
+    /// xdg-desktop-portal's Screenshot (GNOME 42+ has no CLI tool). The
+    /// first one may ask the user to allow Mira; window and area shots
+    /// open the desktop's own picker.
+    Portal,
+}
+
+/// The tool for `what` on `c`, given what's installed.
+pub(crate) fn shot_tool(c: Compositor, what: Shot, has: impl Fn(&str) -> bool) -> Option<ShotTool> {
+    use ShotTool::*;
+    let wlroots = matches!(c, Compositor::Hyprland | Compositor::Sway | Compositor::Wayland);
+    let x11 = matches!(c, Compositor::X11 | Compositor::I3);
+    let grim_ok = match what {
+        Shot::Screen => true,
+        // The focused window's rectangle comes from the window list.
+        Shot::Window => matches!(c, Compositor::Hyprland | Compositor::Sway),
+        Shot::Area => has("slurp"),
+    };
+    if wlroots && has("grim") && grim_ok {
+        return Some(Grim);
+    }
+    if x11 {
+        let active = what != Shot::Window || has("xprop");
+        return [(Maim, "maim", active), (Scrot, "scrot", true), (Import, "import", active), (Xfce, "xfce4-screenshooter", true), (Spectacle, "spectacle", true), (GnomeScreenshot, "gnome-screenshot", true)]
+            .into_iter()
+            .find(|(_, t, ok)| *ok && has(t))
+            .map(|(tool, ..)| tool);
+    }
+    if c == Compositor::Kde && has("spectacle") {
+        return Some(Spectacle);
+    }
+    if c == Compositor::Gnome && has("gnome-screenshot") {
+        return Some(GnomeScreenshot);
+    }
+    // Every portal backend (GNOME, KDE, wlr, hyprland) offers Screenshot.
+    (wlroots || matches!(c, Compositor::Gnome | Compositor::Kde)).then_some(Portal)
+}
+
+/// The command line for an X11 / KDE / GNOME tool (`active`: the focused
+/// X window, for maim / import window shots).
+pub(crate) fn shot_argv(tool: ShotTool, what: Shot, out: &str, active: Option<&str>) -> Vec<String> {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    match (tool, what) {
+        (ShotTool::Spectacle, _) => {
+            let mode = match what {
+                Shot::Screen => "-m",
+                Shot::Window => "-a",
+                Shot::Area => "-r",
+            };
+            s(&["spectacle", "-b", "-n", mode, "-o", out])
+        }
+        (ShotTool::GnomeScreenshot, Shot::Screen) => s(&["gnome-screenshot", "-f", out]),
+        (ShotTool::GnomeScreenshot, Shot::Window) => s(&["gnome-screenshot", "-f", out, "-w"]),
+        (ShotTool::GnomeScreenshot, Shot::Area) => s(&["gnome-screenshot", "-f", out, "-a"]),
+        (ShotTool::Maim, Shot::Screen) => s(&["maim", out]),
+        (ShotTool::Maim, Shot::Window) => s(&["maim", "-i", active.unwrap_or("root"), out]),
+        (ShotTool::Maim, Shot::Area) => s(&["maim", "-s", out]),
+        (ShotTool::Scrot, Shot::Screen) => s(&["scrot", "-o", out]),
+        (ShotTool::Scrot, Shot::Window) => s(&["scrot", "-o", "-u", out]),
+        (ShotTool::Scrot, Shot::Area) => s(&["scrot", "-o", "-s", out]),
+        (ShotTool::Import, Shot::Screen) => s(&["import", "-window", "root", out]),
+        (ShotTool::Import, Shot::Window) => s(&["import", "-window", active.unwrap_or("root"), out]),
+        (ShotTool::Import, Shot::Area) => s(&["import", out]),
+        (ShotTool::Xfce, Shot::Screen) => s(&["xfce4-screenshooter", "-f", "-s", out]),
+        (ShotTool::Xfce, Shot::Window) => s(&["xfce4-screenshooter", "-w", "-s", out]),
+        (ShotTool::Xfce, Shot::Area) => s(&["xfce4-screenshooter", "-r", "-s", out]),
+        (ShotTool::Grim | ShotTool::Portal, _) => Vec::new(),
+    }
+}
 
 pub async fn screenshot(path: &std::path::Path, what: Shot) -> Result<()> {
     use crate::desktop::which;
@@ -339,65 +499,123 @@ pub async fn screenshot(path: &std::path::Path, what: Shot) -> Result<()> {
         if st.success() { Ok(()) } else { Err(PlatformError::Other(format!("{} failed", argv[0]))) }
     };
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    // Wayland compositors with screencopy (Hyprland, sway…): grim.
-    if compositor() != Compositor::Kde && compositor() != Compositor::Gnome && which("grim") {
-        let mut argv = s(&["grim"]);
-        match what {
-            Shot::Screen => {
-                // The focused monitor only (a multi-monitor grab is huge).
-                if let Some(m) = monitors().await.into_iter().find(|m| m.focused && m.enabled) {
-                    argv.extend(s(&["-o", &m.name]));
+    if what == Shot::Area && compositor() == Compositor::Hyprland && which("grim") && !which("slurp") {
+        return Err(PlatformError::Other("picking an area needs slurp".into()));
+    }
+    let tool = shot_tool(compositor(), what, which).ok_or_else(|| PlatformError::Other("no screenshot tool (grim, spectacle, maim or scrot)".into()))?;
+    match tool {
+        // Wayland compositors with screencopy (Hyprland, sway…): grim.
+        ShotTool::Grim => {
+            let mut argv = s(&["grim"]);
+            match what {
+                Shot::Screen => {
+                    // The focused monitor only (a multi-monitor grab is huge).
+                    if let Some(m) = monitors().await.into_iter().find(|m| m.focused && m.enabled) {
+                        argv.extend(s(&["-o", &m.name]));
+                    }
+                }
+                Shot::Window => {
+                    let w = windows().into_iter().find(|w| w.focused).ok_or_else(|| PlatformError::Other("no window is focused".into()))?;
+                    argv.extend(s(&["-g", &format!("{},{} {}x{}", w.at.0, w.at.1, w.size.0, w.size.1)]));
+                }
+                Shot::Area => {
+                    let o = tokio::process::Command::new("slurp").output().await?;
+                    if !o.status.success() {
+                        return Err(PlatformError::Other("cancelled".into()));
+                    }
+                    argv.extend(s(&["-g", String::from_utf8_lossy(&o.stdout).trim()]));
                 }
             }
-            Shot::Window => {
-                let w = windows().into_iter().find(|w| w.focused).ok_or_else(|| PlatformError::Other("no window is focused".into()))?;
-                argv.extend(s(&["-g", &format!("{},{} {}x{}", w.at.0, w.at.1, w.size.0, w.size.1)]));
-            }
-            Shot::Area => {
-                if !which("slurp") {
-                    return Err(PlatformError::Other("picking an area needs slurp".into()));
-                }
-                let o = tokio::process::Command::new("slurp").output().await?;
-                if !o.status.success() {
-                    return Err(PlatformError::Other("cancelled".into()));
-                }
-                argv.extend(s(&["-g", String::from_utf8_lossy(&o.stdout).trim()]));
-            }
+            argv.push(out);
+            run(argv).await
         }
-        argv.push(out);
-        return run(argv).await;
-    }
-    if which("spectacle") {
-        let mode = match what {
-            Shot::Screen => "-m",
-            Shot::Window => "-a",
-            Shot::Area => "-r",
-        };
-        return run(s(&["spectacle", "-b", "-n", mode, "-o", &out])).await;
-    }
-    if which("gnome-screenshot") {
-        let mut argv = s(&["gnome-screenshot", "-f", &out]);
-        match what {
-            Shot::Window => argv.push("-w".into()),
-            Shot::Area => argv.push("-a".into()),
-            Shot::Screen => {}
+        ShotTool::Portal => portal_screenshot(path, what != Shot::Screen).await,
+        t => {
+            let active = if what == Shot::Window && matches!(t, ShotTool::Maim | ShotTool::Import) {
+                tokio::process::Command::new("xprop")
+                    .args(["-root", "_NET_ACTIVE_WINDOW"])
+                    .output()
+                    .await
+                    .ok()
+                    .and_then(|o| x11::parse_active(&String::from_utf8_lossy(&o.stdout)))
+            } else {
+                None
+            };
+            run(shot_argv(t, what, &out, active.as_deref())).await
         }
-        return run(argv).await;
     }
-    if which("grim") {
-        return run(s(&["grim", &out])).await;
+}
+
+/// A `file://` URI's path (percent-decoded).
+pub(crate) fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    let p = uri.strip_prefix("file://")?;
+    let b = p.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
     }
-    if which("scrot") {
-        return run(s(&["scrot", &out])).await;
+    use std::os::unix::ffi::OsStringExt;
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+/// xdg-desktop-portal's Screenshot: ask, wait for the Response, move the
+/// picture the portal saved to `path`.
+async fn portal_screenshot(path: &std::path::Path, interactive: bool) -> Result<()> {
+    use futures::StreamExt;
+    use zbus::zvariant::{OwnedValue, Value as ZValue};
+    let c = zbus::Connection::session().await.map_err(PlatformError::other)?;
+    let token = format!("mira{}", std::process::id() ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)));
+    // The request's path is known up front: listen before asking, so a
+    // fast answer isn't missed.
+    let me = c.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
+    let req = format!("/org/freedesktop/portal/desktop/request/{me}/{token}");
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.freedesktop.portal.Request")
+        .and_then(|b| b.member("Response"))
+        .and_then(|b| b.path(req.as_str()))
+        .map_err(PlatformError::other)?
+        .build();
+    let mut responses = zbus::MessageStream::for_match_rule(rule, &c, Some(2)).await.map_err(PlatformError::other)?;
+    let mut opts: std::collections::HashMap<&str, ZValue> = std::collections::HashMap::new();
+    opts.insert("handle_token", ZValue::from(token.as_str()));
+    opts.insert("interactive", ZValue::from(interactive));
+    c.call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.Screenshot"), "Screenshot", &("", opts))
+        .await
+        .map_err(PlatformError::other)?;
+    let m = tokio::time::timeout(std::time::Duration::from_secs(120), responses.next())
+        .await
+        .map_err(|_| PlatformError::Other("the screenshot portal didn't answer".into()))?
+        .ok_or_else(|| PlatformError::Other("the screenshot portal went away".into()))?
+        .map_err(PlatformError::other)?;
+    let (code, results): (u32, std::collections::HashMap<String, OwnedValue>) = m.body().deserialize().map_err(PlatformError::other)?;
+    if code != 0 {
+        return Err(PlatformError::Other("cancelled".into()));
     }
-    Err(PlatformError::Other("no screenshot tool (grim, spectacle or gnome-screenshot)".into()))
+    let uri = results.get("uri").and_then(|v| v.try_clone().ok()).and_then(|v| String::try_from(v).ok()).ok_or_else(|| PlatformError::Other("the portal sent no picture".into()))?;
+    let from = file_uri_path(&uri).ok_or_else(|| PlatformError::Other(format!("odd picture location {uri}")))?;
+    // The portal saves into ~/Pictures; move it where Mira keeps screenshots.
+    if std::fs::rename(&from, path).is_err() {
+        std::fs::copy(&from, path)?;
+        let _ = std::fs::remove_file(&from);
+    }
+    Ok(())
 }
 
 // ---- KDE Plasma ------------------------------------------------------------------
 
-mod kde {
+/// Virtual desktops (KWin's D-Bus API), monitors (`kscreen-doctor`) and,
+/// without the KWin script, KWin's shortcuts on the focused window.
+pub(crate) mod kde {
     use super::*;
-    use futures::StreamExt;
 
     const KWIN: &str = "org.kde.KWin";
     const VDM_PATH: &str = "/VirtualDesktopManager";
@@ -412,7 +630,7 @@ mod kde {
     }
 
     /// (id, name) of each desktop, in order, and the current one's id.
-    async fn desktops() -> Result<(Vec<(String, String)>, String)> {
+    pub async fn desktops() -> Result<(Vec<(String, String)>, String)> {
         let c = conn().await?;
         let p = vdm(&c).await?;
         let list: Vec<(u32, String, String)> = p.get_property("desktops").await.map_err(PlatformError::other)?;
@@ -445,29 +663,6 @@ mod kde {
         let c = conn().await?;
         vdm(&c).await?.set_property("current", id).await.map_err(PlatformError::other)?;
         Ok(())
-    }
-
-    /// Bumped on KWin's desktop signals (switches, adds, removes, renames).
-    pub async fn changes() -> Option<watch::Receiver<u64>> {
-        let c = conn().await.ok()?;
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .path(VDM_PATH)
-            .ok()?
-            .build();
-        let mut s = zbus::MessageStream::for_match_rule(rule, &c, Some(16)).await.ok()?;
-        let tx = watch::Sender::new(0u64);
-        let rx = tx.subscribe();
-        tokio::spawn(async move {
-            let _keep = c;
-            while s.next().await.is_some() {
-                tx.send_modify(|n| *n = n.wrapping_add(1));
-                if tx.is_closed() {
-                    return;
-                }
-            }
-        });
-        Some(rx)
     }
 
     /// KWin's own shortcut for `op` (acts on the focused window).
@@ -713,6 +908,39 @@ mod tests {
         let mut c = crate::desktop::clipboard_watch().expect("clipboard watch");
         let first = tokio::time::timeout(std::time::Duration::from_secs(2), c.recv()).await;
         println!("clipboard now: {:?}", first.ok().flatten().map(|t| t.chars().take(20).collect::<String>()));
+    }
+
+    #[test]
+    fn screenshot_tool_per_desktop() {
+        use ShotTool::*;
+        let has = |tools: &'static [&'static str]| move |t: &str| tools.contains(&t);
+        // Hyprland as before: grim (slurp for areas).
+        assert_eq!(shot_tool(Compositor::Hyprland, Shot::Window, has(&["grim"])), Some(Grim));
+        assert_eq!(shot_tool(Compositor::Hyprland, Shot::Area, has(&["grim", "slurp"])), Some(Grim));
+        assert_eq!(shot_tool(Compositor::Sway, Shot::Window, has(&["grim"])), Some(Grim));
+        // No window list on other wlroots: the portal picks.
+        assert_eq!(shot_tool(Compositor::Wayland, Shot::Window, has(&["grim"])), Some(Portal));
+        assert_eq!(shot_tool(Compositor::Wayland, Shot::Screen, has(&["grim"])), Some(Grim));
+        assert_eq!(shot_tool(Compositor::Kde, Shot::Screen, has(&["spectacle", "grim"])), Some(Spectacle));
+        assert_eq!(shot_tool(Compositor::Kde, Shot::Screen, has(&[])), Some(Portal));
+        assert_eq!(shot_tool(Compositor::Gnome, Shot::Area, has(&[])), Some(Portal));
+        assert_eq!(shot_tool(Compositor::Gnome, Shot::Area, has(&["gnome-screenshot"])), Some(GnomeScreenshot));
+        assert_eq!(shot_tool(Compositor::X11, Shot::Window, has(&["maim", "scrot"])), Some(Scrot)); // maim needs xprop for the window
+        assert_eq!(shot_tool(Compositor::X11, Shot::Window, has(&["maim", "xprop"])), Some(Maim));
+        assert_eq!(shot_tool(Compositor::I3, Shot::Screen, has(&["xfce4-screenshooter"])), Some(Xfce));
+        assert_eq!(shot_tool(Compositor::X11, Shot::Screen, has(&[])), None);
+        assert_eq!(shot_tool(Compositor::Other, Shot::Screen, has(&["grim"])), None);
+        assert_eq!(shot_argv(Maim, Shot::Window, "/tmp/a.png", Some("0x03a00003")), ["maim", "-i", "0x03a00003", "/tmp/a.png"]);
+        assert_eq!(shot_argv(Scrot, Shot::Area, "/tmp/a.png", None), ["scrot", "-o", "-s", "/tmp/a.png"]);
+        assert_eq!(shot_argv(Spectacle, Shot::Window, "/tmp/a.png", None), ["spectacle", "-b", "-n", "-a", "-o", "/tmp/a.png"]);
+    }
+
+    #[test]
+    fn portal_uris() {
+        assert_eq!(file_uri_path("file:///home/u/Pictures/Screenshot%20from%202026.png"), Some("/home/u/Pictures/Screenshot from 2026.png".into()));
+        assert_eq!(file_uri_path("file:///tmp/a%C3%A9.png"), Some("/tmp/aé.png".into()));
+        assert_eq!(file_uri_path("https://x/y.png"), None);
+        assert_eq!(file_uri_path("file:///tmp/bad%zz"), None);
     }
 
     #[test]

@@ -17,8 +17,13 @@
 		clipboard_history?: boolean | null;
 		screenshot_dir?: string;
 	};
+	type Support = { feature: string; ok: boolean; note: string };
+	type GnomeExt = { uuid: string; installed: boolean; live: boolean };
 	type Status = {
 		compositor: string;
+		compositor_id?: string;
+		support?: Support[];
+		gnome_extension?: GnomeExt | null;
 		abilities: { window_list: boolean; spaces: boolean; snap: boolean; layouts: boolean; display_setups: boolean };
 		tools: Record<string, boolean>;
 		ddc: { ddcutil: boolean; i2c_dev: boolean; i2c_access: boolean; in_i2c_group: boolean };
@@ -98,6 +103,19 @@
 		load();
 	}
 	const half = (app: string, x: number): Slot => ({ app, x, y: 0, w: 0.5, h: 1 });
+
+	// GNOME: the optional window bridge extension, only on request.
+	let extBusy = $state(false);
+	async function gnomeExtension(install: boolean) {
+		err = msg = '';
+		extBusy = true;
+		const r = await fetch('/api/desktop/gnome-extension', { method: install ? 'POST' : 'DELETE' });
+		const d = await r.json().catch(() => ({}));
+		extBusy = false;
+		if (d.error) err = d.error;
+		else msg = install ? d.message ?? 'Installed.' : 'Removed.';
+		await load();
+	}
 </script>
 
 <div class="head">
@@ -114,21 +132,55 @@
 {#if st}
 	<section class="card">
 		<h2>This PC</h2>
-		<p>Desktop: <b>{st.compositor}</b></p>
-		<div class="chips">
-			<span class="badge" class:off={!st.abilities.window_list}>App dock</span>
-			<span class="badge" class:off={!st.abilities.spaces}>Desktops</span>
-			<span class="badge" class:off={!st.abilities.snap}>Snap windows</span>
-			<span class="badge" class:off={!st.abilities.layouts}>Saved layouts</span>
-			<span class="badge" class:off={!st.abilities.display_setups}>Display setups</span>
-			<span class="badge" class:off={!st.tools.power_profiles}>Power profiles</span>
-			<span class="badge" class:off={!st.tools.wl_clipboard}>Clipboard</span>
-			<span class="badge" class:off={!(st.tools.grim || st.tools.spectacle)}>Screenshots</span>
-		</div>
-		{#if st.compositor === 'KDE Plasma'}
-			<p class="muted small">On KDE, window actions apply to the focused window, and the app dock and saved layouts aren't available (KWin only lists windows to its own scripts).</p>
+		<p>Desktop: <b>{st.compositor}</b> <span class="muted small">(detected; the phone's gallery only offers what works here)</span></p>
+		{#if st.support?.length}
+			<table class="support">
+				<tbody>
+					{#each st.support as s (s.feature)}
+						<tr>
+							<td><span class="badge" class:off={!s.ok}>{s.ok ? 'Yes' : 'No'}</span></td>
+							<td>{s.feature}</td>
+							<td class="muted small">{s.note}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		{:else}
+			<div class="chips">
+				<span class="badge" class:off={!st.abilities.window_list}>App dock</span>
+				<span class="badge" class:off={!st.abilities.spaces}>Desktops</span>
+				<span class="badge" class:off={!st.abilities.snap}>Snap windows</span>
+				<span class="badge" class:off={!st.abilities.layouts}>Saved layouts</span>
+				<span class="badge" class:off={!st.abilities.display_setups}>Display setups</span>
+			</div>
 		{/if}
-		{#if !st.tools.wl_clipboard}<p class="muted small">Snippets and clipboard history need <code>wl-clipboard</code> (<code>sudo pacman -S wl-clipboard</code>).</p>{/if}
+		<div class="chips">
+			<span class="badge" class:off={!st.tools.power_profiles}>Power profiles</span>
+		</div>
+		{#if st.gnome_extension}
+			<h3>GNOME window bridge</h3>
+			<p class="muted small">
+				GNOME Shell doesn't share its windows and workspaces with other apps. Mira ships a small optional Shell extension
+				(<code>{st.gnome_extension.uuid}</code>) that does, over your own session bus. Without it the app dock, snapping, saved
+				layouts, workspaces and screens that follow the focused app aren't available. Nothing is installed unless you click below.
+			</p>
+			<div class="row wrap">
+				{#if st.gnome_extension.live}
+					<span class="badge">On</span>
+				{:else if st.gnome_extension.installed}
+					<span class="badge off">Installed, not loaded yet (log out and back in)</span>
+				{/if}
+				{#if !st.gnome_extension.installed}
+					<button disabled={extBusy} onclick={() => gnomeExtension(true)}>Install the extension</button>
+				{:else}
+					{#if !st.gnome_extension.live}<button disabled={extBusy} onclick={() => gnomeExtension(true)}>Switch it on</button>{/if}
+					<button class="danger" disabled={extBusy} onclick={() => gnomeExtension(false)}>Remove it</button>
+				{/if}
+			</div>
+		{/if}
+		{#if st.compositor_id === 'kde' && !st.abilities.window_list}
+			<p class="muted small">KWin's scripting didn't answer, so window actions apply to the focused window only (through KWin's shortcuts).</p>
+		{/if}
 		{#if !st.tools.rsvg_convert}<p class="muted small">Some app icons are SVG only: install <code>librsvg</code> to show them in the app dock.</p>{/if}
 	</section>
 
@@ -285,6 +337,8 @@
 	.wrap { flex-wrap: wrap; }
 	.grow { flex: 1; }
 	.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+	.support { border-collapse: collapse; font-size: 13px; }
+	.support td { padding: 3px 8px 3px 0; vertical-align: top; }
 	.small { font-size: 12px; }
 	.entry { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 	.slot { padding-left: 12px; flex-wrap: wrap; }

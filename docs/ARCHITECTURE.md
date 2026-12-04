@@ -117,10 +117,34 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
-| App dock, desktops, window snap / saved layouts, display setups | ☑️ Hyprland IPC (events; Lua and classic dispatch syntax). KDE: desktops over KWin D-Bus, snap via KWin shortcuts, `kscreen-doctor` (no window list) | — | — |
+| App dock, desktops, window snap / saved layouts, display setups | ☑️ per desktop, see [Linux desktops](#linux-desktops) | — | — |
 | Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil | — | — |
 | Power / focus profiles, keep awake | ✅ power-profiles-daemon, logind + ScreenSaver inhibitors | — | — |
 | Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | — |
+
+### Linux desktops
+
+The backend is picked once at start (`mira_platform::desktop::detect`, from
+`HYPRLAND_INSTANCE_SIGNATURE`, a Sway / i3 IPC socket — `$SWAYSOCK`,
+`$I3SOCK` or found in `$XDG_RUNTIME_DIR` — `XDG_CURRENT_DESKTOP`,
+`KDE_SESSION_VERSION`, `WAYLAND_DISPLAY` vs `DISPLAY`) and sits behind the
+same platform functions. The gallery offers only what `desktop::abilities()`
+says works; the admin panel's Desktop page lists `desktop::support()`.
+
+| | Windows / focus / workspaces | Snap, layouts | Displays | Soundboard hotkeys | Presence extras | Screenshot |
+|---|---|---|---|---|---|---|
+| Hyprland | IPC + event socket | dispatchers | monitor rules | runtime binds | DPMS from IPC | grim |
+| Sway | IPC (`get_tree`, subscribe) | floating + resize (maximize = fullscreen) | `output` commands | runtime `bindsym` (re-added after reload; config never edited) | `power` of outputs | grim |
+| i3 (X11) | IPC | same | xrandr | — | xset | maim / scrot |
+| KDE Plasma 6 (and 5) | a KWin script loaded at start reports windows to Mira over D-Bus; one-shot scripts for operations; desktops over KWin D-Bus | script (KWin shortcuts as fallback) | kscreen-doctor | kglobalaccel ("Mira" component) | ScreenSaver, ext-idle-notify | spectacle / portal |
+| GNOME | the optional "Mira window bridge" Shell extension (`crates/mira-platform/gnome-extension/`, installed from the admin panel on request only) | extension | read-only (DisplayConfig) | custom shortcuts via gsettings, only when switched on | org.gnome.ScreenSaver, Mutter IdleMonitor, PowerSaveMode | portal / gnome-screenshot |
+| X11 (XFCE, Cinnamon, MATE…) | EWMH: wmctrl, `xprop -root -spy` (events) | wmctrl, xdotool | xrandr | — (bind `mirad sound <clip>` yourself) | xprintidle, xset | maim / scrot / import |
+| other Wayland | — | — | — | — | ext-idle-notify | grim / portal |
+
+Clipboard history: `wl-paste --watch`, or `clipnotify` + `xclip` on X11 and
+GNOME (no data-control protocol there; works through XWayland). Lock and
+sleep everywhere: logind `LockedHint` / `PrepareForSleep` and the session's
+screensaver `ActiveChanged` (freedesktop, GNOME, Cinnamon, MATE, XFCE).
 
 ### Audio extras (Linux)
 

@@ -1,3 +1,8 @@
+//! Focused app, window list and focusing, per desktop: Hyprland's sockets
+//! (below), Sway / i3 IPC (`sway.rs`), a KWin script (`kwin.rs`), the
+//! GNOME Shell extension (`gnome.rs`) or EWMH tools on X11 (`x11.rs`).
+
+use crate::desktop::Compositor;
 use mira_proto::FocusInfo;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,15 +17,31 @@ pub(crate) fn hypr_dir() -> Option<PathBuf> {
     Some(PathBuf::from(runtime).join("hypr").join(sig))
 }
 
-/// Bumped when a window opens, closes or changes title (Hyprland's
-/// events), so window-list readers needn't poll `j/clients`.
+fn compositor() -> Compositor {
+    super::session::compositor()
+}
+
+/// This desktop tells when windows / workspaces change (so readers needn't
+/// poll).
+fn has_events() -> bool {
+    match compositor() {
+        Compositor::Hyprland => hypr_dir().is_some(),
+        Compositor::Sway | Compositor::I3 => super::session::ipc_socket().is_some(),
+        Compositor::Kde | Compositor::Gnome => true,
+        Compositor::X11 => crate::desktop::which("xprop") && crate::desktop::which("wmctrl"),
+        Compositor::Wayland | Compositor::Other => false,
+    }
+}
+
+/// Bumped when a window opens, closes or changes title (the desktop's
+/// events), so window-list readers needn't poll.
 static WINDOWS: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
 
 pub fn window_changes() -> Option<watch::Receiver<u64>> {
-    hypr_dir().map(|_| WINDOWS.subscribe())
+    has_events().then(|| WINDOWS.subscribe())
 }
 
-fn windows_changed() {
+pub(crate) fn windows_changed() {
     WINDOWS.send_modify(|n| *n = n.wrapping_add(1));
 }
 
@@ -29,11 +50,30 @@ fn windows_changed() {
 static DESKTOP: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
 
 pub fn desktop_changes() -> Option<watch::Receiver<u64>> {
-    hypr_dir().map(|_| DESKTOP.subscribe())
+    has_events().then(|| DESKTOP.subscribe())
 }
 
-fn desktop_changed() {
+pub(crate) fn desktop_changed() {
     DESKTOP.send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// Bumped when Sway reloads its config (runtime binds are gone).
+static SWAY_RELOADS: std::sync::LazyLock<watch::Sender<u64>> = std::sync::LazyLock::new(|| watch::Sender::new(0));
+
+pub fn sway_reloads() -> Option<watch::Receiver<u64>> {
+    (compositor() == Compositor::Sway).then(|| SWAY_RELOADS.subscribe())
+}
+
+/// Runs a future to completion from sync code (D-Bus backends), on a
+/// helper thread so it works on and off the runtime's threads. None
+/// without a runtime.
+pub(crate) fn block<F>(f: F) -> Option<F::Output>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    let h = tokio::runtime::Handle::try_current().ok()?;
+    std::thread::scope(|s| s.spawn(|| h.block_on(f)).join().ok())
 }
 
 /// Hyprland events that change the window list, focus or workspaces.
@@ -72,11 +112,41 @@ pub fn hypr_command(cmd: &str) -> Option<String> {
     hypr_request(cmd)
 }
 
+/// Follows the focused app (and feeds the change counters) for as long as
+/// anyone listens.
 pub async fn run(tx: watch::Sender<Option<FocusInfo>>) {
-    let Some(dir) = hypr_dir() else {
-        info!("focused-app tracking: only Hyprland is supported on Linux so far");
-        return;
-    };
+    let c = compositor();
+    info!(desktop = c.name(), "desktop backend");
+    match c {
+        Compositor::Hyprland => run_hyprland(tx).await,
+        Compositor::Sway | Compositor::I3 => loop {
+            let bump = |ch: super::sway::Change| match ch {
+                super::sway::Change::Windows => windows_changed(),
+                super::sway::Change::Desktop => desktop_changed(),
+                super::sway::Change::Reload => SWAY_RELOADS.send_modify(|n| *n = n.wrapping_add(1)),
+            };
+            let ok = super::sway::follow(&tx, bump).await;
+            if tx.is_closed() {
+                return;
+            }
+            // Gone (sway restarting, or not up yet): look again.
+            tokio::time::sleep(Duration::from_secs(if ok { 2 } else { 10 })).await;
+        },
+        Compositor::Kde => super::kwin::run(tx).await,
+        Compositor::Gnome => super::gnome::run(tx).await,
+        Compositor::X11 if crate::desktop::which("xprop") => loop {
+            let ok = super::x11::follow(&tx).await;
+            if tx.is_closed() || !ok {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        },
+        _ => info!("focused-app tracking isn't available on this desktop"),
+    }
+}
+
+async fn run_hyprland(tx: watch::Sender<Option<FocusInfo>>) {
+    let Some(dir) = hypr_dir() else { return };
     loop {
         // Current window first, then follow events.
         if let Some(f) = active_window(&dir).await {
@@ -142,9 +212,27 @@ fn parent_of(pid: u32) -> Option<u32> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The first of `pid` and its parents (up to 16 levels) that `has_window`.
+pub(crate) fn window_owner(pid: u32, has_window: impl Fn(u32) -> bool, parent: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let mut p = Some(pid);
+    for _ in 0..16 {
+        let cur = p.filter(|&x| x > 1)?;
+        if has_window(cur) {
+            return Some(cur);
+        }
+        p = parent(cur);
+    }
+    None
+}
+
 /// Focuses the window of `pid` or of its nearest parent that owns one
 /// (e.g. the terminal a CLI runs in).
 pub fn focus_process(pid: u32) -> bool {
+    if compositor() != Compositor::Hyprland {
+        let wins = crate::desktop::windows();
+        let Some(owner) = window_owner(pid, |p| wins.iter().any(|w| w.pid == p), parent_of) else { return false };
+        return wins.iter().find(|w| w.pid == owner).is_some_and(|w| focus_id(&w.id));
+    }
     if hypr_dir().is_none() {
         return false;
     }
@@ -213,6 +301,9 @@ pub(crate) fn hypr_request(cmd: &str) -> Option<String> {
 }
 
 pub fn windows() -> Vec<crate::focus::Window> {
+    if compositor() != Compositor::Hyprland {
+        return crate::desktop::windows().into_iter().map(|w| crate::focus::Window { id: w.id, app: w.app, title: w.title }).collect();
+    }
     let Some(reply) = hypr_request("j/clients") else {
         return Vec::new();
     };
@@ -232,6 +323,9 @@ pub fn windows() -> Vec<crate::focus::Window> {
 }
 
 pub fn active_id() -> Option<String> {
+    if compositor() != Compositor::Hyprland {
+        return crate::desktop::windows().into_iter().find(|w| w.focused).map(|w| w.id);
+    }
     let v: serde_json::Value = serde_json::from_str(&hypr_request("j/activewindow")?).ok()?;
     v["address"].as_str().map(String::from)
 }
@@ -243,6 +337,15 @@ pub(crate) fn valid_address(id: &str) -> bool {
 }
 
 pub fn focus_id(id: &str) -> bool {
+    use crate::desktop::WinOp;
+    match compositor() {
+        Compositor::Hyprland => {}
+        Compositor::Sway | Compositor::I3 => return super::sway::window_op(Some(id), WinOp::Focus).is_ok(),
+        Compositor::X11 => return super::x11::focus_id(id),
+        Compositor::Kde => return block(super::kwin::window_op(id, &WinOp::Focus, None)).is_some_and(|r| r.is_ok()),
+        Compositor::Gnome => return block(super::gnome::window_op(Some(id), WinOp::Focus)).is_some_and(|r| r.is_ok()),
+        Compositor::Wayland | Compositor::Other => return false,
+    }
     if !valid_address(id) {
         return false;
     }
@@ -257,6 +360,20 @@ mod tests {
         assert!(!super::valid_address("0x"));
         assert!(!super::valid_address("0x12,workspace 3"));
         assert!(!super::valid_address("12"));
+    }
+
+    #[test]
+    fn window_owner_walks_up_to_a_window() {
+        // 300 (a CLI) → 200 (shell) → 100 (terminal, has the window).
+        let parent = |p: u32| match p {
+            300 => Some(200),
+            200 => Some(100),
+            100 => Some(1),
+            _ => None,
+        };
+        assert_eq!(super::window_owner(300, |p| p == 100, parent), Some(100));
+        assert_eq!(super::window_owner(300, |p| p == 300, parent), Some(300));
+        assert_eq!(super::window_owner(300, |_| false, parent), None);
     }
 
     #[test]

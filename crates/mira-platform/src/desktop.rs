@@ -6,11 +6,15 @@
 //! - **Hyprland** (first): everything, over its IPC sockets; events from
 //!   the event socket (no polling). Hyprland 0.55+ Lua configs and the
 //!   classic syntax are both spoken.
-//! - **KDE Plasma**: virtual desktops over KWin's D-Bus API (with change
-//!   signals), quick tiling / maximize / close of the *focused* window via
-//!   KWin's global shortcuts, monitor setups with `kscreen-doctor`. No
-//!   window list (KWin only exposes one to scripts).
-//! - **Others** (GNOME…): clipboard and screenshots only.
+//! - **Sway / i3**: their IPC socket (tree, workspaces, outputs, commands,
+//!   event subscription).
+//! - **KDE Plasma**: a KWin script Mira loads reports the window list;
+//!   virtual desktops over KWin's D-Bus API, `kscreen-doctor` for monitors.
+//! - **GNOME**: Mutter's D-Bus API; windows and workspaces only with the
+//!   optional Mira Shell extension.
+//! - **X11** (XFCE, Cinnamon…): EWMH through wmctrl / xprop / xdotool /
+//!   xrandr, each feature only where its tool is installed.
+//! - **Other Wayland**: clipboard and screenshots only.
 //!
 //! Other OSes: not supported yet (everything reports so).
 
@@ -21,8 +25,18 @@ use tokio::sync::watch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compositor {
     Hyprland,
+    /// Sway: its i3-style IPC socket.
+    Sway,
+    /// i3 (X11): the same IPC as Sway (but no runtime binds).
+    I3,
     Kde,
     Gnome,
+    /// Another Wayland compositor (river, labwc, niri, Wayfire, COSMIC…):
+    /// only what works on every Wayland desktop.
+    Wayland,
+    /// An X11 desktop (XFCE, Cinnamon, MATE, LXQt, Openbox…): EWMH through
+    /// `wmctrl` / `xprop` / `xdotool` where they're installed.
+    X11,
     Other,
 }
 
@@ -30,26 +44,89 @@ impl Compositor {
     pub fn name(self) -> &'static str {
         match self {
             Compositor::Hyprland => "Hyprland",
+            Compositor::Sway => "Sway",
+            Compositor::I3 => "i3",
             Compositor::Kde => "KDE Plasma",
             Compositor::Gnome => "GNOME",
+            Compositor::Wayland => "Wayland (other)",
+            Compositor::X11 => "X11",
             Compositor::Other => "other",
         }
     }
+
+    /// Short id for the admin panel ("hyprland", "sway", "x11"…).
+    pub fn id(self) -> &'static str {
+        match self {
+            Compositor::Hyprland => "hyprland",
+            Compositor::Sway => "sway",
+            Compositor::I3 => "i3",
+            Compositor::Kde => "kde",
+            Compositor::Gnome => "gnome",
+            Compositor::Wayland => "wayland",
+            Compositor::X11 => "x11",
+            Compositor::Other => "other",
+        }
+    }
+
+    /// Speaks the i3 / Sway IPC.
+    pub fn is_sway_ipc(self) -> bool {
+        matches!(self, Compositor::Sway | Compositor::I3)
+    }
 }
 
-/// The desktop this session runs (from the environment).
-pub fn compositor() -> Compositor {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        return Compositor::Hyprland;
-    }
-    let de = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase();
-    if de.split(':').any(|d| d == "KDE") || std::env::var_os("KDE_FULL_SESSION").is_some() {
+/// What the session's environment says, for [detect].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionEnv {
+    /// `HYPRLAND_INSTANCE_SIGNATURE` is set.
+    pub hyprland: bool,
+    /// A live Sway IPC socket (`$SWAYSOCK`, or found in the runtime dir).
+    pub sway_socket: bool,
+    /// A live i3 IPC socket (`$I3SOCK`, or found in the runtime dir).
+    pub i3_socket: bool,
+    /// `XDG_CURRENT_DESKTOP` (else `XDG_SESSION_DESKTOP`).
+    pub desktop: String,
+    /// `KDE_FULL_SESSION` or `KDE_SESSION_VERSION` is set.
+    pub kde: bool,
+    /// `WAYLAND_DISPLAY` is set (or a Wayland socket was found).
+    pub wayland: bool,
+    /// `DISPLAY` is set.
+    pub x11: bool,
+}
+
+/// Which backend runs this session. The order matters: Hyprland and Sway
+/// set `DISPLAY` too (XWayland), and Plasma / GNOME have their own D-Bus
+/// APIs on Wayland and X11 alike.
+pub fn detect(env: &SessionEnv) -> Compositor {
+    let de = env.desktop.to_uppercase();
+    let has = |name: &str| de.split([':', ';']).any(|d| d.trim() == name);
+    if env.hyprland {
+        Compositor::Hyprland
+    } else if env.sway_socket && env.wayland {
+        Compositor::Sway
+    } else if has("KDE") || env.kde {
         Compositor::Kde
-    } else if de.split(':').any(|d| d == "GNOME") {
+    } else if (has("GNOME") || has("GNOME-CLASSIC")) && !has("BUDGIE") {
+        // Ubuntu ("ubuntu:GNOME"), Pop ("pop:GNOME"), Flashback ("GNOME-Flashback:GNOME").
         Compositor::Gnome
+    } else if has("SWAY") && env.wayland {
+        Compositor::Sway
+    } else if env.i3_socket || (has("I3") && !env.wayland) {
+        Compositor::I3
+    } else if env.wayland {
+        Compositor::Wayland
+    } else if env.x11 {
+        Compositor::X11
     } else {
         Compositor::Other
     }
+}
+
+/// The desktop this session runs (from the environment; looked up once).
+pub fn compositor() -> Compositor {
+    #[cfg(target_os = "linux")]
+    return crate::linux::session::compositor();
+    #[cfg(not(target_os = "linux"))]
+    Compositor::Other
 }
 
 /// A top-level window, with what the dock shows.
@@ -287,7 +364,7 @@ fn trim_float(v: f32) -> String {
 }
 
 /// What can be done here, for the admin panel and the gallery.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Abilities {
     pub window_list: bool,
     pub spaces: bool,
@@ -296,21 +373,224 @@ pub struct Abilities {
     /// Saved multi-window layouts.
     pub layouts: bool,
     pub display_setups: bool,
+    /// "Back into the tiling layout" / float toggles (tiling desktops).
+    pub tiling: bool,
+    /// The focused app is followed (screens that follow the app, rules).
+    pub focus_tracking: bool,
+    pub screenshot: bool,
+    pub screenshot_window: bool,
+    /// Clipboard history (text copied on the PC, as it happens).
+    pub clipboard_watch: bool,
+    /// Soundboard hotkeys can be bound here (GNOME: when allowed).
+    pub hotkeys: bool,
 }
 
+/// What the desktop can do right now. KDE's and GNOME's window features
+/// turn on once the KWin script / the GNOME extension answer.
 pub fn abilities() -> Abilities {
-    let tool = |t: &str| crate::desktop::which(t);
-    match compositor() {
-        Compositor::Hyprland => Abilities { window_list: true, spaces: true, snap: true, layouts: true, display_setups: true },
-        Compositor::Kde => Abilities {
-            window_list: false,
-            spaces: true,
-            snap: true,
-            layouts: false,
-            display_setups: tool("kscreen-doctor"),
-        },
-        _ => Abilities::default(),
+    #[cfg(target_os = "linux")]
+    return linux_abilities(compositor(), &which);
+    #[cfg(not(target_os = "linux"))]
+    Abilities::default()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_abilities(c: Compositor, has: &dyn Fn(&str) -> bool) -> Abilities {
+    use crate::linux::{gnome, kwin, session};
+    let shot = |w: Shot| crate::linux::desktop::shot_tool(c, w, has).is_some();
+    let base = Abilities {
+        screenshot: shot(Shot::Screen),
+        screenshot_window: shot(Shot::Window),
+        clipboard_watch: crate::linux::clip::can_watch(c, has),
+        hotkeys: crate::hotkeys::host() != crate::hotkeys::Host::None,
+        ..Default::default()
+    };
+    match c {
+        Compositor::Hyprland => Abilities { window_list: true, spaces: true, snap: true, layouts: true, display_setups: true, tiling: true, focus_tracking: true, ..base },
+        Compositor::Sway | Compositor::I3 => {
+            let ipc = session::ipc_socket().is_some();
+            Abilities {
+                window_list: ipc,
+                spaces: ipc,
+                snap: ipc,
+                layouts: ipc,
+                display_setups: if c == Compositor::Sway { ipc } else { has("xrandr") },
+                tiling: ipc,
+                focus_tracking: ipc,
+                ..base
+            }
+        }
+        Compositor::Kde => {
+            let script = kwin::live();
+            Abilities { window_list: script, spaces: true, snap: true, layouts: script, display_setups: has("kscreen-doctor"), focus_tracking: script, ..base }
+        }
+        Compositor::Gnome => {
+            let ext = gnome::extension_live();
+            Abilities { window_list: ext, spaces: ext, snap: ext, layouts: ext, focus_tracking: ext, ..base }
+        }
+        Compositor::X11 => {
+            let wm = has("wmctrl");
+            Abilities { window_list: wm, spaces: wm, snap: wm, layouts: wm, display_setups: has("xrandr"), focus_tracking: wm && has("xprop"), ..base }
+        }
+        Compositor::Wayland | Compositor::Other => base,
     }
+}
+
+/// The optional GNOME Shell extension that shares windows and workspaces.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GnomeExtension {
+    pub uuid: &'static str,
+    /// In the user's extensions folder.
+    pub installed: bool,
+    /// Loaded and answering.
+    pub live: bool,
+}
+
+/// Its state on GNOME; None elsewhere.
+pub fn gnome_extension() -> Option<GnomeExtension> {
+    #[cfg(target_os = "linux")]
+    if compositor() == Compositor::Gnome {
+        use crate::linux::gnome;
+        return Some(GnomeExtension { uuid: gnome::EXT_UUID, installed: gnome::extension_installed(), live: gnome::extension_live() });
+    }
+    None
+}
+
+/// Installs and switches on the extension (only on the user's request,
+/// from the admin panel). Returns what happens next, for the user.
+pub async fn install_gnome_extension() -> Result<String> {
+    #[cfg(target_os = "linux")]
+    if compositor() == Compositor::Gnome {
+        return crate::linux::gnome::install_extension().await;
+    }
+    Err(PlatformError::Unsupported("the GNOME extension outside GNOME"))
+}
+
+/// Switches the extension off and removes it.
+pub async fn remove_gnome_extension() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if compositor() == Compositor::Gnome {
+        return crate::linux::gnome::remove_extension().await;
+    }
+    Err(PlatformError::Unsupported("the GNOME extension outside GNOME"))
+}
+
+/// One line of the admin panel's "what works here" list.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Support {
+    pub feature: &'static str,
+    pub ok: bool,
+    /// How it's done, or what's missing.
+    pub note: String,
+}
+
+/// What works on this desktop and how, or what it would need.
+pub fn support() -> Vec<Support> {
+    #[cfg(target_os = "linux")]
+    return linux_support();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_support() -> Vec<Support> {
+    let notes = linux_notes(compositor());
+    let ab = abilities();
+    let row = |feature, ok: bool, yes: &str, no: &str| Support { feature, ok, note: if ok { yes.to_string() } else { no.to_string() } };
+    vec![
+        row("Window list & app dock", ab.window_list, &notes.windows, &notes.windows_missing),
+        row("Focused app (screens follow it, rules)", ab.focus_tracking, &notes.windows, &notes.windows_missing),
+        row("Workspaces", ab.spaces, &notes.spaces, &notes.windows_missing),
+        row("Window snapping", ab.snap, &notes.snap, &notes.windows_missing),
+        row("Saved window layouts", ab.layouts, &notes.windows, &notes.windows_missing),
+        row("Display setups", ab.display_setups, &notes.displays, "Not on this desktop"),
+        row("Screenshots", ab.screenshot, &notes.screenshot, "Install grim (Wayland), spectacle, maim or scrot"),
+        row("Clipboard history", ab.clipboard_watch, &notes.clipboard, &notes.clipboard_missing),
+        row("Soundboard hotkeys", ab.hotkeys, &notes.hotkeys, "Bind `mirad sound <clip>` in your desktop's shortcut settings"),
+        row("Sleep with the PC (lock, idle, displays)", true, &notes.presence, ""),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Notes {
+    windows: String,
+    windows_missing: String,
+    spaces: String,
+    snap: String,
+    displays: String,
+    screenshot: String,
+    clipboard: String,
+    clipboard_missing: String,
+    hotkeys: String,
+    presence: String,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_notes(c: Compositor) -> Notes {
+    let s = |x: &str| x.to_string();
+    let shot = crate::linux::desktop::shot_tool(c, Shot::Screen, which).map(|t| format!("{t:?}").to_lowercase()).unwrap_or_default();
+    let shot = if shot == "portal" { s("the desktop's screenshot portal") } else { shot };
+    let mut n = Notes {
+        screenshot: shot,
+        clipboard: if which("wl-paste") && c != Compositor::Gnome { s("wl-clipboard") } else { s("clipnotify + xclip") },
+        clipboard_missing: match c {
+            Compositor::Gnome => s("GNOME has no clipboard watch for other apps: install clipnotify and xclip (works through XWayland)"),
+            Compositor::X11 | Compositor::I3 => s("Install clipnotify and xclip"),
+            _ => s("Install wl-clipboard"),
+        },
+        presence: s("logind and the session's screensaver"),
+        ..Default::default()
+    };
+    match c {
+        Compositor::Hyprland => {
+            n.windows = s("Hyprland IPC");
+            n.spaces = n.windows.clone();
+            n.snap = n.windows.clone();
+            n.displays = s("Hyprland monitor rules (until a config reload)");
+            n.hotkeys = s("runtime Hyprland binds");
+            n.presence = s("logind, hypridle / hyprlock, Hyprland DPMS, ext-idle-notify");
+        }
+        Compositor::Sway | Compositor::I3 => {
+            n.windows = s("Sway / i3 IPC");
+            n.windows_missing = s("The IPC socket wasn't found ($SWAYSOCK / $I3SOCK)");
+            n.spaces = n.windows.clone();
+            n.snap = s("floating and resizing over IPC (Maximize is fullscreen)");
+            n.displays = if c == Compositor::Sway { s("`output` commands (until a config reload)") } else { s("xrandr") };
+            n.hotkeys = s("runtime bindsym (until a config reload; your config file isn't touched)");
+            n.presence = s("logind, swaylock / i3lock, output power, ext-idle-notify");
+        }
+        Compositor::Kde => {
+            n.windows = s("a KWin script Mira loads at start (nothing saved)");
+            n.windows_missing = s("KWin scripting didn't answer; snapping still works on the focused window");
+            n.spaces = s("KWin virtual desktops (D-Bus)");
+            n.snap = s("KWin script, or KWin's own shortcuts");
+            n.displays = s("kscreen-doctor");
+            n.hotkeys = s("KDE global shortcuts (kglobalaccel, shown under \"Mira\")");
+            n.presence = s("logind, org.freedesktop.ScreenSaver, ext-idle-notify");
+        }
+        Compositor::Gnome => {
+            n.windows = s("the Mira window bridge GNOME extension");
+            n.windows_missing = s("Needs the Mira window bridge extension (install it below)");
+            n.spaces = n.windows.clone();
+            n.snap = n.windows.clone();
+            n.hotkeys = s("GNOME custom shortcuts, once switched on in Audio (they stay in GNOME Settings)");
+            n.presence = s("logind, org.gnome.ScreenSaver, Mutter idle monitor and display power");
+        }
+        Compositor::X11 => {
+            n.windows = s("EWMH (wmctrl, xprop)");
+            n.windows_missing = s("Install wmctrl (and xprop, xdotool)");
+            n.spaces = s("wmctrl");
+            n.snap = s("wmctrl");
+            n.displays = s("xrandr");
+            n.presence = s("logind, the screensaver's D-Bus API, xprintidle, xset (DPMS)");
+        }
+        Compositor::Wayland | Compositor::Other => {
+            n.windows_missing = s("This compositor shares no window list with other apps");
+            n.presence = s("logind, the session's screensaver, ext-idle-notify");
+        }
+    }
+    n
 }
 
 /// Is `tool` on the PATH?

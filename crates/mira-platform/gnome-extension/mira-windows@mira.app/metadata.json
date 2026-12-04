@@ -1,0 +1,7 @@
+{
+  "uuid": "mira-windows@mira.app",
+  "name": "Mira window bridge",
+  "description": "Lets the Mira desktop daemon list, focus and arrange windows and switch workspaces (GNOME Shell keeps these from other apps). It only answers on your own session bus and changes nothing until Mira asks.",
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "version": 1
+}

@@ -260,27 +260,35 @@ async fn idle_hint(c: &Connection, session: &str, secs: u32) -> bool {
 
 // ---- ScreenSaver ---------------------------------------------------------------
 
+/// Screensaver D-Bus APIs (bus name = interface) and their paths; each
+/// sends `ActiveChanged(bool)` when the lock comes and goes.
+const SAVERS: &[(&str, &str)] = &[
+    ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+    ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+    ("org.cinnamon.ScreenSaver", "/org/cinnamon/ScreenSaver"),
+    ("org.mate.ScreenSaver", "/org/mate/ScreenSaver"),
+    ("org.xfce.ScreenSaver", "/org/xfce/ScreenSaver"),
+];
+
 async fn screensaver(sh: Arc<Shared>) {
     let Ok(c) = Connection::session().await else { return };
     let rule = MatchRule::builder().msg_type(zbus::message::Type::Signal).member("ActiveChanged").map(|b| b.build());
     let Ok(rule) = rule else { return };
     let Ok(mut s) = MessageStream::for_match_rule(rule, &c, Some(8)).await else { return };
-    let now = c
-        .call_method(
-            Some("org.freedesktop.ScreenSaver"),
-            "/org/freedesktop/ScreenSaver",
-            Some("org.freedesktop.ScreenSaver"),
-            "GetActive",
-            &(),
-        )
-        .await
-        .ok()
-        .and_then(|r| r.body().deserialize::<bool>().ok())
-        .unwrap_or(false);
+    // Whichever the desktop runs: the freedesktop one (KDE, XFCE…) or its
+    // own (GNOME, Cinnamon, MATE).
+    let mut now = false;
+    for (name, path) in SAVERS {
+        let active = c.call_method(Some(*name), *path, Some(*name), "GetActive", &()).await.ok().and_then(|r| r.body().deserialize::<bool>().ok());
+        if let Some(a) = active {
+            now = a;
+            break;
+        }
+    }
     sh.update(|r| r.saver = now);
     while let Some(Ok(m)) = s.next().await {
         let h = m.header();
-        let ours = h.interface().is_some_and(|i| i.as_str() == "org.freedesktop.ScreenSaver" || i.as_str() == "org.gnome.ScreenSaver");
+        let ours = h.interface().is_some_and(|i| SAVERS.iter().any(|(n, _)| *n == i.as_str()));
         if !ours {
             continue;
         }
@@ -295,7 +303,7 @@ async fn screensaver(sh: Arc<Shared>) {
 // ---- polled: displays, lockers ---------------------------------------------------
 
 /// Screen lockers that run as their own process (`/proc/*/comm`).
-const LOCKERS: &[&str] = &["hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock", "xsecurelock"];
+const LOCKERS: &[&str] = &["hyprlock", "swaylock", "gtklock", "waylock", "i3lock", "slock", "xsecurelock", "kscreenlocker_g"];
 
 fn locker_running() -> bool {
     let Ok(rd) = std::fs::read_dir("/proc") else { return false };
@@ -337,21 +345,71 @@ pub(crate) fn sysfs_all_off(root: &Path) -> Option<bool> {
     any.then_some(true)
 }
 
+/// Displays off, from the desktop when it says (Hyprland, Sway, X11's
+/// DPMS), else from the DRM connectors. GNOME's comes from Mutter (async,
+/// in [poll]).
 fn displays_off() -> bool {
+    use crate::desktop::Compositor;
+    let c = super::session::compositor();
     if crate::linux::focus::hypr_dir().is_some()
         && let Some(off) = crate::linux::focus::hypr_request("j/monitors").and_then(|j| hypr_all_off(&j))
     {
         return off;
     }
-    sysfs_all_off(Path::new("/sys/class/drm")).unwrap_or(false)
+    let from_desktop = match c {
+        Compositor::Sway => super::sway::displays_off(),
+        Compositor::I3 | Compositor::X11 if crate::desktop::which("xset") => super::x11::displays_off(),
+        _ => None,
+    };
+    from_desktop.or_else(|| sysfs_all_off(Path::new("/sys/class/drm"))).unwrap_or(false)
+}
+
+/// Input idle without the compositor's idle events: milliseconds since
+/// the last input from Mutter (GNOME) or the XScreenSaver extension
+/// (`xprintidle`, X11). None where neither answers.
+async fn idle_ms(session: &mut Option<Connection>) -> Option<u64> {
+    use crate::desktop::Compositor;
+    match super::session::compositor() {
+        Compositor::Gnome => {
+            if session.is_none() {
+                *session = Connection::session().await.ok();
+            }
+            super::gnome::idle_ms(session.as_ref()?).await
+        }
+        Compositor::X11 | Compositor::I3 if crate::desktop::which("xprintidle") => tokio::task::spawn_blocking(super::x11::idle_ms).await.ok().flatten(),
+        _ => None,
+    }
+}
+
+/// (idle, short idle) from an idle time and the asked-for seconds.
+pub(crate) fn idle_from_ms(ms: u64, secs: u32) -> (bool, bool) {
+    (secs > 0 && ms >= secs as u64 * 1000, ms >= SHORT_IDLE_MS as u64)
 }
 
 async fn poll(sh: Arc<Shared>) {
     let mut sys: Option<(Connection, String)> = None;
+    let mut session: Option<Connection> = None;
+    let gnome = super::session::compositor() == crate::desktop::Compositor::Gnome;
     loop {
-        let (off, locker) = tokio::task::spawn_blocking(|| (displays_off(), locker_running())).await.unwrap_or_default();
+        let (mut off, locker) = tokio::task::spawn_blocking(|| (displays_off(), locker_running())).await.unwrap_or_default();
+        if gnome {
+            if session.is_none() {
+                session = Connection::session().await.ok();
+            }
+            if let Some(c) = &session
+                && let Some(o) = super::gnome::power_save_mode(c).await.and_then(super::gnome::displays_off_from)
+            {
+                off = o;
+            }
+        }
+        let secs = sh.idle_secs.load(Ordering::Relaxed);
+        let mut short = None;
         let hint = if sh.idle_events.load(Ordering::Relaxed) {
             false
+        } else if let Some(ms) = idle_ms(&mut session).await {
+            let (idle, s) = idle_from_ms(ms, secs);
+            short = Some(s);
+            idle
         } else {
             if sys.is_none()
                 && let Ok(c) = Connection::system().await
@@ -360,7 +418,7 @@ async fn poll(sh: Arc<Shared>) {
                 sys = Some((c, s));
             }
             match &sys {
-                Some((c, s)) => idle_hint(c, s, sh.idle_secs.load(Ordering::Relaxed)).await,
+                Some((c, s)) => idle_hint(c, s, secs).await,
                 None => false,
             }
         };
@@ -368,6 +426,9 @@ async fn poll(sh: Arc<Shared>) {
             r.display_off = off;
             r.locker = locker;
             r.idle_hint = hint;
+            if let Some(s) = short {
+                r.short_idle = s;
+            }
         });
         let raw = sh.raw();
         let busy = raw.worth_polling() || !sh.idle_events.load(Ordering::Relaxed);
@@ -586,6 +647,21 @@ mod tests {
         assert!(r.signals().locked);
         r = Raw { idle_hint: true, ..Default::default() };
         assert!(r.signals().idle && !r.signals().locked);
+    }
+
+    #[test]
+    fn idle_from_an_idle_time() {
+        // GNOME / X11 without idle events: Mutter's or xprintidle's milliseconds.
+        assert_eq!(idle_from_ms(5_000, 600), (false, false));
+        assert_eq!(idle_from_ms(31_000, 600), (false, true));
+        assert_eq!(idle_from_ms(600_000, 600), (true, true));
+        assert_eq!(idle_from_ms(10_000_000, 0), (false, true)); // 0 = never idle
+    }
+
+    #[test]
+    fn every_screensaver_api_is_known() {
+        assert!(SAVERS.iter().any(|(n, _)| *n == "org.gnome.ScreenSaver"));
+        assert!(SAVERS.iter().all(|(n, p)| p.trim_start_matches('/').replace('/', ".") == *n));
     }
 
     #[test]
