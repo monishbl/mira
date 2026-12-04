@@ -26,7 +26,12 @@
 			time: 'At a time of day',
 			notification: 'A desktop notification arrives'
 		}],
-		['Phone', { phone_connected: 'A phone connects', phone_disconnected: 'A phone disconnects' }],
+		['Phone', {
+			phone_connected: 'A phone connects',
+			phone_disconnected: 'A phone disconnects',
+			phone_battery: 'The phone battery reaches a level',
+			phone_charging: 'The phone is plugged in / unplugged'
+		}],
 		['Streaming & calls', {
 			obs_recording: 'OBS recording starts/stops',
 			obs_streaming: 'OBS stream starts/stops',
@@ -52,6 +57,8 @@
 		app_closed: { type: 'app_closed', app: '' },
 		phone_connected: { type: 'phone_connected' },
 		phone_disconnected: { type: 'phone_disconnected' },
+		phone_battery: { type: 'phone_battery', below: 20 },
+		phone_charging: { type: 'phone_charging', on: true },
 		time: { type: 'time', at: '09:00', days: [] },
 		webhook: { type: 'webhook', name: '', secret: null },
 		notification: { type: 'notification', app: '', contains: '' },
@@ -198,6 +205,15 @@
 					oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; r.trigger.payload = v === '' ? null : v; dirty = true; }} />
 			{:else if r.trigger.type === 'obs_recording' || r.trigger.type === 'obs_streaming'}
 				<select bind:value={r.trigger.on}><option value={true}>starts</option><option value={false}>stops</option></select>
+			{:else if r.trigger.type === 'phone_battery'}
+				<select value={r.trigger.above != null ? 'above' : 'below'}
+					onchange={(e) => { const lvl = (r.trigger.below ?? r.trigger.above ?? 20) as number; r.trigger = (e.currentTarget as HTMLSelectElement).value === 'above' ? { type: 'phone_battery', above: lvl } : { type: 'phone_battery', below: lvl }; dirty = true; }}>
+					<option value="below">falls to (unplugged)</option><option value="above">charges up to</option>
+				</select>
+				<input type="number" min="1" max="100" value={(r.trigger.below ?? r.trigger.above ?? 20) as number}
+					oninput={(e) => { const v = Math.max(1, Math.min(100, Number((e.currentTarget as HTMLInputElement).value) || 0)); if (r.trigger.above != null) r.trigger.above = v; else r.trigger.below = v; dirty = true; }} /> %
+			{:else if r.trigger.type === 'phone_charging'}
+				<select bind:value={r.trigger.on}><option value={true}>plugged in</option><option value={false}>unplugged</option></select>
 			{:else if r.trigger.type === 'discord_voice'}
 				<select bind:value={r.trigger.joined}><option value={true}>joined</option><option value={false}>left</option></select>
 			{:else if r.trigger.type === 'task'}

@@ -253,6 +253,22 @@ pub(crate) async fn move_sink_input(index: u32, sink: &str) -> Result<()> {
     pactl(&["move-sink-input", &index.to_string(), sink]).await.map(|_| ())
 }
 
+/// Moves recording stream (source output) `index` to input `source`.
+pub(crate) async fn move_source_output(index: u32, source: &str) -> Result<()> {
+    if let Some(p) = pulse() {
+        match p.move_source_output(index, source).await {
+            Ok(()) => return Ok(()),
+            Err(e) => debug!(%e, "native move failed; trying pactl"),
+        }
+    }
+    pactl(&["move-source-output", &index.to_string(), source]).await.map(|_| ())
+}
+
+/// The default output and input names (`out:`/`in:` without the prefix).
+pub(crate) async fn default_names() -> Result<(String, String)> {
+    defaults().await
+}
+
 /// One playback stream's volume (every channel), 1.0 = 100%.
 pub(crate) async fn set_sink_input_volume(index: u32, volume: f32) -> Result<()> {
     let n = (volume.clamp(0.0, 1.5) * 100.0).round() as i32;

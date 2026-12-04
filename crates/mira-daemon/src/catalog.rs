@@ -133,6 +133,40 @@ pub fn items() -> Vec<Item> {
             4,
             tile("Mixer", None, TileKind::Mixer),
         ),
+        // Speakers and microphones (crate::audiodev): small = what's on now,
+        // tap to switch; bigger = both lists.
+        item(
+            "feed:audio:devices:4x4",
+            "Speakers & mics",
+            "Audio",
+            4,
+            4,
+            tile("Audio devices", None, TileKind::Feed { feed: crate::audiodev::FEED.into() }),
+        ),
+        item(
+            "feed:audio:devices:4x2",
+            "Speakers & mics (wide)",
+            "Audio",
+            4,
+            2,
+            tile("Audio devices", None, TileKind::Feed { feed: crate::audiodev::FEED.into() }),
+        ),
+        item(
+            "feed:audio:devices:2x2",
+            "Output & input (small)",
+            "Audio",
+            2,
+            2,
+            tile("Audio devices", None, TileKind::Feed { feed: crate::audiodev::FEED.into() }),
+        ),
+        item(
+            "feed:audio:devices:2x1",
+            "Output & input (pebble)",
+            "Audio",
+            2,
+            1,
+            tile("Audio devices", None, TileKind::Feed { feed: crate::audiodev::FEED.into() }),
+        ),
         // System
         item(
             "clock",
@@ -950,6 +984,8 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
             TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
             // PipeWire / PulseAudio virtual devices and stream moves.
             TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(target_os = "linux"),
+            // Default device switching: PipeWire / PulseAudio and Windows.
+            TileKind::Feed { feed } if feed == crate::audiodev::FEED => hub.audio.is_some() && cfg!(any(target_os = "linux", windows)),
             TileKind::NowPlaying => hub.media.is_some(),
             TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
             TileKind::MusicView { .. } => hub.media.is_some(),

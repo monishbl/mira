@@ -133,6 +133,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             if let ClientMsg::Hello { device_name: n, .. } = &msg {
                                 device_name = n.clone();
                             }
+                            if let ClientMsg::Vitals { battery, charging, .. } = &msg {
+                                crate::battery::report(&hub, &device_name, *battery, *charging);
+                            }
                             handle(&hub, &send, msg, &mut form, &mut media, &mut sent, peer).await;
                             if !had_form && form.is_some() {
                                 media.phone.get_or_insert_with(crate::dev::PhoneGuard::new);
@@ -163,6 +166,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     }
                     Event::Closed(reason) => {
                         info!(session = %id, ?reason, "phone session ended");
+                        crate::battery::disconnected(&device_name);
                         let _ = hub.events.send(crate::hub::HubEvent::PhoneDisconnected(device_name.clone()));
                         break;
                     }
@@ -475,6 +479,7 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::Vitals { battery, charging, rss_mb, path } => {
+            // (The battery itself goes to crate::battery; scripts/soak.py reads this line.)
             info!(battery, charging, rss_mb, path, "phone vitals");
         }
         ClientMsg::Logs { source, follow } => {
@@ -522,11 +527,23 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::SetDefaultAudio { target } => {
-            if let Some(a) = &hub.audio
-                && let Err(e) = a.set_default(&target).await
-            {
-                warn!(%e, "set default device failed");
-            }
+            // Like the device widget: what plays on the old one moves too
+            // (in the background: that waits a moment for PipeWire). Mira's
+            // own virtual devices aren't in its list: those are just set.
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                let res = if target.starts_with("out:mira_") || target.starts_with("in:mira_") {
+                    match &hub.audio {
+                        Some(a) => a.set_default(&target).await.map_err(|e| anyhow::anyhow!("{e}")),
+                        None => Ok(()),
+                    }
+                } else {
+                    crate::audiodev::switch_to(&hub, &target).await.map(|_| ())
+                };
+                if let Err(e) = res {
+                    warn!("set default device failed: {e:#}");
+                }
+            });
         }
         ClientMsg::Media(cmd) => {
             let res = match cmd {

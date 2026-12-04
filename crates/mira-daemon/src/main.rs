@@ -5,7 +5,9 @@ mod ai;
 mod aoa;
 mod apps;
 mod asks;
+mod audiodev;
 mod autostart;
+mod battery;
 mod catalog;
 mod config;
 mod desktop;
@@ -210,6 +212,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     meetings::spawn(hub.clone());
     desktop::spawn(hub.clone());
     sound::spawn(hub.clone());
+    audiodev::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     dev::spawn(hub.clone());

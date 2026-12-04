@@ -121,6 +121,9 @@ pub struct Integrations {
     /// Dev tools: project tasks, containers, systemd services.
     #[serde(default, skip_serializing_if = "crate::dev::DevCfg::is_empty")]
     pub dev: crate::dev::DevCfg,
+    /// Phone battery notices on the PC (see crate::battery).
+    #[serde(default, skip_serializing_if = "crate::battery::BatteryCfg::is_default")]
+    pub phone_battery: crate::battery::BatteryCfg,
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude
@@ -402,6 +405,19 @@ pub enum Trigger {
     Signal {
         name: String,
     },
+    /// The phone's battery crosses a level: falls to `below` (or under)
+    /// while unplugged, or climbs to `above` (or over). Set one of them.
+    PhoneBattery {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        above: Option<u8>,
+    },
+    /// The phone is plugged in (`on`) or unplugged (signals
+    /// `phone:charging` / `phone:unplugged`).
+    PhoneCharging {
+        on: bool,
+    },
 }
 
 /// Everything a tile can do. JSON: `{"type": "hotkey", "keys": "ctrl+shift+t"}`.
@@ -547,6 +563,13 @@ pub enum Action {
     RouteApp {
         app: String,
         output: String,
+    },
+    /// Makes an output or input the PC's default and moves what plays /
+    /// records on the old one over. `target`: `out:<name>` / `in:<name>`,
+    /// or a part of its name (`out:headset`, `in:yeti`), or `out:next` /
+    /// `in:next` to cycle (see crate::audiodev).
+    AudioDevice {
+        target: String,
     },
 }
 

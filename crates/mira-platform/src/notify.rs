@@ -7,6 +7,57 @@
 use mira_proto::PcNotification;
 use tokio::sync::mpsc;
 
+/// The app name Mira's own notifications carry (so they aren't mirrored
+/// back to the phones).
+pub const APP_NAME: &str = "Mira";
+
+/// Shows a desktop notification on the PC (Linux: the freedesktop
+/// notification service; Windows: a toast). Best effort: errors are logged
+/// at debug level only.
+pub async fn send(title: &str, body: &str) {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = linux::send(title, body).await {
+        tracing::debug!(%e, "desktop notification failed");
+    }
+    #[cfg(windows)]
+    {
+        let (t, b) = (title.to_string(), body.to_string());
+        let r = tokio::task::spawn_blocking(move || win::send(&t, &b)).await;
+        if let Ok(Err(e)) = r {
+            tracing::debug!(%e, "desktop notification failed");
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let _ = (title, body);
+}
+
+#[cfg(windows)]
+mod win {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    /// Toasts need a registered app id; an unpackaged program borrows
+    /// PowerShell's (shown as "Windows PowerShell"), as many tools do.
+    const AUMID: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    }
+
+    pub fn send(title: &str, body: &str) -> windows::core::Result<()> {
+        let xml = format!(
+            "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+            esc(title),
+            esc(body)
+        );
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
+    }
+}
+
 /// Notifications as they're posted. Ends if monitoring isn't possible.
 pub fn watch() -> mpsc::Receiver<PcNotification> {
     let (tx, rx) = mpsc::channel(64);
@@ -25,6 +76,20 @@ mod linux {
     use std::time::{SystemTime, UNIX_EPOCH};
     use tracing::{debug, info};
     use zbus::zvariant::OwnedValue;
+
+    pub async fn send(title: &str, body: &str) -> zbus::Result<()> {
+        let conn = zbus::Connection::session().await?;
+        let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        conn.call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "Notify",
+            &(super::APP_NAME, 0u32, "phone", title, body, Vec::<&str>::new(), hints, -1i32),
+        )
+        .await?;
+        Ok(())
+    }
 
     pub async fn run(tx: mpsc::Sender<PcNotification>) {
         let conn = match zbus::connection::Builder::session() {

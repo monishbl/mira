@@ -22,7 +22,10 @@ export type Status = {
 	version: string; host: string; os: string; config_path: string;
 	features: Record<string, boolean>;
 	sessions: { id: string; active: string | null; paths: PathInfo[]; unacked: number }[];
+	phone_battery?: PhoneBattery[];
 };
+export type PhoneBattery = { device: string; level: number; charging: boolean; connected: boolean; at: number };
+export type BatteryCfg = { notify: boolean; low: number[]; full: number };
 export type Action = Record<string, unknown> & { type: string };
 export type TileCfg = {
 	id: string; x: number; y: number; w?: number; h?: number; label?: string; icon?: string | null;

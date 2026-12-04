@@ -56,6 +56,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             post(set_weather).delete(clear_weather),
         )
         .route("/api/world-cities", axum::routing::put(put_world_cities))
+        .route("/api/phone-battery", get(get_phone_battery).put(put_phone_battery))
         .route(
             "/api/integrations/obs",
             get(obs_status).post(set_obs).delete(clear_obs),
@@ -193,6 +194,9 @@ async fn status(State(st): St) -> Json<serde_json::Value> {
         "config_path": st.hub.config_path.display().to_string(),
         "features": { "audio": st.hub.audio.is_some(), "media": st.hub.media.is_some() },
         "sessions": sessions,
+        // Phones' batteries (connected ones first); settings are config
+        // `integrations.phone_battery`.
+        "phone_battery": crate::battery::phones(),
     }))
 }
 
@@ -508,6 +512,28 @@ async fn put_world_cities(State(st): St, Json(cities): Json<Vec<String>>) -> Res
     let mut cfg = (**st.hub.config.borrow()).clone();
     cfg.integrations.world_cities = cities;
     match st.hub.replace_config(cfg) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// Phone battery notices (thresholds) and the phones' last reports.
+async fn get_phone_battery(State(st): St) -> Json<serde_json::Value> {
+    let cfg = st.hub.config.borrow().integrations.phone_battery.clone();
+    Json(json!({ "config": cfg, "phones": crate::battery::phones() }))
+}
+
+async fn put_phone_battery(State(st): St, Json(mut c): Json<crate::battery::BatteryCfg>) -> Response {
+    if c.low.iter().any(|l| *l > 100) || c.full > 100 {
+        return err(StatusCode::BAD_REQUEST, "levels are percentages (0–100)".to_string());
+    }
+    c.low.sort_unstable_by(|a, b| b.cmp(a));
+    c.low.dedup();
+    c.low.retain(|l| *l > 0);
+    match st.hub.update_config(|cfg| {
+        cfg.integrations.phone_battery = c;
+        true
+    }) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
