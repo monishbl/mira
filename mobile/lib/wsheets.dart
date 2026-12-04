@@ -1216,6 +1216,20 @@ class _SettingsState extends State<_Settings> {
                   sub: 'Lets Mira lock the screen (device admin, nothing else). Off: black, and Android’s screen timeout turns it off',
                   trailing: wSwitch(s.sleepAdmin, s.setSleepAdmin),
                 ),
+              // Android blocks an app from coming back to the front while
+              // the screen is off unless it may "display over other apps":
+              // without it an update in the dark leaves the link down and
+              // the phone can't wake itself when the PC is back.
+              if (s.sleepWithPc && !s.canReopen)
+                WRow(
+                  key: const ValueKey('sleep-reopen'),
+                  icon: Icons.open_in_new_rounded,
+                  iconColor: W.red,
+                  title: 'Let Mira come back by itself',
+                  sub: 'Needed to wake with the PC after an update or when Android closed it. Allow “Display over other apps”',
+                  chevron: true,
+                  onTap: s.allowReopen,
+                ),
             ],
           ),
           WGroup(
