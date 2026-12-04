@@ -345,6 +345,34 @@ fn stat(meta: &std::fs::Metadata) -> Stat {
     }
 }
 
+/// [stat] of the file at `path`, with its identity on every OS.
+fn stat_path(path: &Path) -> std::io::Result<Stat> {
+    #[cfg(windows)]
+    return stat_file(&File::open(path)?);
+    #[cfg(not(windows))]
+    std::fs::metadata(path).map(|m| stat(&m))
+}
+
+/// [stat] of an open file. Windows keeps a file's identity (volume serial,
+/// file index) out of `Metadata`: it's asked through the handle, so a log
+/// replaced by a rename is told apart from one that grew.
+fn stat_file(f: &File) -> std::io::Result<Stat> {
+    #[allow(unused_mut)]
+    let mut s = stat(&f.metadata()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+        let mut i = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: a valid handle, owned by `f`, for the length of the call.
+        if unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut i) }.is_ok() {
+            s.id = (u64::from(i.dwVolumeSerialNumber), (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow));
+        }
+    }
+    Ok(s)
+}
+
 fn is_jsonl(p: &Path) -> bool {
     p.extension().and_then(|x| x.to_str()) == Some("jsonl")
 }
@@ -825,9 +853,8 @@ impl Ai {
         let mut gone: HashSet<PathBuf> = HashSet::new();
         let mut todo: Vec<(Log, Stat)> = Vec::new();
         for log in logs {
-            match std::fs::metadata(&log.path) {
-                Ok(m) => {
-                    let s = stat(&m);
+            match stat_path(&log.path) {
+                Ok(s) => {
                     seen.insert(log.path.clone());
                     if s.mtime >= cutoff {
                         todo.push((log, s));
@@ -949,7 +976,7 @@ impl Ai {
                 let Ok(mut f) = File::open(&log.path) else {
                     return false;
                 };
-                let same = f.metadata().is_ok_and(|m| stat(&m).id == s.id);
+                let same = stat_file(&f).is_ok_and(|n| n.id == s.id);
                 if !same || !self.tail_matches(&mut f, done, &tail) {
                     return self.read_fresh(log, s);
                 }
@@ -972,8 +999,8 @@ impl Ai {
     fn read_fresh(&self, log: &Log, s: &Stat) -> bool {
         let mut st = FileState::new(&log.profile, log.sub, s.id);
         if let Ok(mut f) = File::open(&log.path) {
-            if let Ok(m) = f.metadata() {
-                (st.dev, st.ino) = stat(&m).id; // what is actually read
+            if let Ok(n) = stat_file(&f) {
+                (st.dev, st.ino) = n.id; // what is actually read
             }
             self.read_from(&mut f, 0, s, |chunk| lines_in(&mut st, chunk));
         }

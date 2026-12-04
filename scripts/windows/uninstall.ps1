@@ -13,8 +13,8 @@ if ($Machine) {
     if (Test-Path $dll) {
         Start-Process regsvr32.exe -ArgumentList "/u", "/s", "`"$dll`"" -Wait | Out-Null
     }
-    Get-NetFirewallRule -DisplayName "Mira (phones over Wi-Fi)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    # Copy this script out first: it lives in the folder being removed.
+    Get-NetFirewallRule -DisplayName "Mira (phones over Wi-Fi)", "Mira (not on public networks)" -ErrorAction SilentlyContinue |
+        Remove-NetFirewallRule
     Remove-Item -Recurse -Force $dest -ErrorAction SilentlyContinue
     if (Test-Path $dest) { Write-Warning "$dest is still in use (a camera app has the virtual camera open?); remove it after a restart" }
     exit 0

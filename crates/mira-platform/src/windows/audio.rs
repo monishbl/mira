@@ -238,7 +238,9 @@ fn read_state(en: &IMMDeviceEnumerator) -> Result<AudioState> {
         let inputs = devices(eCapture, "in")?;
 
         let mut apps: Vec<AudioStream> = Vec::new();
-        for (name, vol) in sessions(en)? {
+        // No default output (no speakers plugged in, a headless box):
+        // no app sessions, but the devices there are still count.
+        for (name, vol) in sessions(en).unwrap_or_default() {
             if apps.iter().any(|a| a.label == name) {
                 continue;
             }

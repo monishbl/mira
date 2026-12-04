@@ -437,6 +437,8 @@ fn wants_apps(hub: &Hub) -> bool {
 /// Running process names (lowercase) and how many of each.
 #[derive(Default)]
 struct Procs {
+    /// pid → name, so `/proc/<pid>/comm` is read once per process.
+    #[cfg(target_os = "linux")]
     names: std::collections::HashMap<u32, String>,
 }
 
@@ -465,9 +467,14 @@ impl Procs {
         counts
     }
 
+    /// Windows: one process snapshot (names come with it). macOS: none yet.
     #[cfg(not(target_os = "linux"))]
     fn scan(&mut self) -> std::collections::HashMap<String, usize> {
-        Default::default()
+        let mut counts = std::collections::HashMap::new();
+        for n in mira_platform::focus::process_names() {
+            *counts.entry(n).or_insert(0) += 1;
+        }
+        counts
     }
 }
 

@@ -5,6 +5,8 @@
 //!   mira-sim --usb ws://127.0.0.1:7701/link --lan ws://192.168.1.10:7701/link
 //!
 //! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit,
+//! `send <ClientMsg as JSON>`, `wait <ms>` (for scripts piped into stdin),
+//! `mic on|off`, `camera <file.h264> [w h fps]` / `camera off`,
 //! and for AI asks: `answer <id> <question>=<answer> || <question>=<answer>…` (the
 //! phone's answers to a question card), `skip <id>`.
 
@@ -165,6 +167,7 @@ async fn main() -> anyhow::Result<()> {
     // Stdin commands.
     let ctl_list = ctls.clone();
     let mic_stop = Arc::new(AtomicBool::new(true));
+    let cam_stop = Arc::new(AtomicBool::new(true));
     let cmd_session = session.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
@@ -267,6 +270,42 @@ async fn main() -> anyhow::Result<()> {
                         .await;
                     println!(">> mic stopped");
                 }
+                // Phone camera from an Annex-B H.264 file (one slice per
+                // frame, e.g. `ffmpeg -i in -c:v libx264 -bf 0
+                // -x264-params repeat-headers=1 -f h264 cam.h264`), looped.
+                ["camera", "off"] => {
+                    cam_stop.store(true, Ordering::SeqCst);
+                    let _ = cmd_session.send(encode(&ClientMsg::MediaClose { stream: mira_proto::STREAM_CAMERA })).await;
+                    println!(">> camera stopped");
+                }
+                ["camera", file, rest @ ..] => {
+                    let (w, h, fps) = match rest {
+                        [w, h, fps] => (w.parse().unwrap_or(1280), h.parse().unwrap_or(720), fps.parse().unwrap_or(30)),
+                        _ => (1280, 720, 30),
+                    };
+                    let units = match std::fs::read(file) {
+                        Ok(b) => access_units(&b),
+                        Err(e) => {
+                            println!("!! {file}: {e}");
+                            continue;
+                        }
+                    };
+                    let kind = mira_proto::MediaKind::Camera { width: w, height: h, fps };
+                    let _ = cmd_session.send(encode(&ClientMsg::MediaOpen { stream: mira_proto::STREAM_CAMERA, kind })).await;
+                    let (s, stop) = (cmd_session.clone(), cam_stop.clone());
+                    stop.store(false, Ordering::SeqCst);
+                    println!(">> camera streaming {} frames of {file}, looped", units.len());
+                    tokio::spawn(async move {
+                        let mut tick = tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps.max(1))));
+                        for au in units.iter().cycle() {
+                            if stop.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            tick.tick().await;
+                            s.send_datagram(mira_proto::STREAM_CAMERA, au.clone());
+                        }
+                    });
+                }
                 ["pcaudio", on] => {
                     let _ = cmd_session
                         .send(encode(&ClientMsg::PcAudio { on: *on == "on" }))
@@ -277,12 +316,26 @@ async fn main() -> anyhow::Result<()> {
                     Ok(s) => println!("{s:#?}"),
                     Err(e) => println!("{e}"),
                 },
+                // Any message the phone could send, as JSON, e.g.
+                // send {"System":{"cmd":"Lock"}}
+                ["send", ..] => {
+                    let json = line.trim_start().strip_prefix("send").unwrap_or_default().trim();
+                    match serde_json::from_str::<ClientMsg>(json) {
+                        Ok(m) => {
+                            let _ = cmd_session.send(encode(&m)).await;
+                            println!(">> sent {m:?}");
+                        }
+                        Err(e) => println!("!! not a ClientMsg: {e}"),
+                    }
+                }
+                // Scripts (stdin from a file): pause between commands.
+                ["wait", ms] => tokio::time::sleep(Duration::from_millis(ms.parse().unwrap_or(1000))).await,
                 ["quit"] => {
                     cmd_session.close().await;
                     std::process::exit(0);
                 }
                 [] => {}
-                _ => println!("commands: unplug|plug|hang|unhang <usb|lan>, stats, quit"),
+                _ => println!("commands: unplug|plug|hang|unhang <usb|lan>, send <ClientMsg JSON>, wait <ms>, stats, quit"),
             }
         }
     });
@@ -367,4 +420,34 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+}
+
+/// Splits Annex-B H.264 into access units: the parameter sets and SEI
+/// before a picture go with it, and every coded slice (NAL type 1 or 5)
+/// ends one (so the file must have one slice per frame).
+fn access_units(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i..i + 3] == [0, 0, 1] {
+            // A 4-byte start code's leading zero goes with it.
+            starts.push(if i > 0 && data[i - 1] == 0 { i - 1 } else { i });
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::new();
+    let mut from = None;
+    for (n, &s) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(data.len());
+        let head = if data[s..].starts_with(&[0, 0, 0, 1]) { s + 4 } else { s + 3 };
+        let kind = data.get(head).map_or(0, |b| b & 0x1f);
+        let first = *from.get_or_insert(s);
+        if kind == 1 || kind == 5 {
+            out.push(data[first..end].to_vec());
+            from = None;
+        }
+    }
+    out
 }

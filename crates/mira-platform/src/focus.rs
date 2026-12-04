@@ -49,6 +49,15 @@ pub fn parent_pid() -> Option<u32> {
     None
 }
 
+/// The name of every running process, lowercase ("chrome"), once per
+/// process. Windows only (Linux reads `/proc` itself); empty elsewhere.
+pub fn process_names() -> Vec<String> {
+    #[cfg(windows)]
+    return crate::windows::focus::process_names();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 /// A top-level window (for finding and focusing meeting apps).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Window {

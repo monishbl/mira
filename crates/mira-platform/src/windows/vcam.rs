@@ -25,7 +25,7 @@ use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Memory::{FILE_MAP_ALL_ACCESS, MapViewOfFile, OpenFileMappingW};
+use windows::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, OpenFileMappingW};
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::{GUID, HRESULT, Interface, PCWSTR, s, w};
 
@@ -435,6 +435,8 @@ impl Decoder {
 struct Shared {
     view: Option<*mut u8>,
     tried: Option<Instant>,
+    /// The section's there but can't be opened (said once).
+    refused: bool,
     /// Scratch frame, built here and copied in under the seqlock.
     frame: Vec<u8>,
 }
@@ -446,11 +448,22 @@ impl Shared {
         if self.view.is_none() && self.tried.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
             self.tried = Some(Instant::now());
             let name = wide(MAPPING);
+            // Read and write only: the source's descriptor gives signed-in
+            // users GRGW, so asking for all access (an unelevated mirad, the
+            // normal case) is refused and no frame would reach the camera.
+            let access = FILE_MAP_READ | FILE_MAP_WRITE;
             // SAFETY: NUL-terminated name; the handle stays open for the
             // process' life so the section outlives the source.
             unsafe {
-                if let Ok(h) = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, PCWSTR(name.as_ptr())) {
-                    let v = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, SIZE);
+                let opened = OpenFileMappingW(access.0, false, PCWSTR(name.as_ptr()));
+                if let Err(e) = &opened
+                    && e.code() != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
+                    && !std::mem::replace(&mut self.refused, true)
+                {
+                    tracing::warn!(%e, "can't open the camera's shared frame");
+                }
+                if let Ok(h) = opened {
+                    let v = MapViewOfFile(h, access, 0, 0, SIZE);
                     if v.Value.is_null() {
                         let _ = windows::Win32::Foundation::CloseHandle(h);
                     } else {

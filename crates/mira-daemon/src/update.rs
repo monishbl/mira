@@ -56,8 +56,9 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 async fn fetch(http: &crate::net::Net, url: &str) -> Result<Vec<u8>> {
-    if let Some(path) = url.strip_prefix("file://") {
-        return std::fs::read(path).with_context(|| format!("reading {path}"));
+    if url.starts_with("file://") {
+        let path = file_path(url).ok_or_else(|| anyhow!("{url} isn't a file on this PC"))?;
+        return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
     }
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!("update URLs must be https://, http:// or file://");
@@ -71,13 +72,30 @@ async fn fetch(http: &crate::net::Net, url: &str) -> Result<Vec<u8>> {
     Ok(r.bytes().await?.to_vec())
 }
 
-/// Resolves `rel` against the manifest URL's directory.
+/// The local file a `file://` URL names. On Windows that's
+/// `file:///C:/dir/latest.json` (or `file://host/share/…`, a UNC path); the
+/// loose `file://C:\dir\latest.json` people paste works too.
+fn file_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    if cfg!(windows) {
+        if rest.as_bytes().get(1) == Some(&b':') {
+            return Some(PathBuf::from(rest));
+        }
+        return crate::lyrics::file_of(url);
+    }
+    Some(PathBuf::from(rest))
+}
+
+/// Resolves `rel` against the manifest URL's directory (a Windows path in a
+/// `file://` URL may use backslashes).
 fn resolve(base: &str, rel: &str) -> String {
     if rel.contains("://") {
         return rel.to_string();
     }
-    match base.rfind('/') {
-        Some(i) => format!("{}/{}", &base[..i], rel),
+    let start = base.find("://").map_or(0, |i| i + 3);
+    let seps: &[char] = if base.starts_with("file://") { &['/', '\\'] } else { &['/'] };
+    match base[start..].rfind(seps) {
+        Some(i) => format!("{}/{}", &base[..start + i], rel),
         None => rel.to_string(),
     }
 }
@@ -244,6 +262,10 @@ mod tests {
             "file:///srv/mira/mirad"
         );
         assert_eq!(
+            resolve(r"file://C:\srv\mira\latest.json", "mirad.exe"),
+            r"file://C:\srv\mira/mirad.exe"
+        );
+        assert_eq!(
             resolve("https://x/latest.json", "https://cdn/y"),
             "https://cdn/y"
         );
@@ -268,6 +290,12 @@ mod tests {
         .await
         .unwrap();
         assert!(newer(&m.version, VERSION));
+        // A proper Windows file URL (file:///C:/dir/latest.json) too.
+        if cfg!(windows) {
+            let url = format!("file:///{}", dir.join("latest.json").display()).replace('\\', "/");
+            let m2 = check(&http, &url).await.unwrap();
+            assert_eq!(download_verified(&http, &m2.assets[&platform()]).await.unwrap(), b"hello");
+        }
         assert_eq!(
             download_verified(&http, &m.assets[&platform()])
                 .await
