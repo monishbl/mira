@@ -43,6 +43,14 @@ fn hotkey(keys: &str) -> Action {
     Action::Hotkey { keys: keys.into() }
 }
 
+/// A shortcut that uses Ctrl elsewhere and Cmd on a Mac ("ctrl+c" → "cmd+c").
+fn cmd_hotkey(keys: &str) -> Action {
+    match keys.strip_prefix("ctrl+") {
+        Some(rest) if cfg!(target_os = "macos") => hotkey(&format!("cmd+{rest}")),
+        _ => hotkey(keys),
+    }
+}
+
 /// A meeting button for whichever meeting is on.
 fn meeting(cmd: MeetingCmd) -> Action {
     Action::Meeting { cmd, app: None }
@@ -429,7 +437,7 @@ pub fn items() -> Vec<Item> {
             "Input",
             1,
             1,
-            button("Copy", "copy", hotkey("ctrl+c")),
+            button("Copy", "copy", cmd_hotkey("ctrl+c")),
         ),
         // Discord's own default keybinds (change them in the action builder
         // if you set global keybinds in Discord). Named "(keybind)" so they
@@ -441,7 +449,7 @@ pub fn items() -> Vec<Item> {
             "Discord",
             1,
             1,
-            button("Discord mute", "mic_off", hotkey("ctrl+shift+m")),
+            button("Discord mute", "mic_off", cmd_hotkey("ctrl+shift+m")),
         ),
         item(
             "discord_deafen",
@@ -449,7 +457,7 @@ pub fn items() -> Vec<Item> {
             "Discord",
             1,
             1,
-            button("Discord deafen", "headphones", hotkey("ctrl+shift+d")),
+            button("Discord deafen", "headphones", cmd_hotkey("ctrl+shift+d")),
         ),
         item(
             "paste",
@@ -457,7 +465,7 @@ pub fn items() -> Vec<Item> {
             "Input",
             1,
             1,
-            button("Paste", "paste", hotkey("ctrl+v")),
+            button("Paste", "paste", cmd_hotkey("ctrl+v")),
         ),
         item(
             "undo",
@@ -465,7 +473,7 @@ pub fn items() -> Vec<Item> {
             "Input",
             1,
             1,
-            button("Undo", "undo", hotkey("ctrl+z")),
+            button("Undo", "undo", cmd_hotkey("ctrl+z")),
         ),
         item(
             "screenshot",
@@ -473,7 +481,7 @@ pub fn items() -> Vec<Item> {
             "Input",
             1,
             1,
-            button("Screenshot", "screenshot", hotkey("printscreen")),
+            button("Screenshot", "screenshot", hotkey(if cfg!(target_os = "macos") { "cmd+shift+3" } else { "printscreen" })),
         ),
         // Time (run on the phone)
         item(
@@ -984,8 +992,8 @@ pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
             TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
             // PipeWire / PulseAudio virtual devices and stream moves.
             TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(target_os = "linux"),
-            // Default device switching: PipeWire / PulseAudio and Windows.
-            TileKind::Feed { feed } if feed == crate::audiodev::FEED => hub.audio.is_some() && cfg!(any(target_os = "linux", windows)),
+            // Default device switching: PipeWire / PulseAudio, Windows, CoreAudio.
+            TileKind::Feed { feed } if feed == crate::audiodev::FEED => hub.audio.is_some() && cfg!(any(target_os = "linux", windows, target_os = "macos")),
             TileKind::NowPlaying => hub.media.is_some(),
             TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
             TileKind::MusicView { .. } => hub.media.is_some(),

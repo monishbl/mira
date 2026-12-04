@@ -2,13 +2,27 @@ use crate::input::MouseButton;
 use crate::keys::Key;
 use crate::{PlatformError, Result};
 use core_graphics::event::{
-    CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
 pub struct CgInput {
     down: Option<MouseButton>,
+    /// Modifiers held through [`CgInput::key`]. Set on every key event:
+    /// apps read a shortcut's modifiers from the event's flags, which a
+    /// posted modifier key-down alone doesn't reliably set.
+    mods: CGEventFlags,
+}
+
+fn flag(k: Key) -> Option<CGEventFlags> {
+    Some(match k {
+        Key::Shift | Key::RShift => CGEventFlags::CGEventFlagShift,
+        Key::Ctrl | Key::RCtrl => CGEventFlags::CGEventFlagControl,
+        Key::Alt | Key::RAlt => CGEventFlags::CGEventFlagAlternate,
+        Key::Super => CGEventFlags::CGEventFlagCommand,
+        _ => return None,
+    })
 }
 
 fn source() -> Result<CGEventSource> {
@@ -127,7 +141,7 @@ fn code(k: Key) -> u16 {
 impl CgInput {
     pub fn new() -> Result<Self> {
         source()?;
-        Ok(Self { down: None })
+        Ok(Self { down: None, mods: CGEventFlags::CGEventFlagNull })
     }
 
     pub fn key(&mut self, key: Key, down: bool) -> Result<()> {
@@ -135,8 +149,12 @@ impl CgInput {
         if c == 0xFFFF {
             return Err(PlatformError::Unsupported("media keys on macOS"));
         }
+        if let Some(f) = flag(key) {
+            self.mods.set(f, down);
+        }
         let e = CGEvent::new_keyboard_event(source()?, c, down)
             .map_err(|_| PlatformError::Other("key event".into()))?;
+        e.set_flags(self.mods);
         e.post(CGEventTapLocation::HID);
         Ok(())
     }

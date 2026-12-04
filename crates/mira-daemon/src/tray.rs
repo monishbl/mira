@@ -2,19 +2,21 @@
 //! Linux: StatusNotifierItem over D-Bus (ksni), no GTK needed; shows up in
 //! Waybar, Quickshell, KDE, GNOME (with the AppIndicator extension).
 //! Windows: notification-area icon (tray-icon).
+//! macOS: menu-bar icon (tray-icon); the main thread pumps AppKit events
+//! for it while the daemon runs on another thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone)]
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 pub struct TrayInfo {
     pub admin_url: String,
     /// Number of connected phones, kept fresh by the daemon.
     pub phones: Arc<AtomicUsize>,
 }
 
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 impl TrayInfo {
     fn status_line(&self) -> String {
         match self.phones.load(Ordering::Relaxed) {
@@ -39,7 +41,7 @@ impl TrayInfo {
 }
 
 /// 32x32 rounded square with the Mira gradient, as RGBA.
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 fn icon_rgba() -> Vec<u8> {
     const N: i32 = 32;
     let (a, b) = ([0x5b, 0x5b, 0xd6], [0xc0, 0x84, 0xfc]);
@@ -63,6 +65,9 @@ fn icon_rgba() -> Vec<u8> {
 pub fn spawn(info: TrayInfo) {
     imp::spawn(info);
 }
+
+#[cfg(target_os = "macos")]
+pub use imp::run_daemon_with_menu_bar;
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -254,7 +259,118 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
+    use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+    use std::sync::mpsc;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIconBuilder};
+
+    /// Where [`spawn`] hands the tray to the main thread.
+    fn slot() -> &'static Mutex<Option<mpsc::Sender<TrayInfo>>> {
+        static S: OnceLock<Mutex<Option<mpsc::Sender<TrayInfo>>>> = OnceLock::new();
+        S.get_or_init(|| Mutex::new(None))
+    }
+
+    pub fn spawn(info: TrayInfo) {
+        match slot().lock().unwrap().as_ref() {
+            Some(tx) => {
+                let _ = tx.send(info);
+            }
+            None => tracing::debug!("menu bar icon: the main thread isn't pumping AppKit events"),
+        }
+    }
+
+    /// AppKit only runs on the main thread, so on macOS the daemon moves to
+    /// a thread of its own and the main thread shows the menu-bar icon (once
+    /// the daemon asks for it) and pumps its events. The process ends with
+    /// the daemon.
+    pub fn run_daemon_with_menu_bar(daemon: impl FnOnce() -> anyhow::Result<()> + Send + 'static) -> anyhow::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        *slot().lock().unwrap() = Some(tx);
+        let worker = std::thread::Builder::new().name("mira-daemon".into()).spawn(move || {
+            let r = daemon();
+            if let Err(e) = &r {
+                eprintln!("Error: {e:?}");
+            }
+            std::process::exit(if r.is_ok() { 0 } else { 1 });
+        })?;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(info) => {
+                    if let Err(e) = run(info) {
+                        tracing::warn!("menu bar icon unavailable: {e}");
+                    }
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if !worker.is_finished() => {}
+                Err(_) => break,
+            }
+        }
+        // No icon after all: just wait for the daemon (it exits the process).
+        let _ = worker.join();
+        Ok(())
+    }
+
+    fn run(info: TrayInfo) -> Result<(), Box<dyn std::error::Error>> {
+        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+        let app = NSApplication::sharedApplication(mtm);
+        // A menu-bar item only: no Dock icon, no app menu.
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        app.finishLaunching();
+
+        let status = MenuItem::new(info.status_line(), false, None);
+        let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
+        let open = MenuItem::new("Open admin panel", true, None);
+        let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
+        let quit = MenuItem::new("Quit Mira", true, None);
+        let menu = Menu::new();
+        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &open, &login, &PredefinedMenuItem::separator(), &quit])?;
+        let tray = TrayIconBuilder::new()
+            .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
+            .with_tooltip(info.tooltip())
+            .with_menu(Box::new(menu))
+            .build()?;
+
+        let mut refreshed = Instant::now();
+        loop {
+            // Wait up to half a second for an event (clicks on the icon,
+            // its menu), then hand it to AppKit.
+            let until = NSDate::dateWithTimeIntervalSinceNow(0.5);
+            // SAFETY: the main thread's NSApplication, a valid date and mode.
+            let ev = unsafe { app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), NSDefaultRunLoopMode, true) };
+            if let Some(ev) = ev {
+                app.sendEvent(&ev);
+            }
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if ev.id == *open.id() {
+                    let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *login.id() {
+                    let want = !crate::autostart::enabled();
+                    if let Err(e) = crate::autostart::set(want) {
+                        tracing::warn!("start at login: {e:#}");
+                    }
+                    login.set_checked(crate::autostart::enabled());
+                } else if ev.id == *quit.id() {
+                    std::process::exit(0);
+                }
+            }
+            if refreshed.elapsed() >= Duration::from_secs(2) {
+                refreshed = Instant::now();
+                status.set_text(info.status_line());
+                battery.set_text(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()));
+                let _ = tray.set_tooltip(Some(info.tooltip()));
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
     use super::*;
     pub fn spawn(_: TrayInfo) {}

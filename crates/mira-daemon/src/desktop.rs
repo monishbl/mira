@@ -687,7 +687,8 @@ async fn feed_tap(hub: &Arc<Hub>, tap: &str) -> anyhow::Result<()> {
         };
         let id: u64 = id.parse().context("bad clipboard item")?;
         let text = hub.desktop.inner().clip.iter().find(|c| c.0 == id).map(|c| c.1.clone()).ok_or_else(|| anyhow!("that item is gone"))?;
-        return copy_and_maybe_paste(hub, &text, paste.then_some("ctrl+v")).await;
+        let keys = if cfg!(target_os = "macos") { "cmd+v" } else { "ctrl+v" };
+        return copy_and_maybe_paste(hub, &text, paste.then_some(keys)).await;
     }
     if let Some(rest) = tap.strip_prefix("snip:") {
         let (paste, id) = match rest.strip_prefix("paste:") {
@@ -735,7 +736,8 @@ pub async fn run(hub: &Arc<Hub>, cmd: DesktopCmd) -> anyhow::Result<()> {
         DesktopCmd::Focus { id, on } => set_focus(hub, &cfg, &id, on).await?,
         DesktopCmd::Snippet { id, paste } => {
             let s = cfg.snippets.iter().find(|s| s.id == id).ok_or_else(|| anyhow!("no snippet `{id}`"))?;
-            let keys = if s.paste_keys.trim().is_empty() { "ctrl+v" } else { s.paste_keys.trim() };
+            let default = if cfg!(target_os = "macos") { "cmd+v" } else { "ctrl+v" };
+            let keys = if s.paste_keys.trim().is_empty() { default } else { s.paste_keys.trim() };
             copy_and_maybe_paste(hub, &s.text, paste.then_some(keys)).await?;
         }
         DesktopCmd::Screenshot { what } => {
@@ -1125,14 +1127,17 @@ pub mod admin {
         let ddc = power::ddc_setup();
         let s = hub.desktop.state.borrow().clone();
         let tool = |t: &str| pd::which(t);
+        let mac = cfg!(target_os = "macos");
         let in_i2c = std::process::Command::new("id").arg("-nG").output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|g| g == "i2c")).unwrap_or(false);
         Json(json!({
             "compositor": pd::compositor().name(),
             "abilities": { "window_list": ab.window_list, "spaces": ab.spaces, "snap": ab.snap, "layouts": ab.layouts, "display_setups": ab.display_setups },
             "tools": {
-                "wl_clipboard": tool("wl-copy") && tool("wl-paste"),
-                "grim": tool("grim"), "slurp": tool("slurp"), "spectacle": tool("spectacle"),
-                "rsvg_convert": tool("rsvg-convert"), "kscreen_doctor": tool("kscreen-doctor"),
+                // macOS has its clipboard (pbcopy, NSPasteboard), screenshots
+                // (screencapture) and app icons (sips) built in.
+                "wl_clipboard": mac || (tool("wl-copy") && tool("wl-paste")),
+                "grim": mac || tool("grim"), "slurp": tool("slurp"), "spectacle": tool("spectacle"),
+                "rsvg_convert": mac || tool("rsvg-convert"), "kscreen_doctor": tool("kscreen-doctor"),
                 "power_profiles": s.power.is_some(),
             },
             "ddc": { "ddcutil": ddc.ddcutil, "i2c_dev": ddc.i2c_dev, "i2c_access": ddc.i2c_access, "in_i2c_group": in_i2c },

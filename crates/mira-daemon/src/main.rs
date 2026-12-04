@@ -142,6 +142,10 @@ fn main() -> anyhow::Result<()> {
         hook::run(args.admin, mode);
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if !args.no_tray {
+        return tray::run_daemon_with_menu_bar(move || runtime().block_on(daemon(args)));
+    }
     runtime().block_on(daemon(args))
 }
 

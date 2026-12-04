@@ -1,5 +1,5 @@
 //! OS integration for Mira. Every module has one public API; the
-//! implementation is chosen per OS (Linux first, Windows next, macOS later).
+//! implementation is chosen per OS (Linux first, then Windows and macOS).
 
 pub mod audio;
 pub mod desktop;
@@ -21,7 +21,7 @@ pub mod stats;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod stub;
 #[cfg(windows)]
 mod windows;

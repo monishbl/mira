@@ -17,6 +17,19 @@ pub fn commands(cmd: SystemCmd) -> Vec<Vec<&'static str>> {
             SystemCmd::DndOn | SystemCmd::DndOff => vec![],
         };
     }
+    if cfg!(target_os = "macos") {
+        return match cmd {
+            // Normally done in-process (see [run]); this is the fallback.
+            SystemCmd::Lock => vec![vec!["osascript", "-e", r#"tell application "System Events" to keystroke "q" using {control down, command down}"#]],
+            SystemCmd::DisplayOff => vec![vec!["pmset", "displaysleepnow"]],
+            // Declaring user activity wakes the displays.
+            SystemCmd::DisplayOn => vec![vec!["caffeinate", "-u", "-t", "2"]],
+            // Focus modes have no API: Shortcuts the user made, if any
+            // (docs/TESTING-MACOS.md says how).
+            SystemCmd::DndOn => vec![vec!["shortcuts", "run", "Mira DND On"]],
+            SystemCmd::DndOff => vec![vec!["shortcuts", "run", "Mira DND Off"]],
+        };
+    }
     let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
     match cmd {
         // The session's own locker (hypridle/xss-lock/DE) handles the lock signal.
@@ -96,8 +109,10 @@ fn dnd_kick() -> &'static tokio::sync::Notify {
 /// events, so `dunstctl` is asked every 30 s, and right after Mira itself
 /// switches it.
 pub fn watch_dnd() -> tokio::sync::watch::Sender<Option<bool>> {
-    let tx = tokio::sync::watch::Sender::new(if cfg!(windows) { None } else { dnd_now() });
-    if !cfg!(windows) {
+    // Windows and macOS have no do-not-disturb state to read.
+    let readable = !cfg!(any(windows, target_os = "macos"));
+    let tx = tokio::sync::watch::Sender::new(if readable { dnd_now() } else { None });
+    if readable {
         let t = tx.clone();
         tokio::spawn(async move {
             let dir = tessera_focus().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
@@ -124,6 +139,16 @@ pub fn watch_dnd() -> tokio::sync::watch::Sender<Option<bool>> {
 
 pub fn run(cmd: SystemCmd) {
     tokio::spawn(async move {
+        if cfg!(target_os = "macos") && cmd == SystemCmd::Lock {
+            match mira_platform::power::lock_screen().await {
+                Ok(()) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    mira_platform::presence::recheck();
+                    return;
+                }
+                Err(e) => warn!(%e, "lock"),
+            }
+        }
         if matches!(cmd, SystemCmd::DndOn | SystemCmd::DndOff) && tessera_focus().is_some() {
             let on = cmd == SystemCmd::DndOn;
             let args: &[&str] = if on { &["call", "focus", "on", "dnd"] } else { &["call", "focus", "off"] };

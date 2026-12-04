@@ -1,6 +1,6 @@
 //! Raw PCM streams (s16le) to and from the system audio, for phone media on
-//! platforms without a command-line audio stack (Windows). Linux uses
-//! PipeWire tools from the daemon instead.
+//! platforms without a command-line audio stack (Windows; macOS playback).
+//! Linux uses PipeWire tools from the daemon instead.
 
 use crate::Result;
 
@@ -57,7 +57,11 @@ pub fn play_to(hint: &str, rate: u32, channels: u16) -> Result<Playback> {
     {
         crate::windows::pcm::play(hint, rate, channels)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac::pcm::play(hint, rate, channels)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (hint, rate, channels);
         Err(crate::PlatformError::Unsupported("PCM playback"))

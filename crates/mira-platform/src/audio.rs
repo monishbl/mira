@@ -13,7 +13,7 @@ pub struct Audio {
     #[cfg(windows)]
     imp: crate::windows::audio::Wasapi,
     #[cfg(target_os = "macos")]
-    imp: crate::mac::audio::AppleScriptAudio,
+    imp: crate::mac::audio::CoreAudio,
 }
 
 impl Audio {
@@ -28,7 +28,7 @@ impl Audio {
         });
         #[cfg(target_os = "macos")]
         return Ok(Self {
-            imp: crate::mac::audio::AppleScriptAudio::start().await?,
+            imp: crate::mac::audio::CoreAudio::start().await?,
         });
         #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         Err(crate::PlatformError::Unsupported("audio"))
@@ -45,9 +45,9 @@ impl Audio {
 
     /// Make `out:…` / `in:…` the default device.
     pub async fn set_default(&self, target: &str) -> Result<()> {
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         return self.imp.set_default(target).await;
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         Err(crate::PlatformError::Other(format!(
             "can't switch to `{target}` here"
         )))

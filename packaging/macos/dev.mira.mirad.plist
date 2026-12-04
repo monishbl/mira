@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Start at login. The same file `mirad autostart on` (or the admin panel's
+     "Start at login") writes; @MIRAD@ is the path to Mira.app/Contents/MacOS/mirad.
+     Install: copy to ~/Library/LaunchAgents/ and `launchctl load -w` it. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.mira.mirad</string>
+  <key>ProgramArguments</key><array><string>@MIRAD@</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>EnvironmentVariables</key><dict><key>MIRA_SUPERVISED</key><string>1</string></dict>
+</dict></plist>

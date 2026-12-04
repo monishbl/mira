@@ -134,6 +134,8 @@ mod imp {
     pub fn enable(exe: &str) -> Result<()> {
         let path = plist().context("no home directory")?;
         std::fs::create_dir_all(path.parent().unwrap())?;
+        // Same file as packaging/macos/dev.mira.mirad.plist.
+        let exe = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         std::fs::write(
             &path,
             format!(
@@ -144,6 +146,7 @@ mod imp {
   <key>ProgramArguments</key><array><string>{exe}</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
   <key>EnvironmentVariables</key><dict><key>MIRA_SUPERVISED</key><string>1</string></dict>
 </dict></plist>
 "#

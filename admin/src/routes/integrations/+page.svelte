@@ -457,6 +457,14 @@
 	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
 		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
 </section>
+{:else if os === 'macos'}
+<section class="card plugins">
+	<div class="row"><h2>Phone mic and camera on macOS</h2></div>
+	<p class="muted">The phone mic needs a virtual audio cable: install BlackHole 2ch (<code>brew install blackhole-2ch</code>, or existential.audio/blackhole). Mira plays the phone mic into BlackHole's output; in Zoom, Discord, OBS… pick <b>BlackHole 2ch</b> as the microphone. Leave empty to use the first device named “BlackHole…”.</p>
+	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
+		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
+	<p class="muted small">The phone camera can't be a Mac webcam yet: that needs a signed CoreMediaIO camera extension, which Mira doesn't ship. Sending PC audio to the phone isn't available on macOS either.</p>
+</section>
 {/if}
 
 <section class="card plugins">
