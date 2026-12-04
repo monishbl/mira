@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "mira-daemon"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "mira-link"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "axum",
  "bytes",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "mira-platform"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "bytes",
  "core-graphics",
@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "mira-proto"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "postcard",
  "serde",
@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "mira-sim"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3539,7 +3539,7 @@ dependencies = [
 
 [[package]]
 name = "rust_lib_mira"
-version = "1.18.2"
+version = "1.19.0"
 dependencies = [
  "flutter_rust_bridge",
  "mira-link",
