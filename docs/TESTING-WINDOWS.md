@@ -49,7 +49,33 @@ cd dist\mira-windows-*; powershell -ExecutionPolicy Bypass -File .\install.ps1
       the phone connects over USB; unplugging moves to Wi-Fi.
 - [ ] No console windows flash while adb is polled (every 3 s).
 
-## 2. Sleep with the PC (presence)
+## 2. Phone camera → "Mira Phone Camera" (Windows 11)
+
+The media source DLL (`mira_vcam.dll`, CLSID
+`{5EF0CF6C-C484-469E-A12D-9C286D8797E6}`) runs inside the Frame Server
+service; mirad decodes the phone's H.264 (Windows' own decoder MFT) into
+NV12 1280×720 and hands frames over the shared section
+`Global\MiraPhoneCamera`. No driver, no signing; one elevated `regsvr32`.
+
+- [ ] `dumpbin /exports mira_vcam.dll` lists DllGetClassObject,
+      DllCanUnloadNow, DllRegisterServer, DllUnregisterServer.
+- [ ] `mirad vcam status` says it's ready (registered, Windows 11).
+- [ ] Phone camera on: phone shows "Mira Phone Camera"; mirad logs the
+      virtual camera registered.
+- [ ] Camera app, Teams/Zoom/Discord, OBS, a browser (webcam test page):
+      live, upright, portrait and landscape letterboxed, delay < ~300 ms.
+- [ ] Phone camera off: picture goes black within ~2 s, device stays
+      listed; on again: picture back without restarting the app. Quit
+      mirad: the device goes away.
+- [ ] Two apps open it at once.
+- [ ] DLL unregistered (`regsvr32 /u`): the phone gets the clear
+      "isn't installed" message.
+- [ ] Windows 10: mirad starts; the camera says it needs Windows 11.
+- [ ] `mirad vcam register` refuses a DLL under `%USERPROFILE%`.
+- [ ] Unplug USB mid-stream: picture recovers at the next key frame.
+- [ ] CPU of mirad and the Frame Server (svchost FrameServer) at 720p30.
+
+## 3. Sleep with the PC (presence)
 
 Turn "Sleep with the PC" on for the phone; watch `mirad` logs (`PC presence`).
 
@@ -63,7 +89,7 @@ Turn "Sleep with the PC" on for the phone; watch `mirad` logs (`PC presence`).
 - [ ] On a laptop with Modern Standby (S0ix): note whether `PBT_APMSUSPEND`
       arrives at all (it may not; displays-off still covers it).
 
-## 3. Power, brightness, system actions
+## 4. Power, brightness, system actions
 
 - [ ] Phone **Lock** → locks (LockWorkStation, no PowerShell window).
 - [ ] Phone **Display off** → screens off; **Display on** wakes them.
@@ -84,7 +110,7 @@ Turn "Sleep with the PC" on for the phone; watch `mirad` logs (`PC presence`).
 - [ ] Do not disturb: not available on Windows (no public API) — the tile
       should say so, not fail silently.
 
-## 4. Dev tools
+## 5. Dev tools
 
 - [ ] Dev → Services lists Windows services (name + display name, state).
       Status of a chosen one updates within ~5 s of `net stop/start` in an
@@ -103,7 +129,7 @@ Turn "Sleep with the PC" on for the phone; watch `mirad` logs (`PC presence`).
       (npm/pnpm are .cmd files); output streams; Stop kills the whole tree
       (node child gone in Task Manager).
 
-## 5. Claude Code
+## 6. Claude Code
 
 Claude Code on Windows runs hooks through Git Bash.
 
@@ -115,3 +141,26 @@ Claude Code on Windows runs hooks through Git Bash.
 - [ ] "Both" mode in Windows Terminal: phone first (no typing into the
       terminal; the status line says so). In WezTerm for Windows: the
       phone's answer is typed into Claude Code's box.
+
+## 7. Desktop widgets
+
+- [ ] Admin → Desktop shows "Windows" with every ability on.
+- [ ] App dock: the Alt+Tab windows (Store apps under their real names)
+      with icons; focus, close, minimize work; minimized show as hidden.
+- [ ] The list updates within ~0.5 s when a window opens, closes, retitles
+      or gains focus.
+- [ ] Snap left/right/quarters/maximize/center fit the work area exactly
+      at 100 %, 125 % and 150 % scaling on each monitor (no gaps from the
+      invisible borders). Capture a layout, re-apply it.
+- [ ] Virtual desktops: make three (Win+Ctrl+D), rename one; the feed
+      shows names and the active one; tap / next / previous switch.
+- [ ] A layout slot sending another app's window to a desktop says to use
+      Win+Tab (public API limit).
+- [ ] Display setups: capture, change resolution/rotation/position,
+      apply; disable and re-enable a second monitor.
+- [ ] Screenshots: whole screen across mixed-DPI monitors (full area),
+      focused window; Area opens Snipping Tool and the toast explains it
+      goes to the clipboard.
+- [ ] Clipboard: send emoji and non-Latin text from the phone, paste on the
+      PC; history updates on each copy; KeePassXC / 1Password copies are
+      left out.
