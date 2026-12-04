@@ -124,6 +124,8 @@ pub struct Hub {
     pub apk: watch::Sender<Option<Arc<crate::update::Apk>>>,
     /// The PC's do-not-disturb, kept fresh (None: no way to toggle it here).
     pub dnd: watch::Sender<Option<bool>>,
+    /// Is anyone at the PC (for phones that sleep with it; see presence.rs).
+    pub presence: watch::Sender<mira_proto::PcPresence>,
     /// Desktop widgets' state (power/focus profiles, brightness, keep awake).
     pub desktop: Arc<crate::desktop::Desktop>,
 }
@@ -282,6 +284,7 @@ impl Hub {
             events: tokio::sync::broadcast::channel(64).0,
             update: watch::Sender::new(None),
             dnd: crate::system::watch_dnd(),
+            presence: watch::Sender::new(Default::default()),
             apk: watch::Sender::new(None),
             desktop: Arc::new(crate::desktop::Desktop::new()),
         });

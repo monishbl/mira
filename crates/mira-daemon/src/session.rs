@@ -47,6 +47,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut discord_rx = hub.discord.state.subscribe();
     let mut meeting_rx = hub.meeting.subscribe();
     let mut dnd_rx = hub.dnd.subscribe();
+    let mut presence_rx = hub.presence.subscribe();
+    presence_rx.borrow_and_update(); // sent with the Hello's answer
     let mut apk_rx = hub.apk.subscribe();
     apk_rx.borrow_and_update(); // offered after Hello
     let mut ha_rx = hub.ha.entities.subscribe();
@@ -198,6 +200,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             Ok(()) = dnd_rx.changed() => {
                 let on = *dnd_rx.borrow_and_update();
                 send(ServerMsg::Dnd { on }).await;
+            }
+            Ok(()) = presence_rx.changed() => {
+                let state = *presence_rx.borrow_and_update();
+                send(ServerMsg::Presence { state }).await;
             }
             Ok(()) = obs_rx.changed() => {
                 obs_rx.borrow_and_update();
@@ -428,6 +434,10 @@ async fn handle<F, Fut>(
                 device_name,
                 platform, app_version, device_form, "device hello"
             );
+            // Before the Welcome: a phone that hears none by then knows
+            // this PC doesn't say (an older one) and counts it as active.
+            let state = *hub.presence.borrow();
+            send(ServerMsg::Presence { state }).await;
             send(ServerMsg::Welcome {
                 daemon_version: env!("CARGO_PKG_VERSION").into(),
                 host: crate::hostname(),

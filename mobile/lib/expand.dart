@@ -52,6 +52,10 @@ final saverState = ValueNotifier<bool>(false);
 /// the screensaver in place (an event counter, so it can't get stuck).
 final saverRequest = ValueNotifier<int>(0);
 
+/// Bump to wake the screensaver as a touch would (the PC is back after
+/// "sleep with the PC").
+final saverDismiss = ValueNotifier<int>(0);
+
 /// Home is fully covered by an expanded view: it can skip rebuilding.
 final homeFrozen = ValueNotifier<bool>(false);
 
@@ -355,6 +359,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         expandedSource.value = widget.source;
     });
     saverRequest.addListener(_onSaverRequest);
+    saverDismiss.addListener(_onSaverDismiss);
     // A card leaves Home visible behind it, dimmed.
     _p.addListener(
       () => homeOut.value =
@@ -375,6 +380,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   @override
   void dispose() {
     saverRequest.removeListener(_onSaverRequest);
+    saverDismiss.removeListener(_onSaverDismiss);
     if (_saver) {
       saverOn = false;
       saverNight.value = false;
@@ -499,6 +505,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       _saver = true;
     });
     _startSaver();
+  }
+
+  void _onSaverDismiss() {
+    if (_saver && !_closing && mounted) _wake();
   }
 
   void _wake() {

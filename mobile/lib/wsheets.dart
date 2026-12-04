@@ -1197,6 +1197,25 @@ class _SettingsState extends State<_Settings> {
                 sub: 'Shows a quiet notification',
                 trailing: wSwitch(s.stayConnected, s.setStayConnected),
               ),
+              WRow(
+                key: const ValueKey('sleep-with-pc'),
+                icon: Icons.bedtime_off_rounded,
+                iconColor: W.indigo,
+                title: 'Sleep with the PC',
+                sub: s.stayConnected
+                    ? 'Screen off while the PC is locked, asleep or idle; on again when you’re back'
+                    : 'Needs “Stay connected with the screen off”',
+                trailing: wSwitch(s.sleepWithPc, s.setSleepWithPc),
+              ),
+              if (s.sleepWithPc)
+                WRow(
+                  key: const ValueKey('sleep-at-once'),
+                  icon: Icons.lock_clock_rounded,
+                  iconColor: W.orange,
+                  title: 'Turn off at once',
+                  sub: 'Lets Mira lock the screen (device admin, nothing else). Off: black, and Android’s screen timeout turns it off',
+                  trailing: wSwitch(s.sleepAdmin, s.setSleepAdmin),
+                ),
             ],
           ),
           WGroup(

@@ -2,7 +2,14 @@
 	import { onMount } from 'svelte';
 
 	type Device = { key: string; name: string; added: number; last_seen: number; connected: boolean };
-	type Info = { devices: Device[]; pairing: { code: string; expires_in: number } | null; pc_key: string; lan_urls: string[] };
+	type Info = {
+		devices: Device[];
+		pairing: { code: string; expires_in: number } | null;
+		pc_key: string;
+		lan_urls: string[];
+		presence?: string;
+		phone_sleep_idle_min?: number;
+	};
 
 	let info = $state<Info | null>(null);
 	let err = $state('');
@@ -31,6 +38,30 @@
 	};
 	const fp = (k: string) => k.slice(0, 16).match(/.{4}/g)!.join(' ');
 	const act = (p: Promise<unknown>) => p.then(load).catch((e) => (err = e.message));
+
+	// "Sleep with the PC": minutes without keyboard/mouse input before
+	// phones go dark (0 = idle never counts; lock, displays off and
+	// suspend still do). Stored in config.integrations.
+	const idleChoices = [0, 2, 5, 10, 15, 30, 60];
+	let sleepMsg = $state('');
+	async function setIdle(min: number) {
+		try {
+			const c = await call('GET', '/api/config');
+			c.integrations = { ...(c.integrations ?? {}), phone_sleep_idle_min: min };
+			await call('PUT', '/api/config', c);
+			sleepMsg = min === 0 ? 'Idle no longer counts.' : `Phones sleep after ${min} min without input.`;
+			load();
+		} catch (e) {
+			err = (e as Error).message;
+		}
+	}
+	const presenceText: Record<string, string> = {
+		Active: 'someone is at the PC',
+		Locked: 'locked',
+		DisplayOff: 'displays off',
+		Sleeping: 'going to sleep',
+		Idle: 'idle'
+	};
 </script>
 
 <h1>Devices</h1>
@@ -72,6 +103,27 @@
 				This PC's key: <code>{fp(info.pc_key)}…</code>
 			</p>
 		</section>
+
+		<section class="card">
+			<div class="row">
+				<h2>Sleep with the PC</h2>
+				<span class="grow"></span>
+				{#if info.presence}<span class="badge" class:off={info.presence !== 'Active'}>{presenceText[info.presence] ?? info.presence}</span>{/if}
+			</div>
+			<p class="muted">
+				Phones with <b>Settings → Display → Sleep with the PC</b> on turn their screen off while this PC is locked, its displays are off,
+				it sleeps, or nobody has touched its keyboard or mouse for a while; and back on when you're back.
+			</p>
+			<label class="idle">
+				No input for
+				<select value={info.phone_sleep_idle_min ?? 10} onchange={(e) => setIdle(Number((e.currentTarget as HTMLSelectElement).value))}>
+					{#each idleChoices as m (m)}
+						<option value={m}>{m === 0 ? 'never (idle doesn’t count)' : `${m} min`}</option>
+					{/each}
+				</select>
+			</label>
+			{#if sleepMsg}<p class="muted small">{sleepMsg}</p>{/if}
+		</section>
 	</div>
 {/if}
 
@@ -82,5 +134,6 @@
 	.name { font: inherit; font-weight: 600; border: 1px solid transparent; background: transparent; color: var(--text); padding: 2px 4px; border-radius: 6px; width: 100%; }
 	.name:hover, .name:focus { border-color: var(--line); }
 	.small { font-size: 12px; }
+	.idle { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 	.code { font: 700 44px/1.1 ui-monospace, monospace; letter-spacing: 0.08em; margin: 12px 0; }
 </style>

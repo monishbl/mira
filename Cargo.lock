@@ -2672,6 +2672,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-misc",
  "windows",
  "zbus",

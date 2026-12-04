@@ -29,6 +29,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Optional: lets Mira reopen itself after an update (asked from the update card) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+    <!-- Sleep with the PC: Mira turns the screen back on when the PC is back
+         (a wake lock that wakes the screen; Android 14 asks apps to declare it) -->
+    <uses-permission android:name="android.permission.TURN_SCREEN_ON"/>
     <application
         android:label="Mira"
         android:name="${applicationName}"
@@ -71,6 +74,19 @@
         <receiver android:name=".Updated" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <!-- Optional (Settings → Display → Turn off at once): lock the screen
+             the moment the PC is locked or asleep. Its only policy is force-lock. -->
+        <receiver
+            android:name=".ScreenAdmin"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
         <!-- flutter_foreground_task: keeps the link alive in the background -->

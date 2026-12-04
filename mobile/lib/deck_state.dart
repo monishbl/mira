@@ -8,9 +8,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show ImageProvider, MemoryImage, ResizeImage, ResizeImagePolicy;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'background.dart';
 import 'media.dart';
+import 'pc_sleep.dart';
 import 'debug_borders.dart';
 import 'feedback.dart';
 import 'theme.dart';
@@ -743,7 +745,11 @@ class DeckState extends ChangeNotifier {
   /// carries the link, or is about to because USB went down. Re-checked on
   /// every change; sent only when it differs.
   ({bool cpu, bool wifi}) get wantedLocks => (
-    cpu: phoneMedia.mic || phoneMedia.camera || phoneMedia.pcAudio || agentAsks.isNotEmpty,
+    cpu: phoneMedia.mic || phoneMedia.camera || phoneMedia.pcAudio || agentAsks.isNotEmpty ||
+        // Dark for the PC: awake enough to hear it come back (the screen is
+        // off, so only the lock keeps the link's timers running). With no
+        // PC at all, only on the charger.
+        (pcDark.value && (path != LinkPath.offline || _charging)),
     wifi: path == LinkPath.wifi || (wifiUp && !usbUp),
   );
   ({bool cpu, bool wifi})? _locksSent;
@@ -763,10 +769,107 @@ class DeckState extends ChangeNotifier {
   }
 
   /// Screensaver: the backlight dims to [saverBrightness] (less again at
-  /// [night]); off = back to the system's.
+  /// [night]); off = back to the system's. Dark for the PC: stays at 0.
   void saverBacklight(bool on, {bool night = false}) => _native
-      .invokeMethod('brightness', {'level': on ? saverLevel(night: night) : -1.0})
+      .invokeMethod('brightness', {'level': pcDark.value ? 0.0 : (on ? saverLevel(night: night) : -1.0)})
       .catchError((_) => null);
+
+  // ---- sleep with the PC (Settings → Display) ----
+
+  /// When to go dark (see pc_sleep.dart).
+  final pcSleep = PcSleep();
+
+  /// The screen is dark for the PC right now (Home draws black over
+  /// everything; the phone's own screen timeout, or the device admin's
+  /// lock, turns it off).
+  final pcDark = ValueNotifier<bool>(false);
+
+  /// The setting: the screen goes off while nobody's at the PC.
+  bool sleepWithPc = true;
+
+  /// Mira may lock the screen at once (device admin granted), else Android
+  /// turns it off after its own screen timeout.
+  bool sleepAdmin = false;
+
+  /// On the charger (asked when the screen goes dark).
+  bool _charging = false;
+  Timer? _sleepTimer;
+
+  /// The clock "sleep with the PC" counts its grace with (tests set it).
+  @visibleForTesting
+  DateTime Function() sleepClock = DateTime.now;
+
+  /// Tests: what would be asked of the phone (dark?, wake the screen?).
+  @visibleForTesting
+  void Function(bool dark, bool wake)? onPcDark;
+
+  /// Why the screen is (or would be) dark: 'Locked', 'DisplayOff',
+  /// 'Sleeping', 'Idle', 'offline'; null = someone's at the PC.
+  String? get pcAway => pcSleep.reason(sleepClock());
+
+  Future<void> setSleepWithPc(bool on) async {
+    sleepWithPc = on;
+    await _prefs?.setBool('sleep_with_pc', on);
+    _evalSleep();
+    notifyListeners();
+  }
+
+  /// Asks Android whether Mira is a device admin (after the prompt, too).
+  Future<void> checkSleepAdmin() async {
+    if (pressSink != null) return;
+    final on = await _native.invokeMethod<bool>('adminActive').catchError((_) => false) ?? false;
+    if (on == sleepAdmin) return;
+    sleepAdmin = on;
+    notifyListeners();
+  }
+
+  /// On: Android's prompt to make Mira a device admin (only to lock the
+  /// screen); off: gives that up.
+  Future<void> setSleepAdmin(bool on) async {
+    if (pressSink != null) return;
+    await _native.invokeMethod(on ? 'askAdmin' : 'dropAdmin').catchError((_) => null);
+    await checkSleepAdmin();
+  }
+
+  /// You touched the dark screen: it stays on until the PC is back.
+  void wakeByHand() {
+    pcSleep.wakeByHand();
+    _evalSleep();
+    notifyListeners();
+  }
+
+  void _evalSleep() {
+    final now = sleepClock();
+    pcSleep.enabled = sleepWithPc && stayConnected;
+    final dark = pcSleep.dark(now);
+    _sleepTimer?.cancel();
+    final next = pcSleep.nextCheck(now);
+    if (next != null) {
+      _sleepTimer = Timer(next.difference(now) + const Duration(milliseconds: 50), () {
+        _evalSleep();
+        notifyListeners();
+      });
+    }
+    if (dark == pcDark.value) return;
+    pcDark.value = dark;
+    // Lit again because the PC is back (not by hand or the setting): the
+    // phone turns its screen on by itself.
+    final wake = !dark && pcSleep.reason(now) == null;
+    onPcDark?.call(dark, wake);
+    if (pressSink != null) return; // tests and previews: no phone
+    if (dark) {
+      unawaited(
+        _native.invokeMethod<Map>('battery').then((b) {
+          _charging = b?['charging'] == true;
+          _syncLocks();
+        }).catchError((_) {}),
+      );
+      WakelockPlus.disable().catchError((_) {});
+    } else {
+      WakelockPlus.enable().catchError((_) {});
+    }
+    _native.invokeMethod('pcSleep', {'on': dark, 'lock': sleepAdmin, 'wake': wake}).catchError((_) => null);
+  }
 
   /// The screensaver's backlight: night is a third of it (never quite off).
   double saverLevel({bool night = false}) => night ? (saverBrightness / 3).clamp(0.01, 0.05) : saverBrightness;
@@ -1120,6 +1223,7 @@ class DeckState extends ChangeNotifier {
     Fb.sound = _prefs!.getDouble('fb_sound') ?? 0;
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     edgeToEdge = _prefs!.getBool('edge_to_edge_on') ?? false;
+    sleepWithPc = _prefs!.getBool('sleep_with_pc') ?? true;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {
@@ -1177,6 +1281,7 @@ class DeckState extends ChangeNotifier {
     lanUrls = active?.urls ?? (_prefs!.getStringList('lan_urls') ?? []);
     if (stayConnected) unawaited(Background.start(statusText));
     _startVitals();
+    unawaited(checkSleepAdmin());
     await _sub?.cancel();
     _sub = link
         .start(
@@ -1261,6 +1366,7 @@ class DeckState extends ChangeNotifier {
     stayConnected = on;
     await _prefs?.setBool('stay_connected', on);
     on ? await Background.start(statusText) : await Background.stop();
+    _evalSleep(); // sleeping with the PC needs the link alive with the screen off
     notifyListeners();
   }
 
@@ -1301,6 +1407,8 @@ class DeckState extends ChangeNotifier {
         usbUp = usb;
         wifiUp = lan;
         host = h ?? host;
+        pcSleep.link(path != LinkPath.offline, sleepClock());
+        _evalSleep();
         if (path != _lastPath) {
           _lastPath = path;
           if (path != LinkPath.offline) phoneMedia.onPathChanged();
@@ -1320,6 +1428,7 @@ class DeckState extends ChangeNotifier {
         art.put(key, bytes);
       case link.LinkEvent_Reset():
         _artAsked.clear(); // a new session: the PC forgot what it sent
+        pcSleep.newSession();
         tileStates.clear();
         nowPlaying = null;
         phoneMedia.onReset();
@@ -1341,6 +1450,10 @@ class DeckState extends ChangeNotifier {
   }
 
   /// Applies a daemon message (as JSON). Used by tests and previews.
+  /// Applies a link event (status, reset…). Used by tests.
+  @visibleForTesting
+  void applyEvent(link.LinkEvent ev) => _onEvent(ev);
+
   @visibleForTesting
   void applyMessage(Map<String, dynamic> m) {
     _onMessage(m);
@@ -1368,6 +1481,8 @@ class DeckState extends ChangeNotifier {
     final body = m[type];
     switch (type) {
       case 'Welcome':
+        pcSleep.welcomed();
+        _evalSleep();
         if (_vitals != null) _syncStats(force: true);
         if (_quotaWatchers > 0) _sendMsg({'WatchQuota': {'on': true}}); // a new session
         if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
@@ -1414,6 +1529,9 @@ class DeckState extends ChangeNotifier {
         musicServices = [for (final m in body as List) Map<String, dynamic>.from(m as Map)];
       case 'Dnd':
         pcDnd = body['on'] as bool?;
+      case 'Presence':
+        pcSleep.presence('${body['state']}');
+        _evalSleep();
       case 'Players':
         players = [for (final p in (body['list'] as List)) Map<String, dynamic>.from(p)];
         currentPlayer = body['current'] as String? ?? '';

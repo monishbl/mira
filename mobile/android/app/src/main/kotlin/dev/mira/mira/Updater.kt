@@ -30,6 +30,9 @@ import java.security.MessageDigest
  *   brightness {level} → this window's backlight (0..1, negative = system)
  *   lightSensor → whether there is one;  lux → one reading of it (or null)
  *   locks {cpu, wifi} → what the link needs held right now (see Locks)
+ *   pcSleep {on, lock, wake} → sleep with the PC (see MainActivity.pcSleep)
+ *   adminActive / askAdmin / dropAdmin → the optional device admin that
+ *     lets "sleep with the PC" turn the screen off at once (see ScreenAdmin)
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/native")
@@ -55,6 +58,23 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                 }
                 "lightSensor" -> result.success(Light.available(activity))
                 "lux" -> Light.read(activity) { v -> result.success(v?.toDouble()) }
+                "pcSleep" -> {
+                    (activity as? MainActivity)?.pcSleep(
+                        call.argument<Boolean>("on") ?: false,
+                        call.argument<Boolean>("lock") ?: false,
+                        call.argument<Boolean>("wake") ?: false,
+                    )
+                    result.success(null)
+                }
+                "adminActive" -> result.success(ScreenAdmin.active(activity))
+                "askAdmin" -> {
+                    ScreenAdmin.ask(activity)
+                    result.success(null)
+                }
+                "dropAdmin" -> {
+                    ScreenAdmin.drop(activity)
+                    result.success(null)
+                }
                 "locks" -> {
                     Locks.want(activity, call.argument<Boolean>("cpu") ?: false, call.argument<Boolean>("wifi") ?: false)
                     result.success(null)

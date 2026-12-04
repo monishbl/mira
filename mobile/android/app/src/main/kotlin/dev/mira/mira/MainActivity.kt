@@ -1,5 +1,6 @@
 package dev.mira.mira
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
@@ -56,9 +57,104 @@ class MainActivity : FlutterActivity() {
         window.attributes = a
     }
 
-    /** A desk panel: the screen stays on while Mira is in front. */
+    /** A desk panel: the screen stays on while Mira is in front (not while it sleeps with the PC). */
     private fun stayAwake() {
+        if (pcAsleep) return
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    // ---- sleep with the PC -------------------------------------------------
+
+    /** Dark for the PC: keep-screen-on is off, so the screen may go off. */
+    private var pcAsleep = false
+    private var resumed = false
+
+    /** The last pause came from the screen going off (Mira was what it showed). */
+    private var pausedByScreenOff = false
+
+    /** Mira is on screen, or was when the screen went off. */
+    private fun ours(): Boolean = resumed || pausedByScreenOff
+
+    /** Mira was on screen when it went dark for the PC (it may light it again). */
+    private var sleptOurs = false
+    private var lockedAt = 0L
+
+    /**
+     * Nobody at the PC ([on]): let the screen go off. The backlight drops
+     * to 0 behind Dart's black, keep-screen-on goes, and [lock] (Mira is a
+     * device admin) turns it off at once; else Android's own screen timeout
+     * does. Mira may come back over the lock screen afterwards.
+     *
+     * Someone's back (![on]): keep-screen-on again, and with [wake] the
+     * screen is turned on and Mira brought to the front. Only when Mira is
+     * what the screen showed: no screen is turned off, or on, from under
+     * another app.
+     */
+    fun pcSleep(on: Boolean, lock: Boolean, wake: Boolean) {
+        pcAsleep = on
+        if (on) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!ours()) return
+            sleptOurs = true
+            setBacklight(0f)
+            showOverLockScreen(true)
+            if (lock) {
+                lockedAt = android.os.SystemClock.uptimeMillis()
+                ScreenAdmin.lockNow(this)
+            }
+            return
+        }
+        stayAwake()
+        if (wake && (ours() || sleptOurs)) {
+            wakeScreen()
+            // Lit: later resumes needn't turn the screen on (Mira still
+            // shows over the lock screen until you leave it).
+            window.decorView.postDelayed({
+                if (!pcAsleep && Build.VERSION.SDK_INT >= 27) setTurnScreenOn(false)
+            }, 3000)
+        }
+        sleptOurs = false
+    }
+
+    private fun showOverLockScreen(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        } else {
+            val f = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            @Suppress("DEPRECATION")
+            if (on) window.addFlags(f) else window.clearFlags(f)
+        }
+    }
+
+    /** Screen on (a short wake lock that wakes it), Mira in front. */
+    @SuppressLint("WakelockTimeout")
+    private fun wakeScreen() {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (!pm.isInteractive) {
+            try {
+                @Suppress("DEPRECATION") // the one way to wake the screen from an app
+                pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                    "mira:pc-back",
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(3000) // then keep-screen-on holds it
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (!resumed) {
+            // Under the lock screen (or stopped with the screen off): back in front.
+            try {
+                startActivity(
+                    Intent(this, MainActivity::class.java).addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**
@@ -104,6 +200,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        pausedByScreenOff = false
         stayAwake()
         applyFrameRate()
         UsbLink.start(this)
@@ -114,6 +212,14 @@ class MainActivity : FlutterActivity() {
     // Behind another app or screen off: Wi-Fi low-latency mode no longer
     // applies, and only streaming keeps the CPU awake (see Locks).
     override fun onPause() {
+        resumed = false
+        pausedByScreenOff = !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+        // Left for another app (not the screen going off): Mira no longer
+        // shows over the lock screen.
+        if (!pausedByScreenOff && !pcAsleep) showOverLockScreen(false)
+        // Left for another app: the PC coming back mustn't pull Mira over it
+        // (a pause right after Mira's own lockNow is the screen going off).
+        if (!pausedByScreenOff && android.os.SystemClock.uptimeMillis() - lockedAt > 1500) sleptOurs = false
         Locks.foreground(this, false)
         super.onPause()
     }

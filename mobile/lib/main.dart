@@ -32,6 +32,7 @@ import 'expand.dart'
         saverOn,
         saverState,
         saverRequest,
+        saverDismiss,
         widgetAnchors;
 import 'side_menu.dart';
 import 'theme.dart';
@@ -43,6 +44,7 @@ import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 import 'feedback.dart';
 import 'morph.dart';
+import 'pc_dark.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -94,6 +96,8 @@ class MiraApp extends StatelessWidget {
           ),
         // AI agents' questions pop up over everything, the screensaver too.
         const Positioned.fill(child: AgentAskLayer()),
+        // Sleep with the PC: black over all of it, asks included.
+        const Positioned.fill(child: PcDarkLayer()),
         ValueListenableBuilder<bool>(
           valueListenable: layoutBorders,
           builder: (context, on, _) => on
@@ -522,13 +526,29 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
   }
 
+  /// Sleep with the PC: dark, nothing runs toward the screensaver; lit
+  /// again (the PC is back, or a tap), Mira wakes as from a touch: out of
+  /// the screensaver, the backlight back, the idle countdown afresh.
+  void _onPcDark() {
+    if (state.pcDark.value) {
+      _idle?.cancel();
+      _slowDown?.cancel();
+      _fast = false;
+      state.applyFrameRate(60);
+      return;
+    }
+    state.saverBacklight(false);
+    saverDismiss.value++;
+    _touched();
+  }
+
   void _touched() {
     _awake();
     _idle?.cancel();
     final secs = state.dimAfter;
     if (secs <= 0) return;
     _idle = Timer(Duration(seconds: secs), () async {
-      if (!mounted || state.editing || dragging || saverOn) return;
+      if (!mounted || state.editing || dragging || saverOn || state.pcDark.value) return;
       // A finger is still down (holding push-to-talk, a slider…): not idle.
       if (_fingers > 0) {
         _touched();
@@ -653,7 +673,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       onHide: AudioOverlay.dismiss, // the phone sleeps / app hides
       // Back in front: ask for the rate this side believes is set (Android
       // may have changed the window's mode while away; see resendFrameRate).
-      onResume: state.resendFrameRate,
+      onResume: () {
+        state.resendFrameRate();
+        state.checkSleepAdmin(); // back from Android's device admin prompt
+      },
     );
     _menu.addStatusListener(_menuStatus);
     state.addListener(_onState);
@@ -663,6 +686,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     saverState.addListener(_onSaver);
     saverNight.addListener(_onSaver);
     askShowing.addListener(_onAskShowing);
+    state.pcDark.addListener(_onPcDark);
     WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     carry.edgeOf = _edgeOf;
@@ -697,6 +721,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     saverState.removeListener(_onSaver);
     saverNight.removeListener(_onSaver);
     askShowing.removeListener(_onAskShowing);
+    state.pcDark.removeListener(_onPcDark);
     _saverBack?.cancel();
     _slowDown?.cancel();
     _fxSleep?.cancel();

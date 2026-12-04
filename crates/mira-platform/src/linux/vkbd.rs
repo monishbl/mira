@@ -83,7 +83,7 @@ pub struct Vkbd {
     started: Instant,
 }
 
-fn socket() -> Option<PathBuf> {
+pub(crate) fn socket() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     if let Some(name) = std::env::var_os("WAYLAND_DISPLAY") {
         let p = PathBuf::from(&name);
