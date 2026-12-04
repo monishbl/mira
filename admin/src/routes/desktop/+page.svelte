@@ -23,6 +23,7 @@
 		tools: Record<string, boolean>;
 		ddc: { ddcutil: boolean; i2c_dev: boolean; i2c_access: boolean; in_i2c_group: boolean };
 		displays: { target: string; name: string; value: number | null }[];
+		screens?: { name: string; connector: string; target: string | null; how: string; why: string }[];
 		power: { active: string; available: string[] } | null;
 		focus: string | null;
 		keep_awake: boolean;
@@ -137,6 +138,9 @@
 		{#if st.displays.length}
 			{#each st.displays as d (d.target)}
 				<p>{d.name} <span class="muted small">({d.target}{d.value != null ? `, ${Math.round(d.value * 100)}%` : ''})</span></p>
+			{/each}
+			{#each (st.screens ?? []).filter((s) => !s.target) as s (s.connector + s.name)}
+				<p class="muted">{s.name} <span class="small">({s.why})</span></p>
 			{/each}
 		{:else}
 			<p class="muted">No display with adjustable brightness found.</p>

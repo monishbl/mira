@@ -590,6 +590,50 @@ pub enum ServerMsg {
     Presence {
         state: PcPresence,
     },
+    /// Every GPU and power source the PC has (sent with [`ServerMsg::Sensors`]
+    /// when it changes), and whether the PC runs in lite mode. `Sensors`
+    /// keeps its single `gpu` / `battery` for apps that predate this.
+    Hardware(Hardware),
+}
+
+/// See [`ServerMsg::Hardware`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Hardware {
+    pub gpus: Vec<Gpu>,
+    /// The PC's own batteries and UPSes (not peripherals).
+    pub power: Vec<PowerSource>,
+    /// Lite mode is on (low-power PC): the phone may lower its frame rate.
+    pub lite: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Gpu {
+    /// Stable id: the DRM card ("card1"), "nvidia:0", or the adapter LUID.
+    pub id: String,
+    /// "amd", "intel", "nvidia", "arm" or "other".
+    pub vendor: String,
+    pub discrete: bool,
+    /// Runtime-suspended (a hybrid laptop's idle dGPU): nothing was read,
+    /// so it stays asleep.
+    pub asleep: bool,
+    pub info: GpuInfo,
+    pub fan_rpm: Option<f32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PowerSource {
+    pub id: String,
+    pub name: String,
+    /// "battery" or "ups".
+    pub kind: String,
+    pub pct: f32,
+    pub charging: bool,
+    /// On mains / external power (a full battery, a UPS that isn't
+    /// discharging).
+    pub plugged: bool,
+    pub power_w: Option<f32>,
+    /// Minutes to empty (discharging) or to full (charging), when known.
+    pub minutes: Option<u32>,
 }
 
 /// What the PC is up to, for phones that sleep with it. Postcard numbers
@@ -1292,7 +1336,7 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
-                "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence",
+                "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
             ]
         );
     }
@@ -1300,6 +1344,21 @@ mod wire_order {
     #[test]
     fn presence_states_keep_their_places() {
         assert_eq!(names::<PcPresence>(), ["Active", "Locked", "DisplayOff", "Sleeping", "Idle"]);
+    }
+
+    #[test]
+    fn hardware_reaches_the_phone_as_json() {
+        let m = ServerMsg::Hardware(Hardware {
+            gpus: vec![Gpu { id: "card0".into(), vendor: "amd".into(), discrete: true, asleep: true, ..Default::default() }],
+            power: vec![],
+            lite: true,
+        });
+        let j = serde_json::to_value(&m).unwrap();
+        assert_eq!(j["Hardware"]["lite"], true);
+        assert_eq!(j["Hardware"]["gpus"][0]["asleep"], true);
+        assert_eq!(j["Hardware"]["gpus"][0]["info"]["name"], "");
+        let back: ServerMsg = decode(&encode(&m)).unwrap();
+        assert_eq!(back, m);
     }
 
     #[test]

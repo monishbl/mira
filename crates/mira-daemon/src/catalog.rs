@@ -964,40 +964,78 @@ pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]
     v
 }
 
-/// Gallery entries this PC can't show (no such sensor, no audio/media
-/// control here).
-pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
-    let s = hub.sensors.borrow().clone();
-    let mut out = Vec::new();
-    for i in &built(hub).items {
-        let ok = match &i.tile.kind {
+/// What [unsupported] decides from: this PC's hardware and setup.
+#[derive(Clone, Debug, Default)]
+pub struct Can {
+    pub sensors: mira_proto::Sensors,
+    pub gpus: usize,
+    /// Batteries and UPSes.
+    pub power: usize,
+    pub audio: bool,
+    /// PipeWire / PulseAudio (not plain ALSA).
+    pub pulse: bool,
+    pub media: bool,
+    pub lite: bool,
+    /// UPower or OpenRazer (peripheral batteries).
+    pub peripherals: bool,
+}
+
+impl Can {
+    pub fn of(hub: &crate::hub::Hub) -> Self {
+        let hw = hub.hardware.borrow();
+        Self {
+            sensors: hub.sensors.borrow().clone(),
+            gpus: hw.gpus.len(),
+            power: hw.power.len(),
+            audio: hub.audio.is_some(),
+            pulse: hub.audio.as_ref().is_some_and(|a| a.has_pulse()),
+            media: hub.media.is_some(),
+            lite: hw.lite,
+            peripherals: mira_platform::peripherals::available(),
+        }
+    }
+
+    /// Can a tile of this kind (and bind) work here?
+    pub fn tile(&self, kind: &TileKind, bind: Option<&str>) -> bool {
+        let s = &self.sensors;
+        match kind {
             TileKind::Stat { metric } => match metric.as_str() {
                 "cpu_temp" => s.temps.iter().any(|t| t.group == "cpu" || t.group == "core"),
-                "gpu" => s.gpu.is_some(),
+                // A sleeping dGPU still counts: it wakes when used.
+                "gpu" => s.gpu.is_some() || self.gpus > 0,
                 "fans" => !s.fans.is_empty(),
-                "battery" => s.battery.is_some(),
+                "battery" => s.battery.is_some() || self.power > 0,
                 "temps" => !s.temps.is_empty(),
                 _ => true,
             },
             // Brightness sliders are offered only for displays that were found.
-            TileKind::Slider if i.tile.bind.as_deref().is_some_and(|b| b.starts_with("brightness:")) => true,
-            TileKind::Mixer | TileKind::Slider => hub.audio.is_some(),
+            TileKind::Slider if bind.is_some_and(|b| b.starts_with("brightness:")) => true,
+            TileKind::Mixer | TileKind::Slider => self.audio,
             // PipeWire / PulseAudio virtual devices and stream moves.
-            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => hub.audio.is_some() && cfg!(target_os = "linux"),
-            // Default device switching: PipeWire / PulseAudio and Windows.
-            TileKind::Feed { feed } if feed == crate::audiodev::FEED => hub.audio.is_some() && cfg!(any(target_os = "linux", windows)),
-            TileKind::NowPlaying => hub.media.is_some(),
-            TileKind::MusicView { view } if view == "visualizer" => hub.media.is_some() && cfg!(target_os = "linux"),
-            TileKind::MusicView { .. } => hub.media.is_some(),
+            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => self.pulse && cfg!(target_os = "linux"),
+            // Default device switching: PipeWire / PulseAudio and Windows
+            // (ALSA's default is fixed in its config).
+            TileKind::Feed { feed } if feed == crate::audiodev::FEED => {
+                self.audio && (cfg!(windows) || (cfg!(target_os = "linux") && self.pulse))
+            }
+            TileKind::NowPlaying => self.media,
+            // Lite mode: no visualizer (live FFT) and no lyrics lookups.
+            TileKind::MusicView { view } if view == "visualizer" => self.media && self.pulse && cfg!(target_os = "linux") && !self.lite,
+            TileKind::MusicView { view } if view == "lyrics" => self.media && !self.lite,
+            TileKind::MusicView { .. } => self.media,
             // UPower / OpenRazer are Linux-only.
-            TileKind::Feed { feed } if feed == "peripherals" => cfg!(target_os = "linux"),
+            TileKind::Feed { feed } if feed == "peripherals" => cfg!(target_os = "linux") && self.peripherals,
+            TileKind::Stack { items } => items.iter().any(|k| self.tile(k, None)),
             _ => true,
-        };
-        if !ok {
-            out.push(i.id.clone());
         }
     }
-    out
+}
+
+/// Gallery entries this PC can't show (no such sensor, no audio/media
+/// control here, lite mode).
+pub fn unsupported(hub: &crate::hub::Hub) -> Vec<String> {
+    let can = Can::of(hub);
+    built(hub).items.iter().filter(|i| !can.tile(&i.tile.kind, i.tile.bind.as_deref())).map(|i| i.id.clone()).collect()
 }
 
 /// The gallery for the current config, plugins, OBS and Home Assistant
@@ -1103,6 +1141,34 @@ pub fn entries(hub: &crate::hub::Hub) -> Arc<Vec<CatalogEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_by_what_this_pc_has() {
+        let desktop = Can { audio: true, pulse: true, media: true, peripherals: true, ..Default::default() };
+        let stat = |m: &str| TileKind::Stat { metric: m.into() };
+        // A desktop: no battery, no GPU sensors.
+        assert!(!desktop.tile(&stat("battery"), None));
+        assert!(!desktop.tile(&stat("gpu"), None));
+        assert!(desktop.tile(&stat("cpu"), None));
+        // A UPS, or a sleeping dGPU, is enough.
+        assert!(Can { power: 1, ..desktop.clone() }.tile(&stat("battery"), None));
+        assert!(Can { gpus: 1, ..desktop.clone() }.tile(&stat("gpu"), None));
+        // Plain ALSA: volume yes, soundboard / routing / device switching no.
+        let alsa = Can { pulse: false, ..desktop.clone() };
+        assert!(alsa.tile(&TileKind::Mixer, None));
+        let feed = |f: &str| TileKind::Feed { feed: f.into() };
+        assert!(!alsa.tile(&feed("soundboard"), None));
+        assert!(!alsa.tile(&feed("audio:routes"), None));
+        assert!(desktop.tile(&feed("soundboard"), None) == cfg!(target_os = "linux"));
+        // Lite mode: no visualizer, no lyrics.
+        let lite = Can { lite: true, ..desktop.clone() };
+        let view = |v: &str| TileKind::MusicView { view: v.into() };
+        assert!(!lite.tile(&view("visualizer"), None));
+        assert!(!lite.tile(&view("lyrics"), None));
+        assert!(lite.tile(&view("vinyl"), None));
+        // No UPower: no peripheral batteries.
+        assert!(!Can { peripherals: false, ..desktop }.tile(&feed("peripherals"), None));
+    }
 
     #[test]
     fn ids_unique_and_every_kind_offered() {

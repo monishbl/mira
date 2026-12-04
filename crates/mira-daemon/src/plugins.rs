@@ -137,6 +137,12 @@ impl PluginHost {
         let mut plugins = BTreeMap::new();
         let mut failed = Vec::new();
         let _ = std::fs::create_dir_all(dir);
+        // Switched off (lite mode, or in "This PC"): nothing loads, so no
+        // wasmtime engine is built either.
+        if !crate::perf::plugins_on() {
+            info!("plugins are off (This PC → Performance)");
+            return Self { dir: dir.to_path_buf(), plugins, failed, cards };
+        }
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()

@@ -1,5 +1,6 @@
 // Desktop widgets: the app dock (the PC's open windows), workspaces,
-// clipboard history, snippets and the presentation remote. All are feeds
+// clipboard history, snippets, the presentation remote and every
+// display's brightness. All are feeds
 // from the PC ("desktop:…"); taps go back as feed taps, and a long press
 // on a row offers more (minimize / close a window, paste a snippet…).
 
@@ -20,8 +21,117 @@ Widget desktopFeed(TileDef t, DeckState s) => switch (t.metric) {
   'desktop:clipboard' => _ListTile(tile: t, state: s, icon: Icons.content_paste_rounded, menu: _clipMenu),
   'desktop:snippets' => _ListTile(tile: t, state: s, icon: Icons.short_text_rounded, menu: _snippetMenu),
   'desktop:presenter' => PresenterTile(tile: t, state: s),
+  'desktop:brightness' => BrightnessTile(tile: t, state: s),
   _ => FeedTile(tile: t, state: s),
 };
+
+// ---- brightness ------------------------------------------------------------------
+
+/// `key=value;…` from a feed item's `trailing`.
+Map<String, String> trailingKeys(String? t) => {
+  for (final kv in (t ?? '').split(';'))
+    if (kv.contains('=')) kv.substring(0, kv.indexOf('=')): kv.substring(kv.indexOf('=') + 1),
+};
+
+/// Every display's brightness, a slider each: the laptop panel (backlight)
+/// and monitors over DDC/CI. Monitors that can't be dimmed are listed
+/// greyed with why. Drags go out as `bright:<target>=<0..1>` feed taps; the
+/// PC applies the newest one (DDC is slow), and the slider keeps the
+/// finger's value until the PC catches up.
+class BrightnessTile extends StatefulWidget {
+  const BrightnessTile({super.key, required this.tile, required this.state});
+  final TileDef tile;
+  final DeckState state;
+
+  static const id = 'desktop:brightness';
+
+  @override
+  State<BrightnessTile> createState() => _BrightnessTileState();
+}
+
+class _BrightnessTileState extends State<BrightnessTile> {
+  /// Values being dragged (target → 0..1), shown instead of the PC's.
+  final _drag = <String, double>{};
+  final _sent = <String, DateTime>{};
+
+  void _send(String target, double v, {bool force = false}) {
+    final now = DateTime.now();
+    final last = _sent[target];
+    // ~12 a second while dragging; the last one always goes.
+    if (!force && last != null && now.difference(last).inMilliseconds < 80) return;
+    _sent[target] = now;
+    widget.state.feedTap(BrightnessTile.id, 'bright:$target=${v.toStringAsFixed(3)}');
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.state,
+    builder: (context, _) {
+      final f = widget.state.feeds[BrightnessTile.id];
+      final items = _items(widget.state, BrightnessTile.id);
+      final t = widget.tile;
+      return Module(
+        circle: false,
+        padding: 14,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          WHeader(icon: Icons.brightness_6_rounded, title: t.label.isNotEmpty ? t.label : 'Brightness', trailing: f?['status'] as String?),
+          const SizedBox(height: 6),
+          Expanded(
+            child: items.isEmpty
+                ? _Empty(f == null ? 'Waiting for the PC…' : 'No displays found')
+                : ListView.builder(
+                    padding: EdgeInsets.zero,
+                    itemCount: items.length,
+                    itemBuilder: (context, i) => _brightRow(items[i]),
+                  ),
+          ),
+        ]),
+      );
+    },
+  );
+
+  Widget _brightRow(Map item) {
+    final target = item['tap'] as String?;
+    final keys = trailingKeys(item['trailing'] as String?);
+    final pc = double.tryParse(keys['value'] ?? '');
+    final v = (target == null ? null : _drag[target]) ?? pc;
+    final enabled = target != null && v != null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Expanded(child: Text(item['title'] as String? ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: W.title(13.5, color: enabled ? W.ink : W.ink3))),
+          Text(enabled ? '${(v * 100).round()}%' : (item['sub'] as String? ?? ''), style: W.body(12, color: W.ink3)),
+        ]),
+        if (enabled)
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              activeTrackColor: W.yellow,
+              thumbColor: Colors.white,
+              inactiveTrackColor: W.control,
+              overlayShape: SliderComponentShape.noOverlay,
+              trackHeight: 6,
+            ),
+            child: Slider(
+              value: v.clamp(0.0, 1.0),
+              onChanged: (x) {
+                setState(() => _drag[target] = x);
+                _send(target, x);
+              },
+              onChangeEnd: (x) {
+                _send(target, x, force: true);
+                Fb.click();
+                // Let the PC's value take over once it has caught up.
+                Future.delayed(const Duration(milliseconds: 1500), () {
+                  if (mounted) setState(() => _drag.remove(target));
+                });
+              },
+            ),
+          ),
+      ]),
+    );
+  }
+}
 
 List<Map> _items(DeckState s, String id) => ((s.feeds[id]?['items'] as List?) ?? const []).cast<Map>();
 

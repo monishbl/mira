@@ -32,6 +32,9 @@ pub struct Config {
     /// Per-plugin settings (plugin id -> key -> value).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Lite mode and plugins (see crate::perf).
+    #[serde(default, skip_serializing_if = "crate::perf::PerfCfg::is_default")]
+    pub performance: crate::perf::PerfCfg,
     // `offline` (1.11–1.12) is gone: the PC always has the internet and
     // the phone is the side that never goes online. An old config's
     // `"offline": true` is ignored on load (serde skips unknown keys) and
@@ -644,6 +647,7 @@ impl Config {
                             LayoutCfg { cols, rows, pages },
                         )]),
                         plugin_settings: BTreeMap::new(),
+                        performance: Default::default(),
                         integrations: Integrations::default(),
                         notes: default_notes(),
                         rules: vec![],

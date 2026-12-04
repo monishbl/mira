@@ -1,10 +1,13 @@
+pub mod alsa;
 pub mod audio;
 pub mod clip;
 pub mod desktop;
 pub mod focus;
+pub mod gpu;
 pub mod icons;
 pub mod input;
 pub mod media;
+pub mod nvml;
 pub mod power;
 pub mod presence;
 pub mod pulse;

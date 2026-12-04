@@ -49,6 +49,14 @@ pub struct Hub {
     pub stats: watch::Receiver<SysStats>,
     /// Temperatures, fans, GPU, battery (sampled with the stats).
     pub sensors: watch::Receiver<mira_proto::Sensors>,
+    /// Every GPU and battery / UPS (sampled with the sensors), and lite
+    /// mode (see crate::perf).
+    pub hardware: watch::Sender<mira_proto::Hardware>,
+    /// UPSes UPower knows (USB ones aren't in sysfs), merged into
+    /// `hardware` (see crate::hardware::spawn).
+    pub ups: watch::Sender<Vec<mira_proto::PowerSource>>,
+    /// What this PC is: CPU model, cores, threads, memory (bytes).
+    pub machine: watch::Sender<(String, usize, usize, u64)>,
     /// Phones showing stats right now; the sampler idles at 0.
     pub stats_watchers: Arc<std::sync::atomic::AtomicUsize>,
     /// The admin panel looked at stats (unix secs): sample until a bit after.
@@ -172,6 +180,10 @@ impl Hub {
 
         let (stats_tx, stats_rx) = watch::channel(SysStats::default());
         let (sensors_tx, sensors_rx) = watch::channel(mira_proto::Sensors::default());
+        let hardware_tx = watch::Sender::new(mira_proto::Hardware { lite: crate::perf::lite(), ..Default::default() });
+        let machine_tx = watch::Sender::new((String::new(), 0usize, 0usize, 0u64));
+        let ups_tx: watch::Sender<Vec<mira_proto::PowerSource>> = watch::Sender::new(Vec::new());
+        let (hw, mach, ups) = (hardware_tx.clone(), machine_tx.clone(), ups_tx.clone());
         let stats_watchers: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let stats_admin: Arc<std::sync::atomic::AtomicU64> = Arc::default();
         let watch_wake: Arc<WatchWake> = Arc::default();
@@ -193,6 +205,14 @@ impl Hub {
             // rather than awaited in Hub::start: the hwmon scan takes ~90 ms,
             // and phones learn of changes through the watch anyway.
             sensors_tx.send_replace(sampler.sensors());
+            mach.send_replace(sampler.machine());
+            let publish_hw = |sampler: &mira_platform::stats::Sampler| {
+                let mut new = sampler.hardware();
+                new.lite = crate::perf::lite();
+                crate::hardware::merge_ups(&mut new.power, &ups.borrow());
+                hw.send_if_modified(|old| std::mem::replace(old, new.clone()) != new);
+            };
+            publish_hw(&sampler);
             let mut idle = true;
             let mut n = 0u32;
             while !stats_tx.is_closed() {
@@ -209,7 +229,8 @@ impl Hub {
                     sampler.sample(); // CPU/network figures need a baseline
                     idle = false;
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                // Every second (lite mode: every 3).
+                std::thread::sleep(crate::perf::stats_every());
                 let _ = stats_tx.send(sampler.sample());
                 // Sensors change slowly: every other second.
                 n = n.wrapping_add(1);
@@ -220,6 +241,7 @@ impl Hub {
                         *old = new;
                         changed
                     });
+                    publish_hw(&sampler);
                 }
             }
         });
@@ -238,6 +260,9 @@ impl Hub {
             media,
             stats: stats_rx,
             sensors: sensors_rx,
+            hardware: hardware_tx,
+            ups: ups_tx,
+            machine: machine_tx,
             stats_watchers,
             stats_admin,
             watch_wake,

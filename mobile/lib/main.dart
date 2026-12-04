@@ -493,7 +493,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   void _awake() {
     if (!_fast) {
       _fast = true;
-      state.applyFrameRate(state.frameRate);
+      state.applyFrameRate(state.wantedRate);
     }
     _slowSoon();
     if (!fxAwake.value) fxAwake.value = true;
@@ -768,7 +768,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (askShowing.value) {
       _fast = true; // so a touch on the card doesn't think it must speed up
       state.saverBacklight(false);
-      state.applyFrameRate(state.frameRate);
+      state.applyFrameRate(state.wantedRate);
       return;
     }
     _saverBack = Timer(const Duration(seconds: 4), () {

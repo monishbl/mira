@@ -526,6 +526,16 @@ class DeckState extends ChangeNotifier {
   /// Hardware sensors from the PC: temps, fans, gpu, battery (null = none yet).
   Map<String, dynamic>? sensors;
 
+  /// Every GPU and battery / UPS of the PC, and its lite mode:
+  /// {gpus: [...], power: [...], lite: bool} (null: an older PC).
+  Map<String, dynamic>? hardware;
+
+  /// The PC runs in lite mode (a small PC): draw at 60 Hz at most.
+  bool get pcLite => hardware?['lite'] == true;
+
+  /// The rate to ask of the display: [frameRate], capped in lite mode.
+  int get wantedRate => pcLite ? math.min(frameRate, 60) : frameRate;
+
   /// Gallery entries (catalog ids) this PC can't show.
   Set<String> unsupported = {};
 
@@ -1655,6 +1665,13 @@ class DeckState extends ChangeNotifier {
         forecast = Map<String, dynamic>.from(body);
       case 'Unsupported':
         unsupported = {for (final c in (body['catalog'] as List)) c as String};
+      case 'Hardware':
+        final wasLite = pcLite;
+        hardware = Map<String, dynamic>.from(body);
+        if (pcLite != wasLite) applyFrameRate(wantedRate);
+        // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+        statsTick.notifyListeners();
+        return wasLite != pcLite;
       case 'Sensors':
         sensors = Map<String, dynamic>.from(body);
         final temps = ((body['temps'] as List?) ?? const []).cast<Map>();
