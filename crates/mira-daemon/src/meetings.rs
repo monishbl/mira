@@ -323,7 +323,7 @@ fn target(state: &watch::Sender<MeetingState>, app: Option<App>) -> Result<(App,
     match (w, app) {
         (Some(w), _) => Ok((app_of(w).unwrap(), w.id.clone())),
         (None, Some(a)) => bail!("no {} window found", a.name()),
-        (None, None) if windows.is_empty() => bail!("Mira can't see the PC's windows here (Linux needs Hyprland)"),
+        (None, None) if windows.is_empty() => bail!("Mira can't see the PC's windows on this desktop (see the admin panel's Desktop page)"),
         (None, None) => bail!("no meeting found (Zoom, Teams or Google Meet)"),
     }
 }

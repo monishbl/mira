@@ -31,11 +31,21 @@ pub fn commands(cmd: SystemCmd) -> Vec<Vec<&'static str>> {
         };
     }
     let hypr = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+    let desk = mira_platform::desktop::compositor();
+    use mira_platform::desktop::Compositor;
+    // GNOME: Mutter's display power (3 = off) over D-Bus.
+    const GNOME_POWER: [&str; 8] =
+        ["busctl", "--user", "set-property", "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode", "i"];
     match cmd {
         // The session's own locker (hypridle/xss-lock/DE) handles the lock signal.
         SystemCmd::Lock => vec![vec!["loginctl", "lock-session"]],
         SystemCmd::DisplayOff if hypr => vec![vec!["hyprctl", "dispatch", "dpms", "off"]],
         SystemCmd::DisplayOn if hypr => vec![vec!["hyprctl", "dispatch", "dpms", "on"]],
+        // Sway 1.8+ `power`, older `dpms`.
+        SystemCmd::DisplayOff if desk == Compositor::Sway => vec![vec!["swaymsg", "output * power off"], vec!["swaymsg", "output * dpms off"]],
+        SystemCmd::DisplayOn if desk == Compositor::Sway => vec![vec!["swaymsg", "output * power on"], vec!["swaymsg", "output * dpms on"]],
+        SystemCmd::DisplayOff if desk == Compositor::Gnome => vec![[&GNOME_POWER[..], &["3"]].concat(), vec!["xset", "dpms", "force", "off"]],
+        SystemCmd::DisplayOn if desk == Compositor::Gnome => vec![[&GNOME_POWER[..], &["0"]].concat(), vec!["xset", "dpms", "force", "on"]],
         SystemCmd::DisplayOff => vec![
             vec!["kscreen-doctor", "--dpms", "off"],
             vec!["xset", "dpms", "force", "off"],

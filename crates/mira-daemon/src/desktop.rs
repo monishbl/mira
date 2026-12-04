@@ -439,6 +439,16 @@ pub fn spawn(hub: Arc<Hub>) {
     });
 }
 
+/// Why the window list is empty on this desktop (for the dock's status).
+fn windows_hint() -> String {
+    pd::support()
+        .into_iter()
+        .find(|s| s.feature.starts_with("Window list") && !s.ok)
+        .map(|s| s.note)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Not available on this desktop".into())
+}
+
 /// Window list and workspaces, on every compositor event (bursts
 /// coalesced); nothing runs between events.
 async fn run_windows(hub: Arc<Hub>) {
@@ -446,7 +456,7 @@ async fn run_windows(hub: Arc<Hub>) {
     if rx.is_none() {
         let ab = pd::abilities();
         let msg = if ab.spaces { "" } else { "Not available on this desktop" };
-        hub.set_feed("desktop:windows", Feed { title: "Apps".into(), status: "Needs Hyprland".into(), items: vec![] });
+        hub.set_feed("desktop:windows", Feed { title: "Apps".into(), status: windows_hint(), items: vec![] });
         hub.set_feed("desktop:spaces", Feed { title: "Desktops".into(), status: msg.into(), items: vec![] });
         return;
     }
@@ -462,7 +472,12 @@ async fn run_windows(hub: Arc<Hub>) {
             if n.spaces { pd::spaces().await } else { vec![] },
         );
         if n.windows {
-            hub.set_feed("desktop:windows", windows_feed(&wins));
+            let mut f = windows_feed(&wins);
+            // KDE / GNOME: the KWin script or the extension isn't there (yet).
+            if wins.is_empty() && !pd::abilities().window_list {
+                f.status = windows_hint();
+            }
+            hub.set_feed("desktop:windows", f);
         }
         if n.spaces {
             hub.set_feed("desktop:spaces", spaces_feed(&spaces, &wins));
@@ -805,9 +820,18 @@ pub async fn refresh_displays(hub: &Arc<Hub>) {
 
 const CLIP_KEEP: usize = 20;
 
+/// What clipboard history needs here.
+fn clipboard_hint() -> String {
+    pd::support()
+        .into_iter()
+        .find(|s| s.feature.starts_with("Clipboard") && !s.ok)
+        .map(|s| s.note)
+        .unwrap_or_else(|| "Not available on this desktop".into())
+}
+
 async fn run_clipboard(hub: Arc<Hub>) {
     let Some(mut rx) = pd::clipboard_watch() else {
-        hub.set_feed("desktop:clipboard", Feed { title: "Clipboard".into(), status: "Needs wl-clipboard (Wayland)".into(), items: vec![] });
+        hub.set_feed("desktop:clipboard", Feed { title: "Clipboard".into(), status: clipboard_hint(), items: vec![] });
         return;
     };
     publish_clip(&hub);
@@ -1051,7 +1075,7 @@ pub fn set_brightness(hub: &Arc<Hub>, target: &str, v: f32) {
 async fn apply_layout(l: &WindowLayout) -> anyhow::Result<()> {
     let wins = tokio::task::spawn_blocking(pd::windows).await?;
     if wins.is_empty() {
-        bail!("window layouts need Hyprland");
+        bail!("window layouts need a window list, which this desktop doesn't share");
     }
     let mut used = std::collections::HashSet::new();
     let mut placed = 0;
@@ -1229,7 +1253,7 @@ pub fn catalog_items(hub: &Hub) -> Vec<Item> {
         ] {
             v.push(button(&format!("desk:snap:{id}"), name, D, icon, DesktopCmd::Snap { to }));
         }
-        if pd::compositor() == pd::Compositor::Hyprland {
+        if ab.tiling {
             v.push(button("desk:snap:tile", "Window: back to tiling", D, "tile", DesktopCmd::Snap { to: Snap::Tile }));
         }
     }
@@ -1285,9 +1309,16 @@ pub fn catalog_items(hub: &Hub) -> Vec<Item> {
     }
     v.push(toggle("desk:keepawake", "Keep awake", P, "coffee", "keepawake".into(), DesktopCmd::KeepAwake { on: None }));
     const T: &str = "Tools";
-    v.push(button("desk:screenshot", "Screenshot (saved on the PC)", T, "screenshot", DesktopCmd::Screenshot { what: Shot::Screen }));
-    v.push(button("desk:screenshot:window", "Screenshot of the window", T, "screenshot", DesktopCmd::Screenshot { what: Shot::Window }));
-    v.push(feed("desktop:clipboard", "Clipboard history", T, 4, 3));
+    // Only what works with this desktop's tools.
+    if ab.screenshot {
+        v.push(button("desk:screenshot", "Screenshot (saved on the PC)", T, "screenshot", DesktopCmd::Screenshot { what: Shot::Screen }));
+    }
+    if ab.screenshot_window {
+        v.push(button("desk:screenshot:window", "Screenshot of the window", T, "screenshot", DesktopCmd::Screenshot { what: Shot::Window }));
+    }
+    if ab.clipboard_watch {
+        v.push(feed("desktop:clipboard", "Clipboard history", T, 4, 3));
+    }
     v.push(feed("desktop:snippets", "Snippets", T, 4, 2));
     for s in &cfg.snippets {
         v.push(button(&format!("desk:snippet:{}", s.id), &format!("Snippet: {}", s.name), T, "snippet", DesktopCmd::Snippet { id: s.id.clone(), paste: false }));
@@ -1320,6 +1351,8 @@ pub fn fingerprint(hub: &Hub, h: &mut impl std::hash::Hasher) {
     let st = hub.desktop.state.borrow();
     st.displays.hash(h);
     st.power.as_ref().map(|p| p.available.clone()).hash(h);
+    // KDE's KWin script and GNOME's extension come up after start.
+    pd::abilities().hash(h);
 }
 
 // ---- admin panel ---------------------------------------------------------------------
@@ -1342,6 +1375,26 @@ pub mod admin {
             .route("/api/desktop/capture-layout", post(capture))
             .route("/api/desktop/capture-displays", post(capture_displays))
             .route("/api/desktop/detect-displays", post(detect))
+            .route("/api/desktop/gnome-extension", post(gnome_install).delete(gnome_remove))
+    }
+
+    /// GNOME: installs the window bridge extension (only ever on this
+    /// request from the admin panel).
+    async fn gnome_install(State(st): St) -> Response {
+        match pd::install_gnome_extension().await {
+            Ok(msg) => {
+                st.hub.config.send_modify(|_| {}); // the gallery may grow once it answers
+                Json(json!({ "ok": true, "message": msg })).into_response()
+            }
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        }
+    }
+
+    async fn gnome_remove() -> Response {
+        match pd::remove_gnome_extension().await {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
+        }
     }
 
     async fn status(State(st): St) -> Json<serde_json::Value> {
@@ -1354,11 +1407,20 @@ pub mod admin {
         let in_i2c = std::process::Command::new("id").arg("-nG").output().map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|g| g == "i2c")).unwrap_or(false);
         Json(json!({
             "compositor": pd::compositor().name(),
-            "abilities": { "window_list": ab.window_list, "spaces": ab.spaces, "snap": ab.snap, "layouts": ab.layouts, "display_setups": ab.display_setups },
+            "compositor_id": pd::compositor().id(),
+            "abilities": {
+                "window_list": ab.window_list, "spaces": ab.spaces, "snap": ab.snap, "layouts": ab.layouts, "display_setups": ab.display_setups,
+                "focus_tracking": ab.focus_tracking, "screenshot": ab.screenshot, "clipboard_watch": ab.clipboard_watch, "hotkeys": ab.hotkeys,
+            },
+            // What works on this desktop and how (or what it needs).
+            "support": pd::support(),
+            "gnome_extension": pd::gnome_extension(),
             "tools": {
                 // macOS has its clipboard (pbcopy, NSPasteboard), screenshots
                 // (screencapture) and app icons (sips) built in.
                 "wl_clipboard": mac || (tool("wl-copy") && tool("wl-paste")),
+                "xclip": tool("xclip"), "clipnotify": tool("clipnotify"),
+                "wmctrl": tool("wmctrl"), "xprop": tool("xprop"), "xdotool": tool("xdotool"), "xrandr": tool("xrandr"),
                 "grim": mac || tool("grim"), "slurp": tool("slurp"), "spectacle": tool("spectacle"),
                 "rsvg_convert": mac || tool("rsvg-convert"), "kscreen_doctor": tool("kscreen-doctor"),
                 "power_profiles": s.power.is_some(),

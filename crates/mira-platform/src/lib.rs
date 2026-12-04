@@ -6,6 +6,7 @@ pub mod desktop;
 pub mod focus;
 pub mod fswatch;
 pub mod gpu;
+pub mod hotkeys;
 pub mod input;
 pub mod keys;
 pub mod launch;

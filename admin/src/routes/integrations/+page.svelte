@@ -626,7 +626,7 @@
 	<p class="muted">The control gallery (Meetings) has Mute, Camera, Raise hand, Leave and an “In a meeting” indicator. A tap brings the meeting window to the front, presses the app's own shortcut (Zoom Alt+A / Alt+V / Alt+Y / Alt+Q, Teams Ctrl+Shift+M / O / K / H, Meet Ctrl+D / Ctrl+E / Ctrl+Alt+H) and gives focus back. Google Meet has no leave shortcut.
 		Mira spots a meeting from the window titles (“Zoom Meeting”, a Teams meeting or call window, a “Meet - …” tab that's showing) and, on Linux, which app records from the microphone. Teams' local API was retired in June 2026, so there's no live mute state from the apps.</p>
 	{#if meeting && !meeting.windows_visible}
-		<p class="small">Mira can't list windows on this desktop (on Linux it needs Hyprland), so meeting buttons and the indicator won't work here.</p>
+		<p class="small">Mira can't list windows on this desktop (see the Desktop page for what it needs), so meeting buttons and the indicator won't work here.</p>
 	{:else if meeting}
 		<p class="small">{meeting.app ? `${meeting.app} meeting` : 'No meeting'}{meeting.mic_any == null ? '' : meeting.mic || meeting.mic_any ? ' · microphone in use' : ' · microphone idle'}</p>
 	{/if}

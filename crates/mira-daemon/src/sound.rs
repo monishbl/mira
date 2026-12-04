@@ -62,11 +62,15 @@ pub struct SoundCfg {
     /// Lower other apps during calls (absent = off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ducking: Option<Ducking>,
+    /// GNOME: add the clips' hotkeys to GNOME's custom keyboard shortcuts
+    /// (that changes the user's settings, so only when switched on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gnome_hotkeys: bool,
 }
 
 impl Default for SoundCfg {
     fn default() -> Self {
-        Self { clips: Vec::new(), to_mic: true, ducking: None }
+        Self { clips: Vec::new(), to_mic: true, ducking: None, gnome_hotkeys: false }
     }
 }
 
@@ -93,7 +97,8 @@ pub struct Clip {
     /// 0.0..=1.5.
     #[serde(default = "full")]
     pub volume: f32,
-    /// A PC hotkey that plays it, e.g. "ctrl+alt+1" (Hyprland only).
+    /// A PC hotkey that plays it, e.g. "ctrl+alt+1" (Hyprland, Sway, KDE;
+    /// GNOME when `gnome_hotkeys` is on).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hotkey: String,
     /// The pad's colour on the phone (one of [`CLIP_COLORS`]; empty = plain).
@@ -761,8 +766,11 @@ impl Sound {
             self.state.send_modify(|s| s.mic_ready = false);
             info!("soundboard mic removed");
         }
-        let binds: Vec<String> = self.binds.lock().unwrap().drain().map(|(_, (_, unbind))| unbind).collect();
-        if !binds.is_empty() {
+        let binds: Vec<String> = self.binds.lock().unwrap().drain().map(|(_, (_, unbind))| unbind).filter(|u| !u.is_empty()).collect();
+        if mira_platform::hotkeys::host() != mira_platform::hotkeys::Host::Hyprland {
+            // Sway / KDE: the platform removes its own (GNOME's stay).
+            mira_platform::hotkeys::clear().await;
+        } else if !binds.is_empty() {
             let _ = tokio::task::spawn_blocking(move || {
                 for b in binds {
                     mira_platform::focus::hyprland_command(&b);
@@ -1628,9 +1636,99 @@ pub fn hypr_combo(s: &str) -> Option<(String, String, u32)> {
     Some((names.join(" "), key, mask))
 }
 
+/// The command a clip's hotkey runs.
+fn hotkey_argv(clip: &str) -> Vec<String> {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or_else(|_| "mirad".into());
+    let admin = ADMIN.get().copied().unwrap_or_else(|| ([127, 0, 0, 1], 7700).into());
+    vec![exe, "--admin".into(), admin.to_string(), "sound".into(), clip.into()]
+}
+
+/// The clips' hotkeys as desktop binds (Sway, KDE, GNOME).
+fn desktop_binds(clips: &[Clip]) -> Vec<mira_platform::hotkeys::Bind> {
+    clips
+        .iter()
+        .filter_map(|c| {
+            let (_, key, mask) = hypr_combo(&c.hotkey)?;
+            Some(mira_platform::hotkeys::Bind {
+                id: format!("sound-{}", c.id),
+                name: format!("Soundboard: {}", c.name),
+                combo: mira_platform::hotkeys::Combo::from_mask(mask, &key),
+                argv: hotkey_argv(&c.id),
+            })
+        })
+        .collect()
+}
+
+/// Sway, KDE and GNOME: the platform binds them (`mira_platform::hotkeys`);
+/// Sway's are bound again after a config reload.
+fn spawn_desktop_hotkeys(hub: Arc<Hub>) {
+    let mut reloads = mira_platform::hotkeys::reloads();
+    tokio::spawn(async move {
+        let mut cfg_rx = hub.config.subscribe();
+        let mut reloaded = false;
+        let mut last: Option<(Vec<mira_platform::hotkeys::Bind>, bool)> = None;
+        loop {
+            let (clips, gnome) = {
+                let c = cfg_rx.borrow_and_update();
+                (c.integrations.sound.clips.clone(), c.integrations.sound.gnome_hotkeys)
+            };
+            let binds = desktop_binds(&clips);
+            // Nothing to do (and no GNOME settings written) when nothing changed.
+            if reloaded || last.as_ref() != Some(&(binds.clone(), gnome)) {
+                let errors = mira_platform::hotkeys::set(binds.clone(), gnome, reloaded).await;
+                note_desktop_binds(&hub, &clips, &binds, &errors, gnome);
+                last = Some((binds, gnome));
+            }
+            reloaded = false;
+            tokio::select! {
+                r = cfg_rx.changed() => if r.is_err() { return },
+                r = async {
+                    match reloads.as_mut() {
+                        Some(r) => r.changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match (r, reloads.as_mut()) {
+                        (Ok(()), Some(r)) => {
+                            r.borrow_and_update();
+                            reloaded = true;
+                        }
+                        _ => reloads = None,
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// What the admin page shows: bound hotkeys and why others aren't.
+fn note_desktop_binds(hub: &Hub, clips: &[Clip], binds: &[mira_platform::hotkeys::Bind], errors: &HashMap<String, String>, gnome: bool) {
+    let host = mira_platform::hotkeys::host();
+    let mut conflicts = hub.sound.conflicts.lock().unwrap();
+    conflicts.clear();
+    let mut bound = hub.sound.binds.lock().unwrap();
+    bound.clear();
+    for c in clips {
+        let id = format!("sound-{}", c.id);
+        if !binds.iter().any(|b| b.id == id) {
+            continue;
+        }
+        if let Some(e) = errors.get(&id) {
+            conflicts.insert(c.id.clone(), e.clone());
+        } else if host != mira_platform::hotkeys::Host::Gnome || gnome {
+            // No unbind request: the platform undoes its own.
+            bound.insert(c.hotkey.clone(), (c.id.clone(), String::new()));
+        }
+    }
+}
+
 /// Binds the clips' hotkeys in Hyprland (runtime binds: re-added after a
 /// config reload). A combo the user already bound is left alone.
 fn spawn_hotkeys(hub: Arc<Hub>) {
+    use mira_platform::hotkeys::{Host, host};
+    if matches!(host(), Host::Sway | Host::Kde | Host::Gnome) {
+        return spawn_desktop_hotkeys(hub);
+    }
     let Some(mut reloads) = mira_platform::focus::hyprland_reloads() else { return };
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
@@ -1862,6 +1960,8 @@ async fn api_get(axum::extract::State(st): St) -> axum::Json<Value> {
         "missing_tools": tools,
         "mic_label": SB_MIC_LABEL,
         "hyprland": mira_platform::focus::hyprland_reloads().is_some(),
+        // Who binds hotkeys here: "hyprland", "sway", "kde", "gnome" or null.
+        "hotkey_host": mira_platform::hotkeys::host().id(),
         "hotkeys": hub.sound.binds.lock().unwrap().values().map(|(c, _)| c.clone()).collect::<Vec<_>>(),
         "hotkey_conflicts": hub.sound.conflicts.lock().unwrap().clone(),
         "colors": CLIP_COLORS,

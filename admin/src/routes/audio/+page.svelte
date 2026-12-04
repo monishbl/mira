@@ -15,7 +15,7 @@
 		end?: number;
 	};
 	type Ducking = { level: number; meeting: boolean; discord_speaking: boolean; discord_call: boolean; apps?: string[]; off?: boolean };
-	type SoundCfg = { clips?: Clip[]; to_mic?: boolean; ducking?: Ducking | null };
+	type SoundCfg = { clips?: Clip[]; to_mic?: boolean; ducking?: Ducking | null; gnome_hotkeys?: boolean };
 	type SoundState = {
 		playing: string[];
 		looping: string[];
@@ -34,6 +34,8 @@
 		missing_tools: string[];
 		mic_label: string;
 		hyprland: boolean;
+		/** Who binds hotkeys on this desktop. */
+		hotkey_host?: 'hyprland' | 'sway' | 'kde' | 'gnome' | null;
 		hotkeys: string[];
 		hotkey_conflicts: Record<string, string>;
 		colors: string[];
@@ -49,6 +51,10 @@
 	let info = $state<SoundInfo | null>(null);
 	let clips = $state<Clip[]>([]);
 	let toMic = $state(true);
+	let gnomeHotkeys = $state(false);
+	const HOST_NAME: Record<string, string> = { hyprland: 'Hyprland config', sway: 'Sway config', kde: 'KDE shortcuts', gnome: 'GNOME shortcuts' };
+	// Hotkeys can be bound here (GNOME: once switched on below).
+	const canBind = $derived(!!info?.hotkey_host || !!info?.hyprland);
 	let duck = $state<Ducking>({ level: 0.3, meeting: true, discord_speaking: true, discord_call: false, apps: [] });
 	let duckSet = $state(false); // ducking is set up (on or switched off)
 	let duckOn = $state(false);
@@ -70,6 +76,7 @@
 		if (!dirty) {
 			clips = (r.config.clips ?? []).map((c: Clip) => ({ ...c, hotkey: c.hotkey ?? '', color: c.color ?? '', icon: c.icon ?? '', start: c.start ?? 0, end: c.end ?? 0 }));
 			toMic = r.config.to_mic ?? true;
+			gnomeHotkeys = r.config.gnome_hotkeys ?? false;
 			duckSet = !!r.config.ducking;
 			duckOn = !!r.config.ducking && !r.config.ducking.off;
 			if (r.config.ducking) duck = { apps: [], ...r.config.ducking };
@@ -195,6 +202,7 @@
 				end: Math.max(0, Number(c.end) || 0)
 			})),
 			to_mic: toMic,
+			gnome_hotkeys: gnomeHotkeys,
 			// Switched off keeps its settings (the phone's ducking tile turns it back on).
 			ducking: duckOn || duckSet ? { ...duck, off: !duckOn, apps: duckApps.split(',').map((s) => s.trim()).filter(Boolean) } : null
 		};
@@ -365,9 +373,10 @@
 				</div>
 				{#if info?.missing.includes(c.id)}<p class="err small">The sound file is gone: {c.file}</p>{/if}
 				{#if dupHotkey[i]}<p class="err small">Hotkey {c.hotkey}: {dupHotkey[i]}. Only one can be bound.</p>{/if}
-				{#if c.hotkey && !dirty && info?.hyprland && info.hotkey_conflicts?.[c.id]}
+				{#if c.hotkey && !dirty && canBind && info?.hotkey_conflicts?.[c.id]}
 					<p class="err small">
-						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo, or free it in your Hyprland config.
+						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo, or free it in your
+						{HOST_NAME[info.hotkey_host ?? 'hyprland']}.
 					</p>
 				{/if}
 				{#if open === i}
@@ -405,14 +414,17 @@
 						</div>
 						<div class="row wrap">
 							<span class="lbl">PC hotkey</span>
-							{#if info?.hyprland}
+							{#if canBind}
 								<input class="txt hk" bind:value={c.hotkey} oninput={touch} aria-label="Hotkey" />
 								<button class:primary={recording === i} onclick={() => (recording = recording === i ? null : i)}>
 									{recording === i ? 'Press the keys… (Esc cancels)' : '⏺ Record'}
 								</button>
 								{#if c.hotkey}<button onclick={() => { c.hotkey = ''; touch(); }}>Clear</button>{/if}
+								{#if info?.hotkey_host === 'gnome' && !gnomeHotkeys}
+									<span class="muted small">Switch on “Add hotkeys to GNOME's shortcuts” below to bind it.</span>
+								{/if}
 							{:else}
-								<span class="muted small">Hotkeys need Hyprland.</span>
+								<span class="muted small">This desktop has no way for Mira to bind hotkeys: bind <code>mirad sound {c.id}</code> in its keyboard settings.</span>
 							{/if}
 						</div>
 						<div class="row">
@@ -424,6 +436,17 @@
 			</li>
 		{/each}
 	</ol>
+
+	{#if info?.hotkey_host === 'gnome'}
+		<label class="row small">
+			<input type="checkbox" bind:checked={gnomeHotkeys} onchange={touch} />
+			Add hotkeys to GNOME's shortcuts (they show in Settings → Keyboard → Custom Shortcuts as “Mira: …” and stay there until you switch this off)
+		</label>
+	{:else if info?.hotkey_host === 'kde'}
+		<p class="muted small">Hotkeys are KDE global shortcuts while Mira runs (System Settings → Shortcuts → Mira).</p>
+	{:else if info?.hotkey_host === 'sway'}
+		<p class="muted small">Hotkeys are added to Sway while Mira runs (your config file isn't changed).</p>
+	{/if}
 
 	<div class="row wrap">
 		<label class="file">＋ Upload sounds<input type="file" accept="audio/*,.mp3,.wav,.ogg,.flac,.opus,.m4a" multiple onchange={upload} /></label>

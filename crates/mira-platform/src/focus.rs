@@ -1,7 +1,7 @@
 //! Which app is focused on the PC (A6: screens that follow the active app).
 //!
-//! Linux: Hyprland's event socket (instant). Other Linux desktops are not
-//! supported yet (KDE/GNOME need their own scripting hooks).
+//! Linux: per desktop (Hyprland and Sway / i3 IPC events, a KWin script,
+//! the optional GNOME extension, `xprop -spy` on X11), see `desktop`.
 //! Windows: the foreground window's process, polled every 300 ms.
 //! macOS: the frontmost window's app from CoreGraphics, every 750 ms.
 
@@ -24,7 +24,7 @@ pub fn watch() -> watch::Receiver<Option<FocusInfo>> {
 
 /// Brings the window that runs process `pid` (or its nearest parent with a
 /// window, e.g. the terminal a CLI runs in) to the front. False when it
-/// can't: only Hyprland can do this so far.
+/// can't (no window list on this desktop).
 pub fn focus_process(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     return crate::linux::focus::focus_process(pid);
@@ -47,8 +47,8 @@ pub struct Window {
     pub title: String,
 }
 
-/// Every visible top-level window. Empty where unsupported (Linux needs
-/// Hyprland, like the focused-app tracking). Blocking but quick.
+/// Every visible top-level window. Empty where unsupported (the desktop
+/// shares no window list). Blocking but quick.
 pub fn windows() -> Vec<Window> {
     #[cfg(target_os = "linux")]
     return crate::linux::focus::windows();
@@ -62,7 +62,7 @@ pub fn windows() -> Vec<Window> {
 
 /// Bumped when [`windows`] may have changed (a window opened, closed or
 /// was retitled). None where the window list has no events (Windows,
-/// Linux without Hyprland): poll there.
+/// Linux desktops without a window list): poll there.
 pub fn window_changes() -> Option<watch::Receiver<u64>> {
     #[cfg(target_os = "linux")]
     return crate::linux::focus::window_changes();

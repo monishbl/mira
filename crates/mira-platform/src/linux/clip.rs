@@ -1,7 +1,10 @@
-//! Clipboard history source: `wl-paste --watch` runs a tiny command each
-//! time the clipboard changes (so nothing runs in between); after each
-//! change the text is read once with `wl-paste`.
+//! Clipboard history source. Wayland: `wl-paste --watch` runs a tiny
+//! command each time the clipboard changes (so nothing runs in between);
+//! after each change the text is read once with `wl-paste`. That needs a
+//! data-control protocol, which GNOME doesn't offer: there (and on X11)
+//! `clipnotify` blocks until a selection changes, then `xclip` reads it.
 
+use crate::desktop::Compositor;
 use std::process::Stdio;
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::mpsc;
@@ -10,10 +13,81 @@ use tracing::debug;
 /// Biggest text kept (longer copies are cut).
 const MAX: usize = 16 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Mode {
+    WlPaste,
+    /// clipnotify + xclip (X11, or XWayland on GNOME).
+    Xclip,
+}
+
+pub(crate) fn mode(c: Compositor, has: &dyn Fn(&str) -> bool, wayland: bool, x11: bool) -> Option<Mode> {
+    if wayland && c != Compositor::Gnome && has("wl-paste") {
+        Some(Mode::WlPaste)
+    } else if x11 && has("clipnotify") && has("xclip") {
+        Some(Mode::Xclip)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn can_watch(c: Compositor, has: &dyn Fn(&str) -> bool) -> bool {
+    mode(c, has, std::env::var_os("WAYLAND_DISPLAY").is_some(), std::env::var_os("DISPLAY").is_some()).is_some()
+}
+
 pub fn watch() -> Option<mpsc::Receiver<String>> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() || !crate::desktop::which("wl-paste") {
+    let c = super::session::compositor();
+    match mode(c, &crate::desktop::which, std::env::var_os("WAYLAND_DISPLAY").is_some(), std::env::var_os("DISPLAY").is_some())? {
+        Mode::WlPaste => wl_watch(),
+        Mode::Xclip => Some(x_watch()),
+    }
+}
+
+/// clipnotify exits when a selection changes; then the clipboard is read
+/// (unchanged text, e.g. a PRIMARY selection, is skipped).
+fn x_watch() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel(8);
+    tokio::spawn(async move {
+        let mut last = x_read().await;
+        loop {
+            let child = tokio::process::Command::new("clipnotify").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).spawn();
+            let Ok(mut child) = child else { return };
+            tokio::select! {
+                st = child.wait() => {
+                    if !st.is_ok_and(|s| s.success()) {
+                        debug!("clipboard watch: clipnotify failed");
+                        return;
+                    }
+                }
+                _ = tx.closed() => return,
+            }
+            let t = x_read().await;
+            if t.is_some() && t != last {
+                last = t.clone();
+                if tx.send(t.unwrap_or_default()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    rx
+}
+
+async fn x_read() -> Option<String> {
+    let types = tokio::process::Command::new("xclip").args(["-o", "-selection", "clipboard", "-t", "TARGETS"]).output().await.ok()?;
+    if !is_plain_text(&String::from_utf8_lossy(&types.stdout)) {
         return None;
     }
+    let o = tokio::process::Command::new("xclip").args(["-o", "-selection", "clipboard", "-t", "UTF8_STRING"]).output().await.ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    let mut b = o.stdout;
+    b.truncate(MAX);
+    let t = String::from_utf8_lossy(&b).to_string();
+    (!t.trim().is_empty()).then_some(t)
+}
+
+fn wl_watch() -> Option<mpsc::Receiver<String>> {
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
         // The command drains what wl-paste pipes to it and prints one line
@@ -85,5 +159,20 @@ mod tests {
         assert!(super::is_plain_text("text/plain;charset=utf-8\nUTF8_STRING\n"));
         assert!(!super::is_plain_text("image/png\n"));
         assert!(!super::is_plain_text("text/plain\nx-kde-passwordManagerHint\n"));
+        // xclip's TARGETS list.
+        assert!(super::is_plain_text("TARGETS\nTIMESTAMP\nUTF8_STRING\nTEXT\n"));
+    }
+
+    #[test]
+    fn watch_mode_per_desktop() {
+        use super::{Compositor as C, Mode, mode};
+        let all = |_: &str| true;
+        let x_only = |t: &str| t == "clipnotify" || t == "xclip";
+        assert_eq!(mode(C::Hyprland, &all, true, true), Some(Mode::WlPaste));
+        // GNOME has no data-control: XWayland instead.
+        assert_eq!(mode(C::Gnome, &all, true, true), Some(Mode::Xclip));
+        assert_eq!(mode(C::X11, &all, false, true), Some(Mode::Xclip));
+        assert_eq!(mode(C::Kde, &x_only, true, true), Some(Mode::Xclip));
+        assert_eq!(mode(C::Gnome, &|t: &str| t == "wl-paste", true, true), None);
     }
 }
