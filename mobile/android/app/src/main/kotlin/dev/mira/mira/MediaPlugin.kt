@@ -148,7 +148,7 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger, pr
         main.post { sink?.success(mapOf("event" to "micInputs", "inputs" to micInputsList(), "active" to activeSource)) }
     }
 
-    /** The display's rotation in degrees (to draw the preview upright). */
+    /** The display's rotation in degrees (the camera's first guess at how the phone is held). */
     private fun displayDegrees(): Int {
         val r = if (Build.VERSION.SDK_INT >= 30) {
             activity.display?.rotation ?: Surface.ROTATION_0
@@ -279,6 +279,7 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger, pr
                         call.argument<String>("lens"),
                         producer,
                         ::displayDegrees,
+                        call.argument<Boolean>("fit") ?: false,
                         { status("camera", it) },
                         { info -> main.post { sink?.success(mapOf("event" to "preview", "info" to info)) } },
                     ) { emit(STREAM_CAMERA, it) }
@@ -298,6 +299,10 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger, pr
                     val on = call.argument<Boolean>("on") ?: false
                     camera?.setPreview(on)
                     result.success(if (on) camera?.previewInfo() else null)
+                }
+                "setCameraFit" -> {
+                    camera?.setFit(call.argument<Boolean>("fit") ?: false)
+                    result.success(true)
                 }
                 "keyFrame" -> { camera?.requestKeyFrame(); result.success(true) }
                 "startPlayback" -> {

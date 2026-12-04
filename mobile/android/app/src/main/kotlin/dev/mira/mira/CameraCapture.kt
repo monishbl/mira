@@ -7,7 +7,9 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -20,6 +22,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
 import android.util.Size
+import android.view.OrientationEventListener
 import android.view.Surface
 import io.flutter.view.TextureRegistry
 import java.util.concurrent.Executor
@@ -145,7 +148,15 @@ object Lenses {
     }
 }
 
-/** Camera2 → hardware H.264 (Annex-B), plus an optional live preview. */
+/**
+ * Camera2 → GL pass (upright, fixed-size landscape) → hardware H.264
+ * (Annex-B), plus an optional live preview drawn by the same GL pass.
+ *
+ * The picture follows how the phone is physically held (the app itself may
+ * be locked to landscape): portrait is centre-cropped to 16:9, or shown
+ * whole with black bars when [fit] is on. The PC never sees a size change
+ * and the encoder never restarts, not for a turn and not for a lens switch.
+ */
 class CameraCapture(
     ctx: Context,
     private val width: Int,
@@ -155,10 +166,17 @@ class CameraCapture(
     lensId: String?,
     private val preview: TextureRegistry.SurfaceProducer?,
     private val rotation: () -> Int, // the display's rotation in degrees
+    private var fit: Boolean,
     private val onStatus: (String) -> Unit,
     private val onPreview: (Map<String, Any>) -> Unit,
     private val onData: (ByteArray) -> Unit,
 ) {
+    companion object {
+        // The phone's preview: the PC's picture, small.
+        private const val PREVIEW_W = 640
+        private const val PREVIEW_H = 360
+    }
+
     @Volatile private var stopped = false
     @Volatile private var lost = false
     private val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -169,13 +187,11 @@ class CameraCapture(
     /** Streams the physical lens directly; false = zoom the logical camera to it. */
     private var physicalOk = true
 
-    // Preview: the surface is in the session from the start; frames only go
-    // to it while [previewing] (the repeating request targets it).
+    /** The GL pass (null only if this phone's GL failed: then raw frames go straight to the encoder). */
+    @Volatile private var gl: CameraGl? = null
+
+    // Preview (main thread): drawn by the GL pass only while shown.
     private var previewing = false
-    private var previewSurface: Surface? = null
-    private var previewSize: Size? = null
-    private var previewBroken = false // this lens won't take a second stream
-    private var surfaceGone = false // Flutter took the surface back (app in the background)
 
     private fun pick(id: String?): Lens =
         lenses.firstOrNull { it.id == id }
@@ -189,6 +205,15 @@ class CameraCapture(
     private val availability = object : CameraManager.AvailabilityCallback() {
         override fun onCameraAvailable(id: String) {
             if (id == cameraId && lost && !stopped) handler.postDelayed({ retry() }, 300)
+        }
+    }
+
+    // How the phone is physically held (works with the app locked to landscape).
+    private val orientation = object : OrientationEventListener(ctx, SensorManager.SENSOR_DELAY_NORMAL) {
+        override fun onOrientationChanged(deg: Int) {
+            val g = gl ?: return
+            val next = CameraFrame.snap(deg, g.device)
+            if (next != g.device) g.device = next
         }
     }
 
@@ -255,9 +280,20 @@ class CameraCapture(
             override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
         }, handler)
         c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        surface = c.createInputSurface()
+        val enc = c.createInputSurface()
+        surface = enc
         c.start()
         codec = c
+        gl = try {
+            CameraGl(enc, width, height).also {
+                it.fit = fit
+                it.device = CameraFrame.deviceFromDisplay(rotation())
+            }
+        } catch (_: Throwable) {
+            null // the old way: raw sensor frames straight to the encoder, no preview
+        }
+        if (gl != null && orientation.canDetectOrientation()) orientation.enable()
+        try { preview?.setSize(PREVIEW_W, PREVIEW_H) } catch (_: Exception) {}
         mgr.registerAvailabilityCallback(availability, handler)
         handler.post {
             try {
@@ -268,36 +304,24 @@ class CameraCapture(
         }
     }
 
-    /** What the preview needs to be drawn upright (sent to Dart). */
+    /** What the preview needs (sent to Dart). The GL pass already draws it upright. */
     fun previewInfo(): Map<String, Any>? {
         val p = preview ?: return null
-        val size = previewSize ?: return null
-        val ch = chars()
-        val sensor = ch?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        val isFront = lens.facing == CameraCharacteristics.LENS_FACING_FRONT
-        val deg = rotation()
-        // Flutter either applies the buffer's transform (sensor rotation,
-        // front mirroring) itself or leaves it all to us.
-        val turnDeg: Int
-        val mirror: Boolean
-        if (p.handlesCropAndRotation()) {
-            turnDeg = (360 - deg) % 360
-            mirror = false
-        } else if (isFront) {
-            turnDeg = (360 - (sensor + deg) % 360) % 360 // applied after the mirror
-            mirror = true
-        } else {
-            turnDeg = (sensor - deg + 360) % 360
-            mirror = false
-        }
+        if (gl == null) return null
         return mapOf(
             "texture" to p.id(),
-            "width" to size.width,
-            "height" to size.height,
-            "turns" to turnDeg / 90,
-            "mirror" to mirror,
+            "width" to PREVIEW_W,
+            "height" to PREVIEW_H,
+            "turns" to 0,
+            "mirror" to false,
             "lens" to lens.id,
         )
+    }
+
+    /** Portrait: the whole picture with black bars (true) or cropped to fill (false). Live. */
+    fun setFit(on: Boolean) {
+        fit = on
+        gl?.fit = on
     }
 
     private fun chars(): CameraCharacteristics? = try {
@@ -306,18 +330,28 @@ class CameraCapture(
         null
     }
 
-    /** Smallest 16:9-ish size ≥ 480 wide the lens can stream to a texture. */
-    private fun choosePreviewSize(): Size {
+    /**
+     * The camera's stream into the GL pass: 16:9 like the output, with some
+     * headroom (1080p for 720p) so the portrait crop isn't blown up as much.
+     * No 16:9 at all: the closest aspect (the GL pass centre-crops it).
+     */
+    private fun chooseSourceSize(): Size {
         val map = chars()?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+        if (sizes.isEmpty()) return Size(width, height)
         val aspect = width.toFloat() / height
-        return sizes.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f && it.width >= 480 }
-            .minByOrNull { it.width * it.height }
-            ?: sizes.minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
-            ?: Size(640, 360)
+        val want = minOf(width * 3 / 2, maxOf(width, 1920))
+        val wide = sizes.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f }
+        if (wide.isNotEmpty()) {
+            return wide.filter { it.width >= want }.minByOrNull { it.width }
+                ?: wide.maxBy { it.width }
+        }
+        val best = sizes.minOf { abs(it.width.toFloat() / it.height - aspect) }
+        val near = sizes.filter { abs(it.width.toFloat() / it.height - aspect) - best < 0.01f }
+        return near.filter { it.width >= width }.minByOrNull { it.width } ?: near.maxBy { it.width }
     }
 
-    /** Picks another lens while streaming: same encoder, so the PC's stream never stops. */
+    /** Picks another lens while streaming: same encoder and GL pass, so the PC's stream never stops. */
     fun switchLens(id: String) {
         handler.post {
             if (stopped) return@post
@@ -325,38 +359,34 @@ class CameraCapture(
             if (next.id == lens.id && device != null) return@post
             lens = next
             physicalOk = true
-            previewBroken = false
             reopen()
         }
     }
 
-    /** Feed (or stop feeding) the preview texture. */
+    /** Draw (or stop drawing) the preview. Main thread. */
     fun setPreview(on: Boolean) {
-        handler.post {
-            if (previewing == on || stopped) return@post
-            previewing = on
-            if (on && previewSurface == null && preview != null && device != null) {
-                configure() // the surface came back (after the app was in the background)
-            } else {
-                repeat()
-            }
+        if (stopped) return
+        previewing = on
+        val g = gl ?: return
+        if (on && !g.hasPreview) attachPreview(g)
+        g.previewing = on
+    }
+
+    /** Flutter dropped or recreated the preview's surface. Main thread. */
+    fun previewSurfaceChanged(available: Boolean) {
+        val g = gl ?: return
+        if (stopped) return
+        if (!available) {
+            g.setPreviewSurface(null, 0, 0) // waits: Flutter frees the surface right after this
+        } else if (previewing) {
+            attachPreview(g)
         }
     }
 
-    /** Flutter dropped or recreated the preview's surface. */
-    fun previewSurfaceChanged(available: Boolean) {
-        handler.post {
-            if (stopped || device == null) return@post
-            surfaceGone = !available
-            if (!available) {
-                if (previewSurface != null) {
-                    previewSurface = null
-                    configure()
-                }
-            } else if (previewing) {
-                configure()
-            }
-        }
+    private fun attachPreview(g: CameraGl) {
+        val p = preview ?: return
+        val s = try { p.surface } catch (_: Exception) { null } ?: return
+        g.setPreviewSurface(s, PREVIEW_W, PREVIEW_H)
     }
 
     private fun reopen() {
@@ -391,7 +421,7 @@ class CameraCapture(
         }, handler)
     }
 
-    /** (Re)build the capture session: the encoder plus the preview surface. */
+    /** (Re)build the capture session: one stream, into the GL pass (or the encoder). */
     private fun configure() {
         try {
             configureNow()
@@ -400,24 +430,19 @@ class CameraCapture(
         }
     }
 
+    /** Where the camera writes: the GL pass's SurfaceTexture, or the encoder itself. */
+    private fun target(): Surface? = gl?.input ?: surface
+
     private fun configureNow() {
         val cam = device ?: return
-        val target = surface ?: return
+        val target = target() ?: return
         try { session?.close() } catch (_: Exception) {}
         session = null
-        // A new preview size for this lens (only when it changed).
-        val p = preview
-        if (p == null || surfaceGone || previewBroken) {
-            previewSurface = null
-        } else {
-            val size = choosePreviewSize()
-            if (size != previewSize || previewSurface == null) {
-                p.setSize(size.width, size.height)
-                previewSize = size
-            }
-            previewSurface = try { p.surface } catch (_: Exception) { null }
+        gl?.let { g ->
+            val size = chooseSourceSize()
+            val sensor = chars()?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+            g.setSource(size.width, size.height, sensor, lens.facing == CameraCharacteristics.LENS_FACING_FRONT)
         }
-        val surfaces = listOfNotNull(target, previewSurface)
         val cb = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(s: CameraCaptureSession) {
                 if (cam != device || stopped) { s.close(); return }
@@ -428,25 +453,18 @@ class CameraCapture(
             }
             override fun onConfigureFailed(s: CameraCaptureSession) {
                 if (cam != device || stopped) return
-                when {
-                    lens.physicalId != null && physicalOk -> {
-                        physicalOk = false // zoom the logical camera instead
-                        configure()
-                    }
-                    previewSurface != null -> {
-                        previewBroken = true // the encoder matters most
-                        configure()
-                    }
-                    else -> onStatus("Couldn't start that camera")
+                if (lens.physicalId != null && physicalOk) {
+                    physicalOk = false // zoom the logical camera instead
+                    configure()
+                } else {
+                    onStatus("Couldn't start that camera")
                 }
             }
         }
         val phys = lens.physicalId
         if (Build.VERSION.SDK_INT >= 28) {
-            val outs = surfaces.map { s ->
-                OutputConfiguration(s).apply { if (phys != null && physicalOk) setPhysicalCameraId(phys) }
-            }
-            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, executor, cb)
+            val out = OutputConfiguration(target).apply { if (phys != null && physicalOk) setPhysicalCameraId(phys) }
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(out), executor, cb)
             if (phys != null && physicalOk && Build.VERSION.SDK_INT >= 29) {
                 val ok = try { cam.isSessionConfigurationSupported(config) } catch (_: Exception) { true }
                 if (!ok) {
@@ -461,24 +479,30 @@ class CameraCapture(
             }
         } else {
             @Suppress("DEPRECATION")
-            cam.createCaptureSession(surfaces, cb, handler)
+            cam.createCaptureSession(listOf(target), cb, handler)
         }
     }
 
-    /** The repeating request: always the encoder, the preview only while shown. */
+    /** The repeating request: every frame into the GL pass (or the encoder). */
     private fun repeat() {
         val cam = device ?: return
         val s = session ?: return
-        val target = surface ?: return
+        val target = target() ?: return
         try {
             val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                 addTarget(target)
-                if (previewing) previewSurface?.let { addTarget(it) }
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
                 val z = lens.zoom
                 if (lens.physicalId != null && !physicalOk && z != null && Build.VERSION.SDK_INT >= 30) {
                     val range = mgr.getCameraCharacteristics(lens.cameraId).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
                     set(CaptureRequest.CONTROL_ZOOM_RATIO, if (range != null) range.clamp(z) else z)
+                }
+                // We turn the frames ourselves: no compat-mode rotate-and-crop by the camera.
+                if (gl != null && Build.VERSION.SDK_INT >= 31) {
+                    val modes = mgr.getCameraCharacteristics(lens.cameraId).get(CameraCharacteristics.SCALER_AVAILABLE_ROTATE_AND_CROP_MODES)
+                    if (modes?.contains(CameraMetadata.SCALER_ROTATE_AND_CROP_NONE) == true) {
+                        set(CaptureRequest.SCALER_ROTATE_AND_CROP, CameraMetadata.SCALER_ROTATE_AND_CROP_NONE)
+                    }
                 }
             }
             s.setRepeatingRequest(req.build(), null, handler)
@@ -499,12 +523,21 @@ class CameraCapture(
     fun stop(after: (() -> Unit)? = null) {
         stopped = true
         mgr.unregisterAvailabilityCallback(availability)
+        try { orientation.disable() } catch (_: Exception) {}
         // On the camera thread, after anything already queued (a lens switch).
         handler.post {
             try { session?.close() } catch (_: Exception) {}
             try { device?.close() } catch (_: Exception) {}
-            try { codec?.stop(); codec?.release() } catch (_: Exception) {}
+            session = null
+            device = null
+            // GL first: its EGL surface sits on the encoder's input surface.
+            try { gl?.release() } catch (_: Exception) {}
+            gl = null
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            codec = null
             surface?.release()
+            surface = null
             thread.quitSafely()
             after?.let { android.os.Handler(android.os.Looper.getMainLooper()).post(it) }
         }

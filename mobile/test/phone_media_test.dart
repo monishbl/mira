@@ -187,6 +187,35 @@ void main() {
       expect(s.phoneMedia.previewVisible, isFalse, reason: 'closing the sheet lets it go');
     });
 
+    testWidgets('"Show the whole picture" goes to the phone live and on the next start', (t) async {
+      final s = _deck();
+      s.phoneMedia.lenses = _lenses;
+      await t.pumpWidget(_host(PhoneMediaTile(tile: _tile('PhoneCamera'), state: s)));
+      await t.tap(find.byType(PhoneMediaTile));
+      await t.pump();
+      expect((_calls.firstWhere((c) => c.method == 'startCamera').arguments as Map)['fit'], isFalse);
+
+      final g = await t.startGesture(t.getCenter(find.byType(PhoneMediaTile)));
+      await t.pump(const Duration(milliseconds: 500));
+      await g.up();
+      await t.pumpAndSettle();
+      expect(find.text('Show the whole picture'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('camera-fit')));
+      await t.pump();
+      expect(s.phoneMedia.cameraFit, isTrue);
+      expect((_calls.lastWhere((c) => c.method == 'setCameraFit').arguments as Map)['fit'], isTrue);
+
+      // Off and on again: the choice rides along.
+      await t.tap(find.byKey(const ValueKey('sheet-toggle')));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('sheet-toggle')));
+      await t.pump();
+      expect((_calls.lastWhere((c) => c.method == 'startCamera').arguments as Map)['fit'], isTrue);
+      Navigator.of(t.element(find.byType(CameraSheet))).pop();
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 6));
+    });
+
     testWidgets('one camera: the sheet has no lens row', (t) async {
       final s = _deck();
       s.phoneMedia.lenses = const [CameraLens(id: '1', label: 'Front', facing: 'front')];
