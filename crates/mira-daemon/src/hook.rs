@@ -72,9 +72,8 @@ pub fn run(admin: SocketAddr, mode: Mode) {
             };
             // Our parent is Claude Code (or a shell it started): its terminal
             // is what "Open on PC" brings forward.
-            #[cfg(unix)]
-            {
-                v["mira_pid"] = std::os::unix::process::parent_id().into();
+            if let Some(p) = mira_platform::focus::parent_pid() {
+                v["mira_pid"] = p.into();
             }
             // And the terminal it runs in (Claude Code's environment, which
             // we inherit, though without its tty): in "both" mode the

@@ -23,15 +23,27 @@ pub fn watch() -> watch::Receiver<Option<FocusInfo>> {
 
 /// Brings the window that runs process `pid` (or its nearest parent with a
 /// window, e.g. the terminal a CLI runs in) to the front. False when it
-/// can't: only Hyprland can do this so far.
+/// can't: Hyprland and Windows.
 pub fn focus_process(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     return crate::linux::focus::focus_process(pid);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return crate::windows::focus::focus_process(pid);
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = pid;
         false
     }
+}
+
+/// This process' parent (Unix: `getppid`; Windows: a process snapshot).
+pub fn parent_pid() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(windows)]
+    return crate::windows::focus::parents().get(&std::process::id()).copied();
+    #[cfg(not(any(unix, windows)))]
+    None
 }
 
 /// A top-level window (for finding and focusing meeting apps).

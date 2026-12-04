@@ -164,6 +164,25 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("building the tokio runtime")
 }
 
+/// Started by a double-click (the console was made just for us, so we're
+/// its only process): hide that window; the tray icon is the UI. Started
+/// from a terminal, the window is the user's and stays.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    let mut pids = [0u32; 4];
+    // SAFETY: plain calls with a buffer on the stack.
+    unsafe {
+        if GetConsoleProcessList(&mut pids) == 1 {
+            let w = GetConsoleWindow();
+            if !w.is_invalid() {
+                let _ = ShowWindow(w, SW_HIDE);
+            }
+        }
+    }
+}
+
 async fn daemon(args: Args) -> anyhow::Result<()> {
     // The Spotify sign-in redirects back to the admin panel, wherever it is.
     feeds::music::set_admin_addr(args.admin);
@@ -186,6 +205,9 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+
+    #[cfg(windows)]
+    hide_own_console();
 
     let lan_on = !args.no_lan;
     let lan_urls = if lan_on {

@@ -137,6 +137,76 @@ unsafe fn with_foreground_input(f: impl FnOnce() -> bool) -> bool {
     }
 }
 
+/// pid → parent pid, for every process now.
+pub fn parents() -> std::collections::HashMap<u32, u32> {
+    use ::windows::Win32::Foundation::CloseHandle;
+    use ::windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut out = std::collections::HashMap::new();
+    // SAFETY: a snapshot handle we close; the entry is sized for the API.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            out.insert(e.th32ProcessID, e.th32ParentProcessID);
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// The first visible, unowned, titled top-level window of `pid`.
+fn main_window(pid: u32) -> Option<HWND> {
+    use ::windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
+    struct Find {
+        pid: u32,
+        hwnd: Option<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: `l` is the Find below, alive for the enumeration.
+        unsafe {
+            let f = &mut *(l.0 as *mut Find);
+            let mut p = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut p));
+            if p == f.pid
+                && IsWindowVisible(hwnd).as_bool()
+                && GetWindow(hwnd, GW_OWNER).is_err()
+                && GetWindowTextW(hwnd, &mut [0u16; 2]) > 0
+            {
+                f.hwnd = Some(hwnd);
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+    }
+    let mut f = Find { pid, hwnd: None };
+    // SAFETY: the callback only touches `f`.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut _ as isize));
+    }
+    f.hwnd
+}
+
+/// Raises the window of `pid` or of its nearest ancestor that has one (a
+/// CLI's terminal: Windows Terminal is the shell's parent).
+pub fn focus_process(pid: u32) -> bool {
+    let parents = parents();
+    let mut p = pid;
+    for _ in 0..10 {
+        if let Some(h) = main_window(p) {
+            return focus_id(&(h.0 as usize).to_string());
+        }
+        match parents.get(&p) {
+            Some(&up) if up != 0 && up != p => p = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn alt(up: bool) -> bool {
     let input = INPUT {
         r#type: INPUT_KEYBOARD,

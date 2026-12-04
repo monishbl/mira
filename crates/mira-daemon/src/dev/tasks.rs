@@ -372,10 +372,21 @@ impl Runner {
         if !Path::new(&def.dir).is_dir() {
             bail!("{} doesn't exist any more", def.dir);
         }
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c")
-            .arg(&def.cmd)
-            .current_dir(&def.dir)
+        // Windows: cmd.exe (npm, cargo, make… are .cmd/.exe there); stop
+        // is `taskkill /T` on the tree.
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("cmd");
+            c.arg("/d").arg("/s").arg("/c").raw_arg(format!("\"{}\"", def.cmd));
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg("-c").arg(&def.cmd);
+            c
+        };
+        cmd.current_dir(&def.dir)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())

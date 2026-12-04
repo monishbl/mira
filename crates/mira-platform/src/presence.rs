@@ -7,8 +7,10 @@
 //! session's ScreenSaver `ActiveChanged`, a running screen locker
 //! (hyprlock, swaylock…), DPMS from Hyprland (or the DRM connectors in
 //! sysfs), and input idle from the compositor (Wayland `ext-idle-notify-v1`).
-//! Windows: input idle (`GetLastInputInfo`) and the lock screen (the input
-//! desktop can't be opened while it shows). Elsewhere: never changes.
+//! Windows: input idle (`GetLastInputInfo`), the lock screen (session
+//! notifications, plus the input desktop check), displays off
+//! (`GUID_CONSOLE_DISPLAY_STATE`) and suspend (`PBT_APMSUSPEND`, held about
+//! a second). Elsewhere: never changes.
 
 use tokio::sync::watch;
 
@@ -51,4 +53,6 @@ pub fn watch(idle_secs: watch::Receiver<u32>) -> watch::Receiver<Signals> {
 pub fn recheck() {
     #[cfg(target_os = "linux")]
     crate::linux::presence::recheck();
+    #[cfg(windows)]
+    crate::windows::presence::recheck();
 }

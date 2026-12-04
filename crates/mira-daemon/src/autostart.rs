@@ -3,7 +3,8 @@
 //! Linux: a systemd user service bound to `graphical-session.target`, so
 //! it starts with the desktop and inherits WAYLAND_DISPLAY etc. Works on
 //! Hyprland (with systemd/uwsm session), KDE and GNOME.
-//! Windows: the per-user `Run` registry key.
+//! Windows: the per-user `Run` registry key, under a headless conhost (no
+//! console window).
 
 use anyhow::{Context, Result, bail};
 use std::process::Command;
@@ -93,6 +94,15 @@ mod imp {
             .is_ok_and(|o| o.status.success())
     }
 
+    /// mirad is a console program (Claude Code reads `mirad hook`'s
+    /// stdout), so at login it runs under a headless conhost: no window,
+    /// not even in Windows Terminal, and the helpers it starts (adb…)
+    /// share that hidden console instead of flashing their own.
+    pub fn command_line(exe: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        format!("\"{root}\\System32\\conhost.exe\" --headless \"{exe}\"")
+    }
+
     pub fn enable(exe: &str) -> Result<()> {
         run(Command::new("reg").args([
             "add",
@@ -102,7 +112,7 @@ mod imp {
             "/t",
             "REG_SZ",
             "/d",
-            &format!("\"{exe}\""),
+            &command_line(exe),
             "/f",
         ]))
     }
