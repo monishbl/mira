@@ -145,8 +145,20 @@ impl Pulse {
                 }};
             }
             match what.as_str() {
-                "sinks" => collect!(get_sink_info_list, |i: &pa::context::introspect::SinkInfo| device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist)),
-                "sources" => collect!(get_source_info_list, |i: &pa::context::introspect::SourceInfo| device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist)),
+                "sinks" => collect!(get_sink_info_list, |i: &pa::context::introspect::SinkInfo| {
+                    let mut o = device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist);
+                    if let Some(p) = i.active_port.as_ref().and_then(|p| p.name.as_deref()) {
+                        o["active_port"] = p.into();
+                    }
+                    o
+                }),
+                "sources" => collect!(get_source_info_list, |i: &pa::context::introspect::SourceInfo| {
+                    let mut o = device(i.index, i.name.as_deref(), i.description.as_deref(), i.mute, &i.volume, &i.proplist);
+                    if let Some(p) = i.active_port.as_ref().and_then(|p| p.name.as_deref()) {
+                        o["active_port"] = p.into();
+                    }
+                    o
+                }),
                 "sink-inputs" => collect!(get_sink_input_info_list, |i: &pa::context::introspect::SinkInputInfo| {
                     // Which output it plays on (pactl's "sink"), for routing.
                     let mut o = device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist);
@@ -156,7 +168,12 @@ impl Pulse {
                 "modules" => collect!(get_module_info_list, |i: &pa::context::introspect::ModuleInfo| {
                     json!({ "index": i.index, "name": i.name.as_deref().unwrap_or_default(), "argument": i.argument.as_deref().unwrap_or_default() })
                 }),
-                "source-outputs" => collect!(get_source_output_info_list, |i: &pa::context::introspect::SourceOutputInfo| device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist)),
+                "source-outputs" => collect!(get_source_output_info_list, |i: &pa::context::introspect::SourceOutputInfo| {
+                    // Which input it records from (pactl's "source").
+                    let mut o = device(i.index, i.name.as_deref(), None, i.mute, &i.volume, &i.proplist);
+                    o["source"] = i.source.into();
+                    o
+                }),
                 other => {
                     if let Some(t) = tx.take() {
                         let _ = t.send(Err(PlatformError::Other(format!("can't list `{other}`"))));
@@ -312,6 +329,21 @@ impl Pulse {
                 }
             };
             ctx.borrow().introspect().move_sink_input_by_name(index, &sink, Some(Box::new(cb)));
+        })
+        .await
+    }
+
+    /// `pactl move-source-output <index> <source>`.
+    pub async fn move_source_output(&self, index: u32, source: &str) -> Result<()> {
+        let source = source.to_string();
+        self.ask(move |ctx, tx| {
+            let mut tx = Some(tx);
+            let cb = move |ok: bool| {
+                if let Some(t) = tx.take() {
+                    let _ = t.send(if ok { Ok(()) } else { Err(PlatformError::Other("PulseAudio refused to move the recording".into())) });
+                }
+            };
+            ctx.borrow().introspect().move_source_output_by_name(index, &source, Some(Box::new(cb)));
         })
         .await
     }

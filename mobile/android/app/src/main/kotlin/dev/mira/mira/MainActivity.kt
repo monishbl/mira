@@ -134,6 +134,7 @@ class MainActivity : FlutterActivity() {
         Locks.foreground(this, false)
         media?.stopAll()
         feedback?.release()
+        updater?.release()
         speech?.release()
         super.onDestroy()
     }

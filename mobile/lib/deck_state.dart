@@ -934,11 +934,28 @@ class DeckState extends ChangeNotifier {
   void _startVitals() {
     if (pressSink != null || _vitals != null) return;
     _vitals = Timer.periodic(const Duration(minutes: 5), (_) => sendVitals());
+    // Android tells us when the percentage or charging changes: the PC
+    // hears it at once (its tray, low-battery notices, rules).
+    _native.setMethodCallHandler((call) async {
+      if (call.method == 'battery' && call.arguments is Map) {
+        final b = call.arguments as Map;
+        if (batteryChanged(_lastBattery, b)) unawaited(sendVitals(battery: b));
+      }
+      return null;
+    });
   }
 
-  Future<void> sendVitals() async {
+  /// The battery the PC heard last ({level, charging}).
+  Map? _lastBattery;
+
+  /// Worth telling the PC: another percentage or charging state.
+  static bool batteryChanged(Map? before, Map now) =>
+      before == null || before['level'] != now['level'] || (before['charging'] == true) != (now['charging'] == true);
+
+  Future<void> sendVitals({Map? battery}) async {
     if (path == LinkPath.offline) return;
-    final b = await _native.invokeMethod<Map>('battery').catchError((_) => null);
+    final b = battery ?? await _native.invokeMethod<Map>('battery').catchError((_) => null);
+    if (b != null) _lastBattery = b;
     _sendMsg({
       'Vitals': {
         'battery': (b?['level'] as int?) ?? -1,

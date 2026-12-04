@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, fmtBytes, type LiveState, type Status, type Stream } from '#lib/api.js';
+	import { api, fmtBytes, type BatteryCfg, type LiveState, type Status, type Stream } from '#lib/api.js';
 	import { onMount } from 'svelte';
 
 	let status = $state<Status | null>(null);
@@ -39,6 +39,23 @@
 		const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
 		updMsg = r.error ?? (r.results ? r.results.join(' · ') : r.version ? `Updating to ${r.version}… the page reconnects in a moment.` : 'Checked.');
 		loadUpd();
+	}
+
+	// Phone battery notices on this PC.
+	let batt = $state<BatteryCfg | null>(null);
+	let battLow = $state('');
+	let battMsg = $state('');
+	onMount(() => {
+		fetch('/api/phone-battery').then((r) => r.json()).then((r) => {
+			batt = r.config;
+			battLow = (r.config.low as number[]).join(', ');
+		}).catch(() => {});
+	});
+	async function saveBatt() {
+		if (!batt) return;
+		const low = battLow.split(/[,\s]+/).map((s) => parseInt(s, 10)).filter((n) => n > 0 && n <= 100);
+		const r = await fetch('/api/phone-battery', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...batt, low }) }).then((r) => r.json()).catch((e) => ({ error: e.message }));
+		battMsg = r.error ?? 'Saved.';
 	}
 
 	async function setVol(s: Stream, v: number) {
@@ -107,6 +124,29 @@
 					</div>
 				</div>
 			{/each}
+			{#each status.phone_battery ?? [] as p (p.device)}
+				{#if p.level >= 0}
+					<div class="kv" class:stale={!p.connected}>
+						<span>{p.device} battery{p.connected ? '' : ' (last seen)'}</span>
+						<b>{p.level}%{p.charging ? ' ⚡ charging' : ''}</b>
+					</div>
+					<div class="bar"><span style="width:{p.level}%" class:low={p.level <= 20 && !p.charging}></span></div>
+				{/if}
+			{/each}
+			{#if batt}
+				<div class="batt">
+					<label class="inline"><input type="checkbox" bind:checked={batt.notify} /> Notify me on this PC about the phone battery</label>
+					<div class="row">
+						<span class="muted small">Low at</span>
+						<input class="num-in" placeholder="20, 10" bind:value={battLow} disabled={!batt.notify} />
+						<span class="muted small">% (unplugged) · unplug at</span>
+						<input class="num-in" type="number" min="0" max="100" bind:value={batt.full} disabled={!batt.notify} />
+						<span class="muted small">% (0 = off)</span>
+						<button onclick={saveBatt}>Save</button>
+					</div>
+					{#if battMsg}<p class="muted small">{battMsg}</p>{/if}
+				</div>
+			{/if}
 		</section>
 
 		<section class="card">
@@ -177,4 +217,8 @@
 	.label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.num { text-align: right; font-variant-numeric: tabular-nums; }
 	.muted-on { background: var(--bad); color: white; border-color: var(--bad); }
+	.stale { opacity: 0.6; }
+	.bar .low { background: var(--bad); }
+	.batt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+	.num-in { width: 72px; font: inherit; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 </style>

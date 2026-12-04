@@ -33,6 +33,10 @@ import java.security.MessageDigest
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/native")
+    /** Battery changes, pushed to Dart as "battery" {level, charging}. */
+    private val battery = BatteryWatch(activity, channel)
+
+    fun release() = battery.release()
 
     init {
         channel.setMethodCallHandler { call, result ->
@@ -57,8 +61,11 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                 }
                 "canInstall" -> result.success(canInstall())
                 "battery" -> {
-                    val bm = activity.getSystemService(android.content.Context.BATTERY_SERVICE) as android.os.BatteryManager
-                    result.success(mapOf("level" to bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY), "charging" to bm.isCharging))
+                    // The sticky broadcast: read the same way as BatteryWatch,
+                    // so the two never disagree about "charging".
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    val i = activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    result.success(i?.let { batteryOf(it) } ?: mapOf("level" to -1, "charging" to false))
                 }
                 "canReopen" -> result.success(Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(activity))
                 "allowReopen" -> {
@@ -147,4 +154,42 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
 private fun Context.registerReceiverCompat(r: BroadcastReceiver, f: IntentFilter) {
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED)
     else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(r, f)
+}
+
+/** {level 0-100 or -1, charging} from a battery broadcast. */
+internal fun batteryOf(i: Intent): Map<String, Any> {
+    val level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+    val scale = i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+    val pct = if (level < 0 || scale <= 0) -1 else level * 100 / scale
+    val status = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+    val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+        status == android.os.BatteryManager.BATTERY_STATUS_FULL ||
+        i.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) != 0
+    return mapOf("level" to pct, "charging" to charging)
+}
+
+/**
+ * Tells Dart ("battery" on mira/native) when the battery percentage or
+ * charging changes, so the PC hears it right away. Android's battery
+ * broadcast also fires for temperature and voltage: those stay here.
+ */
+class BatteryWatch(private val ctx: Context, private val channel: MethodChannel) {
+    private var last: Map<String, Any>? = null
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val now = batteryOf(i)
+            if (now == last) return
+            last = now
+            channel.invokeMethod("battery", now)
+        }
+    }
+
+    init {
+        // A system broadcast: delivered whatever the exported flag says.
+        ctx.registerReceiverCompat(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }
+
+    fun release() {
+        runCatching { ctx.unregisterReceiver(receiver) }
+    }
 }

@@ -45,6 +45,8 @@ windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
     "Storage_Streams",
+    "UI_Notifications",
+    "Data_Xml_Dom",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

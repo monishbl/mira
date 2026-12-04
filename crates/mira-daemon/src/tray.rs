@@ -23,6 +23,19 @@ impl TrayInfo {
             n => format!("{n} phones connected"),
         }
     }
+
+    /// "Phone 64% ⚡", while a connected phone has told its battery.
+    fn battery_line(&self) -> Option<String> {
+        crate::battery::summary(&crate::battery::phones())
+    }
+
+    /// Tooltip: "Mira — 1 phone connected · Phone 64% ⚡".
+    fn tooltip(&self) -> String {
+        match self.battery_line() {
+            Some(b) => format!("Mira — {} · {b}", self.status_line()),
+            None => format!("Mira — {}", self.status_line()),
+        }
+    }
 }
 
 /// 32x32 rounded square with the Mira gradient, as RGBA.
@@ -81,7 +94,7 @@ mod imp {
         }
         fn tool_tip(&self) -> ToolTip {
             ToolTip {
-                title: format!("Mira — {}", self.0.status_line()),
+                title: self.0.tooltip(),
                 ..Default::default()
             }
         }
@@ -89,13 +102,25 @@ mod imp {
             let _ = open::that_detached(&self.0.admin_url);
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
-            vec![
+            let mut status: Vec<MenuItem<Self>> = vec![
                 StandardItem {
                     label: self.0.status_line(),
                     enabled: false,
                     ..Default::default()
                 }
                 .into(),
+            ];
+            if let Some(b) = self.0.battery_line() {
+                status.push(
+                    StandardItem {
+                        label: b,
+                        enabled: false,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            status.into_iter().chain(vec![
                 MenuItem::Separator,
                 StandardItem {
                     label: "Open admin panel".into(),
@@ -124,7 +149,8 @@ mod imp {
                     ..Default::default()
                 }
                 .into(),
-            ]
+            ])
+            .collect()
         }
     }
 
@@ -137,11 +163,12 @@ mod imp {
                     return;
                 }
             };
-            // Refresh the status line when the phone count changes.
-            let mut last = usize::MAX;
+            // Refresh the status lines when the phone count or a phone's
+            // battery changes.
+            let mut last = (usize::MAX, None);
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let now = info.phones.load(Ordering::Relaxed);
+                let now = (info.phones.load(Ordering::Relaxed), info.battery_line());
                 if now != last {
                     last = now;
                     if handle.update(|_| {}).await.is_none() {
@@ -175,12 +202,15 @@ mod imp {
 
     fn run(info: TrayInfo) -> Result<(), Box<dyn std::error::Error>> {
         let status = MenuItem::new(info.status_line(), false, None);
+        // The phone's battery (blank until a phone tells it).
+        let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
         let open = MenuItem::new("Open admin panel", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
         menu.append_items(&[
             &status,
+            &battery,
             &PredefinedMenuItem::separator(),
             &open,
             &login,
@@ -189,18 +219,18 @@ mod imp {
         ])?;
         let tray = TrayIconBuilder::new()
             .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
-            .with_tooltip(format!("Mira — {}", info.status_line()))
+            .with_tooltip(info.tooltip())
             .with_menu(Box::new(menu))
             .build()?;
 
-        // Message loop; a 2 s timer refreshes the status line.
+        // Message loop; a 2 s timer refreshes the status lines.
         unsafe { SetTimer(None, 0, 2000, None) };
         let mut msg = MSG::default();
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
             if msg.message == WM_TIMER {
-                let line = info.status_line();
-                status.set_text(&line);
-                let _ = tray.set_tooltip(Some(format!("Mira — {line}")));
+                status.set_text(info.status_line());
+                battery.set_text(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()));
+                let _ = tray.set_tooltip(Some(info.tooltip()));
             }
             unsafe {
                 let _ = TranslateMessage(&msg);

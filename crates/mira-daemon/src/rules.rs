@@ -57,6 +57,13 @@ pub enum Happening {
         repo: String,
         state: String,
     },
+    /// A phone reported its battery: `prev` the level before (None: first
+    /// report), `level` now.
+    PhoneBattery {
+        prev: Option<i32>,
+        level: i32,
+        charging: bool,
+    },
 }
 
 impl Happening {
@@ -85,6 +92,9 @@ impl Happening {
             Self::Task { label, state, .. } => format!("task {label}: {state}"),
             Self::Container { name, state } => format!("container {name}: {state}"),
             Self::Ci { repo, state } => format!("CI {repo}: {state}"),
+            Self::PhoneBattery { level, charging, .. } => {
+                format!("phone battery {level}%{}", if *charging { " (charging)" } else { "" })
+            }
         }
     }
 
@@ -171,6 +181,12 @@ pub fn matches(t: &Trigger, h: &Happening) -> bool {
             }
         }
         (Trigger::Signal { name }, Happening::Signal(s)) => !name.is_empty() && name == s,
+        (Trigger::PhoneCharging { on }, Happening::Signal(s)) => s == if *on { "phone:charging" } else { "phone:unplugged" },
+        (Trigger::PhoneBattery { below, above }, Happening::PhoneBattery { prev, level, charging }) => {
+            let fell = below.is_some_and(|b| !charging && *level <= b as i32 && prev.is_none_or(|p| p > b as i32));
+            let rose = above.is_some_and(|a| *level >= a as i32 && prev.is_none_or(|p| p < a as i32));
+            fell || rose
+        }
         (
             Trigger::Task { task, state },
             Happening::Task {
@@ -670,6 +686,23 @@ mod tests {
                 secret: None
             }
         );
+    }
+
+    #[test]
+    fn phone_battery_triggers() {
+        let b = |prev: Option<i32>, level, charging| Happening::PhoneBattery { prev, level, charging };
+        let low = Trigger::PhoneBattery { below: Some(20), above: None };
+        assert!(matches(&low, &b(Some(21), 20, false)));
+        assert!(matches(&low, &b(None, 15, false)), "first report already low");
+        assert!(!matches(&low, &b(Some(20), 19, false)), "only on the crossing");
+        assert!(!matches(&low, &b(Some(21), 20, true)), "not while charging");
+        let full = Trigger::PhoneBattery { below: None, above: Some(80) };
+        assert!(matches(&full, &b(Some(79), 80, true)));
+        assert!(!matches(&full, &b(Some(80), 81, true)));
+        assert!(!matches(&Trigger::PhoneBattery { below: None, above: None }, &b(Some(50), 40, false)));
+        assert!(matches(&Trigger::PhoneCharging { on: true }, &Happening::Signal("phone:charging".into())));
+        assert!(!matches(&Trigger::PhoneCharging { on: true }, &Happening::Signal("phone:unplugged".into())));
+        assert!(matches(&Trigger::PhoneCharging { on: false }, &Happening::Signal("phone:unplugged".into())));
     }
 
     #[test]

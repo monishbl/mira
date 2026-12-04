@@ -19,6 +19,7 @@ import 'touchpad.dart';
 import 'wdesktop.dart' show desktopFeed;
 import 'wtiles.dart';
 import 'waudio.dart';
+import 'waudio_devices.dart' show AudioDevicesTile;
 import 'wmusic_view.dart' show musicView;
 import 'wweather.dart';
 import 'feedback.dart';
@@ -172,6 +173,7 @@ Widget _tileOf(TileDef t, DeckState s) {
         'sound:sleep' => SleepTile(tile: t, state: s),
         'sound:duck' => DuckTile(tile: t, state: s),
         'audio:routes' => RoutesTile(tile: t, state: s),
+        'audio:devices' => AudioDevicesTile(tile: t, state: s),
         _ => feedWidget(t, s),
       },
     'Stack' => SmartStackTile(tile: t, state: s),

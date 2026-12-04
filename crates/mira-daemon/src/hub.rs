@@ -312,7 +312,8 @@ impl Hub {
         tokio::spawn(async move {
             let mut rx = mira_platform::notify::watch();
             while let Some(n) = rx.recv().await {
-                if hub.config.borrow().integrations.notifications == Some(false) {
+                // Mira's own (phone battery) aren't news to the phone.
+                if hub.config.borrow().integrations.notifications == Some(false) || n.app == mira_platform::notify::APP_NAME {
                     continue;
                 }
                 {
@@ -789,6 +790,14 @@ impl Hub {
                         return Err(e);
                     }
                 }
+                Action::AudioDevice { target } => match crate::audiodev::switch_to(&hub, &target).await {
+                    Ok(s) if !s.unchanged => hub.toast(format!("Now on {}", s.label)),
+                    Ok(_) => {}
+                    Err(e) => {
+                        hub.toast(format!("{e:#}"));
+                        return Err(e);
+                    }
+                },
             }
             Ok(())
         })

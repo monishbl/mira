@@ -42,6 +42,7 @@
 		panic_mute: 'Mute everything (emergency)',
 		sleep_timer: 'Sleep timer',
 		route_app: 'Move an app to an output',
+		audio_device: 'Switch speakers / mic',
 		dev: 'Task / container / service'
 	};
 	const DESKTOP_PRESETS: [string, Record<string, unknown>][] = [
@@ -88,6 +89,7 @@
 		panic_mute: { type: 'panic_mute' },
 		sleep_timer: { type: 'sleep_timer', minutes: 30, suspend: false },
 		route_app: { type: 'route_app', app: '', output: '' },
+		audio_device: { type: 'audio_device', target: 'out:next' },
 		dev: { type: 'dev', target: '', op: 'toggle' }
 	};
 
@@ -365,6 +367,17 @@
 				{#each allTargets.filter((t) => t.id.startsWith('out:') && t.id !== 'out:default' && !t.id.startsWith('out:mira_')) as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
 			</select>
 		</div>
+	{:else if action.type === 'audio_device'}
+		<div class="row">
+			<select bind:value={action.target}>
+				<option value="out:next">Next output (cycle)</option>
+				<option value="in:next">Next microphone (cycle)</option>
+				{#each allTargets.filter((t) => /^(out|in):/.test(t.id) && !t.id.endsWith(':default') && !/^(out|in):mira_(?!phone_mic$)/.test(t.id)) as t (t.id)}<option value={t.id}>{t.id.startsWith('out:') ? 'Output' : 'Input'}: {t.label}</option>{/each}
+				{#if action.target && !String(action.target).endsWith(':next') && !allTargets.some((t) => t.id === action.target)}<option value={action.target}>{action.target}</option>{/if}
+			</select>
+			<input type="text" placeholder="or e.g. out:headset, in:yeti" bind:value={action.target} />
+		</div>
+		<span class="muted">Also moves what plays (or records) on the old device. A part of a name works too, e.g. <code>out:headset</code>.</span>
 	{:else if action.type === 'multi'}
 		<div class="steps">
 			{#each action.actions as Action[] as _, i (i)}

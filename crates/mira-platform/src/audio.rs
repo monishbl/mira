@@ -123,6 +123,42 @@ pub mod pulse {
         Err(crate::PlatformError::Unsupported("audio outputs"))
     }
 
+    /// Inputs (sources, monitors included) as `pactl -f json` objects.
+    pub async fn sources() -> Result<Vec<Value>> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::list("sources").await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("audio inputs"))
+    }
+
+    /// Recording streams (source outputs), each with its input's index in
+    /// `source`.
+    pub async fn source_outputs() -> Result<Vec<Value>> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::list("source-outputs").await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("recording streams"))
+    }
+
+    /// The default output and input, by name.
+    pub async fn defaults() -> Result<(String, String)> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::default_names().await;
+        #[cfg(not(target_os = "linux"))]
+        Err(crate::PlatformError::Unsupported("default devices"))
+    }
+
+    /// Records stream `index` from input `source` (by name) from now on.
+    pub async fn move_recording(index: u32, source: &str) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        return crate::linux::audio::move_source_output(index, source).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (index, source);
+            Err(crate::PlatformError::Unsupported("moving audio streams"))
+        }
+    }
+
     /// Loaded modules: `{index, name, argument}`.
     pub async fn modules() -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
