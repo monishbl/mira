@@ -20,6 +20,8 @@
     <!-- Phone as microphone / webcam for the PC (asked for when first used) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- A Bluetooth headset as the phone's mic (its call link, SCO) -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <!-- USB to the PC without USB debugging (accessory mode) -->
     <uses-feature android:name="android.hardware.usb.accessory" android:required="false"/>

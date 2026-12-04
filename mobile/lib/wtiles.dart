@@ -14,6 +14,7 @@ import 'fullscreen.dart' show skyFor;
 import 'theme.dart';
 import 'tiles.dart' show EagerPan;
 import 'feedback.dart';
+import 'phone_media.dart' show micInputIcon;
 import 'zoom_morph.dart' show SharedSlot, laidFor;
 
 enum Size3 { s, m, l }
@@ -1541,6 +1542,15 @@ class _AudioPanel extends StatelessWidget {
                           trailing: Icon(m.mic ? Icons.toggle_on_rounded : Icons.toggle_off_rounded, size: 30, color: m.mic ? W.green : W.ink3),
                           onTap: m.toggleMic,
                         ),
+                        // Which phone input, when there's a choice.
+                        if (m.micInputs.length > 1)
+                          for (final i in m.micInputs)
+                            _row(
+                              icon: micInputIcon(i.kind),
+                              title: '   ${i.label}',
+                              trailing: i.id == m.micActive ? const Icon(Icons.check_rounded, size: 18, color: W.blue) : null,
+                              onTap: () => m.setMicSource(i.id),
+                            ),
                       ],
                     );
                   },

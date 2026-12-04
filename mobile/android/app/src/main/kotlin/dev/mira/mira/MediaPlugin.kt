@@ -5,33 +5,26 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.CameraAccessException
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
-import android.util.Range
 import android.view.Surface
+import android.view.WindowManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -41,7 +34,7 @@ import java.util.concurrent.TimeUnit
  * audio. Captured data goes to Dart on the "mira/media/out" event channel as
  * {stream, data}; Dart forwards it into the Rust link as datagrams.
  */
-class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
+class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger, private val textures: TextureRegistry) {
     companion object {
         const val STREAM_MIC = 1
         const val STREAM_CAMERA = 2
@@ -56,6 +49,129 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
     private var mic: MicCapture? = null
     private var camera: CameraCapture? = null
     private var player: PcmPlayer? = null
+    private var previewTexture: TextureRegistry.SurfaceProducer? = null
+
+    // ---- which phone input is the PC's mic ------------------------------------------------
+
+    /** The user's pick ("builtin", "wired", "usb:<name>", "bt:<name>"). */
+    private var wantedSource = "builtin"
+    /** What the mic records from now (the pick, or the phone mic when it's gone). */
+    private var activeSource = "builtin"
+    private var commDevice = false // we routed call audio to a Bluetooth headset
+    private var scoStarted = false
+
+    private class MicInput(val id: String, val label: String, val kind: String, val dev: AudioDeviceInfo)
+
+    private fun micInputs(): List<MicInput> {
+        val out = LinkedHashMap<String, MicInput>()
+        for (d in audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            val name = d.productName?.toString()?.trim().orEmpty()
+            val bt = d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= 31 && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            val m = when {
+                d.type == AudioDeviceInfo.TYPE_BUILTIN_MIC -> MicInput("builtin", "Phone mic", "builtin", d)
+                d.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> MicInput("wired", "Wired headset", "wired", d)
+                d.type == AudioDeviceInfo.TYPE_USB_HEADSET || d.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    d.type == AudioDeviceInfo.TYPE_USB_ACCESSORY ->
+                    MicInput("usb:$name", name.ifEmpty { "USB mic" }, "usb", d)
+                bt -> MicInput("bt:$name", name.ifEmpty { "Bluetooth headset" }, "bt", d)
+                else -> null
+            } ?: continue
+            if (m.id !in out) out[m.id] = m
+        }
+        // The phone mic first, then whatever is plugged in.
+        return out.values.sortedBy { if (it.kind == "builtin") 0 else 1 }
+    }
+
+    private fun micInputsList(): List<Map<String, String>> =
+        micInputs().map { mapOf("id" to it.id, "label" to it.label, "kind" to it.kind) }
+
+    /** Point the mic at the user's pick (or the phone mic when that's not there). */
+    private fun routeMic(restart: Boolean) {
+        val inputs = micInputs()
+        val pick = inputs.firstOrNull { it.id == wantedSource } ?: inputs.firstOrNull { it.kind == "builtin" }
+        val id = pick?.id ?: "builtin"
+        val changed = id != activeSource
+        activeSource = id
+        val m = mic ?: return
+        if (!changed && !restart) return
+        setBluetooth(if (pick?.kind == "bt") pick.dev else null)
+        m.device = pick?.dev
+        m.restart()
+    }
+
+    /** Bluetooth mics only record over SCO: bring the headset's call link up (or down). */
+    private fun setBluetooth(dev: AudioDeviceInfo?) {
+        try {
+            if (dev == null) {
+                if (commDevice && Build.VERSION.SDK_INT >= 31) audio.clearCommunicationDevice()
+                if (scoStarted) {
+                    @Suppress("DEPRECATION")
+                    audio.stopBluetoothSco()
+                    @Suppress("DEPRECATION")
+                    audio.isBluetoothScoOn = false
+                }
+                commDevice = false
+                scoStarted = false
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                val out = audio.availableCommunicationDevices.firstOrNull {
+                    (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                        (it.address == dev.address || it.productName == dev.productName)
+                }
+                if (out != null) commDevice = audio.setCommunicationDevice(out)
+            } else {
+                @Suppress("DEPRECATION")
+                audio.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                audio.isBluetoothScoOn = true
+                scoStarted = true
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = inputsChanged()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = inputsChanged()
+    }
+
+    /** A headset came or went: follow it, and tell the app. */
+    private fun inputsChanged() {
+        val before = activeSource
+        routeMic(restart = false)
+        if (mic != null && before != activeSource) {
+            val label = micInputs().firstOrNull { it.id == activeSource }?.label ?: "Phone mic"
+            status("mic", if (activeSource == "builtin" && wantedSource != "builtin") "Headset gone · using the phone mic" else "Mic: $label")
+        }
+        main.post { sink?.success(mapOf("event" to "micInputs", "inputs" to micInputsList(), "active" to activeSource)) }
+    }
+
+    /** The display's rotation in degrees (to draw the preview upright). */
+    private fun displayDegrees(): Int {
+        val r = if (Build.VERSION.SDK_INT >= 30) {
+            activity.display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            (activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+        }
+        return when (r) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    /** Stop the camera; its preview texture goes once the camera let go of it. */
+    private fun stopCamera() {
+        val t = previewTexture
+        previewTexture = null
+        val c = camera
+        camera = null
+        if (c != null) c.stop { t?.release() } else t?.release()
+    }
 
     // ---- interruptions: calls take the mic (and often the camera) --------------------------
 
@@ -117,6 +233,7 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
             override fun onCancel(args: Any?) { sink = null }
         })
         MethodChannel(messenger, "mira/media").setMethodCallHandler { call, result -> handle(call, result) }
+        audio.registerAudioDeviceCallback(deviceCallback, main)
     }
 
     private fun emit(stream: Int, data: ByteArray) {
@@ -128,25 +245,60 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
             when (call.method) {
                 "startMic" -> withPermission(Manifest.permission.RECORD_AUDIO, result) {
                     mic?.stop()
-                    mic = MicCapture(call.argument<Int>("rate") ?: 48000) { emit(STREAM_MIC, it) }.also { it.start() }
+                    call.argument<String>("source")?.let { wantedSource = it }
+                    mic = MicCapture(call.argument<Int>("rate") ?: 48000) { emit(STREAM_MIC, it) }
+                    routeMic(restart = true) // picks the input, then starts
                     watchCalls()
                     if (inCall) mic?.pause()
                     result.success(true)
                 }
-                "stopMic" -> { mic?.stop(); mic = null; result.success(true) }
+                "stopMic" -> { mic?.stop(); mic = null; setBluetooth(null); result.success(true) }
+                "listMicInputs" -> {
+                    if (mic == null) routeMic(restart = false)
+                    result.success(mapOf("inputs" to micInputsList(), "active" to activeSource))
+                }
+                "setMicSource" -> {
+                    wantedSource = call.argument<String>("source") ?: "builtin"
+                    routeMic(restart = false)
+                    result.success(activeSource)
+                }
+                "listCameras" -> {
+                    val mgr = activity.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    result.success(Lenses.list(mgr).map { it.toMap() })
+                }
                 "startCamera" -> withPermission(Manifest.permission.CAMERA, result) {
-                    camera?.stop()
-                    camera = CameraCapture(
+                    stopCamera()
+                    val producer = try { textures.createSurfaceProducer() } catch (_: Exception) { null }
+                    previewTexture = producer
+                    val cam = CameraCapture(
                         activity,
                         call.argument<Int>("width") ?: 1280,
                         call.argument<Int>("height") ?: 720,
                         call.argument<Int>("fps") ?: 30,
                         call.argument<Boolean>("front") ?: true,
+                        call.argument<String>("lens"),
+                        producer,
+                        ::displayDegrees,
                         { status("camera", it) },
-                    ) { emit(STREAM_CAMERA, it) }.also { it.start() }
+                        { info -> main.post { sink?.success(mapOf("event" to "preview", "info" to info)) } },
+                    ) { emit(STREAM_CAMERA, it) }
+                    producer?.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+                        override fun onSurfaceAvailable() { cam.previewSurfaceChanged(true) }
+                        override fun onSurfaceCleanup() { cam.previewSurfaceChanged(false) }
+                    })
+                    camera = cam.also { it.start() }
+                    result.success(mapOf("texture" to (producer?.id() ?: -1L)))
+                }
+                "stopCamera" -> { stopCamera(); result.success(true) }
+                "switchCamera" -> {
+                    call.argument<String>("lens")?.let { camera?.switchLens(it) }
                     result.success(true)
                 }
-                "stopCamera" -> { camera?.stop(); camera = null; result.success(true) }
+                "setPreview" -> {
+                    val on = call.argument<Boolean>("on") ?: false
+                    camera?.setPreview(on)
+                    result.success(if (on) camera?.previewInfo() else null)
+                }
                 "keyFrame" -> { camera?.requestKeyFrame(); result.success(true) }
                 "startPlayback" -> {
                     player?.stop()
@@ -182,8 +334,11 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
     }
 
     fun stopAll() {
-        mic?.stop(); camera?.stop(); player?.stop()
-        mic = null; camera = null; player = null
+        mic?.stop(); player?.stop()
+        stopCamera()
+        mic = null; player = null
+        setBluetooth(null)
+        try { audio.unregisterAudioDeviceCallback(deviceCallback) } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 31 && modeWatching) {
             audio.removeOnModeChangedListener(modeListener)
             modeWatching = false
@@ -194,6 +349,8 @@ class MediaPlugin(private val activity: Activity, messenger: BinaryMessenger) {
 
 /** 20 ms mono PCM16 packets from the mic (voice processing: echo/noise suppression). */
 class MicCapture(private val rate: Int, private val onData: (ByteArray) -> Unit) {
+    /** The input to record from (null = Android's choice). */
+    @Volatile var device: AudioDeviceInfo? = null
     @Volatile private var running = false
     private var thread: Thread? = null
     private var paused = false
@@ -216,6 +373,14 @@ class MicCapture(private val rate: Int, private val onData: (ByteArray) -> Unit)
         return true
     }
 
+    /** Start, or move to [device] while running (a short gap; same stream to the PC). */
+    @Synchronized
+    fun restart() {
+        if (paused) return // resume() starts it on the new input
+        if (running) stop()
+        start()
+    }
+
     @SuppressLint("MissingPermission") // checked by MediaPlugin
     fun start() {
         val frame = rate / 50 * 2 // 20 ms of 16-bit mono
@@ -224,6 +389,7 @@ class MicCapture(private val rate: Int, private val onData: (ByteArray) -> Unit)
             MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, frame * 4),
         )
+        device?.let { rec.setPreferredDevice(it) }
         running = true
         thread = Thread({
             rec.startRecording()
@@ -312,143 +478,3 @@ class PcmPlayer(private val am: AudioManager, private val rate: Int, private val
     }
 }
 
-/** Camera2 → hardware H.264 (Annex-B). */
-class CameraCapture(
-    private val ctx: Context,
-    private val width: Int,
-    private val height: Int,
-    private val fps: Int,
-    private val front: Boolean,
-    private val onStatus: (String) -> Unit,
-    private val onData: (ByteArray) -> Unit,
-) {
-    @Volatile private var stopped = false
-    @Volatile private var lost = false
-    private var cameraId: String? = null
-    private val mgr = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-
-    // Another app (a video call) took the camera: reopen once it's free.
-    private val availability = object : CameraManager.AvailabilityCallback() {
-        override fun onCameraAvailable(id: String) {
-            if (id == cameraId && lost && !stopped) handler.postDelayed({ retry() }, 300)
-        }
-    }
-
-    /** Lost the camera: let it go cleanly and wait for it. */
-    private fun lose(cam: CameraDevice) {
-        try { session?.close() } catch (_: Exception) {}
-        session = null
-        try { cam.close() } catch (_: Exception) {}
-        device = null
-        if (!lost && !stopped) {
-            lost = true
-            onStatus("Camera paused: another app is using it · resumes after")
-        }
-    }
-
-    /** Try to get the camera back (when it's free, or Mira is in front again). */
-    fun retry() {
-        handler.post {
-            if (!lost || stopped || device != null) return@post
-            try {
-                openCamera()
-            } catch (_: CameraAccessException) {
-            } catch (_: SecurityException) {
-            }
-        }
-    }
-
-    private val thread = HandlerThread("mira-camera").apply { start() }
-    private val handler = Handler(thread.looper)
-    private var codec: MediaCodec? = null
-    private var surface: Surface? = null
-    private var device: CameraDevice? = null
-    private var session: CameraCaptureSession? = null
-    private var csd: ByteArray? = null // SPS+PPS
-
-    fun start() {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, width * height * 4) // ~3.7 Mbps at 720p
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-        }
-        val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        c.setCallback(object : MediaCodec.Callback() {
-            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
-            override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-                val buf = codec.getOutputBuffer(index)
-                if (buf != null && info.size > 0) {
-                    val data = ByteArray(info.size)
-                    buf.position(info.offset)
-                    buf.get(data)
-                    when {
-                        info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0 -> csd = data
-                        info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 -> onData((csd ?: ByteArray(0)) + data)
-                        else -> onData(data)
-                    }
-                }
-                codec.releaseOutputBuffer(index, false)
-            }
-            override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {}
-            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
-        }, handler)
-        c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        surface = c.createInputSurface()
-        c.start()
-        codec = c
-        mgr.registerAvailabilityCallback(availability, handler)
-        openCamera()
-    }
-
-    @SuppressLint("MissingPermission") // checked by MediaPlugin
-    private fun openCamera() {
-        val want = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-        val id = cameraId ?: (mgr.cameraIdList.firstOrNull { mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == want }
-            ?: mgr.cameraIdList.first())
-        cameraId = id
-        mgr.openCamera(id, object : CameraDevice.StateCallback() {
-            override fun onOpened(cam: CameraDevice) {
-                if (stopped) { cam.close(); return }
-                device = cam
-                if (lost) {
-                    lost = false
-                    onStatus("Camera back on")
-                }
-                val target = surface ?: return
-                @Suppress("DEPRECATION")
-                cam.createCaptureSession(listOf(target), object : CameraCaptureSession.StateCallback() {
-                    override fun onConfigured(s: CameraCaptureSession) {
-                        session = s
-                        val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                            addTarget(target)
-                            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
-                        }
-                        s.setRepeatingRequest(req.build(), null, handler)
-                        requestKeyFrame() // the PC's picture recovers at once
-                    }
-                    override fun onConfigureFailed(s: CameraCaptureSession) {}
-                }, handler)
-            }
-            override fun onDisconnected(cam: CameraDevice) { lose(cam) }
-            override fun onError(cam: CameraDevice, error: Int) { lose(cam) }
-        }, handler)
-    }
-
-    /** After a USB/Wi-Fi switch, so the PC can resync immediately. */
-    fun requestKeyFrame() {
-        if (stopped) return
-        codec?.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-    }
-
-    fun stop() {
-        stopped = true
-        mgr.unregisterAvailabilityCallback(availability)
-        try { session?.close() } catch (_: Exception) {}
-        try { device?.close() } catch (_: Exception) {}
-        try { codec?.stop(); codec?.release() } catch (_: Exception) {}
-        surface?.release()
-        thread.quitSafely()
-    }
-}

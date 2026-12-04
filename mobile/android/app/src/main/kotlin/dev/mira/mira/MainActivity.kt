@@ -89,7 +89,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        media = MediaPlugin(this, flutterEngine.dartExecutor.binaryMessenger)
+        media = MediaPlugin(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
         updater = Updater(this, flutterEngine.dartExecutor.binaryMessenger)
         feedback = Feedback(this, flutterEngine.dartExecutor.binaryMessenger)
         speech = Speech(this, flutterEngine.dartExecutor.binaryMessenger)
