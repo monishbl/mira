@@ -8,6 +8,7 @@ pub mod media;
 pub mod pcm;
 pub mod power;
 pub mod presence;
+pub mod vcam;
 
 use crate::PlatformError;
 

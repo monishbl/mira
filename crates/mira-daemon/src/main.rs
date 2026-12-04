@@ -110,6 +110,12 @@ enum Cmd {
     /// Play a soundboard clip (by id) on the running daemon, or `stop` them
     /// all. The clips' PC hotkeys run this.
     Sound { clip: String },
+    /// Windows 11 phone camera: `status`, or `register` / `unregister` the
+    /// camera source (`mira_vcam.dll` next to mirad; administrator prompt).
+    Vcam {
+        #[arg(value_parser = ["status", "register", "unregister"])]
+        state: String,
+    },
 }
 
 pub struct AppState {
@@ -131,6 +137,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(Cmd::Sound { clip }) = &args.cmd {
         return sound::cli(args.admin, clip);
     }
+    if let Some(Cmd::Vcam { state }) = &args.cmd {
+        return vcam_cli(state);
+    }
     let mode = match &args.cmd {
         Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
@@ -143,6 +152,22 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     runtime().block_on(daemon(args))
+}
+
+/// `mirad vcam status|register|unregister`.
+fn vcam_cli(state: &str) -> anyhow::Result<()> {
+    use mira_platform::vcam;
+    if state != "status" {
+        let dll = vcam::bundled_dll()
+            .ok_or_else(|| anyhow::anyhow!("mira_vcam.dll isn't next to mirad"))?;
+        vcam::register(&dll, state == "register").map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    match vcam::status() {
+        vcam::Status::Ready { dll } => println!("phone camera: ready ({dll})"),
+        vcam::Status::NotRegistered => println!("phone camera: source not registered (run `mirad vcam register` as administrator)"),
+        vcam::Status::Unavailable(why) => println!("phone camera: unavailable: {why}"),
+    }
+    Ok(())
 }
 
 /// The daemon's runtime. Two workers are plenty: the work is many small

@@ -1,0 +1,30 @@
+[package]
+name = "mira-vcam"
+description = "Mira Phone Camera: the Media Foundation virtual camera source (Windows 11) that the Frame Server loads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `mira_vcam.dll`: a COM in-process server. Registered once, elevated, with
+# `regsvr32 "%ProgramFiles%\Mira\mira_vcam.dll"` (scripts/build-windows.ps1
+# does it). Not a driver: nothing needs signing. On other systems the crate
+# builds to an empty library (only the shared-memory layout, for tests).
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Variant",
+] }
