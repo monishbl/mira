@@ -30,11 +30,23 @@ pub fn focus_process(pid: u32) -> bool {
     return crate::linux::focus::focus_process(pid);
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::focus_pid(pid);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::focus::focus_process(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = pid;
         false
     }
+}
+
+/// This process' parent (Unix: `getppid`; Windows: a process snapshot).
+pub fn parent_pid() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(windows)]
+    return crate::windows::focus::parents().get(&std::process::id()).copied();
+    #[cfg(not(any(unix, windows)))]
+    None
 }
 
 /// A top-level window (for finding and focusing meeting apps).

@@ -108,26 +108,28 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ CoreAudio: every device, default switching |
 | Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
 | Now playing + art | ✅ MPRIS | ☑️ GSMTC | ☑️ Music + Spotify (AppleScript); others: media keys only (MediaRemote) |
-| PC notifications → phone | ✅ D-Bus monitor | — (needs packaged app) | — (no API) |
-| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual audio driver (install VirtualDrivers/Virtual-Audio-Driver) | ☑️ AudioQueue into BlackHole |
-| Phone camera → PC | ✅ v4l2loopback + ffmpeg | — (MF virtual camera) | — (needs a signed CoreMediaIO extension) |
+| PC notifications → phone | ✅ D-Bus monitor | — (needs a packaged MSIX app for UserNotificationListener) | — (no API) |
+| Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual cable, found automatically (VB-CABLE, Virtual-Audio-Driver, VoiceMeeter…) | ☑️ AudioQueue into BlackHole |
+| Phone camera → PC | ✅ v4l2loopback + ffmpeg | ☑️ Windows 11 `MFCreateVirtualCamera` + Mira's media source DLL (`crates/mira-vcam`, registered once by the installer; no driver, no signing) | — (needs a signed CoreMediaIO extension) |
 | PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
-| Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | — | — |
-| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key | ☑️ tray-icon menu bar / ☑️ LaunchAgent |
+| Soundboard into the mic, emergency mute, ducking, app routing, sleep timer | ✅ libpulse (see [Audio extras](#audio-extras-linux)) | ☑️ Media Foundation decode, WASAPI into the cable + real-mic forward, audio sessions, IAudioPolicyConfig routing (undocumented), RegisterHotKey | — |
+| Dev tools: tasks, containers, services | ✅ sh, Docker/Podman socket, systemd D-Bus | ☑️ cmd.exe + taskkill /T, Docker Desktop named pipe, Service Control Manager (start/stop need admin) | — |
+| Tray / start at login | ✅ SNI / systemd user unit | ☑️ tray-icon / Run key (headless conhost); `scripts/build-windows.ps1` → zip with install.ps1 | ☑️ tray-icon menu bar / ☑️ LaunchAgent |
 | System stats | ✅ sysinfo | ☑️ sysinfo | ☑️ sysinfo |
 | GPUs (several, hybrid) | ✅ DRM/hwmon sysfs (amdgpu, i915/xe, nouveau, ARM devfreq) · ☑️ NVIDIA via NVML (dlopen) or nvidia-smi | ☑️ DXGI + PDH counters | — |
 | Sensors, batteries | ✅ hwmon, thermal zones (ARM), power_supply (2 batteries, UPS) | ☑️ sysinfo, GetSystemPowerStatus | ☑️ sysinfo |
 | Calendars, GitHub, music queue, Twitch/YouTube, MQTT | ✅ (network/local services) | ☑️ same code | ☑️ same code |
 | Plugins (WASM) | ✅ | ☑️ (built natively on Windows) | ☑️ |
-| App dock, desktops, window snap / saved layouts, display setups | ☑️ per desktop, see [Linux desktops](#linux-desktops) | — | ☑️ CoreGraphics list + System Events (no Spaces, no display setups) |
-| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil (per monitor, hotplug) | — | ☑️ built-in (DisplayServices) · ☑️ DDC/CI via m1ddc |
-| Power / focus profiles, keep awake | ✅ power-profiles-daemon / tuned-ppd, logind + ScreenSaver inhibitors | — | ☑️ keep awake (`caffeinate`); no profiles |
-| Presence (lock, displays off, sleep, idle) | ✅ logind, ScreenSaver, DPMS, ext-idle-notify | ☑️ idle + lock screen | ☑️ HID idle, session lock flag, display sleep, IOKit sleep notifications |
+| App dock, desktops, window snap / saved layouts, display setups | ☑️ per desktop, see [Linux desktops](#linux-desktops) | ☑️ EnumWindows + WinEvent hooks, SetWindowPos, virtual desktops via Explorer's registry + Ctrl+Win+arrows (moving other apps' windows between desktops: no public API), ChangeDisplaySettingsEx | ☑️ CoreGraphics list + System Events (no Spaces, no display setups) |
+| Brightness | ✅ backlight via logind · ☑️ DDC/CI via ddcutil (per monitor, hotplug) | ☑️ WMI (laptop panels), DDC/CI via dxva2 | ☑️ built-in (DisplayServices) · ☑️ DDC/CI via m1ddc |
+| Power / focus profiles, keep awake | ✅ power-profiles-daemon / tuned-ppd, logind + ScreenSaver inhibitors | ☑️ power mode overlays (powrprof, undocumented) or classic plans, power requests; no notification hold (Focus assist has no API) | ☑️ keep awake (`caffeinate`); no profiles |
+| Presence (lock, displays off, sleep, idle) | ✅ logind, ScreenSaver, DPMS, ext-idle-notify | ☑️ session lock events, GUID_CONSOLE_DISPLAY_STATE, PBT_APMSUSPEND (held ~1 s), GetLastInputInfo | ☑️ HID idle, session lock flag, display sleep, IOKit sleep notifications |
 | Lock, displays off / on | ✅ loginctl, hyprctl / kscreen-doctor / xset | ☑️ LockWorkStation, SC_MONITORPOWER | ☑️ SACLockScreenImmediate, `pmset displaysleepnow`, `caffeinate -u` |
 | Audio without PipeWire/Pulse | ☑️ ALSA mixer via amixer (volume / mute per card) | — | — |
-| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | — | ☑️ pbcopy, NSPasteboard watch, `screencapture` |
+| Snippets, clipboard history, screenshots | ✅ wl-clipboard (`wl-paste --watch`), grim / spectacle | ☑️ Win32 clipboard + format listener, GDI capture → PNG (WIC); area = Snipping Tool (clipboard only) | ☑️ pbcopy, NSPasteboard watch, `screencapture` |
 
 macOS details and the manual test list: [TESTING-MACOS.md](TESTING-MACOS.md).
+Windows: what to run on a real machine is in [TESTING-WINDOWS.md](TESTING-WINDOWS.md).
 
 ### Hardware anywhere
 

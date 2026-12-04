@@ -12,6 +12,9 @@
 //!   kept in memory, so a tap only starts a `pw-cat` per target and
 //!   writes the PCM: about 50 ms from tap to sound. Long clips (over a
 //!   minute or so) stream from `ffmpeg` instead.
+//!   Windows: see `sound_win.rs` (a virtual audio cable instead of the
+//!   PipeWire devices, Media Foundation instead of ffmpeg, WASAPI players,
+//!   `RegisterHotKey` hotkeys).
 //! * **Emergency mute.** Mutes every output and microphone and deafens
 //!   Discord (RPC, when connected); again puts back exactly what it changed.
 //! * **Ducking.** While a meeting is on (meetings.rs) or someone speaks in
@@ -37,9 +40,14 @@ use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch};
 use tracing::{debug, info, warn};
 
+#[cfg(windows)]
+#[path = "sound_win.rs"]
+mod win;
+
 /// The hidden mix: clips and the real mic play into it.
 pub const SB_SINK: &str = "mira_soundboard";
 /// The microphone apps pick.
+#[cfg_attr(windows, allow(dead_code))]
 pub const SB_MIC: &str = "mira_soundboard_mic";
 pub const SB_MIC_LABEL: &str = "Mira Mic (soundboard)";
 /// `application.name` of Mira's own streams (never ducked, faded or listed).
@@ -230,11 +238,18 @@ pub struct SoundState {
 }
 
 /// The virtual devices' module indexes.
+#[cfg(not(windows))]
 struct Devices {
     sink: u32,
     remap: u32,
     /// Real mic → the mix, and which mic.
     loopback: Option<(u32, String)>,
+}
+
+/// Windows: the virtual cable and the mic forwarded into it.
+#[cfg(windows)]
+struct Devices {
+    mix: win::Mix,
 }
 
 /// What emergency mute changed, to put back.
@@ -376,19 +391,36 @@ impl Sound {
         let mut dev = self.devices.lock().await;
         let Some(d) = dev.as_mut() else { return };
         let Some(mic) = real_mic(hub) else { return };
-        if d.loopback.as_ref().is_some_and(|(_, m)| *m == mic) {
-            return;
+        #[cfg(windows)]
+        if !d.mix.has(&mic) {
+            info!(%mic, "soundboard: now mixing this microphone");
+            tokio::task::block_in_place(|| d.mix.follow(mic));
         }
-        if let Some((m, _)) = d.loopback.take() {
-            let _ = mira_platform::audio::pulse::unload_module(m).await;
-        }
-        match load_loopback(&mic).await {
-            Ok(m) => {
-                info!(%mic, "soundboard: now mixing this microphone");
-                d.loopback = Some((m, mic));
+        #[cfg(not(windows))]
+        {
+            if d.loopback.as_ref().is_some_and(|(_, m)| *m == mic) {
+                return;
             }
-            Err(e) => warn!("soundboard: no loopback of {mic}: {e:#}"),
+            if let Some((m, _)) = d.loopback.take() {
+                let _ = mira_platform::audio::pulse::unload_module(m).await;
+            }
+            match load_loopback(&mic).await {
+                Ok(m) => {
+                    info!(%mic, "soundboard: now mixing this microphone");
+                    d.loopback = Some((m, mic));
+                }
+                Err(e) => warn!("soundboard: no loopback of {mic}: {e:#}"),
+            }
         }
+    }
+
+    /// Where clips go to reach the soundboard mic (it exists).
+    async fn mic_target(&self) -> String {
+        #[cfg(windows)]
+        if let Some(d) = self.devices.lock().await.as_ref() {
+            return d.mix.cable.render_id.clone();
+        }
+        SB_SINK.to_string()
     }
 
     /// Plays clip `id`, or stops it if it's playing. `looped`: over and
@@ -409,14 +441,14 @@ impl Sound {
         let mut targets = vec![None];
         if cfg.to_mic {
             match self.ensure_mic(hub).await {
-                Ok(()) => targets.push(Some(SB_SINK)),
+                Ok(()) => targets.push(Some(self.mic_target().await)),
                 Err(e) => {
                     warn!("soundboard mic unavailable, playing on the speakers only: {e:#}");
                     hub.toast("Mira Mic isn't available — playing on the speakers only");
                 }
             }
         }
-        let (children, feeder) = spawn_players(&clip, &src, &targets, looped)?;
+        let players = start_players(&clip, &src, &targets, looped)?;
         let play = self.next_play.fetch_add(1, Ordering::Relaxed);
         let (stop_tx, stop_rx) = oneshot::channel();
         self.plays.lock().unwrap().insert(play, Play { clip: id.to_string(), stop: stop_tx });
@@ -436,7 +468,7 @@ impl Sound {
         });
         let (me, hub, id, name) = (self.clone(), hub.clone(), id.to_string(), clip.name.clone());
         tokio::spawn(async move {
-            let stopped = run_players(children, feeder, stop_rx).await;
+            let stopped = players.run(stop_rx).await;
             if let Err(e) = &stopped {
                 warn!(clip = %id, "{e:#}");
                 hub.toast(format!("Couldn't play “{name}” ({e})"));
@@ -503,7 +535,7 @@ impl Sound {
         self.pcm.lock().unwrap().retain(|k, _| keys.contains(k));
         let mut lengths = BTreeMap::new();
         for c in clips {
-            if !Path::new(&c.file).is_file() || !on_path("ffmpeg") {
+            if !Path::new(&c.file).is_file() || (!cfg!(windows) && !on_path("ffmpeg")) {
                 continue;
             }
             match self.source(c).await {
@@ -566,12 +598,12 @@ impl Sound {
             bail!("file not found: {}", clip.file);
         }
         let src = self.source(clip).await?;
-        let (children, feeder) = spawn_players(clip, &src, &[None], false)?;
+        let players = start_players(clip, &src, &[None], false)?;
         let (tx, rx) = oneshot::channel();
         *self.preview.lock().unwrap() = Some(tx);
         let me = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = run_players(children, feeder, rx).await {
+            if let Err(e) = players.run(rx).await {
                 warn!("preview: {e:#}");
             }
             me.preview.lock().unwrap().take();
@@ -734,6 +766,10 @@ impl Sound {
             "default" => "@DEFAULT_SINK@",
             s => s,
         };
+        #[cfg(windows)]
+        let resolved = win_output(sink).await?;
+        #[cfg(windows)]
+        let sink = resolved.as_str();
         let streams = streams().await?;
         let mine: Vec<_> = streams.iter().filter(|s| s.app.eq_ignore_ascii_case(app)).collect();
         if mine.is_empty() {
@@ -768,7 +804,7 @@ impl Sound {
         }
         let binds: Vec<String> = self.binds.lock().unwrap().drain().map(|(_, (_, unbind))| unbind).filter(|u| !u.is_empty()).collect();
         if mira_platform::hotkeys::host() != mira_platform::hotkeys::Host::Hyprland {
-            // Sway / KDE: the platform removes its own (GNOME's stay).
+            // Sway / KDE / Windows: the platform removes its own (GNOME's stay).
             mira_platform::hotkeys::clear().await;
         } else if !binds.is_empty() {
             let _ = tokio::task::spawn_blocking(move || {
@@ -781,7 +817,21 @@ impl Sound {
     }
 }
 
+/// Windows: the first virtual cable, with `mic` forwarded into it.
+#[cfg(windows)]
+async fn create_devices(mic: Option<String>) -> Result<Devices> {
+    let mix = tokio::task::spawn_blocking(move || win::Mix::create(mic)).await??;
+    Ok(Devices { mix })
+}
+
+#[cfg(windows)]
+async fn remove_devices(d: Devices) {
+    // Stops the mic forward; the cable itself is the user's.
+    drop(d);
+}
+
 /// The mix, the soundboard mic on its monitor, and `mic` looped into it.
+#[cfg(not(windows))]
 async fn create_devices(mic: Option<String>) -> Result<Devices> {
     unload_stale().await;
     let pa = mira_platform::audio::pulse::load_module;
@@ -818,6 +868,7 @@ async fn create_devices(mic: Option<String>) -> Result<Devices> {
 }
 
 /// Loopback first, the sink last.
+#[cfg(not(windows))]
 async fn remove_devices(d: Devices) {
     let pa = mira_platform::audio::pulse::unload_module;
     if let Some((m, _)) = d.loopback {
@@ -830,14 +881,26 @@ async fn remove_devices(d: Devices) {
 /// The microphone to mix in: the default one, unless that's Mira's own.
 fn real_mic(hub: &Hub) -> Option<String> {
     let st = hub.audio_state();
-    let name = |s: &mira_proto::AudioStream| s.id.strip_prefix("in:").map(String::from);
-    st.inputs
+    // Windows: never a cable's own microphone side (it would loop).
+    #[cfg(windows)]
+    return st
+        .inputs
         .iter()
-        .find(|s| s.is_default && s.id != format!("in:{SB_MIC}"))
-        .or_else(|| st.inputs.iter().find(|s| s.id != format!("in:{SB_MIC}") && !s.id.starts_with("in:mira_")))
-        .and_then(name)
+        .find(|s| s.is_default && !win::is_cable_input(&s.label))
+        .or_else(|| st.inputs.iter().find(|s| !win::is_cable_input(&s.label)))
+        .and_then(|s| s.id.strip_prefix("in:").map(String::from));
+    #[cfg(not(windows))]
+    {
+        let name = |s: &mira_proto::AudioStream| s.id.strip_prefix("in:").map(String::from);
+        st.inputs
+            .iter()
+            .find(|s| s.is_default && s.id != format!("in:{SB_MIC}"))
+            .or_else(|| st.inputs.iter().find(|s| s.id != format!("in:{SB_MIC}") && !s.id.starts_with("in:mira_")))
+            .and_then(name)
+    }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 async fn load_loopback(mic: &str) -> Result<u32> {
     // Names with spaces or quotes aren't Pulse source names; refuse them
     // rather than break the module argument.
@@ -853,6 +916,7 @@ async fn load_loopback(mic: &str) -> Result<u32> {
 }
 
 /// Removes soundboard devices a crashed daemon left behind.
+#[cfg(not(windows))]
 async fn unload_stale() {
     let Ok(mods) = mira_platform::audio::pulse::modules().await else { return };
     // Loopbacks first, the sink last.
@@ -896,8 +960,22 @@ fn ffmpeg_args(c: &Clip, looped: bool) -> Vec<String> {
 }
 
 /// Decodes `c` to PCM: `Ok` = small enough to keep in memory; `Err(length
-/// in ms, if known)` = too long, streamed when it plays.
+/// in ms, if known)` = too long, streamed when it plays. Windows: Media
+/// Foundation, with ffmpeg as the fallback when it's installed.
 async fn decode(c: &Clip) -> Result<Result<Arc<Pcm>, Option<u64>>> {
+    #[cfg(windows)]
+    {
+        let (file, start, end) = (PathBuf::from(&c.file), (c.start.max(0.0) * 1000.0) as u64, (c.end.max(0.0) * 1000.0) as u64);
+        match tokio::task::spawn_blocking(move || win::decode(&file, start, end, PCM_CLIP_MAX)).await? {
+            Ok(r) => return Ok(r.map(|pcm| Arc::new(Pcm { data: pcm.into() }))),
+            Err(e) if !on_path("ffmpeg") => return Err(e),
+            Err(e) => debug!("Media Foundation: {e:#}; trying ffmpeg"),
+        }
+    }
+    decode_ffmpeg(c).await
+}
+
+async fn decode_ffmpeg(c: &Clip) -> Result<Result<Arc<Pcm>, Option<u64>>> {
     use tokio::io::AsyncReadExt;
     let mut cmd = Command::new("ffmpeg");
     cmd.args(ffmpeg_args(c, false)).stdin(Stdio::null()).stdout(Stdio::piped());
@@ -943,7 +1021,8 @@ async fn probe_ms(file: &str) -> Option<u64> {
 /// Starts one `pw-cat` per target (None = the default output) and what
 /// feeds them: the PCM from memory, or an `ffmpeg` decoding as it goes
 /// (one of the children then). Each dies with the daemon.
-fn spawn_players(clip: &Clip, src: &Source, targets: &[Option<&str>], looped: bool) -> Result<(Vec<Child>, tokio::task::JoinHandle<()>)> {
+#[cfg_attr(windows, allow(dead_code))]
+fn spawn_players(clip: &Clip, src: &Source, targets: &[Option<String>], looped: bool) -> Result<(Vec<Child>, tokio::task::JoinHandle<()>)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let name: String = clip.name.chars().filter(|c| *c != '"' && *c != '\\' && !c.is_control()).collect();
     let props = format!("{{ application.name = \"{APP_NAME}\" media.name = \"{name}\" }}");
@@ -1012,8 +1091,53 @@ fn spawn_players(clip: &Clip, src: &Source, targets: &[Option<&str>], looped: bo
     Ok((out, feeder))
 }
 
+/// A clip's players: `pw-cat`s (and an ffmpeg) on Linux, WASAPI streams on
+/// Windows.
+#[cfg(not(windows))]
+struct Players(Vec<Child>, tokio::task::JoinHandle<()>);
+
+#[cfg(not(windows))]
+fn start_players(clip: &Clip, src: &Source, targets: &[Option<String>], looped: bool) -> Result<Players> {
+    let (c, f) = spawn_players(clip, src, targets, looped)?;
+    Ok(Players(c, f))
+}
+
+#[cfg(not(windows))]
+impl Players {
+    async fn run(self, stop: oneshot::Receiver<()>) -> Result<()> {
+        run_players(self.0, self.1, stop).await
+    }
+}
+
+#[cfg(windows)]
+struct Players(win::Job);
+
+#[cfg(windows)]
+fn start_players(clip: &Clip, src: &Source, targets: &[Option<String>], looped: bool) -> Result<Players> {
+    Ok(Players(win::Job {
+        file: PathBuf::from(&clip.file),
+        start_ms: (clip.start.max(0.0) * 1000.0) as u64,
+        end_ms: (clip.end.max(0.0) * 1000.0) as u64,
+        volume: clip.volume,
+        mem: match src {
+            Source::Mem(p) => Some(p.data.clone()),
+            Source::Stream(_) => None,
+        },
+        targets: targets.to_vec(),
+        looped,
+    }))
+}
+
+#[cfg(windows)]
+impl Players {
+    async fn run(self, stop: oneshot::Receiver<()>) -> Result<()> {
+        self.0.run(stop).await
+    }
+}
+
 /// Waits for a clip's players to finish or `stop`. An error: a player
 /// failed on its own (not stopped).
+#[cfg_attr(windows, allow(dead_code))]
 async fn run_players(mut children: Vec<Child>, feeder: tokio::task::JoinHandle<()>, stop: oneshot::Receiver<()>) -> Result<()> {
     let mut failed = None;
     let stopped = {
@@ -1112,7 +1236,23 @@ async fn sinks() -> Result<HashMap<u32, (String, String)>> {
         .collect())
 }
 
-const BROWSERS: &[&str] = &["firefox", "chrome", "chromium", "brave", "edge", "vivaldi", "opera", "zen", "librewolf", "floorp"];
+/// Windows: an output by endpoint id or by (part of) its name
+/// ("Headphones") → its endpoint id.
+#[cfg(windows)]
+async fn win_output(sink: &str) -> Result<String> {
+    if sink == "@DEFAULT_SINK@" || sink.starts_with('{') {
+        return Ok(sink.to_string());
+    }
+    let want = sink.to_lowercase();
+    sinks()
+        .await?
+        .into_values()
+        .find(|(n, d)| n.eq_ignore_ascii_case(sink) || d.to_lowercase().contains(&want))
+        .map(|(n, _)| n)
+        .ok_or_else(|| anyhow!("no output called “{sink}”"))
+}
+
+const BROWSERS: &[&str] =&["firefox", "chrome", "chromium", "brave", "edge", "vivaldi", "opera", "zen", "librewolf", "floorp"];
 
 /// Should this app's audio be lowered (ducking) or faded (sleep timer)?
 /// `call_in_browser`: the call is a browser tab (Google Meet), so browsers
@@ -1643,7 +1783,7 @@ fn hotkey_argv(clip: &str) -> Vec<String> {
     vec![exe, "--admin".into(), admin.to_string(), "sound".into(), clip.into()]
 }
 
-/// The clips' hotkeys as desktop binds (Sway, KDE, GNOME).
+/// The clips' hotkeys as desktop binds (Sway, KDE, GNOME, Windows).
 fn desktop_binds(clips: &[Clip]) -> Vec<mira_platform::hotkeys::Bind> {
     clips
         .iter()
@@ -1659,7 +1799,7 @@ fn desktop_binds(clips: &[Clip]) -> Vec<mira_platform::hotkeys::Bind> {
         .collect()
 }
 
-/// Sway, KDE and GNOME: the platform binds them (`mira_platform::hotkeys`);
+/// Sway, KDE, GNOME and Windows: the platform binds them (`mira_platform::hotkeys`);
 /// Sway's are bound again after a config reload.
 fn spawn_desktop_hotkeys(hub: Arc<Hub>) {
     let mut reloads = mira_platform::hotkeys::reloads();
@@ -1714,6 +1854,7 @@ fn note_desktop_binds(hub: &Hub, clips: &[Clip], binds: &[mira_platform::hotkeys
             continue;
         }
         if let Some(e) = errors.get(&id) {
+            warn!(clip = %c.id, combo = %c.hotkey, "soundboard hotkey not bound: {e}");
             conflicts.insert(c.id.clone(), e.clone());
         } else if host != mira_platform::hotkeys::Host::Gnome || gnome {
             // No unbind request: the platform undoes its own.
@@ -1726,7 +1867,8 @@ fn note_desktop_binds(hub: &Hub, clips: &[Clip], binds: &[mira_platform::hotkeys
 /// config reload). A combo the user already bound is left alone.
 fn spawn_hotkeys(hub: Arc<Hub>) {
     use mira_platform::hotkeys::{Host, host};
-    if matches!(host(), Host::Sway | Host::Kde | Host::Gnome) {
+    if matches!(host(), Host::Sway | Host::Kde | Host::Gnome | Host::Windows) {
+        spawn_hotkey_presses(hub.clone());
         return spawn_desktop_hotkeys(hub);
     }
     let Some(mut reloads) = mira_platform::focus::hyprland_reloads() else { return };
@@ -1751,6 +1893,26 @@ fn spawn_hotkeys(hub: Arc<Hub>) {
     });
 }
 
+/// Where Mira gets the presses itself (Windows' `RegisterHotKey`), a press
+/// plays the clip like `mirad sound <clip>` would, without a process per
+/// press. Elsewhere the desktop runs the bind's command.
+fn spawn_hotkey_presses(hub: Arc<Hub>) {
+    let Some(mut presses) = mira_platform::hotkeys::presses() else { return };
+    tokio::spawn(async move {
+        loop {
+            match presses.recv().await {
+                Ok(id) => {
+                    let Some(clip) = id.strip_prefix("sound-") else { continue };
+                    let _ = hub.run(crate::config::Action::Sound { clip: clip.to_string() }).await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return,
+            }
+        }
+    });
+}
+
+#[cfg_attr(windows, allow(dead_code))]
 fn apply_binds(hub: &Hub, clips: &[Clip], reloaded: bool) {
     let mut binds = hub.sound.binds.lock().unwrap();
     if reloaded {
@@ -1951,7 +2113,21 @@ async fn api_get(axum::extract::State(st): St) -> axum::Json<Value> {
     let cfg = hub.config.borrow().integrations.sound.clone();
     let state = hub.sound.state.borrow().clone();
     let missing: Vec<&str> = cfg.clips.iter().filter(|c| !Path::new(&c.file).is_file()).map(|c| c.id.as_str()).collect();
-    let tools: Vec<&str> = ["pw-play", "pw-cat", "ffmpeg"].into_iter().filter(|t| !on_path(t)).collect();
+    // Windows decodes and plays with its own APIs: nothing to install but a
+    // virtual cable for the mic.
+    let need: &[&str] = if cfg!(windows) { &[] } else { &["pw-play", "pw-cat", "ffmpeg"] };
+    let tools: Vec<&str> = need.iter().copied().filter(|t| !on_path(t)).collect();
+    let windows = if cfg!(windows) {
+        let cables = tokio::task::spawn_blocking(mira_platform::pcm::virtual_cables).await.unwrap_or_default();
+        serde_json::json!({
+            "cables": cables,
+            // What apps should pick as their microphone.
+            "mic": cables.first().map(|c| c.capture.clone().unwrap_or_else(|| c.render.clone())),
+            "help": if cables.is_empty() { mira_platform::pcm::CABLE_HELP } else { "" },
+        })
+    } else {
+        Value::Null
+    };
     axum::Json(serde_json::json!({
         "config": cfg,
         "state": state,
@@ -1960,8 +2136,12 @@ async fn api_get(axum::extract::State(st): St) -> axum::Json<Value> {
         "missing_tools": tools,
         "mic_label": SB_MIC_LABEL,
         "hyprland": mira_platform::focus::hyprland_reloads().is_some(),
-        // Who binds hotkeys here: "hyprland", "sway", "kde", "gnome" or null.
+        // Who binds hotkeys here: "hyprland", "sway", "kde", "gnome",
+        // "windows" or null.
         "hotkey_host": mira_platform::hotkeys::host().id(),
+        // Mira registers clip hotkeys itself (Windows), no compositor needed.
+        "own_hotkeys": mira_platform::hotkeys::supported(),
+        "windows": windows,
         "hotkeys": hub.sound.binds.lock().unwrap().values().map(|(c, _)| c.clone()).collect::<Vec<_>>(),
         "hotkey_conflicts": hub.sound.conflicts.lock().unwrap().clone(),
         "colors": CLIP_COLORS,
@@ -2354,7 +2534,7 @@ mod live {
                 Ok(p) => Source::Mem(p),
                 Err(ms) => Source::Stream(ms),
             };
-            let (mut kids, _feeder) = spawn_players(&clip, &src, &[Some(SB_SINK)], false).unwrap();
+            let (mut kids, _feeder) = spawn_players(&clip, &src, &[Some(SB_SINK.to_string())], false).unwrap();
             tokio::time::sleep(Duration::from_millis(600)).await;
             let raw = mira_platform::audio::pulse::sink_inputs().await.unwrap();
             let sinks = sinks().await.unwrap();
@@ -2430,7 +2610,7 @@ mod live {
                     while heard_rx.try_recv().is_ok() {}
                     arm_tx.send_replace(true);
                     let t0 = std::time::Instant::now();
-                    let (kids, feeder) = spawn_players(&clip, &src, &[Some(SINK)], false).unwrap();
+                    let (kids, feeder) = spawn_players(&clip, &src, &[Some(SINK.to_string())], false).unwrap();
                     let heard = tokio::time::timeout(Duration::from_secs(3), heard_rx.recv()).await.expect("heard").unwrap();
                     ms.push(heard.duration_since(t0).as_secs_f64() * 1000.0);
                     let (_tx, rx) = oneshot::channel::<()>();

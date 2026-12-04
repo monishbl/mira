@@ -35,7 +35,15 @@
 		mic_label: string;
 		hyprland: boolean;
 		/** Who binds hotkeys on this desktop. */
-		hotkey_host?: 'hyprland' | 'sway' | 'kde' | 'gnome' | null;
+		hotkey_host?: 'hyprland' | 'sway' | 'kde' | 'gnome' | 'windows' | null;
+		/** Mira registers clip hotkeys itself (Windows). */
+		own_hotkeys?: boolean;
+		/** Windows: virtual cables found, the mic apps should pick, setup help. */
+		windows?: {
+			cables: { product: string; render: string; render_id: string; capture: string | null }[];
+			mic: string | null;
+			help: string;
+		} | null;
 		hotkeys: string[];
 		hotkey_conflicts: Record<string, string>;
 		colors: string[];
@@ -52,9 +60,9 @@
 	let clips = $state<Clip[]>([]);
 	let toMic = $state(true);
 	let gnomeHotkeys = $state(false);
-	const HOST_NAME: Record<string, string> = { hyprland: 'Hyprland config', sway: 'Sway config', kde: 'KDE shortcuts', gnome: 'GNOME shortcuts' };
+	const HOST_NAME: Record<string, string> = { hyprland: 'Hyprland config', sway: 'Sway config', kde: 'KDE shortcuts', gnome: 'GNOME shortcuts', windows: 'other apps' };
 	// Hotkeys can be bound here (GNOME: once switched on below).
-	const canBind = $derived(!!info?.hotkey_host || !!info?.hyprland);
+	const canBind = $derived(!!info?.hotkey_host || !!info?.hyprland || !!info?.own_hotkeys);
 	let duck = $state<Ducking>({ level: 0.3, meeting: true, discord_speaking: true, discord_call: false, apps: [] });
 	let duckSet = $state(false); // ducking is set up (on or switched off)
 	let duckOn = $state(false);
@@ -302,12 +310,22 @@
 		<span class="grow"></span>
 		{#if info?.state.playing.length}<button onclick={() => run({ type: 'sound_stop' })}>■ Stop all</button>{/if}
 	</div>
-	<p class="muted">
-		Clips play on your speakers and, so a call hears them, into the microphone
-		<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b>: your real mic mixed with the clips. In Discord
-		(Settings → Voice &amp; Video → Input device), Zoom or OBS, pick that microphone. It's created the first
-		time a clip plays (or with the button) and removed when Mira stops.
-	</p>
+	{#if info?.windows}
+		<p class="muted">
+			Clips play on your speakers and, so a call hears them, into a virtual audio cable together with your real
+			mic. In Discord (Settings → Voice &amp; Video → Input device), Zoom or OBS, pick
+			<b>{info.windows.mic ?? 'the cable’s output'}</b> as the microphone.
+			{#if info.windows.cables.length}Using {info.windows.cables[0].product} ({info.windows.cables[0].render}).{/if}
+		</p>
+		{#if info.windows.help}<p class="err">{info.windows.help}.</p>{/if}
+	{:else}
+		<p class="muted">
+			Clips play on your speakers and, so a call hears them, into the microphone
+			<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b>: your real mic mixed with the clips. In Discord
+			(Settings → Voice &amp; Video → Input device), Zoom or OBS, pick that microphone. It's created the first
+			time a clip plays (or with the button) and removed when Mira stops.
+		</p>
+	{/if}
 	<div class="row">
 		<span class="badge" class:off={!info?.state.mic_ready}>{info?.state.mic_ready ? 'mic ready' : 'mic not created yet'}</span>
 		{#if !info?.state.mic_ready}<button onclick={makeMic}>Create the mic now</button>{/if}
@@ -375,8 +393,9 @@
 				{#if dupHotkey[i]}<p class="err small">Hotkey {c.hotkey}: {dupHotkey[i]}. Only one can be bound.</p>{/if}
 				{#if c.hotkey && !dirty && canBind && info?.hotkey_conflicts?.[c.id]}
 					<p class="err small">
-						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo, or free it in your
-						{HOST_NAME[info.hotkey_host ?? 'hyprland']}.
+						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo{info.own_hotkeys
+							? ''
+							: `, or free it in your ${HOST_NAME[info.hotkey_host ?? 'hyprland']}`}.
 					</p>
 				{/if}
 				{#if open === i}
@@ -446,6 +465,8 @@
 		<p class="muted small">Hotkeys are KDE global shortcuts while Mira runs (System Settings → Shortcuts → Mira).</p>
 	{:else if info?.hotkey_host === 'sway'}
 		<p class="muted small">Hotkeys are added to Sway while Mira runs (your config file isn't changed).</p>
+	{:else if info?.hotkey_host === 'windows'}
+		<p class="muted small">Hotkeys are registered with Windows while Mira runs (a combo another app already has can't be used).</p>
 	{/if}
 
 	<div class="row wrap">

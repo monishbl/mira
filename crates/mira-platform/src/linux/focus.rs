@@ -29,7 +29,7 @@ fn has_events() -> bool {
         Compositor::Sway | Compositor::I3 => super::session::ipc_socket().is_some(),
         Compositor::Kde | Compositor::Gnome => true,
         Compositor::X11 => crate::desktop::which("xprop") && crate::desktop::which("wmctrl"),
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => false,
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => false,
     }
 }
 
@@ -344,7 +344,7 @@ pub fn focus_id(id: &str) -> bool {
         Compositor::X11 => return super::x11::focus_id(id),
         Compositor::Kde => return block(super::kwin::window_op(id, &WinOp::Focus, None)).is_some_and(|r| r.is_ok()),
         Compositor::Gnome => return block(super::gnome::window_op(Some(id), WinOp::Focus)).is_some_and(|r| r.is_ok()),
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => return false,
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => return false,
     }
     if !valid_address(id) {
         return false;

@@ -18,6 +18,7 @@ pub mod power;
 pub mod presence;
 pub mod sensors;
 pub mod stats;
+pub mod vcam;
 
 #[cfg(target_os = "linux")]
 mod linux;

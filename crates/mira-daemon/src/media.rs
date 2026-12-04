@@ -5,7 +5,10 @@
 //! ffmpeg for the camera, parec for the speaker monitor.
 //! Windows: WASAPI loopback for PC audio; the phone mic plays into a
 //! virtual audio driver's output (its input is the mic apps pick). The
-//! virtual webcam still needs a Media Foundation camera (not done).
+//! camera is a Windows 11 virtual camera ("Mira Phone Camera",
+//! `MFCreateVirtualCamera` + Mira's media source DLL, crates/mira-vcam):
+//! mirad decodes the H.264 with Media Foundation and hands NV12 frames to
+//! the source (see mira_platform::vcam).
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
@@ -180,23 +183,28 @@ pub async fn open_mic(rate: u32, channels: u8, windows_device: &str) -> Result<S
     })
 }
 
-/// Windows: play the phone mic into a virtual audio driver.
-/// Windows (WASAPI) and macOS (an AudioQueue): the phone's audio is
-/// played into a virtual cable's output, whose input apps record from.
-/// macOS: BlackHole (its "BlackHole 2ch" input is then the mic to pick).
+/// Windows (WASAPI) and macOS (an AudioQueue): play the phone mic into a
+/// virtual audio cable's playback side; apps pick its microphone side.
+/// `device` (config) names the output; empty = Windows: the first cable
+/// found (VB-CABLE, Virtual-Audio-Driver…); macOS: BlackHole (its
+/// "BlackHole 2ch" input is then the mic to pick).
 fn open_mic_wasapi(rate: u32, channels: u8, device: &str) -> Result<Sink> {
-    let hint = if !device.trim().is_empty() {
-        device
+    let (hint, mic) = if !device.trim().is_empty() {
+        (device.to_string(), String::new())
     } else if cfg!(target_os = "macos") {
-        "BlackHole"
+        ("BlackHole".to_string(), String::new())
     } else {
-        "Virtual Audio"
+        let c = mira_platform::pcm::virtual_cables()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("No virtual microphone found. {}", mira_platform::pcm::CABLE_HELP))?;
+        (c.render_id, c.capture.unwrap_or(c.render))
     };
     let play =
-        mira_platform::pcm::play_to(hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
+        mira_platform::pcm::play_to(&hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
             .map_err(|e| anyhow!("{e}"))?;
     let (tx, mut rx) = mpsc::channel::<Bytes>(64);
-    let target = format!("{} (virtual mic)", play.device);
+    let target = if mic.is_empty() { format!("{} (virtual mic)", play.device) } else { format!("{mic} (pick it as the microphone)") };
     tokio::spawn(async move {
         while let Some(b) = rx.recv().await {
             play.push(b.to_vec());
@@ -231,8 +239,11 @@ pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
              For now use the phone as a camera through OBS (Media Source + OBS Virtual Camera) or Continuity Camera"
         );
     }
+    if cfg!(windows) {
+        return open_camera_mf(width, height, fps).await;
+    }
     if !cfg!(target_os = "linux") {
-        bail!("phone camera on this OS needs a virtual camera (not set up yet)");
+        bail!("phone camera isn't supported on this OS yet");
     }
     let dev = find_camera_device().ok_or_else(|| {
         anyhow!(
@@ -309,6 +320,28 @@ pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
         child: Some(child),
         modules: vec![],
         target: format!("{CAMERA_LABEL} ({dev})"),
+    })
+}
+
+/// Windows 11: phone camera (H.264) → "Mira Phone Camera" (a Media
+/// Foundation virtual camera; decoding happens in mira-platform).
+async fn open_camera_mf(width: u32, height: u32, fps: u32) -> Result<Sink> {
+    use mira_platform::vcam;
+    let cam = tokio::task::spawn_blocking(move || vcam::Camera::open(width, height, fps))
+        .await?
+        .map_err(|e| anyhow!("{e}"))?;
+    let (tx, mut rx) = mpsc::channel::<Bytes>(32);
+    tokio::spawn(async move {
+        while let Some(b) = rx.recv().await {
+            cam.push(b);
+        }
+    });
+    info!(width, height, fps, "phone camera streaming to the virtual webcam");
+    Ok(Sink {
+        tx,
+        child: None,
+        modules: vec![],
+        target: vcam::NAME.into(),
     })
 }
 

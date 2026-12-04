@@ -22,7 +22,14 @@
 //! pasteboard watch. No workspaces (no public Spaces API) and no display
 //! setups.
 //!
-//! Windows: not supported yet (everything reports so).
+//! Windows: everything (see `windows/desktop.rs`): the alt-tab window list
+//! with WinEvent hooks, placement on the monitor's work area, virtual
+//! desktops (listed from Explorer's registry, switched with Ctrl+Win+arrows;
+//! moving another app's window between desktops isn't allowed by Windows),
+//! display setups (`ChangeDisplaySettingsEx`), GDI screenshots, exe icons and
+//! the native clipboard.
+//!
+//! Other OSes: not supported yet (everything reports so).
 
 use crate::{PlatformError, Result};
 use serde::{Deserialize, Serialize};
@@ -39,6 +46,8 @@ pub enum Compositor {
     Gnome,
     /// macOS (Quartz / Aqua).
     MacOs,
+    /// Windows' own shell.
+    Windows,
     /// Another Wayland compositor (river, labwc, niri, Wayfire, COSMIC…):
     /// only what works on every Wayland desktop.
     Wayland,
@@ -57,6 +66,7 @@ impl Compositor {
             Compositor::Kde => "KDE Plasma",
             Compositor::Gnome => "GNOME",
             Compositor::MacOs => "macOS",
+            Compositor::Windows => "Windows",
             Compositor::Wayland => "Wayland (other)",
             Compositor::X11 => "X11",
             Compositor::Other => "other",
@@ -74,6 +84,7 @@ impl Compositor {
             Compositor::Wayland => "wayland",
             Compositor::X11 => "x11",
             Compositor::MacOs => "macos",
+            Compositor::Windows => "windows",
             Compositor::Other => "other",
         }
     }
@@ -137,7 +148,9 @@ pub fn compositor() -> Compositor {
     return crate::linux::session::compositor();
     #[cfg(target_os = "macos")]
     return Compositor::MacOs;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return Compositor::Windows;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Compositor::Other
 }
 
@@ -295,7 +308,9 @@ pub fn windows() -> Vec<Win> {
     return crate::linux::desktop::windows();
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::windows();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::desktop::windows();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Vec::new()
 }
 
@@ -303,7 +318,9 @@ pub fn windows() -> Vec<Win> {
 pub async fn spaces() -> Vec<Space> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::spaces().await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return crate::windows::desktop::spaces().await;
+    #[cfg(not(any(target_os = "linux", windows)))]
     Vec::new()
 }
 
@@ -312,7 +329,9 @@ pub async fn monitors() -> Vec<Monitor> {
     return crate::linux::desktop::monitors().await;
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::monitors().await;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::desktop::monitors().await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Vec::new()
 }
 
@@ -323,7 +342,9 @@ pub async fn changes() -> Option<watch::Receiver<u64>> {
     return crate::linux::desktop::changes().await;
     #[cfg(target_os = "macos")]
     return Some(crate::mac::desktop::changes());
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::desktop::changes().await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     None
 }
 
@@ -333,7 +354,9 @@ pub async fn window_op(id: Option<&str>, op: WinOp) -> Result<()> {
     return crate::linux::desktop::window_op(id, op).await;
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::window_op(id, op).await;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::desktop::window_op(id, op).await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (id, op);
         Err(PlatformError::Unsupported("window control"))
@@ -344,7 +367,9 @@ pub async fn window_op(id: Option<&str>, op: WinOp) -> Result<()> {
 pub async fn switch_space(target: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::switch_space(target).await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return crate::windows::desktop::switch_space(target).await;
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = target;
         Err(PlatformError::Unsupported("workspaces"))
@@ -355,7 +380,9 @@ pub async fn switch_space(target: &str) -> Result<()> {
 pub async fn apply_monitors(setup: &[MonitorSetup]) -> Result<()> {
     #[cfg(target_os = "linux")]
     return crate::linux::desktop::apply_monitors(setup).await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return crate::windows::desktop::apply_monitors(setup).await;
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = setup;
         Err(PlatformError::Unsupported("display setups"))
@@ -421,7 +448,21 @@ pub fn abilities() -> Abilities {
         clipboard_watch: true,
         ..Default::default()
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return Abilities {
+        window_list: true,
+        spaces: true,
+        snap: true,
+        layouts: true,
+        display_setups: true,
+        tiling: false,
+        focus_tracking: true,
+        screenshot: true,
+        screenshot_window: true,
+        clipboard_watch: true,
+        hotkeys: true,
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     Abilities::default()
 }
 
@@ -463,7 +504,7 @@ fn linux_abilities(c: Compositor, has: &dyn Fn(&str) -> bool) -> Abilities {
             let wm = has("wmctrl");
             Abilities { window_list: wm, spaces: wm, snap: wm, layouts: wm, display_setups: has("xrandr"), focus_tracking: wm && has("xprop"), ..base }
         }
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => base,
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => base,
     }
 }
 
@@ -621,7 +662,7 @@ fn linux_notes(c: Compositor) -> Notes {
             n.snap = n.windows.clone();
             n.presence = s("HID idle, session lock flag, display sleep, IOKit sleep notifications");
         }
-        Compositor::Wayland | Compositor::Other => {
+        Compositor::Wayland | Compositor::Windows | Compositor::Other => {
             n.windows_missing = s("This compositor shares no window list with other apps");
             n.presence = s("logind, the session's screensaver, ext-idle-notify");
         }
@@ -643,7 +684,9 @@ pub fn app_icon(app: &str) -> Option<Vec<u8>> {
     return crate::linux::icons::png(app);
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::app_icon(app);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::icons::png(app);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = app;
         None
@@ -657,7 +700,9 @@ pub fn app_name(app: &str) -> Option<String> {
     return crate::linux::icons::name(app);
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::app_name(app);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::icons::name(app);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = app;
         None
@@ -668,6 +713,14 @@ pub fn app_name(app: &str) -> Option<String> {
 
 /// Puts text on the PC's clipboard.
 pub async fn copy_text(text: &str) -> Result<()> {
+    #[cfg(windows)]
+    return crate::windows::clip::copy_text(text).await;
+    #[cfg(not(windows))]
+    copy_text_tool(text).await
+}
+
+#[cfg(not(windows))]
+async fn copy_text_tool(text: &str) -> Result<()> {
     use tokio::io::AsyncWriteExt;
     let tries: &[&[&str]] = if cfg!(target_os = "linux") {
         &[&["wl-copy"], &["xclip", "-selection", "clipboard"], &["xsel", "--clipboard", "--input"]]
@@ -709,7 +762,9 @@ pub fn clipboard_watch() -> Option<tokio::sync::mpsc::Receiver<String>> {
     return crate::linux::clip::watch();
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::clipboard_watch();
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::clip::watch();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     None
 }
 
@@ -732,7 +787,9 @@ pub async fn screenshot(path: &std::path::Path, what: Shot) -> Result<()> {
     return crate::linux::desktop::screenshot(path, what).await;
     #[cfg(target_os = "macos")]
     return crate::mac::desktop::screenshot(path, what).await;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return crate::windows::desktop::screenshot(path, what).await;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (path, what);
         Err(PlatformError::Unsupported("screenshots"))

@@ -2708,6 +2708,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mira-vcam"
+version = "1.19.1"
+dependencies = [
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "muda"
 version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

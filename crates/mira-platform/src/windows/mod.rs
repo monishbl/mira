@@ -1,10 +1,18 @@
 pub mod audio;
+pub mod clip;
+pub mod decode;
+pub mod desktop;
 pub mod focus;
 pub mod gpu;
+pub mod hotkeys;
+pub mod icons;
 pub mod input;
 pub mod media;
 pub mod pcm;
+pub mod power;
 pub mod presence;
+pub mod sessions;
+pub mod vcam;
 
 use crate::PlatformError;
 

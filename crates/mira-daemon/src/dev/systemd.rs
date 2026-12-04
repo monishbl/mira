@@ -46,7 +46,8 @@ impl ServiceRef {
 pub fn valid_unit(u: &str) -> bool {
     !u.is_empty()
         && u.len() < 256
-        && u.contains('.')
+        // Windows service names ("Spooler") have no unit suffix.
+        && (cfg!(windows) || u.contains('.'))
         && !u.starts_with(['-', '.'])
         && u.chars()
             .all(|c| c.is_ascii_alphanumeric() || ":-_.\\@".contains(c))
@@ -63,7 +64,49 @@ pub struct UnitStatus {
     pub sub: String,
 }
 
+/// Windows: the Service Control Manager's events about the service from
+/// the System event log (start/stop/crash), newest last. Services' own
+/// logs live wherever each one writes them.
+#[cfg(windows)]
+pub async fn logs(s: &ServiceRef, lines: usize) -> Result<Vec<String>> {
+    let st = status(s).await?;
+    let name = if st.description.is_empty() { s.unit.clone() } else { st.description };
+    if name.contains(['\'', '"', '<', '>', '&']) {
+        return Ok(vec![format!("(no log query for a name like {name})")]);
+    }
+    let q = format!("*[System[Provider[@Name='Service Control Manager']] and EventData[Data[@Name='param1']='{name}']]");
+    let out = tokio::process::Command::new("wevtutil")
+        .args(["qe", "System", &format!("/q:{q}"), &format!("/c:{lines}"), "/rd:true", "/f:text"])
+        .output()
+        .await
+        .map_err(|e| anyhow::anyhow!("wevtutil: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Text events are blocks of "Key: value" lines; keep date + description.
+    let mut v: Vec<String> = Vec::new();
+    let mut date = String::new();
+    for l in text.lines().map(str::trim) {
+        if let Some(d) = l.strip_prefix("Date:") {
+            date = d.trim().to_string();
+        } else if let Some(d) = l.strip_prefix("Description:") {
+            v.push(format!("{date} {}", d.trim()));
+        } else if !l.is_empty()
+            && !l.contains(':')
+            && !l.starts_with("Event[")
+            && let Some(last) = v.last_mut()
+        {
+            last.push(' ');
+            last.push_str(l);
+        }
+    }
+    v.reverse();
+    if v.is_empty() {
+        v.push("No Service Control Manager events for this service.".into());
+    }
+    Ok(v)
+}
+
 /// Last lines of a unit's journal.
+#[cfg(not(windows))]
 pub async fn logs(s: &ServiceRef, lines: usize) -> Result<Vec<String>> {
     let mut cmd = tokio::process::Command::new("journalctl");
     if !s.system {
@@ -285,7 +328,178 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows services through the Service Control Manager. Every service is
+/// a system one (the `system` flag is ignored). Reading status needs no
+/// rights; start/stop mostly need an elevated Mira or rights granted on
+/// the service (`sc sdset`). No change events: the status is re-read
+/// every 5 s while services are on the phone.
+#[cfg(windows)]
+mod imp_win {
+    use super::{ServiceRef, UnitStatus};
+    use anyhow::{Result, anyhow, bail};
+    use std::time::Duration;
+    use windows::Win32::System::Services::*;
+    use windows::core::{HSTRING, PCWSTR};
+
+    struct H(SC_HANDLE);
+    impl Drop for H {
+        fn drop(&mut self) {
+            // SAFETY: a handle we opened.
+            unsafe {
+                let _ = CloseServiceHandle(self.0);
+            }
+        }
+    }
+
+    fn manager(access: u32) -> Result<H> {
+        // SAFETY: plain call; closed by H.
+        Ok(H(unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), access) }?))
+    }
+
+    fn open(m: &H, name: &str, access: u32) -> Result<H> {
+        // SAFETY: the name lives through the call; closed by H.
+        unsafe { OpenServiceW(m.0, &HSTRING::from(name), access) }
+            .map(H)
+            .map_err(|e| anyhow!("service {name}: {}", e.message()))
+    }
+
+    fn states(s: SERVICE_STATUS_CURRENT_STATE) -> (&'static str, &'static str) {
+        match s {
+            SERVICE_RUNNING => ("active", "running"),
+            SERVICE_START_PENDING | SERVICE_CONTINUE_PENDING => ("activating", "start-pending"),
+            SERVICE_STOP_PENDING | SERVICE_PAUSE_PENDING => ("deactivating", "stop-pending"),
+            SERVICE_PAUSED => ("inactive", "paused"),
+            _ => ("inactive", "dead"),
+        }
+    }
+
+    fn query(svc: &H) -> Result<SERVICE_STATUS_PROCESS> {
+        let mut buf = [0u8; std::mem::size_of::<SERVICE_STATUS_PROCESS>()];
+        let mut need = 0u32;
+        // SAFETY: the buffer is exactly one SERVICE_STATUS_PROCESS.
+        unsafe {
+            QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, Some(&mut buf), &mut need)?;
+            Ok(std::ptr::read_unaligned(buf.as_ptr() as *const SERVICE_STATUS_PROCESS))
+        }
+    }
+
+    fn display_name(m: &H, name: &str) -> String {
+        let mut buf = [0u16; 256];
+        let mut n = buf.len() as u32;
+        // SAFETY: buffer and its length on the stack.
+        match unsafe { GetServiceDisplayNameW(m.0, &HSTRING::from(name), Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut n) } {
+            Ok(()) => String::from_utf16_lossy(&buf[..n as usize]),
+            Err(_) => String::new(),
+        }
+    }
+
+    fn status_now(s: &ServiceRef) -> Result<UnitStatus> {
+        let m = manager(SC_MANAGER_CONNECT)?;
+        let svc = open(&m, &s.unit, SERVICE_QUERY_STATUS)?;
+        let st = query(&svc)?;
+        let (active, sub) = states(st.dwCurrentState);
+        Ok(UnitStatus { unit: s.unit.clone(), system: true, description: display_name(&m, &s.unit), active: active.into(), sub: sub.into() })
+    }
+
+    pub async fn status(s: &ServiceRef) -> Result<UnitStatus> {
+        let s = s.clone();
+        tokio::task::spawn_blocking(move || status_now(&s)).await?
+    }
+
+    fn wait_for(svc: &H, want: SERVICE_STATUS_CURRENT_STATE, secs: u64) -> Result<()> {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            if query(svc)?.dwCurrentState == want {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        bail!("the service didn't get there in {secs} s")
+    }
+
+    fn op_now(s: &ServiceRef, op: &str) -> Result<()> {
+        let m = manager(SC_MANAGER_CONNECT)?;
+        let svc = open(&m, &s.unit, SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP)
+            .map_err(|e| anyhow!("{e} (starting and stopping services needs Mira to run as administrator)"))?;
+        let stop = || -> Result<()> {
+            if query(&svc)?.dwCurrentState == SERVICE_STOPPED {
+                return Ok(());
+            }
+            let mut st = SERVICE_STATUS::default();
+            // SAFETY: our handle; status out-param on the stack.
+            unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) }?;
+            wait_for(&svc, SERVICE_STOPPED, 30)
+        };
+        let start = || -> Result<()> {
+            if query(&svc)?.dwCurrentState == SERVICE_RUNNING {
+                return Ok(());
+            }
+            // SAFETY: our handle, no arguments.
+            unsafe { StartServiceW(svc.0, None) }?;
+            Ok(())
+        };
+        match op {
+            "start" => start(),
+            "stop" => stop(),
+            "restart" => {
+                stop()?;
+                start()
+            }
+            _ => bail!("unknown service operation `{op}`"),
+        }
+    }
+
+    pub async fn op(s: &ServiceRef, op: &str) -> Result<()> {
+        let (s, op) = (s.clone(), op.to_string());
+        tokio::task::spawn_blocking(move || op_now(&s, &op)).await?
+    }
+
+    fn list_now() -> Result<Vec<UnitStatus>> {
+        let m = manager(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
+        let (mut need, mut count, mut resume) = (0u32, 0u32, 0u32);
+        // SAFETY: first call sizes the buffer; the second fills it. The
+        // entries' strings point into `buf`, read before it's dropped.
+        unsafe {
+            let _ = EnumServicesStatusExW(m.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, None, &mut need, &mut count, Some(&mut resume), PCWSTR::null());
+            let mut buf = vec![0u8; need as usize + 4096];
+            resume = 0;
+            EnumServicesStatusExW(m.0, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL, Some(&mut buf), &mut need, &mut count, Some(&mut resume), PCWSTR::null())?;
+            let items = std::slice::from_raw_parts(buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, count as usize);
+            let mut out: Vec<UnitStatus> = items
+                .iter()
+                .map(|e| {
+                    let (active, sub) = states(e.ServiceStatusProcess.dwCurrentState);
+                    UnitStatus {
+                        unit: e.lpServiceName.to_string().unwrap_or_default(),
+                        system: true,
+                        description: e.lpDisplayName.to_string().unwrap_or_default(),
+                        active: active.into(),
+                        sub: sub.into(),
+                    }
+                })
+                .collect();
+            out.sort_by_key(|a| a.unit.to_lowercase());
+            Ok(out)
+        }
+    }
+
+    /// Every service (the `system` flag doesn't apply here).
+    pub async fn list(_system: bool) -> Result<Vec<UnitStatus>> {
+        tokio::task::spawn_blocking(list_now).await?
+    }
+
+    pub struct Poll;
+    pub async fn changes(_u: &[ServiceRef]) -> Result<Poll> {
+        Ok(Poll)
+    }
+    pub async fn next(_s: &mut Poll) {
+        tokio::time::sleep(Duration::from_secs(5)).await
+    }
+}
+#[cfg(windows)]
+pub use imp_win::*;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod imp_stub {
     use super::{ServiceRef, UnitStatus};
     use anyhow::{Result, bail};
@@ -306,7 +520,7 @@ mod imp_stub {
         std::future::pending::<()>().await
     }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use imp_stub::*;
 
 #[cfg(test)]

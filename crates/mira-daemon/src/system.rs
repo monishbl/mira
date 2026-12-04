@@ -169,6 +169,24 @@ pub fn run(cmd: SystemCmd) {
             }
             warn!(?cmd, "tessera didn't answer");
         }
+        // Windows: straight API calls instead of a PowerShell per tap.
+        if cfg!(windows) {
+            let native = match cmd {
+                SystemCmd::Lock => Some(mira_platform::power::lock_native()),
+                SystemCmd::DisplayOff => Some(mira_platform::power::displays_native(false)),
+                SystemCmd::DisplayOn => Some(mira_platform::power::displays_native(true)),
+                SystemCmd::DndOn | SystemCmd::DndOff => None,
+            };
+            match native {
+                Some(Ok(())) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    mira_platform::presence::recheck();
+                    return;
+                }
+                Some(Err(e)) => warn!(?cmd, %e, "system action failed natively; trying the command"),
+                None => {}
+            }
+        }
         for argv in commands(cmd) {
             match tokio::process::Command::new(argv[0])
                 .args(&argv[1..])

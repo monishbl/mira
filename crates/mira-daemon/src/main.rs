@@ -112,6 +112,12 @@ enum Cmd {
     /// Play a soundboard clip (by id) on the running daemon, or `stop` them
     /// all. The clips' PC hotkeys run this.
     Sound { clip: String },
+    /// Windows 11 phone camera: `status`, or `register` / `unregister` the
+    /// camera source (`mira_vcam.dll` next to mirad; administrator prompt).
+    Vcam {
+        #[arg(value_parser = ["status", "register", "unregister"])]
+        state: String,
+    },
 }
 
 pub struct AppState {
@@ -133,6 +139,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(Cmd::Sound { clip }) = &args.cmd {
         return sound::cli(args.admin, clip);
     }
+    if let Some(Cmd::Vcam { state }) = &args.cmd {
+        return vcam_cli(state);
+    }
     let mode = match &args.cmd {
         Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
@@ -150,6 +159,22 @@ fn main() -> anyhow::Result<()> {
         return tray::run_daemon_with_menu_bar(move || runtime(lite).block_on(daemon(args)));
     }
     runtime(lite).block_on(daemon(args))
+}
+
+/// `mirad vcam status|register|unregister`.
+fn vcam_cli(state: &str) -> anyhow::Result<()> {
+    use mira_platform::vcam;
+    if state != "status" {
+        let dll = vcam::bundled_dll()
+            .ok_or_else(|| anyhow::anyhow!("mira_vcam.dll isn't next to mirad"))?;
+        vcam::register(&dll, state == "register").map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    match vcam::status() {
+        vcam::Status::Ready { dll } => println!("phone camera: ready ({dll})"),
+        vcam::Status::NotRegistered => println!("phone camera: source not registered (run `mirad vcam register` as administrator)"),
+        vcam::Status::Unavailable(why) => println!("phone camera: unavailable: {why}"),
+    }
+    Ok(())
 }
 
 /// The daemon's runtime. Two workers are plenty: the work is many small
@@ -170,6 +195,25 @@ fn runtime(lite: bool) -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .expect("building the tokio runtime")
+}
+
+/// Started by a double-click (the console was made just for us, so we're
+/// its only process): hide that window; the tray icon is the UI. Started
+/// from a terminal, the window is the user's and stays.
+#[cfg(windows)]
+fn hide_own_console() {
+    use windows::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    let mut pids = [0u32; 4];
+    // SAFETY: plain calls with a buffer on the stack.
+    unsafe {
+        if GetConsoleProcessList(&mut pids) == 1 {
+            let w = GetConsoleWindow();
+            if !w.is_invalid() {
+                let _ = ShowWindow(w, SW_HIDE);
+            }
+        }
+    }
 }
 
 async fn daemon(args: Args) -> anyhow::Result<()> {
@@ -194,6 +238,9 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+
+    #[cfg(windows)]
+    hide_own_console();
 
     let lan_on = !args.no_lan;
     let lan_urls = if lan_on {

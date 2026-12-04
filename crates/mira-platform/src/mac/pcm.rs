@@ -168,5 +168,5 @@ pub fn play(hint: &str, rate: u32, channels: u16) -> Result<Playback> {
         })
         .map_err(PlatformError::Io)?;
     ready_rx.recv().map_err(|_| PlatformError::Other("audio thread died".into()))??;
-    Ok(Playback { tx, device: name })
+    Ok(Playback { tx: Some(tx), device: name, done: None, cut: Arc::new(std::sync::atomic::AtomicBool::new(false)) })
 }

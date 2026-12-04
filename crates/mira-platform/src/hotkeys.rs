@@ -1,5 +1,5 @@
-//! PC hotkeys that run a command (the soundboard's `mirad sound <clip>`),
-//! on desktops other than Hyprland (whose binds the daemon adds itself):
+//! PC hotkeys for the soundboard, one API on every OS. Hyprland's binds
+//! the daemon adds itself; everywhere else this module binds them:
 //!
 //! - **Sway**: runtime `bindsym` over IPC (gone after a config reload,
 //!   then added again; the user's config file is never edited). Combos the
@@ -11,10 +11,14 @@
 //! - **GNOME**: custom keyboard shortcuts in GNOME Settings (`gsettings`),
 //!   only when the user switched that on in the admin panel: it changes
 //!   the user's settings and stays after Mira exits.
-//! - i3, other X11 and Wayland desktops: none (bind `mirad sound <clip>`
-//!   in the desktop's own shortcut settings).
+//! - **Windows**: `RegisterHotKey` on a thread of Mira's own. Presses
+//!   don't run the bind's command: they come back as the bind's id from
+//!   [presses] and the daemon plays the clip itself.
+//! - i3, other X11 and Wayland desktops, macOS: none (bind `mirad sound
+//!   <clip>` in the desktop's own shortcut settings).
 
 use std::collections::HashMap;
+use tokio::sync::broadcast;
 
 /// Modifiers and a key. `key` is as the daemon's combo reader writes it:
 /// a lowercase letter or digit, `F1`…`F24`, `Return`, `space`, `Tab`,
@@ -117,6 +121,19 @@ impl Combo {
         Some(v.join("+"))
     }
 
+    /// Plain text ("ctrl+alt+shift+super+f5"), as `crate::keys::Combo`
+    /// parses it (Windows hotkeys).
+    pub fn text(&self) -> String {
+        let mut v: Vec<String> = Vec::new();
+        for (on, m) in [(self.ctrl, "ctrl"), (self.alt, "alt"), (self.shift, "shift"), (self.logo, "super")] {
+            if on {
+                v.push(m.into());
+            }
+        }
+        v.push(self.key.to_lowercase());
+        v.join("+")
+    }
+
     /// GTK accelerator: `<Control><Alt>1`.
     pub fn gtk(&self) -> Option<String> {
         let mut s = String::new();
@@ -197,6 +214,8 @@ pub enum Host {
     Kde,
     /// Only when the user allows it (see [set]).
     Gnome,
+    /// `RegisterHotKey`; presses come back through [presses].
+    Windows,
     None,
 }
 
@@ -207,6 +226,7 @@ impl Host {
             Host::Sway => "sway",
             Host::Kde => "kde",
             Host::Gnome => "gnome",
+            Host::Windows => "windows",
             Host::None => return None,
         })
     }
@@ -224,22 +244,58 @@ pub fn host() -> Host {
             _ => Host::None,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Host::Windows;
+    #[cfg(not(any(target_os = "linux", windows)))]
     Host::None
 }
 
-/// Makes Mira's hotkeys exactly `binds` (Sway, KDE; GNOME only with
-/// `allow_gnome`, else Mira's GNOME shortcuts are removed). `reloaded`:
-/// the desktop dropped them (Sway reloaded its config). Returns why a
-/// bind didn't take, by bind id.
+/// Does Mira register hotkeys itself and get their presses (see
+/// [presses]), with no desktop involved? Windows.
+pub fn supported() -> bool {
+    host() == Host::Windows
+}
+
+/// Makes Mira's hotkeys exactly `binds` (Sway, KDE, Windows; GNOME only
+/// with `allow_gnome`, else Mira's GNOME shortcuts are removed).
+/// `reloaded`: the desktop dropped them (Sway reloaded its config).
+/// Returns why a bind didn't take, by bind id.
 pub async fn set(binds: Vec<Bind>, allow_gnome: bool, reloaded: bool) -> HashMap<String, String> {
     #[cfg(target_os = "linux")]
     return crate::linux::hotkeys::set(binds, allow_gnome, reloaded).await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = (binds, allow_gnome, reloaded);
         HashMap::new()
     }
+    #[cfg(windows)]
+    {
+        let _ = (allow_gnome, reloaded);
+        win_set(binds).await
+    }
+}
+
+/// Windows: registers each combo once (a second bind with the same combo
+/// is refused), on the hotkey thread.
+#[cfg(windows)]
+async fn win_set(binds: Vec<Bind>) -> HashMap<String, String> {
+    let mut errors = HashMap::new();
+    let mut want: Vec<(String, String)> = Vec::new();
+    for b in binds {
+        let text = b.combo.text();
+        if want.iter().any(|(_, t)| *t == text) {
+            errors.insert(b.id, "another clip has the same hotkey".to_string());
+        } else {
+            want.push((b.id, text));
+        }
+    }
+    let res = tokio::task::spawn_blocking(move || crate::windows::hotkeys::set(want)).await.unwrap_or_default();
+    for (id, r) in res {
+        if let Err(e) = r {
+            errors.insert(id, e);
+        }
+    }
+    errors
 }
 
 /// Removes the runtime hotkeys (daemon exit). GNOME's shortcuts stay:
@@ -247,6 +303,18 @@ pub async fn set(binds: Vec<Bind>, allow_gnome: bool, reloaded: bool) -> HashMap
 pub async fn clear() {
     #[cfg(target_os = "linux")]
     crate::linux::hotkeys::clear().await;
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(|| crate::windows::hotkeys::set(Vec::new())).await;
+}
+
+/// The ids of Mira's binds as they're pressed, where Mira gets the
+/// presses itself instead of the desktop running the command (Windows).
+/// None elsewhere.
+pub fn presses() -> Option<broadcast::Receiver<String>> {
+    #[cfg(windows)]
+    return crate::windows::hotkeys::presses();
+    #[cfg(not(windows))]
+    None
 }
 
 /// Bumped when the desktop dropped the hotkeys (Sway config reloads).
@@ -268,6 +336,8 @@ mod tests {
         assert_eq!(c.gtk().unwrap(), "<Control><Alt>1");
         assert_eq!(c.qt().unwrap(), 0x0400_0000 | 0x0800_0000 | 0x31);
         assert_eq!(c.norm(), "alt+ctrl+1");
+        assert_eq!(c.text(), "ctrl+alt+1");
+        assert_eq!(Combo::from_mask(64 | 1, "Return").text(), "shift+super+return");
         let f = Combo::from_mask(64 | 1, "F5");
         assert_eq!(f.sway().unwrap(), "Shift+Mod4+F5");
         assert_eq!(f.qt().unwrap(), 0x1000_0000 | 0x0200_0000 | 0x0100_0034);

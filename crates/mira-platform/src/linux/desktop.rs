@@ -36,7 +36,7 @@ pub fn windows() -> Vec<Win> {
         Compositor::Kde => kwin::windows(),
         Compositor::Gnome => gnome::windows(),
         Compositor::X11 => x11::windows(),
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => Vec::new(),
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Vec::new(),
     }
 }
 
@@ -93,7 +93,7 @@ pub async fn spaces() -> Vec<Space> {
         }
         Compositor::Gnome => gnome::spaces().await,
         Compositor::X11 => blocking(x11::spaces).await.unwrap_or_default(),
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => Vec::new(),
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Vec::new(),
     }
 }
 
@@ -139,7 +139,7 @@ pub async fn monitors() -> Vec<Monitor> {
         Compositor::Gnome => gnome::monitors().await,
         // i3's outputs lack modes: xrandr has them.
         Compositor::I3 | Compositor::X11 => blocking(x11::monitors).await.unwrap_or_default(),
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => Vec::new(),
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Vec::new(),
     }
 }
 
@@ -294,7 +294,7 @@ pub async fn window_op(id: Option<&str>, op: WinOp) -> Result<()> {
             let id = id.map(str::to_string);
             blocking(move || x11::window_op(id.as_deref(), op)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
         }
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => Err(PlatformError::Unsupported("window control on this desktop")),
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Err(PlatformError::Unsupported("window control on this desktop")),
     }
 }
 
@@ -351,7 +351,7 @@ pub async fn switch_space(target: &str) -> Result<()> {
             let t = target.to_string();
             blocking(move || x11::switch_space(&t)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
         }
-        Compositor::Wayland | Compositor::MacOs | Compositor::Other => Err(PlatformError::Unsupported("workspaces on this desktop")),
+        Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Err(PlatformError::Unsupported("workspaces on this desktop")),
     }
 }
 
@@ -403,7 +403,7 @@ pub async fn apply_monitors(setup: &[MonitorSetup]) -> Result<()> {
             blocking(move || x11::apply_monitors(&s)).await.unwrap_or(Err(PlatformError::Other("failed".into())))
         }
         // GNOME: ApplyMonitorsConfig needs the whole layout at once; not yet.
-        Compositor::Gnome | Compositor::Wayland | Compositor::MacOs | Compositor::Other => Err(PlatformError::Unsupported("display setups on this desktop")),
+        Compositor::Gnome | Compositor::Wayland | Compositor::MacOs | Compositor::Windows | Compositor::Other => Err(PlatformError::Unsupported("display setups on this desktop")),
     }
 }
 

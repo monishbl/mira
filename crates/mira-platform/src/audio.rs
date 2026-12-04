@@ -106,7 +106,9 @@ pub fn mic_changes() -> Option<watch::Receiver<u64>> {
 pub async fn source_outputs() -> Option<Vec<serde_json::Value>> {
     #[cfg(target_os = "linux")]
     return crate::linux::audio::list("source-outputs").await.ok();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return pulse::blocking(crate::windows::sessions::source_outputs).await.ok();
+    #[cfg(not(any(target_os = "linux", windows)))]
     None
 }
 
@@ -120,18 +122,27 @@ pub fn jack() -> Option<&'static str> {
     None
 }
 
-/// Virtual devices and stream routing (soundboard, per-app outputs). Linux
-/// (PipeWire / PulseAudio) only; elsewhere every call is `Unsupported`.
+/// Virtual devices and stream routing (soundboard, per-app outputs).
+/// Linux: PipeWire / PulseAudio. Windows: the stream calls (listing,
+/// volume, moving, outputs) come from WASAPI sessions in the same JSON
+/// shape; virtual devices (modules) are `Unsupported` there.
 pub mod pulse {
     use crate::Result;
     use serde_json::Value;
     use tokio::sync::watch;
 
+    #[cfg(windows)]
+    pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+        tokio::task::spawn_blocking(f).await.map_err(crate::PlatformError::other)?
+    }
+
     /// Bumped when playback streams or outputs change (start, stop, move).
     pub fn stream_changes() -> Option<watch::Receiver<u64>> {
         #[cfg(target_os = "linux")]
         return Some(crate::linux::audio::STREAMS.subscribe());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return Some(crate::windows::sessions::stream_changes());
+        #[cfg(not(any(target_os = "linux", windows)))]
         None
     }
 
@@ -140,7 +151,9 @@ pub mod pulse {
     pub async fn sink_inputs() -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::list("sink-inputs").await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(crate::windows::sessions::sink_inputs).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         Err(crate::PlatformError::Unsupported("audio streams"))
     }
 
@@ -149,7 +162,9 @@ pub mod pulse {
     pub async fn sinks() -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::list("sinks").await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(crate::windows::sessions::sinks).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         Err(crate::PlatformError::Unsupported("audio outputs"))
     }
 
@@ -157,7 +172,9 @@ pub mod pulse {
     pub async fn sources() -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::list("sources").await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(crate::windows::sessions::sources).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         Err(crate::PlatformError::Unsupported("audio inputs"))
     }
 
@@ -166,7 +183,9 @@ pub mod pulse {
     pub async fn source_outputs() -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::list("source-outputs").await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(crate::windows::sessions::source_outputs).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         Err(crate::PlatformError::Unsupported("recording streams"))
     }
 
@@ -174,7 +193,9 @@ pub mod pulse {
     pub async fn defaults() -> Result<(String, String)> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::default_names().await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(crate::windows::sessions::defaults).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         Err(crate::PlatformError::Unsupported("default devices"))
     }
 
@@ -221,7 +242,12 @@ pub mod pulse {
     pub async fn move_stream(index: u32, sink: &str) -> Result<()> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::move_sink_input(index, sink).await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return {
+            let sink = sink.to_string();
+            blocking(move || crate::windows::sessions::move_stream(index, &sink)).await
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (index, sink);
             Err(crate::PlatformError::Unsupported("moving audio streams"))
@@ -232,7 +258,9 @@ pub mod pulse {
     pub async fn set_stream_volume(index: u32, volume: f32) -> Result<()> {
         #[cfg(target_os = "linux")]
         return crate::linux::audio::set_sink_input_volume(index, volume).await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return blocking(move || crate::windows::sessions::set_stream_volume(index, volume)).await;
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (index, volume);
             Err(crate::PlatformError::Unsupported("stream volume"))

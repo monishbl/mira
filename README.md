@@ -41,6 +41,17 @@ system stats and integrations. Runs locally, free and open source.
   then tap **Phone camera** and pick **Mira Phone Camera**.
 - **PC audio here** plays the PC's sound on the phone.
 
+## Windows
+
+`powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` (on
+Windows, with the Rust MSVC toolchain and pnpm) builds
+`dist\mira-windows-<version>.zip`; on the target PC run its `install.ps1`
+(one UAC prompt: copies to `%ProgramFiles%\Mira`, registers the virtual
+camera's media source, opens TCP 7701 on private networks; then start at
+login and start). Phone camera needs Windows 11; phone mic needs a virtual
+audio cable (VB-CABLE or Virtual-Audio-Driver). Checklist:
+[docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md).
+
 ## Try it
 
 ```sh

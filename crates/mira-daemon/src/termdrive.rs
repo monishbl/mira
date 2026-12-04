@@ -14,6 +14,11 @@
 //!   ([`crate::asks::Asks::on_event`]); Esc there sends no event at all, so
 //!   the box is watched on screen and the card folds when it's gone.
 //!
+//! On Windows, WezTerm works the same way (`wezterm.exe cli`). Windows
+//! Terminal and conhost have no API to type into a given tab or read its
+//! screen (only injecting keystrokes into whatever window is focused,
+//! which is never safe here), so sessions there go phone first.
+//!
 //! Keys must never reach anything but that box: they only go to the window
 //! or pane captured when the ask began (from Claude Code's environment,
 //! which the hook inherits), and only after the screen shows the box still
@@ -155,7 +160,13 @@ pub fn detect(env: &Value, which: impl Fn(&str) -> Option<PathBuf>) -> Found {
 /// A program on PATH (what a shell would run).
 pub fn which(prog: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(prog)).find(|p| is_exe(p))
+    // Windows: `wezterm` is `wezterm.exe` on disk.
+    let names: Vec<String> = if cfg!(windows) && Path::new(prog).extension().is_none() {
+        vec![format!("{prog}.exe"), prog.to_string()]
+    } else {
+        vec![prog.to_string()]
+    };
+    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| is_exe(p))
 }
 
 fn is_exe(p: &Path) -> bool {

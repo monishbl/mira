@@ -1019,8 +1019,12 @@ impl Can {
             // Brightness sliders are offered only for displays that were found.
             TileKind::Slider if bind.is_some_and(|b| b.starts_with("brightness:")) => true,
             TileKind::Mixer | TileKind::Slider => self.audio,
-            // PipeWire / PulseAudio virtual devices and stream moves.
-            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => self.pulse && cfg!(target_os = "linux"),
+            // PipeWire / PulseAudio virtual devices and stream moves; Windows:
+            // a virtual cable (the soundboard says when there's none) and
+            // per-app outputs (WASAPI sessions).
+            TileKind::Feed { feed } if feed == "soundboard" || feed == "audio:routes" => {
+                (self.pulse && cfg!(target_os = "linux")) || (self.audio && cfg!(windows))
+            }
             // Default device switching: PipeWire / PulseAudio, Windows and
             // CoreAudio (ALSA's default is fixed in its config).
             TileKind::Feed { feed } if feed == crate::audiodev::FEED => {
@@ -1165,9 +1169,12 @@ mod tests {
         let alsa = Can { pulse: false, ..desktop.clone() };
         assert!(alsa.tile(&TileKind::Mixer, None));
         let feed = |f: &str| TileKind::Feed { feed: f.into() };
-        assert!(!alsa.tile(&feed("soundboard"), None));
-        assert!(!alsa.tile(&feed("audio:routes"), None));
-        assert!(desktop.tile(&feed("soundboard"), None) == cfg!(target_os = "linux"));
+        if cfg!(target_os = "linux") {
+            assert!(!alsa.tile(&feed("soundboard"), None));
+            assert!(!alsa.tile(&feed("audio:routes"), None));
+        }
+        // Soundboard: PipeWire / PulseAudio, or Windows' virtual cable.
+        assert!(desktop.tile(&feed("soundboard"), None) == cfg!(any(target_os = "linux", windows)));
         // Lite mode: no visualizer, no lyrics.
         let lite = Can { lite: true, ..desktop.clone() };
         let view = |v: &str| TileKind::MusicView { view: v.into() };
