@@ -14,7 +14,9 @@ import 'theme.dart';
 import 'tiles.dart' show kindIcon;
 import 'wtiles.dart' show WControl;
 
-/// The live camera picture, upright and filling its box (cropped to fit).
+/// The live camera picture, filling its box (cropped to fit). The phone
+/// already draws it upright (it is the PC's picture), so [CameraPreview.turns]
+/// and [CameraPreview.mirror] are normally 0 / false.
 class CameraPreviewView extends StatelessWidget {
   const CameraPreviewView({super.key, required this.preview});
   final CameraPreview preview;
@@ -392,6 +394,8 @@ class _CameraSheetState extends State<CameraSheet> {
                 const SizedBox(height: 8),
                 LensChips(lenses: m.lenses, current: m.currentLens?.id, onPick: m.setLens),
               ],
+              const SizedBox(height: 14),
+              _FitRow(on: m.cameraFit, onChanged: m.setCameraFit),
               if ((m.cameraDetail ?? '').isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Text(m.cameraDetail!, style: W.body(12.5, color: W.ink3)),
@@ -401,6 +405,48 @@ class _CameraSheetState extends State<CameraSheet> {
         ),
       );
     },
+  );
+}
+
+/// "Show the whole picture": with the phone upright, black bars at the
+/// sides instead of cropping to the PC's 16:9.
+class _FitRow extends StatelessWidget {
+  const _FitRow({required this.on, required this.onChanged});
+  final bool on;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    toggled: on,
+    label: 'Show the whole picture',
+    child: GestureDetector(
+      key: const ValueKey('camera-fit'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        Fb.tick();
+        onChanged(!on);
+      },
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Show the whole picture', style: W.title(15, weight: FontWeight.w500)),
+                const SizedBox(height: 2),
+                Text('Phone upright: black bars instead of cropping', style: W.body(12.5, color: W.ink3)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          ExcludeSemantics(
+            child: Icon(on ? Icons.toggle_on_rounded : Icons.toggle_off_rounded, size: 40, color: on ? W.green : W.ink3),
+          ),
+        ],
+      ),
+    ),
   );
 }
 

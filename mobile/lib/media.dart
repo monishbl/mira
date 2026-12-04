@@ -81,6 +81,10 @@ class MediaController extends ChangeNotifier {
   /// The picked lens (remembered); null = the phone's front camera.
   String? lens;
 
+  /// Phone held upright: send the whole picture with black bars at the
+  /// sides (true) instead of cropping it to fill the PC's 16:9 (remembered).
+  bool cameraFit = false;
+
   /// The live picture while the camera runs (null when off or unsupported).
   CameraPreview? preview;
 
@@ -157,6 +161,7 @@ class MediaController extends ChangeNotifier {
     try {
       _prefs = await SharedPreferences.getInstance();
       lens = _prefs?.getString('camera_lens');
+      cameraFit = _prefs?.getBool('camera_fit') ?? false;
       micSource = _prefs?.getString('mic_source') ?? 'builtin';
     } catch (_) {}
     try {
@@ -219,7 +224,7 @@ class MediaController extends ChangeNotifier {
         },
       });
       try {
-        final r = await _ch.invokeMethod('startCamera', {'width': 1280, 'height': 720, 'fps': 30, 'front': true, 'lens': lens});
+        final r = await _ch.invokeMethod('startCamera', {'width': 1280, 'height': 720, 'fps': 30, 'front': true, 'lens': lens, 'fit': cameraFit});
         camera = true;
         final tex = r is Map ? (r['texture'] as num?)?.toInt() ?? -1 : -1;
         preview = tex >= 0 ? CameraPreview(texture: tex) : null;
@@ -243,6 +248,19 @@ class MediaController extends ChangeNotifier {
         await _ch.invokeMethod('switchCamera', {'lens': id});
       } catch (_) {}
       showPreview();
+    }
+  }
+
+  /// Whole picture (black bars) vs. cropped when the phone is upright; live, remembered.
+  Future<void> setCameraFit(bool fit) async {
+    if (cameraFit == fit) return;
+    cameraFit = fit;
+    notifyListeners();
+    await _prefs?.setBool('camera_fit', fit);
+    if (camera) {
+      try {
+        await _ch.invokeMethod('setCameraFit', {'fit': fit});
+      } catch (_) {}
     }
   }
 
