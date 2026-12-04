@@ -5,7 +5,10 @@
 //! ffmpeg for the camera, parec for the speaker monitor.
 //! Windows: WASAPI loopback for PC audio; the phone mic plays into a
 //! virtual audio driver's output (its input is the mic apps pick). The
-//! virtual webcam still needs a Media Foundation camera (not done).
+//! camera is a Windows 11 virtual camera ("Mira Phone Camera",
+//! `MFCreateVirtualCamera` + Mira's media source DLL, crates/mira-vcam):
+//! mirad decodes the H.264 with Media Foundation and hands NV12 frames to
+//! the source (see mira_platform::vcam).
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
@@ -220,8 +223,11 @@ fn find_camera_device() -> Option<String> {
 
 /// Phone camera (H.264) → "Mira Phone Camera" (v4l2loopback) via ffmpeg.
 pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
+    if cfg!(windows) {
+        return open_camera_mf(width, height, fps).await;
+    }
     if !cfg!(target_os = "linux") {
-        bail!("phone camera on this OS needs a virtual camera (not set up yet)");
+        bail!("phone camera isn't supported on this OS yet");
     }
     let dev = find_camera_device().ok_or_else(|| {
         anyhow!(
@@ -298,6 +304,28 @@ pub async fn open_camera(width: u32, height: u32, fps: u32) -> Result<Sink> {
         child: Some(child),
         modules: vec![],
         target: format!("{CAMERA_LABEL} ({dev})"),
+    })
+}
+
+/// Windows 11: phone camera (H.264) → "Mira Phone Camera" (a Media
+/// Foundation virtual camera; decoding happens in mira-platform).
+async fn open_camera_mf(width: u32, height: u32, fps: u32) -> Result<Sink> {
+    use mira_platform::vcam;
+    let cam = tokio::task::spawn_blocking(move || vcam::Camera::open(width, height, fps))
+        .await?
+        .map_err(|e| anyhow!("{e}"))?;
+    let (tx, mut rx) = mpsc::channel::<Bytes>(32);
+    tokio::spawn(async move {
+        while let Some(b) = rx.recv().await {
+            cam.push(b);
+        }
+    });
+    info!(width, height, fps, "phone camera streaming to the virtual webcam");
+    Ok(Sink {
+        tx,
+        child: None,
+        modules: vec![],
+        target: vcam::NAME.into(),
     })
 }
 
