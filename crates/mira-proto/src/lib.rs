@@ -583,6 +583,30 @@ pub enum ServerMsg {
         title: String,
         lines: Vec<String>,
     },
+    /// Whether anyone is at the PC (see [`PcPresence`]). Sent on connect,
+    /// just before [`ServerMsg::Welcome`], and on every change. Phones with
+    /// "Sleep with the PC" on turn their screen off while it isn't
+    /// [`PcPresence::Active`], and back on when it is.
+    Presence {
+        state: PcPresence,
+    },
+}
+
+/// What the PC is up to, for phones that sleep with it. Postcard numbers
+/// variants by position: only ever add new ones at the end.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PcPresence {
+    /// Someone is using it (or nothing says otherwise).
+    #[default]
+    Active,
+    /// The session is locked.
+    Locked,
+    /// Every display is off (DPMS); the PC still runs.
+    DisplayOff,
+    /// About to suspend (sent before it does; the link drops next).
+    Sleeping,
+    /// No keyboard or mouse input for the configured minutes.
+    Idle,
 }
 
 /// An ask the terminal takes, as the phone mentions it in passing.
@@ -1268,9 +1292,20 @@ mod wire_order {
                 "Notes", "Weather", "Feed", "Art", "Dnd", "WorldCities", "AppUpdate", "ApkChunk", "Sensors",
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
-                "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs",
+                "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence",
             ]
         );
+    }
+
+    #[test]
+    fn presence_states_keep_their_places() {
+        assert_eq!(names::<PcPresence>(), ["Active", "Locked", "DisplayOff", "Sleeping", "Idle"]);
+    }
+
+    #[test]
+    fn presence_reaches_the_phone_as_json() {
+        let m = ServerMsg::Presence { state: PcPresence::DisplayOff };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"Presence":{"state":"DisplayOff"}}"#);
     }
 
     #[test]

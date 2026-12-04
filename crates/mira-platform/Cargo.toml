@@ -26,6 +26,9 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 futures.workspace = true
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+# ext-idle-notify-v1 (staging): input idle for "sleep with the PC". Already
+# in the tree through wayland-protocols-misc.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -39,6 +42,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_System_Threading",
     "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
     "Win32_Devices_FunctionDiscovery",
     "Win32_UI_Shell_PropertiesSystem",
     "Media_Control",

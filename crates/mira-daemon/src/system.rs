@@ -144,6 +144,11 @@ pub fn run(cmd: SystemCmd) {
                     if matches!(cmd, SystemCmd::DndOn | SystemCmd::DndOff) {
                         dnd_kick().notify_one();
                     }
+                    if matches!(cmd, SystemCmd::Lock | SystemCmd::DisplayOff | SystemCmd::DisplayOn) {
+                        // The locker / displays settle a moment later.
+                        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                        mira_platform::presence::recheck();
+                    }
                     return;
                 }
                 Ok(s) => warn!(?cmd, ?argv, %s, "system action failed"),

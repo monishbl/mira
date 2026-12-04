@@ -6,5 +6,6 @@ pub mod icons;
 pub mod input;
 pub mod media;
 pub mod power;
+pub mod presence;
 pub mod pulse;
 pub mod vkbd;

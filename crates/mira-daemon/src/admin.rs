@@ -374,6 +374,9 @@ async fn devices(State(st): St) -> Json<serde_json::Value> {
         "pairing": pairing,
         "pc_key": crate::security::hex(&sec.identity.public),
         "lan_urls": st.hub.lan_urls,
+        // "Active" | "Locked" | "DisplayOff" | "Sleeping" | "Idle"
+        "presence": *st.hub.presence.borrow(),
+        "phone_sleep_idle_min": st.hub.config.borrow().integrations.phone_sleep_idle_secs() / 60,
     }))
 }
 

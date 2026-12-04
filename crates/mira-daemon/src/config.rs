@@ -121,6 +121,19 @@ pub struct Integrations {
     /// Dev tools: project tasks, containers, systemd services.
     #[serde(default, skip_serializing_if = "crate::dev::DevCfg::is_empty")]
     pub dev: crate::dev::DevCfg,
+    /// "Sleep with the PC": phones go dark after this many minutes without
+    /// keyboard or mouse input on the PC (absent = 10, 0 = never for idle;
+    /// lock, displays off and suspend still count).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_sleep_idle_min: Option<u32>,
+}
+
+impl Integrations {
+    /// Input idle time for "sleep with the PC", in seconds (0 = off).
+    pub fn phone_sleep_idle_secs(&self) -> u32 {
+        // At most a day (the compositor's timer is in milliseconds, a u32).
+        self.phone_sleep_idle_min.unwrap_or(10).min(24 * 60) * 60
+    }
 }
 
 /// "AI questions go to" (phone Settings → Widgets, admin panel → Claude

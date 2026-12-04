@@ -22,6 +22,7 @@ mod media;
 mod meetings;
 mod net;
 mod plugins;
+mod presence;
 mod radio;
 mod rules;
 mod security;
@@ -209,6 +210,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hub.discord.clone().spawn(hub.clone());
     meetings::spawn(hub.clone());
     desktop::spawn(hub.clone());
+    presence::spawn(hub.clone());
     sound::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
