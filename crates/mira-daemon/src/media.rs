@@ -183,18 +183,24 @@ pub async fn open_mic(rate: u32, channels: u8, windows_device: &str) -> Result<S
     })
 }
 
-/// Windows: play the phone mic into a virtual audio driver.
+/// Windows: play the phone mic into a virtual audio cable's playback side;
+/// apps pick its microphone side. `device` (config) names the output;
+/// empty = the first cable found (VB-CABLE, Virtual-Audio-Driver…).
 fn open_mic_wasapi(rate: u32, channels: u8, device: &str) -> Result<Sink> {
-    let hint = if device.trim().is_empty() {
-        "Virtual Audio"
+    let (hint, mic) = if device.trim().is_empty() {
+        let c = mira_platform::pcm::virtual_cables()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("No virtual microphone found. {}", mira_platform::pcm::CABLE_HELP))?;
+        (c.render_id, c.capture.unwrap_or(c.render))
     } else {
-        device
+        (device.to_string(), String::new())
     };
     let play =
-        mira_platform::pcm::play_to(hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
+        mira_platform::pcm::play_to(&hint, rate.clamp(8000, 96000), channels.clamp(1, 2) as u16)
             .map_err(|e| anyhow!("{e}"))?;
     let (tx, mut rx) = mpsc::channel::<Bytes>(64);
-    let target = format!("{} (virtual mic)", play.device);
+    let target = if mic.is_empty() { format!("{} (virtual mic)", play.device) } else { format!("{mic} (pick it as the microphone)") };
     tokio::spawn(async move {
         while let Some(b) = rx.recv().await {
             play.push(b.to_vec());

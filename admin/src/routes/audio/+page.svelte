@@ -34,6 +34,14 @@
 		missing_tools: string[];
 		mic_label: string;
 		hyprland: boolean;
+		/** Mira registers clip hotkeys itself (Windows). */
+		own_hotkeys?: boolean;
+		/** Windows: virtual cables found, the mic apps should pick, setup help. */
+		windows?: {
+			cables: { product: string; render: string; render_id: string; capture: string | null }[];
+			mic: string | null;
+			help: string;
+		} | null;
 		hotkeys: string[];
 		hotkey_conflicts: Record<string, string>;
 		colors: string[];
@@ -294,12 +302,22 @@
 		<span class="grow"></span>
 		{#if info?.state.playing.length}<button onclick={() => run({ type: 'sound_stop' })}>■ Stop all</button>{/if}
 	</div>
-	<p class="muted">
-		Clips play on your speakers and, so a call hears them, into the microphone
-		<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b>: your real mic mixed with the clips. In Discord
-		(Settings → Voice &amp; Video → Input device), Zoom or OBS, pick that microphone. It's created the first
-		time a clip plays (or with the button) and removed when Mira stops.
-	</p>
+	{#if info?.windows}
+		<p class="muted">
+			Clips play on your speakers and, so a call hears them, into a virtual audio cable together with your real
+			mic. In Discord (Settings → Voice &amp; Video → Input device), Zoom or OBS, pick
+			<b>{info.windows.mic ?? 'the cable’s output'}</b> as the microphone.
+			{#if info.windows.cables.length}Using {info.windows.cables[0].product} ({info.windows.cables[0].render}).{/if}
+		</p>
+		{#if info.windows.help}<p class="err">{info.windows.help}.</p>{/if}
+	{:else}
+		<p class="muted">
+			Clips play on your speakers and, so a call hears them, into the microphone
+			<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b>: your real mic mixed with the clips. In Discord
+			(Settings → Voice &amp; Video → Input device), Zoom or OBS, pick that microphone. It's created the first
+			time a clip plays (or with the button) and removed when Mira stops.
+		</p>
+	{/if}
 	<div class="row">
 		<span class="badge" class:off={!info?.state.mic_ready}>{info?.state.mic_ready ? 'mic ready' : 'mic not created yet'}</span>
 		{#if !info?.state.mic_ready}<button onclick={makeMic}>Create the mic now</button>{/if}
@@ -365,9 +383,9 @@
 				</div>
 				{#if info?.missing.includes(c.id)}<p class="err small">The sound file is gone: {c.file}</p>{/if}
 				{#if dupHotkey[i]}<p class="err small">Hotkey {c.hotkey}: {dupHotkey[i]}. Only one can be bound.</p>{/if}
-				{#if c.hotkey && !dirty && info?.hyprland && info.hotkey_conflicts?.[c.id]}
+				{#if c.hotkey && !dirty && (info?.hyprland || info?.own_hotkeys) && info.hotkey_conflicts?.[c.id]}
 					<p class="err small">
-						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo, or free it in your Hyprland config.
+						Hotkey {c.hotkey} isn't bound: {info.hotkey_conflicts[c.id]}. Pick another combo{info.hyprland ? ', or free it in your Hyprland config' : ''}.
 					</p>
 				{/if}
 				{#if open === i}
@@ -405,14 +423,14 @@
 						</div>
 						<div class="row wrap">
 							<span class="lbl">PC hotkey</span>
-							{#if info?.hyprland}
+							{#if info?.hyprland || info?.own_hotkeys}
 								<input class="txt hk" bind:value={c.hotkey} oninput={touch} aria-label="Hotkey" />
 								<button class:primary={recording === i} onclick={() => (recording = recording === i ? null : i)}>
 									{recording === i ? 'Press the keys… (Esc cancels)' : '⏺ Record'}
 								</button>
 								{#if c.hotkey}<button onclick={() => { c.hotkey = ''; touch(); }}>Clear</button>{/if}
 							{:else}
-								<span class="muted small">Hotkeys need Hyprland.</span>
+								<span class="muted small">Hotkeys need Hyprland (or Windows).</span>
 							{/if}
 						</div>
 						<div class="row">
