@@ -53,12 +53,49 @@ impl fmt::Debug for Token {
     }
 }
 
-/// Physical path type. Order = preference: lower is better.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+/// Physical path type. Ordered by preference (lower is better):
+/// `Usb < Tether < Lan < Remote`. The wire tag is the declaration order, so
+/// new kinds go at the end; [`PathKind::preference`] gives the ranking.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PathKind {
+    /// The USB accessory bridge or adb reverse (loopback on the phone).
     Usb,
+    /// Wi-Fi or Ethernet on the same network.
     Lan,
     Remote,
+    /// USB tethering: the phone shares its network to the PC over the
+    /// cable and dials the PC's address on that link. A cable, so it beats
+    /// the LAN; below the accessory/adb bridges, which need no IP at all.
+    Tether,
+}
+
+impl PathKind {
+    /// Lower is better.
+    pub fn preference(self) -> u8 {
+        match self {
+            PathKind::Usb => 0,
+            PathKind::Tether => 1,
+            PathKind::Lan => 2,
+            PathKind::Remote => 3,
+        }
+    }
+
+    /// Over the USB cable (the accessory/adb bridges or USB tethering).
+    pub fn is_cable(self) -> bool {
+        matches!(self, PathKind::Usb | PathKind::Tether)
+    }
+}
+
+impl PartialOrd for PathKind {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PathKind {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.preference().cmp(&other.preference())
+    }
 }
 
 impl fmt::Display for PathKind {
@@ -67,6 +104,7 @@ impl fmt::Display for PathKind {
             PathKind::Usb => "usb",
             PathKind::Lan => "lan",
             PathKind::Remote => "remote",
+            PathKind::Tether => "tether",
         })
     }
 }
@@ -127,5 +165,25 @@ impl Frame {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, postcard::Error> {
         postcard::from_bytes(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wire tags of the old kinds never move (old peers decode them),
+    /// while the ranking puts the tether link between USB and the LAN.
+    #[test]
+    fn path_kind_wire_tags_and_preference() {
+        let tag = |k: PathKind| postcard::to_stdvec(&k).unwrap();
+        assert_eq!(tag(PathKind::Usb), [0]);
+        assert_eq!(tag(PathKind::Lan), [1]);
+        assert_eq!(tag(PathKind::Remote), [2]);
+        assert_eq!(tag(PathKind::Tether), [3]);
+        let mut v = vec![PathKind::Remote, PathKind::Lan, PathKind::Tether, PathKind::Usb];
+        v.sort();
+        assert_eq!(v, [PathKind::Usb, PathKind::Tether, PathKind::Lan, PathKind::Remote]);
+        assert!(PathKind::Tether.is_cable() && PathKind::Usb.is_cable() && !PathKind::Lan.is_cable());
     }
 }

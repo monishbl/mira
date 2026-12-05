@@ -57,9 +57,10 @@ video and mic streaming.
    600 ms loses its traffic to the next healthy path, and after 3 s it's
    dropped. Media sessions will tighten this to about 100 ms heartbeats and a
    300 ms suspect window.
-5. **Path choice.** The best healthy path wins (USB > LAN > remote).
-   Switching back up to USB after re-plugging waits until the path has been
-   stable for 1 s, to prevent flapping.
+5. **Path choice.** The best healthy path wins (USB > USB tethering > LAN >
+   remote; `PathKind::preference`, the wire tags stay in declaration
+   order). Switching back up to a cable after re-plugging waits until the
+   path has been stable for 1 s, to prevent flapping.
 6. **Resume.** If *all* paths drop, the session waits on the daemon for 60 s
    (configurable). The phone reconnects with `session_id + token + last_rx`
    and the backlog is replayed. No restart is needed.
@@ -68,9 +69,45 @@ video and mic streaming.
 
 | Platform | USB | Wireless |
 |---|---|---|
-| Android | `adb reverse tcp:7701 tcp:7701`, set up automatically by the daemon's adb watcher | WebSocket on LAN, mDNS discovery |
+| Android | USB accessory (AOA, no USB debugging; `aoa.rs`), else `adb reverse tcp:7701 tcp:7701` set up by the daemon's adb watcher, else **USB tethering** (below) | WebSocket on the LAN (Wi-Fi, or Ethernet through a USB-C adapter), mDNS discovery |
 | iOS | usbmuxd (libimobiledevice on Linux; Apple Mobile Device service on Windows) | same as Android |
 | Remote | — | Tailscale / Cloudflare Tunnel to the same WebSocket |
+
+### Finding the PC without typing (Android)
+
+The phone keeps one keeper per path (`mobile/rust/src/api/client.rs`), all
+attached to the same session at once, and the session picks the best:
+
+| Path (`PathKind`) | How the phone finds the PC |
+|---|---|
+| `Usb` | The accessory bridge (`unix:@mira-usb`, `UsbLink.kt`), else adb reverse on `127.0.0.1:7701`. |
+| `Tether` | USB tethering (the phone shares its network to the PC over the cable: `rndis0` / `ncm0` / `usb0` on the phone, a USB network adapter such as `enp0s20f0u3` on the PC, addresses from the phone's DHCP server, a random private /24 on Android 11+). Android doesn't let apps read the tethering leases or the neighbour table, so the phone tries, in order: the address the PC answered on last time, the PC's addresses it learned (Welcome `lan_urls`, mDNS) that fall on the tether subnet, then every host of the subnet (a /24 at most, `mira_link::nearby::tether_hosts`), all at once, with a 400 ms TCP connect to port 7701 and nothing sent (`nearby::probe`). A host that answers must complete Noise IK with the paired PC's key; any other is skipped. A whole-subnet scan runs when the interfaces change and at most every 15 s otherwise. It never pairs: an unpaired PC on the tether link only shows on the connect screen ("PC on USB tethering"), to pair with a code if the user taps it. |
+| `Lan` | Saved addresses (from the PC's Welcome, typed, or found with NsdManager whose fingerprint matches a paired PC), over Wi-Fi or Ethernet only. |
+
+`NetWatch.kt` reports the phone's interfaces (name, IPv4 address, prefix,
+and the transport of its network: Wi-Fi, Ethernet, cellular, VPN; USB
+tethering's interface is no network of its own and is known by its name)
+on every `ConnectivityManager.NetworkCallback` change (networks without
+internet included) and on `TETHER_STATE_CHANGED` / `USB_STATE`. The link
+then (`mira_link::nearby::route`) dials a LAN address only over Wi-Fi or
+Ethernet (on-link, or routed while one is up), never over mobile data or a
+VPN (a carrier's 10.x link is not the LAN), leaves addresses on the tether
+link to the tether path, and rescans the tether link at once. A changed
+network also runs mDNS discovery for 12 s to learn the paired PC's
+address. The phone shows the active path (USB, USB tethering, Wi-Fi,
+Ethernet) in the side menu and Settings → Connection; the PC shows each
+device's path in Admin → Devices (`/api/devices` `via` / `paths`; "lan" is
+Wi-Fi or Ethernet, the PC can't tell which).
+
+mirad needs nothing extra for tethering: the device port listens on
+0.0.0.0 and the USB network adapter is a LAN interface for discovery and
+`lan_urls` (`discovery::is_lan`). Host firewalls must allow TCP 7701 on it:
+Windows puts a new network (the phone's tethering adapter) in the
+**Public** profile, where the installer blocks Mira; set that network to
+Private (Settings → Network → the adapter → Private) to use tethering.
+firewalld/ufw users: allow 7701/tcp in the zone the adapter lands in.
+`PathKind::Tether` is new on the wire (tag 3): a PC older than this
+refuses that path (the phone keeps USB/Wi-Fi), so update the PC first.
 
 Media over Wi-Fi moves to QUIC datagrams (quinn) in M5 to avoid TCP
 head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
@@ -92,7 +129,8 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
 - Revoking a device (admin panel, `mirad devices revoke`) closes its
   sessions immediately. Details and threat model: `docs/SECURITY.md`.
 - Session tokens are only accepted inside an authenticated path.
-- The phone dials only USB, the LAN and, with **Remote over Tailscale**
+- The phone dials only USB (incl. its PC on the USB tether link), the LAN
+  over Wi-Fi or Ethernet (never mobile data or a VPN) and, with **Remote over Tailscale**
   switched on (off by default), its PC's tailnet address (100.64.0.0/10,
   fd7a:115c:a1e0::/48) that the user typed or the PC advertised over USB
   (`mira_link::local`). Never a name, relay or public address.

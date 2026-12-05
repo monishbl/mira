@@ -2682,7 +2682,7 @@ class _WaitingState extends State<_Waiting> {
             Text(
               state.lanUrls.isEmpty
                   ? 'Pick your PC below, or plug the phone in over USB:\nMira shows a code to type on the PC.'
-                  : 'Trying USB and ${state.lanUrls.length} Wi‑Fi address${state.lanUrls.length == 1 ? '' : 'es'}.',
+                  : 'Trying USB${state.tetherOn ? ', USB tethering' : ''} and ${state.lanUrls.length} network address${state.lanUrls.length == 1 ? '' : 'es'}.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: kMuted),
             ),

@@ -66,11 +66,12 @@ class _SideMenuState extends State<SideMenu> {
   Widget build(BuildContext context) {
     final s = widget.state;
     final (icon, color) = switch (s.path) {
-      LinkPath.usb => (Icons.usb_rounded, kGreen),
+      LinkPath.usb || LinkPath.tether => (Icons.usb_rounded, kGreen),
       LinkPath.wifi => (Icons.wifi_rounded, const Color(0xFF64D2FF)),
+      LinkPath.ethernet => (Icons.settings_ethernet_rounded, const Color(0xFF64D2FF)),
       LinkPath.offline => (Icons.link_off_rounded, kRed),
     };
-    final how = linkChipText(s.path, wifiUp: s.wifiUp);
+    final how = linkChipText(s.path, wifiUp: s.wifiUp, tetherUp: s.tetherUp, lanVia: s.lanVia);
     final now = clockNow();
     final np = (s.nowPlaying?.title.isNotEmpty ?? false) ? s.nowPlaying : null;
     final count = widget.deck.pages.length;
@@ -274,8 +275,15 @@ class _PagePreview extends StatelessWidget {
 
 /// The side menu's status chip: how the phone reaches the PC. With no link
 /// at all it says "Offline" (no PC), never anything about the internet.
-String linkChipText(LinkPath path, {required bool wifiUp}) => switch (path) {
-  LinkPath.usb => wifiUp ? 'USB · Wi‑Fi ready' : 'USB',
-  LinkPath.wifi => 'Wi‑Fi',
-  LinkPath.offline => 'Offline',
-};
+/// `wifiUp`: the LAN path is up (over Wi-Fi, or Ethernet per `lanVia`).
+String linkChipText(LinkPath path, {required bool wifiUp, bool tetherUp = false, String lanVia = ''}) {
+  final lan = lanVia == 'ethernet' ? 'Ethernet' : 'Wi‑Fi';
+  return switch (path) {
+    LinkPath.usb when tetherUp => 'USB · tethering ready',
+    LinkPath.usb => wifiUp ? 'USB · $lan ready' : 'USB',
+    LinkPath.tether => wifiUp ? 'USB tethering · $lan ready' : 'USB tethering',
+    LinkPath.wifi => 'Wi‑Fi',
+    LinkPath.ethernet => 'Ethernet',
+    LinkPath.offline => 'Offline',
+  };
+}

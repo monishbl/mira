@@ -147,6 +147,31 @@ mod tests {
         assert!(!is_lan("eth0", ip("fe80::1"), false));
     }
 
+    /// A phone's USB tethering shows up on the PC as a USB network
+    /// adapter (rndis_host / cdc_ncm / cdc_ether) with an address from the
+    /// phone's DHCP server, often a random private /24 on Android 11+. It
+    /// is a LAN interface: advertised on, and the device port answers there.
+    #[test]
+    fn usb_tethering_interfaces_are_lan() {
+        use std::net::IpAddr;
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for (name, addr) in [
+            ("enp0s20f0u3", "10.91.85.23"),      // Linux predictable name (USB path)
+            ("enp5s0f3u1u4", "192.168.42.77"),   // through a hub
+            ("usb0", "192.168.42.10"),           // Linux, older naming
+            ("enx2ae5c1f04b1a", "172.20.10.3"),  // Linux, MAC-based name
+            ("rndis0", "192.168.42.150"),
+            ("Ethernet 3", "10.42.0.5"),         // Windows: "Remote NDIS based Internet Sharing Device"
+            ("en7", "172.20.10.2"),              // macOS (HoRNDIS / NCM)
+        ] {
+            assert!(is_lan(name, ip(addr), false), "{name} {addr}");
+        }
+        // Still not a container, VPN or virtual bridge, whatever the address.
+        for name in ["veth1a2b", "virbr0", "vEthernet (WSL)", "wg0", "tun0", "utun3"] {
+            assert!(!is_lan(name, ip("10.91.85.1"), false), "{name}");
+        }
+    }
+
     #[test]
     fn host_labels_are_dns_safe() {
         assert_eq!(label("Sam's PC"), "Sam-s-PC");

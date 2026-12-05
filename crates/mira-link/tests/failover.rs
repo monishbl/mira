@@ -314,3 +314,55 @@ async fn resume_needs_the_same_device_key() {
         assert_eq!(accepted.await.unwrap().is_ok(), ok, "{peer:?}");
     }
 }
+
+/// USB tethering ranks between the USB bridges and the LAN: a session on
+/// Wi-Fi moves to the tether link once it is stable, and to the accessory
+/// / adb bridge above that; unplugging steps back down in the same order,
+/// without losing a message.
+#[tokio::test]
+async fn tether_ranks_between_usb_and_lan() {
+    let (mut r, _lan) = rig(PathKind::Lan).await;
+    let tether = r.add_path(PathKind::Tether).await;
+    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(Some(PathKind::Tether))).await;
+    let usb = r.add_path(PathKind::Usb).await;
+    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(Some(PathKind::Usb))).await;
+
+    const N: u64 = 6_000;
+    let sender = r.server_sess.clone();
+    let tx = tokio::spawn(async move {
+        for i in 0..N {
+            sender.send(msg(i)).await.unwrap();
+            if i == N / 3 {
+                usb.close(); // accessory gone: the tether link takes over
+            }
+            if i == 2 * N / 3 {
+                tether.close(); // cable out: Wi-Fi
+            }
+        }
+    });
+    collect(&mut r.client_ev, N).await;
+    tx.await.unwrap();
+    assert_eq!(r.server_sess.stats().await.unwrap().active, Some(PathKind::Lan));
+}
+
+/// With Wi-Fi active and the tether link coming up later, traffic moves
+/// to the cable; with only the tether link and the LAN, a silent tether
+/// drop fails over to the LAN.
+#[tokio::test]
+async fn tether_preferred_over_lan_and_fails_over_silently() {
+    let (mut r, _lan) = rig(PathKind::Lan).await;
+    let tether = r.add_path(PathKind::Tether).await;
+    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(Some(PathKind::Tether))).await;
+    assert_eq!(r.client.stats().await.unwrap().active, Some(PathKind::Tether));
+
+    tether.blackhole(true);
+    let sender = r.client.clone();
+    tokio::spawn(async move {
+        for i in 0..300 {
+            sender.send(msg(i)).await.unwrap();
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+    });
+    collect(&mut r.server_ev, 300).await;
+    assert_eq!(r.client.stats().await.unwrap().active, Some(PathKind::Lan));
+}

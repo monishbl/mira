@@ -1398,7 +1398,19 @@ class _SettingsState extends State<_Settings> {
             footer: s.pcs.length > 1 ? 'Tap a PC to switch. Plugging in USB switches to that PC.' : null,
             children: [
               WRow(icon: Icons.usb_rounded, iconColor: s.usbUp ? W.green : W.raised, title: 'USB', value: s.usbUp ? (s.path == LinkPath.usb ? 'Active' : 'Connected') : 'Not connected'),
-              WRow(icon: Icons.wifi_rounded, iconColor: s.wifiUp ? W.blue : W.raised, title: 'Wi‑Fi', value: s.wifiUp ? (s.path == LinkPath.wifi ? 'Active' : 'Standby') : 'Not connected'),
+              if (s.tetherOn || s.tetherUp)
+                WRow(
+                  icon: Icons.cable_rounded,
+                  iconColor: s.tetherUp ? W.green : W.raised,
+                  title: 'USB tethering',
+                  value: s.tetherUp ? (s.path == LinkPath.tether ? 'Active' : 'Standby') : 'Looking for your PC',
+                ),
+              WRow(
+                icon: s.lanVia == 'ethernet' ? Icons.settings_ethernet_rounded : Icons.wifi_rounded,
+                iconColor: s.wifiUp ? W.blue : W.raised,
+                title: s.lanVia == 'ethernet' ? 'Ethernet' : 'Wi‑Fi',
+                value: s.wifiUp ? (s.path == LinkPath.wifi || s.path == LinkPath.ethernet ? 'Active' : 'Standby') : 'Not connected',
+              ),
               WRow(icon: Icons.lock_rounded, iconColor: s.pcKey == null ? W.orange : W.green, title: 'Security', value: s.pcKey == null ? 'Not paired' : 'Encrypted'),
               WRow(
                 icon: Icons.vpn_lock_rounded,

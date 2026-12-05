@@ -428,11 +428,27 @@ async fn plugin_settings(
 
 async fn devices(State(st): St) -> Json<serde_json::Value> {
     let sec = &st.hub.security;
-    let list: Vec<_> = sec
-        .devices()
-        .into_iter()
-        .map(|d| json!({ "key": d.key, "name": d.name, "added": d.added, "last_seen": d.last_seen, "connected": sec.is_connected(&d.key) }))
-        .collect();
+    let mut list = Vec::new();
+    for d in sec.devices() {
+        // How it is connected right now: the active path of its session
+        // ("usb", "tether", "lan"), and every path that is up.
+        let (mut via, mut paths) = (None::<String>, Vec::<String>::new());
+        for s in sec.sessions_of(&d.key) {
+            let Ok(Ok(stats)) = tokio::time::timeout(std::time::Duration::from_millis(50), s.stats()).await else {
+                continue;
+            };
+            if via.is_none() {
+                via = stats.active.map(|k| k.to_string());
+            }
+            for p in stats.paths.iter().filter(|p| p.up) {
+                let k = p.kind.to_string();
+                if !paths.contains(&k) {
+                    paths.push(k);
+                }
+            }
+        }
+        list.push(json!({ "key": d.key, "name": d.name, "added": d.added, "last_seen": d.last_seen, "connected": sec.is_connected(&d.key), "via": via, "paths": paths }));
+    }
     let pairing = sec
         .pairing_status()
         .map(|(code, left)| json!({ "code": code, "expires_in": left }));
@@ -838,7 +854,8 @@ async fn claude_status(State(st): St, Query(q): Query<StatusQuery>) -> Response 
                 continue;
             };
             match stats.active.map(|k| k.to_string()).as_deref() {
-                Some("usb") => {
+                // USB tethering is the cable as well.
+                Some("usb" | "tether") => {
                     best = Link::Usb;
                     break;
                 }

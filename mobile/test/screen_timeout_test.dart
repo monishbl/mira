@@ -71,7 +71,7 @@ void main() {
       ..sleepToPhone = true
       ..sleepClock = () => t0;
     List<Map> sleeps() => [for (final c in calls) if (c.method == 'pcSleep') Map.of(c.arguments as Map)];
-    link.LinkEvent usb() => link.LinkEvent.status(active: 'usb', usb: true, lan: false, host: 'pc');
+    link.LinkEvent usb() => link.LinkEvent.status(active: 'usb', usb: true, lan: false, host: 'pc', tether: false, lanVia: '');
 
     test('dark: the chosen timeout; lit: back (the phone restores the user’s)', () async {
       final s = deck();

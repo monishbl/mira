@@ -1,7 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 
-	type Device = { key: string; name: string; added: number; last_seen: number; connected: boolean };
+	type Device = { key: string; name: string; added: number; last_seen: number; connected: boolean; via?: string | null; paths?: string[] };
+	// The link's path kinds as people call them ("lan" is Wi-Fi or Ethernet:
+	// the PC can't tell which the phone uses).
+	const pathName: Record<string, string> = { usb: 'USB', tether: 'USB tethering', lan: 'Wi-Fi / Ethernet', remote: 'Remote' };
+	const viaText = (d: Device) => {
+		if (!d.connected) return 'offline';
+		const main = d.via ? pathName[d.via] ?? d.via : 'reconnecting…';
+		const standby = (d.paths ?? []).filter((p) => p !== d.via).map((p) => pathName[p] ?? p);
+		return standby.length ? `${main} · ${standby.join(', ')} ready` : main;
+	};
 	type Info = {
 		devices: Device[];
 		pairing: { code: string; expires_in: number } | null;
@@ -92,7 +101,7 @@
 						<input class="name" value={d.name} onchange={(e) => act(call('PUT', `/api/devices/${d.key}`, { name: (e.currentTarget as HTMLInputElement).value }))} />
 						<div class="muted small">key {dfp(d.key)} · last seen {ago(d.last_seen)}</div>
 					</div>
-					<span class="badge" class:off={!d.connected}>{d.connected ? 'connected' : 'offline'}</span>
+					<span class="badge" class:off={!d.connected} title="How it is connected now">{viaText(d)}</span>
 					<button onclick={() => confirm(`Revoke ${d.name}? It is disconnected now and must pair again with a code.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Revoke</button>
 				</div>
 			{/each}
