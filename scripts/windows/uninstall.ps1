@@ -21,8 +21,8 @@ if ($Machine) {
 }
 
 if (Test-Path $exe) { & $exe autostart off }
-Get-Process mirad -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and ($_.Path -ieq $exe) } |
+Get-Process mirad, adb -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and ($_.Path -like "$dest\*") } |
     Stop-Process -Force -ErrorAction SilentlyContinue
 $tmp = Join-Path $env:TEMP "mira-uninstall.ps1"
 Copy-Item $PSCommandPath $tmp -Force

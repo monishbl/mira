@@ -43,12 +43,14 @@ system stats and integrations. Runs locally, free and open source.
 
 ## Windows
 
-`powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1` (on
-Windows, with the Rust MSVC toolchain and pnpm) builds
-`dist\mira-windows-<version>.zip`; on the target PC run its `install.ps1`
-(one UAC prompt: copies to `%ProgramFiles%\Mira`, registers the virtual
-camera's media source, opens TCP 7701 on private networks; then start at
-login and start). Phone camera needs Windows 11; phone mic needs a virtual
+`powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1` (on
+Windows, with the Rust MSVC toolchain, pnpm, Inno Setup 6 and WiX v5) builds
+`dist\Mira-Setup-<version>-x64.exe` (the wizard to give people),
+`dist\Mira-<version>-x64.msi` and `dist\mira-windows-<version>-x64.zip`
+(run its `install.ps1`). Each asks for UAC once, installs to
+`%ProgramFiles%\Mira`, registers the virtual camera's media source, opens
+TCP 7701 on private networks, optionally starts Mira at sign-in, and
+uninstalls cleanly from Settings > Apps (see docs/RELEASING.md). Phone camera needs Windows 11; phone mic needs a virtual
 audio cable (VB-CABLE or Virtual-Audio-Driver). Checklist:
 [docs/TESTING-WINDOWS.md](docs/TESTING-WINDOWS.md).
 
