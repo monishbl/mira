@@ -17,6 +17,9 @@ import android.util.Log
 class Updated : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         if (i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // Updated while dark for the PC: the user's screen timeout back
+        // even if Mira can't reopen.
+        ScreenTimeout.restore(c)
         val open = Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             c.startActivity(open)

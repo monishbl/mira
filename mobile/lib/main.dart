@@ -45,6 +45,7 @@ import 'wtiles.dart'
 import 'feedback.dart';
 import 'morph.dart';
 import 'pc_dark.dart';
+import 'setup.dart' show SetupLayer;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -96,6 +97,9 @@ class MiraApp extends StatelessWidget {
           ),
         // AI agents' questions pop up over everything, the screensaver too.
         const Positioned.fill(child: AgentAskLayer()),
+        // First launch: the permissions setup, over the deck (and any
+        // pairing screen) until it's done or skipped.
+        const Positioned.fill(child: SetupLayer()),
         // Sleep with the PC: black over all of it, asks included.
         const Positioned.fill(child: PcDarkLayer()),
         ValueListenableBuilder<bool>(
@@ -675,7 +679,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       // may have changed the window's mode while away; see resendFrameRate).
       onResume: () {
         state.resendFrameRate();
-        state.checkSleepAdmin(); // back from Android's device admin prompt
+        state.checkPerms(); // back from a system settings page (Settings → Display's hint)
       },
     );
     _menu.addStatusListener(_menuStatus);

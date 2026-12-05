@@ -18,6 +18,8 @@ import 'feedback.dart';
 import 'morph.dart';
 import 'fullscreen.dart' show cityOf, pickWorldCity;
 import 'picker_gallery.dart' show showPicker;
+import 'screen_timeout.dart';
+import 'setup.dart' show setupPerms, oemBackgroundNote;
 
 // ---- the card --------------------------------------------------------------------------------
 
@@ -989,8 +991,14 @@ class _SettingsState extends State<_Settings> {
   @override
   void initState() {
     super.initState();
+    _recheck();
+    _life = AppLifecycleListener(onResume: _recheck);
+  }
+
+  /// Back from a system settings page: what's allowed now.
+  void _recheck() {
     widget.state.checkReopen();
-    _life = AppLifecycleListener(onResume: widget.state.checkReopen);
+    widget.state.checkPerms();
   }
 
   @override
@@ -1099,6 +1107,7 @@ class _SettingsState extends State<_Settings> {
     ('saver', 'Screensaver', Icons.bedtime_rounded, W.orange),
     ('widgets', 'Widgets', Icons.widgets_rounded, W.blue),
     ('connection', 'Connection', Icons.wifi_rounded, W.teal),
+    ('permissions', 'Permissions', Icons.verified_user_rounded, W.indigo),
     ('about', 'About', Icons.info_outline_rounded, W.ink3),
   ];
   String cat = 'look';
@@ -1208,13 +1217,25 @@ class _SettingsState extends State<_Settings> {
                 trailing: wSwitch(s.sleepWithPc, s.setSleepWithPc),
               ),
               if (s.sleepWithPc)
-                WRow(
-                  key: const ValueKey('sleep-at-once'),
-                  icon: Icons.lock_clock_rounded,
+                WChoiceRow<int>(
+                  key: const ValueKey('screen-off-after'),
+                  icon: Icons.timer_rounded,
                   iconColor: W.orange,
-                  title: 'Turn off at once',
-                  sub: 'Lets Mira lock the screen (device admin, nothing else). Off: black, and Android’s screen timeout turns it off',
-                  trailing: wSwitch(s.sleepAdmin, s.setSleepAdmin),
+                  title: 'Turn the screen off after',
+                  sub: 'Black at once; off after this long with no touches. Your own timeout comes back when Mira lights',
+                  value: s.screenOffAfter,
+                  options: screenOffChoices,
+                  onChanged: s.setScreenOffAfter,
+                ),
+              if (needsWriteSettings(sleepWithPc: s.sleepWithPc, chosenMs: s.screenOffAfter, canWrite: s.canWriteSettings))
+                WRow(
+                  key: const ValueKey('screen-off-allow'),
+                  icon: Icons.settings_suggest_rounded,
+                  iconColor: W.red,
+                  title: 'Let Mira turn the screen off on time',
+                  sub: 'Until then Android’s own screen timeout turns it off. Allow “Modify system settings”',
+                  chevron: true,
+                  onTap: () => s.askPerm('writeSettings'),
                 ),
               // Android blocks an app from coming back to the front while
               // the screen is off unless it may "display over other apps":
@@ -1451,6 +1472,47 @@ class _SettingsState extends State<_Settings> {
                   ),
                 ),
               if (s.lanUrls.isNotEmpty) WRow(icon: Icons.delete_sweep_rounded, iconColor: W.red, title: 'Forget saved addresses', sub: s.lanUrls.join('\n'), onTap: s.forgetPcAddresses),
+            ],
+          ),
+      ],
+      'permissions' => [
+          WGroup(
+            title: 'Android permissions',
+            footer: 'The camera and the microphone are asked for when you first use them.',
+            children: [
+              for (final p in setupPerms)
+                WRow(
+                  key: ValueKey('perm-row-${p.id}'),
+                  icon: p.icon,
+                  iconColor: p.color,
+                  title: p.title,
+                  sub: p.why,
+                  value: s.perms.value[p.id] == true ? 'Allowed' : null,
+                  trailing: s.perms.value[p.id] == true
+                      ? null
+                      : FilledButton(
+                          onPressed: () => s.askPerm(p.id),
+                          style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
+                          child: const Text('Allow'),
+                        ),
+                ),
+            ],
+          ),
+          WGroup(
+            footer: oemBackgroundNote,
+            children: [
+              WRow(icon: Icons.app_settings_alt_rounded, iconColor: W.green, title: 'Mira’s app settings', sub: 'Background activity, battery', chevron: true, onTap: s.openAppDetails),
+              WRow(
+                key: const ValueKey('setup-again'),
+                icon: Icons.checklist_rounded,
+                iconColor: W.blue,
+                title: 'Show the setup again',
+                chevron: true,
+                onTap: () {
+                  Navigator.of(context).pop();
+                  s.setupShowing.value = true;
+                },
+              ),
             ],
           ),
       ],

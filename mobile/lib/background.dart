@@ -36,9 +36,9 @@ class Background {
   static Future<void> start(String text) async {
     if (!Platform.isAndroid) return;
     _init();
-    if (await FlutterForegroundTask.checkNotificationPermission() != NotificationPermission.granted) {
-      await FlutterForegroundTask.requestNotificationPermission();
-    }
+    // The notification permission is asked in the setup (and Settings →
+    // Permissions), not here: no system prompt over the setup. Without it
+    // the service still runs; its notice just doesn't show.
     if (await FlutterForegroundTask.isRunningService) {
       await FlutterForegroundTask.updateService(notificationTitle: 'Mira', notificationText: text);
       return;
