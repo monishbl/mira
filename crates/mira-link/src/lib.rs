@@ -1,5 +1,5 @@
 //! `mira-link`: one logical, reliable session carried over several physical
-//! paths (USB, LAN) at once, with failover you don't notice. (`PathKind::Remote`
+//! paths (USB, USB tethering, LAN) at once, with failover you don't notice. (`PathKind::Remote`
 //! stays on the wire, but phones never dial one: see [`local`].)
 //!
 //! * **Reliable** messages ([`SessionHandle::send`]) are sequenced, acked and
@@ -18,6 +18,7 @@ mod config;
 mod error;
 mod frame;
 pub mod local;
+pub mod nearby;
 mod path;
 pub mod secure;
 mod server;

@@ -109,7 +109,7 @@
 		<section class="card">
 			<h2>Devices</h2>
 			{#if status.sessions.length === 0}
-				<p class="muted">No phone connected. Plug one in over USB, or enable Wi-Fi with <code>--lan</code>.</p>
+				<p class="muted">No phone connected. Plug one in over USB (accessory, USB debugging or USB tethering), or open Mira on a phone on this network.</p>
 			{/if}
 			{#each status.sessions as s (s.id)}
 				<div class="device">
@@ -117,7 +117,7 @@
 					<div class="row">
 						{#each s.paths as p (p.kind)}
 							<span class="badge" class:off={!p.active}>
-								{p.kind.toUpperCase()}{p.rtt_ms != null ? ` · ${p.rtt_ms.toFixed(1)} ms` : ''}
+								{({ usb: 'USB', tether: 'USB TETHERING', lan: 'WI-FI / ETHERNET' } as Record<string, string>)[p.kind] ?? p.kind.toUpperCase()}{p.rtt_ms != null ? ` · ${p.rtt_ms.toFixed(1)} ms` : ''}
 							</span>
 						{/each}
 						{#if !s.active}<span class="badge off">reconnecting…</span>{/if}

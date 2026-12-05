@@ -138,10 +138,10 @@ return pairResult(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult Function( bool ok,  String reason)?  pairResult,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult Function( bool ok,  String reason)?  pairResult,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
-return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
+return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
@@ -166,10 +166,10 @@ return pairResult(_that.ok,_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,required TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)  pairing,required TResult Function( bool ok,  String reason)  pairResult,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,required TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)  pairing,required TResult Function( bool ok,  String reason)  pairResult,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status():
-return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message():
+return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message():
 return message(_that.json);case LinkEvent_Art():
 return art(_that.key,_that.bytes);case LinkEvent_Reset():
 return reset();case LinkEvent_Media():
@@ -190,10 +190,10 @@ return pairResult(_that.ok,_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,TResult? Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult? Function( bool ok,  String reason)?  pairResult,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,TResult? Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult? Function( bool ok,  String reason)?  pairResult,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
-return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
+return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message() when message != null:
 return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
@@ -212,13 +212,15 @@ return pairResult(_that.ok,_that.reason);case _:
 
 
 class LinkEvent_Status extends LinkEvent {
-  const LinkEvent_Status({this.active, required this.usb, required this.lan, this.host}): super._();
+  const LinkEvent_Status({this.active, required this.usb, required this.lan, this.host, required this.tether, required this.lanVia}): super._();
   
 
  final  String? active;
  final  bool usb;
  final  bool lan;
  final  String? host;
+ final  bool tether;
+ final  String lanVia;
 
 /// Create a copy of LinkEvent
 /// with the given fields replaced by the non-null parameter values.
@@ -230,18 +232,18 @@ $LinkEvent_StatusCopyWith<LinkEvent_Status> get copyWith => _$LinkEvent_StatusCo
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_Status&&(identical(other.active, active) || other.active == active)&&(identical(other.usb, usb) || other.usb == usb)&&(identical(other.lan, lan) || other.lan == lan)&&(identical(other.host, host) || other.host == host));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_Status&&(identical(other.active, active) || other.active == active)&&(identical(other.usb, usb) || other.usb == usb)&&(identical(other.lan, lan) || other.lan == lan)&&(identical(other.host, host) || other.host == host)&&(identical(other.tether, tether) || other.tether == tether)&&(identical(other.lanVia, lanVia) || other.lanVia == lanVia));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,active,usb,lan,host);
+    return Object.hash(runtimeType,active,usb,lan,host,tether,lanVia);
 }
 
 @override
 String toString() {
-    return 'LinkEvent.status(active: $active, usb: $usb, lan: $lan, host: $host)';
+    return 'LinkEvent.status(active: $active, usb: $usb, lan: $lan, host: $host, tether: $tether, lanVia: $lanVia)';
 }
 
 
@@ -252,7 +254,7 @@ abstract mixin class $LinkEvent_StatusCopyWith<$Res> implements $LinkEventCopyWi
   factory $LinkEvent_StatusCopyWith(LinkEvent_Status value, $Res Function(LinkEvent_Status) _then) = _$LinkEvent_StatusCopyWithImpl;
 @useResult
 $Res call({
- String? active, bool usb, bool lan, String? host
+ String? active, bool usb, bool lan, String? host, bool tether, String lanVia
 });
 
 
@@ -269,13 +271,15 @@ class _$LinkEvent_StatusCopyWithImpl<$Res>
 
 /// Create a copy of LinkEvent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? active = freezed,Object? usb = null,Object? lan = null,Object? host = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? active = freezed,Object? usb = null,Object? lan = null,Object? host = freezed,Object? tether = null,Object? lanVia = null,}) {
   return _then(LinkEvent_Status(
 active: freezed == active ? _self.active : active // ignore: cast_nullable_to_non_nullable
 as String?,usb: null == usb ? _self.usb : usb // ignore: cast_nullable_to_non_nullable
 as bool,lan: null == lan ? _self.lan : lan // ignore: cast_nullable_to_non_nullable
 as bool,host: freezed == host ? _self.host : host // ignore: cast_nullable_to_non_nullable
-as String?,
+as String?,tether: null == tether ? _self.tether : tether // ignore: cast_nullable_to_non_nullable
+as bool,lanVia: null == lanVia ? _self.lanVia : lanVia // ignore: cast_nullable_to_non_nullable
+as String,
   ));
 }
 

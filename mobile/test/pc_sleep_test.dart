@@ -113,7 +113,7 @@ void main() {
       askHost.value = null;
     });
 
-    link.LinkEvent status(String? active) => link.LinkEvent.status(active: active, usb: active == 'usb', lan: active == 'lan', host: 'pc');
+    link.LinkEvent status(String? active) => link.LinkEvent.status(active: active, usb: active == 'usb', lan: active == 'lan', host: 'pc', tether: false, lanVia: active == 'lan' ? 'wifi' : '');
 
     DeckState deck(List<(bool, bool)> asked, DateTime Function() now) => DeckState()
       ..pressSink = (_) {}

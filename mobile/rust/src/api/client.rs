@@ -1,9 +1,16 @@
 //! Phone-side link client, exposed to Dart through flutter_rust_bridge.
 //!
-//! One background task owns the session: it dials USB (adb reverse →
-//! 127.0.0.1) and every known Wi-Fi URL, keeps both paths attached, and
-//! starts a fresh session if the old one expires. Dart only sees a stream
-//! of [`LinkEvent`]s and a few input functions.
+//! One background task owns the session: it dials USB (the accessory
+//! bridge, else adb reverse → 127.0.0.1), the PC on a USB tethering link
+//! (found by probing the link, see [`mira_link::nearby`]) and every known
+//! Wi-Fi / Ethernet URL, keeps all of them attached (USB > tethering > LAN,
+//! see `PathKind`), and starts a fresh session if the old one expires.
+//! Dart only sees a stream of [`LinkEvent`]s and a few input functions.
+//!
+//! The app reports the phone's interfaces ([`set_interfaces`], from
+//! Android's network callbacks and the tethering broadcast). With them the
+//! link never dials a LAN address that only mobile data or a VPN would
+//! carry, and rescans the tether link as soon as it appears.
 //!
 //! Pairing: a PC this phone doesn't know (or that doesn't know it) gets a
 //! Noise XX handshake; both ends derive a 6-digit code and the PC answers
@@ -29,13 +36,17 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub enum LinkEvent {
-    /// Connection state. `active` is "usb", "lan" or None (offline). The
-    /// phone never dials a "remote" path.
+    /// Connection state. `active` is "usb", "tether", "lan" or None
+    /// (offline). The phone never dials a "remote" path. `usb`, `tether`,
+    /// `lan`: which paths are up. `lan_via`: what the LAN path runs over,
+    /// "wifi" or "ethernet" ("" when not known or not up).
     Status {
         active: Option<String>,
         usb: bool,
         lan: bool,
         host: Option<String>,
+        tether: bool,
+        lan_via: String,
     },
     /// A daemon message (`ServerMsg`) as JSON. Art comes separately.
     Message { json: String },
@@ -84,6 +95,115 @@ pub struct ClientConfig {
     /// Pair with the PC at this address (a PC found on the network, or one
     /// the user typed): Noise XX + code over Wi-Fi, USB left alone.
     pub pair_url: Option<String>,
+}
+
+/// One IPv4 address of one of the phone's network interfaces, as Android
+/// reports it.
+pub struct NetIface {
+    /// "wlan0", "rndis0", "eth0", "rmnet_data0"…
+    pub name: String,
+    pub address: String,
+    pub prefix: u8,
+    /// The transport of the interface's network: "wifi", "ethernet",
+    /// "cellular", "vpn", "usb", "bluetooth", or "" (not a network of its
+    /// own, like USB tethering's interface).
+    pub transport: String,
+}
+
+/// The phone's interfaces right now (None until the app first reports
+/// them: then LAN addresses are dialled as before, tethering not at all).
+struct Net {
+    ifaces: Option<Vec<mira_link::nearby::Iface>>,
+    /// Bumped on every change: the tether dialler rescans at once.
+    generation: u64,
+}
+
+fn net() -> &'static Mutex<Net> {
+    static N: OnceLock<Mutex<Net>> = OnceLock::new();
+    N.get_or_init(|| Mutex::new(Net { ifaces: None, generation: 0 }))
+}
+
+/// Wakes the tether dialler when the interfaces change.
+fn net_changed() -> &'static tokio::sync::Notify {
+    static N: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    N.get_or_init(tokio::sync::Notify::new)
+}
+
+/// The phone's interfaces changed (network callback, tethering on/off).
+/// Only private IPv4 addresses are kept.
+#[flutter_rust_bridge::frb(sync)]
+pub fn set_interfaces(list: Vec<NetIface>) {
+    let ifaces: Vec<_> = list
+        .iter()
+        .filter_map(|i| mira_link::nearby::Iface::parse(&i.name, &i.address, i.prefix, &i.transport))
+        .collect();
+    let mut n = net().lock().unwrap();
+    if n.ifaces.as_ref() == Some(&ifaces) {
+        return;
+    }
+    n.ifaces = Some(ifaces);
+    n.generation += 1;
+    drop(n);
+    net_changed().notify_waiters();
+}
+
+/// The tether links' addresses that answer on the device port, as bare
+/// IPs (the pairing screen lists them: "PC on USB tethering"). Only a
+/// TCP connect; nothing is sent, and connecting still needs the code.
+pub async fn scan_tether() -> Vec<String> {
+    let links: Vec<_> = tether_links();
+    if links.is_empty() {
+        return vec![];
+    }
+    rt().spawn(async move {
+        let hosts: Vec<_> = links.iter().flat_map(|i| mira_link::nearby::tether_hosts(i, &[])).collect();
+        let mut rx = mira_link::nearby::probe(hosts, LINK_PORT, PROBE_WAIT);
+        let mut out = vec![];
+        while let Some(h) = rx.recv().await {
+            out.push(h.to_string());
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn tether_links() -> Vec<mira_link::nearby::Iface> {
+    net().lock().unwrap().ifaces.as_deref().map(|l| mira_link::nearby::tethers(l).cloned().collect()).unwrap_or_default()
+}
+
+/// May the LAN path dial `url`, and over what? `Some(None)`: yes, medium
+/// unknown (no interface report yet, or not an IPv4 address); `None`: no:
+/// only mobile data or a VPN would carry it, no local network is up, or it
+/// is on a USB tether link (the tether path's job, not the LAN's).
+fn lan_route(url: &str) -> Option<Option<mira_link::nearby::Medium>> {
+    route_of(url).filter(|m| *m != Some(mira_link::nearby::Medium::Tether))
+}
+
+/// Like [`lan_route`], tether links included (pairing with a PC the user
+/// picked on one).
+fn route_of(url: &str) -> Option<Option<mira_link::nearby::Medium>> {
+    use mira_link::nearby::{any_lan, route};
+    let n = net().lock().unwrap();
+    let Some(ifaces) = n.ifaces.as_deref() else {
+        return Some(None);
+    };
+    if mira_link::local::peer_of(url) == Some(mira_link::local::Peer::Tailnet) {
+        // Reached through the Tailscale app's VPN: whatever network is up.
+        return Some(None);
+    }
+    let m = match url_ipv4(url) {
+        Some(ip) => route(ifaces, ip),
+        None => any_lan(ifaces), // IPv6 LAN: over Wi-Fi or Ethernet only
+    }?;
+    Some(Some(m))
+}
+
+/// The IPv4 address in a `ws://a.b.c.d:port/…` URL.
+fn url_ipv4(url: &str) -> Option<std::net::Ipv4Addr> {
+    let rest = url.strip_prefix("ws://").or_else(|| url.strip_prefix("wss://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    authority.rsplit_once(':').map_or(authority, |(h, _)| h).parse().ok()
 }
 
 /// A new device key pair: (private, public). The app stores both.
@@ -410,6 +530,25 @@ pub fn type_text(text: String) {
 
 const DIAL_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// The device port (mirad's default; tether probes use it).
+const LINK_PORT: u16 = 7701;
+/// How long a tether probe waits for each host's TCP connect.
+const PROBE_WAIT: Duration = Duration::from_millis(400);
+/// A whole-subnet tether scan at most this often while nothing changes
+/// (between them only the remembered address is tried).
+const TETHER_RESCAN: Duration = Duration::from_secs(15);
+
+/// The tether dialler's memory.
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+struct TetherScan {
+    /// Where the PC answered last time (tried first).
+    last_host: Option<std::net::Ipv4Addr>,
+    /// The last whole-subnet scan, and the interface generation it saw.
+    last_full: Option<std::time::Instant>,
+    generation: u64,
+}
+
 /// Shared secure-dial context for every path of the client.
 #[derive(Clone)]
 struct Dialer {
@@ -423,6 +562,15 @@ struct Dialer {
     /// remembered only once the PC confirms the code).
     seen: Arc<Mutex<Option<(secure::Key, u32)>>>,
     pairing_blocked: Arc<std::sync::atomic::AtomicBool>,
+    /// What the last LAN path went over ("wifi" / "ethernet"), if known.
+    lan_via: Arc<Mutex<Option<mira_link::nearby::Medium>>>,
+    tether: Arc<Mutex<TetherScan>>,
+}
+
+/// A wait for the interfaces to change, armed before they are read (so a
+/// change in between isn't missed).
+async fn until_net_changes(notified: std::pin::Pin<&mut tokio::sync::futures::Notified<'_>>, max: Duration) {
+    let _ = tokio::time::timeout(max, notified).await;
 }
 
 /// Has the PC refused this device's key (not just failed to answer)?
@@ -496,8 +644,13 @@ impl Dialer {
                 return Err("pairing stopped".into());
             }
             check_dial(url, tailnet_ok(url))?;
+            // The PC the user picked, on Wi-Fi, Ethernet or a tether link;
+            // never over mobile data.
+            let via = route_of(url).ok_or("not on a local network")?;
             let io = dial(url).await?;
-            return self.secure(url, io, true).await;
+            let path = self.secure(url, io, true).await?;
+            *self.lan_via.lock().unwrap() = via;
+            return Ok(path);
         }
         let (Some(identity), Some(server)) = (self.identity.clone(), *self.pc_key.lock().unwrap())
         else {
@@ -508,6 +661,11 @@ impl Dialer {
             if check_dial(&u, tailnet_ok(&u)).is_err() {
                 continue;
             }
+            // Only over Wi-Fi or Ethernet (never mobile data); addresses on
+            // a USB tether link are the tether path's.
+            let Some(via) = lan_route(&u) else {
+                continue;
+            };
             let Ok(Ok(io)) = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&u, 8192)).await
             else {
                 continue;
@@ -517,10 +675,90 @@ impl Dialer {
                 server,
             };
             if let Ok(s) = secure::client(io, mode, 8192).await {
+                *self.lan_via.lock().unwrap() = via;
                 return Ok(s.path);
             }
         }
         Err("no Wi-Fi address reachable".into())
+    }
+
+    /// USB tethering: the PC on the phone's tether link (rndis0 / ncm0 /
+    /// usb0). Its address is whatever the phone's DHCP server gave it, so
+    /// the remembered one is tried first, then the whole subnet (a /24 at
+    /// most) is probed for the device port: a TCP connect, nothing sent.
+    /// A host that answers must then complete Noise IK with the key this
+    /// phone paired with; any other host (another PC, a stranger
+    /// listening on the port) fails the handshake and is skipped. Never
+    /// pairs: an unpaired PC here only shows on the pairing screen
+    /// ([`scan_tether`]), for the user to pick.
+    ///
+    /// `wait`: on failure, wait (a few seconds at most) for the interfaces
+    /// to change before returning, so a keeper retrying it doesn't spin
+    /// while tethering is off but reacts as soon as it is turned on.
+    async fn tether(&self, wait: bool) -> Result<mira_link::PathHandle, String> {
+        let notified = net_changed().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let r = self.tether_once().await;
+        if r.is_err() && wait {
+            until_net_changes(notified, Duration::from_secs(4)).await;
+        }
+        r
+    }
+
+    async fn tether_once(&self) -> Result<mira_link::PathHandle, String> {
+        if self.pair_url.is_some() {
+            return Err("pairing over Wi-Fi".into());
+        }
+        let (Some(identity), Some(server)) = (self.identity.clone(), *self.pc_key.lock().unwrap())
+        else {
+            return Err("not paired yet".into());
+        };
+        let (generation, links) = {
+            let n = net().lock().unwrap();
+            let links: Vec<_> = n.ifaces.as_deref().map(|l| mira_link::nearby::tethers(l).cloned().collect()).unwrap_or_default();
+            (n.generation, links)
+        };
+        if links.is_empty() {
+            return Err("no USB tethering".into());
+        }
+        // Remembered: where the PC answered last, and its addresses from
+        // Welcome or mDNS that fall on a tether link.
+        let mut preferred: Vec<std::net::Ipv4Addr> = self.tether.lock().unwrap().last_host.into_iter().collect();
+        preferred.extend(self.lan.lock().unwrap().iter().filter_map(|u| url_ipv4(u)));
+        let full = {
+            let t = self.tether.lock().unwrap();
+            t.generation != generation || t.last_full.is_none_or(|at| at.elapsed() >= TETHER_RESCAN)
+        };
+        let hosts: Vec<_> = links
+            .iter()
+            .flat_map(|l| {
+                if full {
+                    mira_link::nearby::tether_hosts(l, &preferred)
+                } else {
+                    preferred.iter().copied().filter(|p| l.contains(*p) && *p != l.addr).collect()
+                }
+            })
+            .collect();
+        if full {
+            let mut t = self.tether.lock().unwrap();
+            t.last_full = Some(std::time::Instant::now());
+            t.generation = generation;
+        }
+        let mut answered = mira_link::nearby::probe(hosts, LINK_PORT, PROBE_WAIT);
+        while let Some(h) = answered.recv().await {
+            let url = format!("ws://{h}:{LINK_PORT}/link");
+            if check_dial(&url, false).is_err() {
+                continue;
+            }
+            let Ok(io) = dial(&url).await else { continue };
+            let mode = secure::ClientMode::Known { identity: identity.clone(), server };
+            if let Ok(s) = secure::client(io, mode, 8192).await {
+                self.tether.lock().unwrap().last_host = Some(h);
+                return Ok(s.path);
+            }
+        }
+        Err("PC not found on USB tethering".into())
     }
 }
 
@@ -552,6 +790,8 @@ async fn run(
         pair_url,
         seen: Arc::new(Mutex::new(None)),
         pairing_blocked,
+        lan_via: Default::default(),
+        tether: Default::default(),
     };
     let hello = ClientMsg::Hello {
         device_name: cfg.device_name.clone(),
@@ -565,17 +805,23 @@ async fn run(
         usb: false,
         lan: false,
         host: None,
+        tether: false,
+        lan_via: String::new(),
     };
     let mut first = true;
     loop {
         let _ = sink.add(offline());
 
-        // 1. Get a session over whatever works: USB first, then Wi-Fi.
+        // 1. Get a session over whatever works: USB (accessory, adb), then
+        //    USB tethering, then Wi-Fi / Ethernet.
         let (session, mut events, kind, watch) = loop {
             while rx.try_recv().is_ok() {} // don't replay taps made while offline
             let attempt = match dialer.usb(&cfg.usb_url).await {
                 Ok(p) => Some((p, PathKind::Usb)),
-                Err(_) => dialer.lan().await.ok().map(|p| (p, PathKind::Lan)),
+                Err(_) => match dialer.tether(false).await {
+                    Ok(p) => Some((p, PathKind::Tether)),
+                    Err(_) => dialer.lan().await.ok().map(|p| (p, PathKind::Lan)),
+                },
             };
             if let Some((path, kind)) = attempt
                 && let Ok((s, ev, w)) = connect(path, kind, LinkConfig::default()).await
@@ -585,8 +831,21 @@ async fn run(
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
 
-        // 2. Keep both paths attached for the life of the session.
+        // 2. Keep every path attached for the life of the session.
         let mut initial = Some(watch);
+        let tether_keeper = keep_path(
+            session.clone(),
+            PathKind::Tether,
+            Duration::from_millis(500),
+            if kind == PathKind::Tether { initial.take() } else { None },
+            {
+                let d = dialer.clone();
+                move || {
+                    let d = d.clone();
+                    async move { d.tether(true).await }
+                }
+            },
+        );
         let usb_url = cfg.usb_url.clone();
         let usb_keeper = keep_path(
             session.clone(),
@@ -626,7 +885,7 @@ async fn run(
         // session expiry, or `stop()` aborting the whole task.
         let _guard = SessionGuard {
             session: session.clone(),
-            keepers: vec![usb_keeper, lan_keeper],
+            keepers: vec![usb_keeper, tether_keeper, lan_keeper],
         };
 
         let _ = session.send(encode(&hello)).await;
@@ -641,15 +900,17 @@ async fn run(
 
         // 3. Pump events both ways until the session ends.
         let mut host: Option<String> = None;
-        let (mut usb_up, mut lan_up) = (false, false);
+        let (mut usb_up, mut tether_up, mut lan_up) = (false, false, false);
         let mut active: Option<PathKind> = None;
-        let status =
-            |active: Option<PathKind>, usb, lan, host: &Option<String>| LinkEvent::Status {
-                active: active.map(|k| k.to_string()),
-                usb,
-                lan,
-                host: host.clone(),
-            };
+        let lan_via = dialer.lan_via.clone();
+        let status = |active: Option<PathKind>, (usb, tether, lan): (bool, bool, bool), host: &Option<String>| LinkEvent::Status {
+            active: active.map(|k| k.to_string()),
+            usb,
+            lan,
+            host: host.clone(),
+            tether,
+            lan_via: if lan { lan_via.lock().unwrap().map(|m| m.as_str().to_string()).unwrap_or_default() } else { String::new() },
+        };
         loop {
             tokio::select! {
                 ev = events.recv() => {
@@ -695,7 +956,7 @@ async fn run(
                                     host = Some(h.clone());
                                     // Its Tailscale address, learned over
                                     // USB (the cable is the PC itself).
-                                    if active == Some(PathKind::Usb) {
+                                    if active.is_some_and(PathKind::is_cable) {
                                         for u in lan_urls {
                                             allow_tailnet(u);
                                         }
@@ -710,7 +971,7 @@ async fn run(
                                         }
                                     }
                                     drop(l);
-                                    let _ = sink.add(status(active, usb_up, lan_up, &host));
+                                    let _ = sink.add(status(active, (usb_up, tether_up, lan_up), &host));
                                 }
                                 if let Ok(json) = serde_json::to_string(&msg) {
                                     let _ = sink.add(LinkEvent::Message { json });
@@ -722,13 +983,14 @@ async fn run(
                             let up = matches!(ev, Event::PathUp(_));
                             match k {
                                 PathKind::Usb => usb_up = up,
+                                PathKind::Tether => tether_up = up,
                                 _ => lan_up = up,
                             }
-                            let _ = sink.add(status(active, usb_up, lan_up, &host));
+                            let _ = sink.add(status(active, (usb_up, tether_up, lan_up), &host));
                         }
                         Event::ActivePath(k) => {
                             active = k;
-                            let _ = sink.add(status(active, usb_up, lan_up, &host));
+                            let _ = sink.add(status(active, (usb_up, tether_up, lan_up), &host));
                         }
                         Event::Closed(_) => {
                             if pending {
@@ -825,10 +1087,92 @@ mod tests {
             pair_url: None,
             seen: Arc::new(Mutex::new(None)),
             pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            lan_via: Default::default(),
+            tether: Default::default(),
         };
         let t = std::time::Instant::now();
         assert!(d.lan().await.is_err());
         assert!(t.elapsed() < Duration::from_millis(200), "nothing was dialled");
         assert!(d.usb("ws://8.8.8.8:7701/link").await.is_err());
+    }
+
+    fn iface(name: &str, address: &str, prefix: u8, transport: &str) -> NetIface {
+        NetIface { name: name.into(), address: address.into(), prefix, transport: transport.into() }
+    }
+
+    /// With the phone's interfaces known, a LAN address is dialled only
+    /// over Wi-Fi or Ethernet: never when only mobile data (or a VPN)
+    /// would carry it, and an address on the USB tether link is left to the
+    /// tether path. (All in one test: the interface list is global.)
+    #[test]
+    fn lan_addresses_follow_the_interfaces() {
+        use mira_link::nearby::Medium;
+        let lan = "ws://192.168.1.5:7701/link";
+        let on_tether = "ws://10.91.85.23:7701/link";
+        let carrier = "ws://10.45.7.10:7701/link";
+        // Nothing reported yet: as before (the URL checks still apply).
+        net().lock().unwrap().ifaces = None;
+        assert_eq!(lan_route(lan), Some(None));
+
+        set_interfaces(vec![
+            iface("wlan0", "192.168.1.20", 24, "wifi"),
+            iface("rndis0", "10.91.85.129", 24, ""),
+            iface("rmnet_data0", "10.45.7.9", 30, "cellular"),
+            iface("rmnet_data1", "2a00:1::5", 64, "cellular"), // IPv6: dropped
+        ]);
+        let g = net().lock().unwrap().generation;
+        assert_eq!(lan_route(lan), Some(Some(Medium::Wifi)));
+        assert_eq!(lan_route(on_tether), None, "the tether path's");
+        assert_eq!(route_of(on_tether), Some(Some(Medium::Tether)), "pairing with a PC picked there");
+        assert_eq!(lan_route(carrier), None, "on the carrier's link");
+        assert_eq!(lan_route("ws://[fd00::5]:7701/link"), Some(Some(Medium::Wifi)));
+        assert_eq!(tether_links().len(), 1);
+        // The same list again is not a change (no rescan).
+        set_interfaces(vec![
+            iface("wlan0", "192.168.1.20", 24, "wifi"),
+            iface("rndis0", "10.91.85.129", 24, ""),
+            iface("rmnet_data0", "10.45.7.9", 30, "cellular"),
+        ]);
+        assert_eq!(net().lock().unwrap().generation, g);
+
+        // Mobile data only: no LAN address is dialled, saved ones included.
+        set_interfaces(vec![iface("rmnet_data0", "10.45.7.9", 30, "cellular"), iface("tun0", "10.8.0.2", 24, "vpn")]);
+        assert!(net().lock().unwrap().generation > g);
+        assert_eq!(lan_route(lan), None);
+        assert_eq!(lan_route("ws://[fd00::5]:7701/link"), None);
+        assert!(tether_links().is_empty());
+
+        // A USB-C Ethernet adapter, no Wi-Fi.
+        set_interfaces(vec![iface("eth0", "192.168.1.30", 24, "ethernet")]);
+        assert_eq!(lan_route(lan), Some(Some(Medium::Ethernet)));
+        net().lock().unwrap().ifaces = None;
+    }
+
+    #[test]
+    fn ipv4_of_link_urls() {
+        assert_eq!(url_ipv4("ws://10.91.85.23:7701/link"), Some("10.91.85.23".parse().unwrap()));
+        assert_eq!(url_ipv4("ws://10.91.85.23/link"), Some("10.91.85.23".parse().unwrap()));
+        assert_eq!(url_ipv4("ws://[fd00::1]:7701/link"), None);
+        assert_eq!(url_ipv4("unix:@mira-usb"), None);
+        assert_eq!(url_ipv4("ws://desk.local:7701/link"), None);
+    }
+
+    /// Not paired: the tether dialler gives up at once (when not asked to
+    /// wait), without probing anything. It never pairs.
+    #[tokio::test]
+    async fn tether_dialer_needs_a_paired_pc() {
+        let d = Dialer {
+            identity: identity_of(&generate_identity().0, &generate_identity().1),
+            pc_key: Arc::new(Mutex::new(None)),
+            lan: Default::default(),
+            pair_url: None,
+            seen: Arc::new(Mutex::new(None)),
+            pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            lan_via: Default::default(),
+            tether: Default::default(),
+        };
+        let t = std::time::Instant::now();
+        assert_eq!(d.tether(false).await.err().as_deref(), Some("not paired yet"));
+        assert!(t.elapsed() < Duration::from_millis(300));
     }
 }

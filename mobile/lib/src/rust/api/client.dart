@@ -9,9 +9,21 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `identity_of`, `lan`, `link_url`, `may_pair`, `refused`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `usb`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Running`, `SessionGuard`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `identity_of`, `lan_route`, `lan`, `link_url`, `may_pair`, `net_changed`, `net`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `until_net_changes`, `url_ipv4`, `usb`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `Running`, `SessionGuard`, `TetherScan`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
+
+/// The phone's interfaces changed (network callback, tethering on/off).
+/// Only private IPv4 addresses are kept.
+void setInterfaces({required List<NetIface> list}) =>
+    RustLib.instance.api.crateApiClientSetInterfaces(list: list);
+
+/// The tether links' addresses that answer on the device port, as bare
+/// IPs (the pairing screen lists them: "PC on USB tethering"). Only a
+/// TCP connect; nothing is sent, and connecting still needs the code.
+Future<List<String>> scanTether() =>
+    RustLib.instance.api.crateApiClientScanTether();
 
 /// A new device key pair: (private, public). The app stores both.
 (Uint8List, Uint8List) generateIdentity() =>
@@ -192,13 +204,17 @@ class ClientConfig {
 sealed class LinkEvent with _$LinkEvent {
   const LinkEvent._();
 
-  /// Connection state. `active` is "usb", "lan" or None (offline). The
-  /// phone never dials a "remote" path.
+  /// Connection state. `active` is "usb", "tether", "lan" or None
+  /// (offline). The phone never dials a "remote" path. `usb`, `tether`,
+  /// `lan`: which paths are up. `lan_via`: what the LAN path runs over,
+  /// "wifi" or "ethernet" ("" when not known or not up).
   const factory LinkEvent.status({
     String? active,
     required bool usb,
     required bool lan,
     String? host,
+    required bool tether,
+    required String lanVia,
   }) = LinkEvent_Status;
 
   /// A daemon message (`ServerMsg`) as JSON. Art comes separately.
@@ -239,4 +255,39 @@ sealed class LinkEvent with _$LinkEvent {
     required bool ok,
     required String reason,
   }) = LinkEvent_PairResult;
+}
+
+/// One IPv4 address of one of the phone's network interfaces, as Android
+/// reports it.
+class NetIface {
+  /// "wlan0", "rndis0", "eth0", "rmnet_data0"…
+  final String name;
+  final String address;
+  final int prefix;
+
+  /// The transport of the interface's network: "wifi", "ethernet",
+  /// "cellular", "vpn", "usb", "bluetooth", or "" (not a network of its
+  /// own, like USB tethering's interface).
+  final String transport;
+
+  const NetIface({
+    required this.name,
+    required this.address,
+    required this.prefix,
+    required this.transport,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ address.hashCode ^ prefix.hashCode ^ transport.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NetIface &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          address == other.address &&
+          prefix == other.prefix &&
+          transport == other.transport;
 }

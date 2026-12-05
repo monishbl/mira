@@ -17,6 +17,7 @@ class MainActivity : FlutterActivity() {
     private var feedback: Feedback? = null
     private var speech: Speech? = null
     private var discovery: Discovery? = null
+    private var netWatch: NetWatch? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -188,6 +189,8 @@ class MainActivity : FlutterActivity() {
         feedback = Feedback(this, flutterEngine.dartExecutor.binaryMessenger)
         speech = Speech(this, flutterEngine.dartExecutor.binaryMessenger)
         discovery = Discovery(this, flutterEngine.dartExecutor.binaryMessenger) // PCs on this network (pairing screen)
+        netWatch?.stop()
+        netWatch = NetWatch(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // USB tethering / Wi-Fi / Ethernet for the link
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -247,6 +250,7 @@ class MainActivity : FlutterActivity() {
         feedback?.release()
         updater?.release()
         speech?.release()
+        netWatch?.stop()
         super.onDestroy()
     }
 }

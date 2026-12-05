@@ -7,6 +7,9 @@
          HTTP requests or loads network images, dictation is on-device only,
          and updates come from the PC over the link. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Which networks are up (Wi-Fi, Ethernet, USB tethering, mobile data),
+         so the link dials the PC only over local ones (normal, auto-granted) -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Stay connected to the PC while the screen is off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>

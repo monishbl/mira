@@ -332,6 +332,16 @@ impl Security {
         v.push(session);
     }
 
+    /// The live sessions of a device (hex key).
+    pub fn sessions_of(&self, key: &str) -> Vec<SessionHandle> {
+        unhex(key)
+            .and_then(|k| self.sessions.lock().unwrap().get(&k).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.is_closed())
+            .collect()
+    }
+
     pub fn is_connected(&self, key: &str) -> bool {
         unhex(key).is_some_and(|k| {
             self.sessions

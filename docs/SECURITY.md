@@ -127,6 +127,20 @@ unlocked PC.
   that isn't this device or the LAN (and, opt-in, the user's tailnet)
   before any socket or DNS lookup; no Dart code makes HTTP requests or
   loads network images; dictation is on-device; updates come from the PC.
+  With the phone's interfaces known (`NetWatch.kt`), a LAN address is
+  dialled only over Wi-Fi, Ethernet or the USB tether link, never when only
+  mobile data or a VPN would carry it (`mira_link::nearby::route`; a
+  carrier's private 10.x link is not the LAN). Tested:
+  `nearby::tests::lan_addresses_go_over_local_networks_only`,
+  `client::tests::lan_addresses_follow_the_interfaces`.
+- **USB tethering probe**: to find its PC on the tether link the phone
+  opens a TCP connection to port 7701 on each host of that subnet (a /24
+  at most, 400 ms each, all at once) and sends nothing on it. Only a host
+  that answers gets the WebSocket upgrade and Noise IK's first message,
+  which carries the phone's static key encrypted to the paired PC's key:
+  another host can't read it, can't complete the handshake and is skipped.
+  The probe never starts a pairing (no XX, no code); an unpaired PC found
+  this way is only listed on the connect screen.
   `INTERNET` is only needed for LAN/loopback sockets.
 - Exported components: `MainActivity` (launcher, USB accessory attach; it
   only opens an accessory Android already granted), `ScreenAdmin` (guarded

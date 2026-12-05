@@ -141,10 +141,22 @@ class Audio {
   );
 }
 
-/// How the phone reaches the PC. Only USB and the LAN: the phone never
-/// goes online, so there's no "remote" path (the Rust link refuses any
-/// address that isn't this device or the LAN).
-enum LinkPath { offline, usb, wifi }
+/// How the phone reaches the PC. Only USB (the accessory bridge or adb),
+/// USB tethering and the LAN (Wi-Fi, or Ethernet through an adapter): the
+/// phone never goes online, so there's no "remote" path (the Rust link
+/// refuses any address that isn't this device or the LAN, and anything
+/// only mobile data would carry).
+enum LinkPath { offline, usb, tether, wifi, ethernet }
+
+/// Android's USB tethering interfaces (rndis0, ncm0, usb0).
+bool isTetherIface(String name) => RegExp(r'^(rndis|ncm|usb)\d+$').hasMatch(name);
+
+/// Mobile data and VPN interfaces: never used for the PC (the link refuses
+/// them too; this is for what Settings shows).
+bool isCellularOrVpnIface(String name, String transport) =>
+    transport == 'cellular' ||
+    transport == 'vpn' ||
+    RegExp(r'^(rmnet|v4-|ccmni|pdp|seth|sipa|clat|wwan|r_rmnet|tun|ppp|ipsec|wg|tailscale)').hasMatch(name);
 
 /// A PC this phone has paired with (F5: one phone, several PCs).
 class PcEntry {
@@ -574,7 +586,17 @@ class DeckState extends ChangeNotifier {
 
   final Set<String> _artAsked = {};
   LinkPath path = LinkPath.offline;
-  bool usbUp = false, wifiUp = false;
+
+  /// Which paths are up: USB (accessory / adb), USB tethering, and the
+  /// LAN ([wifiUp]: Wi-Fi or Ethernet, see [lanVia]).
+  bool usbUp = false, wifiUp = false, tetherUp = false;
+
+  /// What the LAN path runs over: "wifi", "ethernet" or "" (unknown).
+  String lanVia = '';
+
+  /// USB tethering is on (the phone shares its network to the PC over the
+  /// cable): the link looks for the PC there.
+  bool tetherOn = false;
   String? host;
   List<String> lanUrls = [];
 
@@ -792,7 +814,7 @@ class DeckState extends ChangeNotifier {
         // off, so only the lock keeps the link's timers running). With no
         // PC at all, only on the charger.
         (pcDark.value && (path != LinkPath.offline || _charging)),
-    wifi: path == LinkPath.wifi || (wifiUp && !usbUp),
+    wifi: path == LinkPath.wifi || (wifiUp && lanVia != 'ethernet' && !usbUp && !tetherUp),
   );
   ({bool cpu, bool wifi})? _locksSent;
 
@@ -1375,6 +1397,7 @@ class DeckState extends ChangeNotifier {
     stackAutoRotate = _prefs!.getBool('stack_auto_rotate') ?? true;
     tailscale = _prefs!.getBool('tailscale') ?? false;
     link.setTailscale(enabled: tailscale);
+    if (pressSink == null) await _watchNet();
     // Device identity: generated once, kept in app-private storage.
     final p = _prefs!.getString('device_priv'), q = _prefs!.getString('device_pub');
     if (p == null || q == null) {
@@ -1482,21 +1505,119 @@ class DeckState extends ChangeNotifier {
     }
   }
 
-  /// Lists PCs on this network while the connect screen shows.
+  /// Lists PCs on this network while the connect screen shows, and those
+  /// on a USB tethering link (probed: they don't always answer mDNS there).
   Future<void> startDiscovery() async {
+    if (pressSink == null) unawaited(_scanTether());
     if (_discovering++ > 0) return;
     _discovery.setMethodCallHandler((call) async {
       final a = Map<String, dynamic>.from(call.arguments as Map);
       switch (call.method) {
         case 'found':
           final f = FoundPc.fromMap(a);
-          if (f != null) found[f.name] = f;
+          if (f != null) {
+            found[f.name] = f;
+            _learnAddress(f);
+          }
         case 'lost':
           found.remove(a['name']);
       }
       notifyListeners();
     });
     await _discovery.invokeMethod('start').catchError((_) => null);
+  }
+
+  /// A PC this phone paired with, found on the network (mDNS: its
+  /// fingerprint matches): its address is remembered and handed to the
+  /// link, which still needs Noise IK with the paired key to use it.
+  void _learnAddress(FoundPc f) {
+    final (status, e) = statusOf(f);
+    if (status != FoundStatus.paired || e == null || e.urls.contains(f.url)) return;
+    e.urls = [f.url, ...e.urls];
+    if (e.key == activePc) {
+      lanUrls = e.urls;
+      if (pressSink == null) link.addLanUrl(url: f.url);
+    }
+    _savePcs();
+  }
+
+  /// PCs answering on the USB tether link, for the connect screen. One
+  /// this phone paired with (its address came over the link) is listed
+  /// as paired; any other only offers pairing with a code, when tapped.
+  Future<void> _scanTether() async {
+    if (!tetherOn) return;
+    final List<String> addrs;
+    try {
+      addrs = await link.scanTether();
+    } catch (_) {
+      return;
+    }
+    if (_discovering == 0) return;
+    for (final a in addrs) {
+      final f = FoundPc('tether:$a', a, 7701, 'PC on USB tethering ($a)', '', '');
+      final mine = pcs.where((p) => p.urls.contains(f.url)).firstOrNull;
+      found[f.name] = mine == null ? f : FoundPc(f.name, a, 7701, mine.name, '', mine.fingerprint);
+    }
+    if (addrs.isNotEmpty) notifyListeners();
+  }
+
+  // ---- the phone's networks (USB tethering, Wi-Fi, Ethernet) ----
+
+  static const _net = MethodChannel('mira/net');
+  bool _netWatching = false;
+  String _netKey = '';
+  Timer? _netDiscovery;
+
+  /// Watches the phone's interfaces (Android network callbacks and the
+  /// tethering broadcast) and hands them to the link, which then rescans
+  /// at once: plugging in with USB tethering on, or an Ethernet adapter,
+  /// connects without anyone typing an address.
+  Future<void> _watchNet() async {
+    if (_netWatching) return;
+    _netWatching = true;
+    _net.setMethodCallHandler((call) async {
+      if (call.method == 'changed') onInterfaces(call.arguments);
+    });
+    final l = await _net.invokeMethod<List>('start').catchError((_) => null);
+    if (l != null) onInterfaces(l);
+  }
+
+  /// The interface list from Android ([{name, address, prefix, transport}]).
+  @visibleForTesting
+  void onInterfaces(Object? raw) {
+    final list = [
+      for (final m in (raw as List? ?? const []))
+        if (m is Map) Map<String, dynamic>.from(m),
+    ];
+    final usable = [
+      for (final m in list)
+        if (!isCellularOrVpnIface('${m['name'] ?? ''}', '${m['transport'] ?? ''}')) m,
+    ];
+    if (pressSink == null) {
+      link.setInterfaces(list: [
+        for (final m in list)
+          link.NetIface(
+            name: '${m['name'] ?? ''}',
+            address: '${m['address'] ?? ''}',
+            prefix: ((m['prefix'] as num?)?.toInt() ?? 0).clamp(0, 32),
+            transport: '${m['transport'] ?? ''}',
+          ),
+      ]);
+    }
+    final key = [for (final m in usable) '${m['name']}=${m['address']}/${m['prefix']}'].join(',');
+    if (key == _netKey) return;
+    _netKey = key;
+    tetherOn = usable.any((m) => isTetherIface('${m['name'] ?? ''}'));
+    notifyListeners();
+    // A network came or went: look for the paired PC's address with mDNS
+    // for a few seconds (the link also probes the tether link itself).
+    if (pcs.isNotEmpty && usable.isNotEmpty && pressSink == null && _netDiscovery == null) {
+      unawaited(startDiscovery());
+      _netDiscovery = Timer(const Duration(seconds: 12), () {
+        _netDiscovery = null;
+        unawaited(stopDiscovery());
+      });
+    }
   }
 
   Future<void> stopDiscovery() async {
@@ -1559,11 +1680,28 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  String get statusText => switch (path) {
-    LinkPath.usb => 'Connected to ${host ?? 'your PC'} over USB${wifiUp ? ' · Wi-Fi ready' : ''}',
-    LinkPath.wifi => 'Connected to ${host ?? 'your PC'} over Wi-Fi',
-    LinkPath.offline => 'Looking for your PC…',
+  String get statusText => path == LinkPath.offline
+      ? 'Looking for your PC…'
+      : 'Connected to ${host ?? 'your PC'} over ${linkPathName(path)}${standbyText(path, tetherUp: tetherUp, lanUp: wifiUp, lanVia: lanVia)}';
+
+  /// The path as people call it.
+  static String linkPathName(LinkPath p) => switch (p) {
+    LinkPath.usb => 'USB',
+    LinkPath.tether => 'USB tethering',
+    LinkPath.wifi => 'Wi-Fi',
+    LinkPath.ethernet => 'Ethernet',
+    LinkPath.offline => '',
   };
+
+  /// " · Wi-Fi ready": the next path waiting behind a cable.
+  static String standbyText(LinkPath p, {required bool tetherUp, required bool lanUp, required String lanVia}) {
+    final lan = lanVia == 'ethernet' ? 'Ethernet' : 'Wi-Fi';
+    return switch (p) {
+      LinkPath.usb when tetherUp => ' · tethering ready',
+      LinkPath.usb || LinkPath.tether when lanUp => ' · $lan ready',
+      _ => '',
+    };
+  }
 
   Future<void> setStayConnected(bool on) async {
     stayConnected = on;
@@ -1601,13 +1739,16 @@ class DeckState extends ChangeNotifier {
 
   void _onEvent(link.LinkEvent ev) {
     switch (ev) {
-      case link.LinkEvent_Status(:final active, :final usb, :final lan, host: final h):
+      case link.LinkEvent_Status(:final active, :final usb, :final lan, :final tether, lanVia: final via, host: final h):
+        lanVia = via;
         path = switch (active) {
           'usb' => LinkPath.usb,
-          'lan' => LinkPath.wifi,
+          'tether' => LinkPath.tether,
+          'lan' => via == 'ethernet' ? LinkPath.ethernet : LinkPath.wifi,
           _ => LinkPath.offline,
         };
         usbUp = usb;
+        tetherUp = tether;
         wifiUp = lan;
         host = h ?? host;
         pcSleep.link(path != LinkPath.offline, sleepClock());
@@ -1728,7 +1869,7 @@ class DeckState extends ChangeNotifier {
         // (the link layer dials it only with remote over Tailscale on).
         final urls = [
           for (final u in body['lan_urls'] as List)
-            if (path == LinkPath.usb || !isTailnetUrl(u as String)) u as String,
+            if (path == LinkPath.usb || path == LinkPath.tether || !isTailnetUrl(u as String)) u as String,
         ];
         if (urls.isNotEmpty) lanUrls = [...urls, ...lanUrls.where((u) => !urls.contains(u))];
         if (activePc != null) {

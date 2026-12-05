@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -876997763;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -411784115;
 
 // Section: executor
 
@@ -569,6 +569,41 @@ fn wire__crate__api__client__retry_pairing_impl(
         },
     )
 }
+fn wire__crate__api__client__scan_tether_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "scan_tether",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, ()>(
+                    (move || async move {
+                        let output_ok = Ok::<_, ()>(crate::api::client::scan_tether().await)?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__client__send_media_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -627,6 +662,38 @@ fn wire__crate__api__client__send_message_impl(
             deserializer.end();
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>(crate::api::client::send_message(api_json))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__set_interfaces_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_interfaces",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_list = <Vec<crate::api::client::NetIface>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::set_interfaces(api_list);
+                })?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -960,11 +1027,15 @@ impl SseDecode for crate::api::client::LinkEvent {
                 let mut var_usb = <bool>::sse_decode(deserializer);
                 let mut var_lan = <bool>::sse_decode(deserializer);
                 let mut var_host = <Option<String>>::sse_decode(deserializer);
+                let mut var_tether = <bool>::sse_decode(deserializer);
+                let mut var_lanVia = <String>::sse_decode(deserializer);
                 return crate::api::client::LinkEvent::Status {
                     active: var_active,
                     usb: var_usb,
                     lan: var_lan,
                     host: var_host,
+                    tether: var_tether,
+                    lan_via: var_lanVia,
                 };
             }
             1 => {
@@ -1037,6 +1108,18 @@ impl SseDecode for Vec<String> {
     }
 }
 
+impl SseDecode for Vec<crate::api::client::NetIface> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::client::NetIface>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1046,6 +1129,22 @@ impl SseDecode for Vec<u8> {
             ans_.push(<u8>::sse_decode(deserializer));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for crate::api::client::NetIface {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_address = <String>::sse_decode(deserializer);
+        let mut var_prefix = <u8>::sse_decode(deserializer);
+        let mut var_transport = <String>::sse_decode(deserializer);
+        return crate::api::client::NetIface {
+            name: var_name,
+            address: var_address,
+            prefix: var_prefix,
+            transport: var_transport,
+        };
     }
 }
 
@@ -1110,8 +1209,9 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         5 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
         10 => wire__crate__api__client__pair_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__client__scan_tether_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1138,13 +1238,14 @@ fn pde_ffi_dispatcher_sync_impl(
         14 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
         15 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
         16 => wire__crate__api__client__retry_pairing_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__client__send_media_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__client__send_message_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__client__set_tailscale_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__client__send_media_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__client__send_message_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__client__set_interfaces_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__client__set_tailscale_impl(ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1191,12 +1292,16 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::LinkEvent {
                 usb,
                 lan,
                 host,
+                tether,
+                lan_via,
             } => [
                 0.into_dart(),
                 active.into_into_dart().into_dart(),
                 usb.into_into_dart().into_dart(),
                 lan.into_into_dart().into_dart(),
                 host.into_into_dart().into_dart(),
+                tether.into_into_dart().into_dart(),
+                lan_via.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::client::LinkEvent::Message { json } => {
@@ -1252,6 +1357,26 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::client::LinkEvent>
     for crate::api::client::LinkEvent
 {
     fn into_into_dart(self) -> crate::api::client::LinkEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::client::NetIface {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.address.into_into_dart().into_dart(),
+            self.prefix.into_into_dart().into_dart(),
+            self.transport.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::client::NetIface {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::client::NetIface>
+    for crate::api::client::NetIface
+{
+    fn into_into_dart(self) -> crate::api::client::NetIface {
         self
     }
 }
@@ -1327,12 +1452,16 @@ impl SseEncode for crate::api::client::LinkEvent {
                 usb,
                 lan,
                 host,
+                tether,
+                lan_via,
             } => {
                 <i32>::sse_encode(0, serializer);
                 <Option<String>>::sse_encode(active, serializer);
                 <bool>::sse_encode(usb, serializer);
                 <bool>::sse_encode(lan, serializer);
                 <Option<String>>::sse_encode(host, serializer);
+                <bool>::sse_encode(tether, serializer);
+                <String>::sse_encode(lan_via, serializer);
             }
             crate::api::client::LinkEvent::Message { json } => {
                 <i32>::sse_encode(1, serializer);
@@ -1393,6 +1522,16 @@ impl SseEncode for Vec<String> {
     }
 }
 
+impl SseEncode for Vec<crate::api::client::NetIface> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::client::NetIface>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -1400,6 +1539,16 @@ impl SseEncode for Vec<u8> {
         for item in self {
             <u8>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::api::client::NetIface {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.address, serializer);
+        <u8>::sse_encode(self.prefix, serializer);
+        <String>::sse_encode(self.transport, serializer);
     }
 }
 
