@@ -1,9 +1,15 @@
-//! Device trust (M6): the PC's identity key, paired devices, pairing codes.
+//! Device trust (M6): the PC's identity key, paired devices, pairing.
 //!
-//! * USB (loopback) sessions may register their key: plugging in already
-//!   required authorising the PC on the phone (adb).
-//! * Wi-Fi/remote paths must authenticate with a trusted key (Noise IK), or
-//!   pair with a one-time code shown in the admin panel (Noise XXpsk3).
+//! Nothing pairs silently, over USB or Wi-Fi:
+//! * Known devices authenticate with their trusted key (Noise IK).
+//! * An unknown device runs Noise XX; both ends derive a 6-digit code (see
+//!   `mira_link::secure`). The phone shows it; its session waits here as a
+//!   [pending request](Security::request_pairing) with no capabilities
+//!   until the PC's user types the code (admin panel, tray, `mirad pair`).
+//!   Three wrong codes reject it, it expires after two minutes, and each
+//!   source may open only a few requests a minute.
+//! * Legacy: apps before 1.13 pair with a code the admin panel shows
+//!   (Noise XXpsk3), only while the PC's user has that window open.
 
 use anyhow::{Context, Result};
 use mira_link::SessionHandle;
@@ -16,7 +22,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::info;
 
 const PAIR_TTL: Duration = Duration::from_secs(120);
-const PAIR_ATTEMPTS: u32 = 5;
+const PAIR_ATTEMPTS: u32 = 3;
+/// A pending request (phone shows the code) lives this long.
+pub const REQUEST_TTL: Duration = Duration::from_secs(120);
+/// Wrong codes typed for one request before it is rejected.
+pub const REQUEST_TRIES: u32 = 3;
+/// New requests per source (an IP address, or USB) per minute.
+const REQUESTS_PER_MINUTE: usize = 3;
+/// Requests waiting at once (all sources).
+const MAX_PENDING: usize = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Device {
@@ -40,11 +54,95 @@ struct Pairing {
     attempts: u32,
 }
 
+/// How a pending pairing ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairOutcome {
+    Accepted,
+    Rejected(String),
+}
+
+/// A device waiting for its code to be typed on the PC (as the admin panel
+/// sees it: never the code itself).
+#[derive(Serialize, Clone, Debug)]
+pub struct PairRequest {
+    pub id: u64,
+    pub name: String,
+    /// "usb" or "wifi".
+    pub path: String,
+    /// The source address ("USB" for the cable).
+    pub addr: String,
+    /// The device key's fingerprint (`mira_link::secure::fingerprint`).
+    pub fingerprint: String,
+    pub expires_in: u64,
+    pub tries_left: u32,
+}
+
+struct Pending {
+    id: u64,
+    key: Key,
+    code: String,
+    name: String,
+    path: String,
+    addr: String,
+    expires: Instant,
+    wrong: u32,
+    done: tokio::sync::watch::Sender<Option<PairOutcome>>,
+}
+
+impl Pending {
+    fn finish(&self, o: PairOutcome) {
+        self.done.send_replace(Some(o));
+    }
+}
+
+/// Why typing a code didn't pair anything.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfirmError {
+    /// No such (live) request.
+    NoRequest,
+    /// Wrong code; `tries_left` for that request (0: it was rejected).
+    Wrong { tries_left: u32 },
+}
+
+impl std::fmt::Display for ConfirmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfirmError::NoRequest => write!(f, "no phone is waiting to pair (or it timed out)"),
+            ConfirmError::Wrong { tries_left: 0 } => {
+                write!(f, "wrong code: request rejected, start again on the phone")
+            }
+            ConfirmError::Wrong { tries_left } => write!(f, "wrong code ({tries_left} tries left)"),
+        }
+    }
+}
+
+/// Compares secrets without an early exit on the first difference.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// "123 456", "123-456" -> "123456".
+fn digits(code: &str) -> String {
+    code.chars().filter(char::is_ascii_digit).collect()
+}
+
 pub struct Security {
     pub identity: Identity,
     dir: PathBuf,
     devices: Mutex<Vec<Device>>,
     pairing: Mutex<Option<Pairing>>,
+    pending: Mutex<Vec<Pending>>,
+    /// When each source last opened requests (rate limit).
+    recent: Mutex<HashMap<String, Vec<Instant>>>,
+    next_id: std::sync::atomic::AtomicU64,
+    /// Bumped when the pending list changes (admin panel, tray).
+    pub pending_changed: tokio::sync::watch::Sender<u64>,
+    /// Where each unverified key's path came from ("usb"/"wifi", address),
+    /// noted by the link handler for the pairing request.
+    sources: Mutex<HashMap<Key, (String, String)>>,
     /// Live sessions per device key, so revoking cuts them off.
     sessions: Mutex<HashMap<Key, Vec<SessionHandle>>>,
 }
@@ -116,6 +214,11 @@ impl Security {
             dir: dir.to_path_buf(),
             devices: Mutex::new(devices),
             pairing: Mutex::new(None),
+            pending: Mutex::new(Vec::new()),
+            recent: Mutex::new(HashMap::new()),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            pending_changed: tokio::sync::watch::Sender::new(0),
+            sources: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
         })
     }
@@ -214,7 +317,197 @@ impl Security {
         })
     }
 
-    // ---- pairing codes ------------------------------------------------------------
+    // ---- pairing requests (code shown on the phone) ---------------------------------
+
+    fn bump(&self) {
+        self.pending_changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Drops expired requests and those whose session went away.
+    fn prune(&self, p: &mut Vec<Pending>) {
+        let now = Instant::now();
+        let before = p.len();
+        p.retain(|x| {
+            let live = now < x.expires && !x.done.is_closed();
+            if !live {
+                x.finish(PairOutcome::Rejected("The pairing request timed out".into()));
+            }
+            live
+        });
+        if p.len() != before {
+            self.bump();
+        }
+    }
+
+    /// Remembers where an unverified key connected from.
+    pub fn note_source(&self, key: Key, path: &str, addr: &str) {
+        let mut m = self.sources.lock().unwrap();
+        if m.len() > 64 {
+            m.clear();
+        }
+        m.insert(key, (path.to_string(), addr.to_string()));
+    }
+
+    pub fn source_of(&self, key: &Key) -> (String, String) {
+        self.sources
+            .lock()
+            .unwrap()
+            .remove(key)
+            .unwrap_or_else(|| ("usb".into(), "USB".into()))
+    }
+
+    /// An unknown device (key `key`, code `sas` from its handshake) asks to
+    /// pair. Returns the request id and a watch that ends with the outcome.
+    /// Refused when its source opened too many requests in the last minute
+    /// or too many are waiting.
+    pub fn request_pairing(
+        &self,
+        key: Key,
+        sas: u32,
+        path: &str,
+        addr: &str,
+    ) -> Result<(u64, tokio::sync::watch::Receiver<Option<PairOutcome>>), String> {
+        {
+            let mut recent = self.recent.lock().unwrap();
+            let now = Instant::now();
+            recent.retain(|_, v| {
+                v.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                !v.is_empty()
+            });
+            let v = recent.entry(addr.to_string()).or_default();
+            if v.len() >= REQUESTS_PER_MINUTE {
+                return Err("Too many pairing attempts. Wait a minute and try again.".into());
+            }
+            v.push(now);
+        }
+        let mut p = self.pending.lock().unwrap();
+        self.prune(&mut p);
+        // The same device asking again (a new code) replaces its old request.
+        p.retain(|x| {
+            let same = x.key == key;
+            if same {
+                x.finish(PairOutcome::Rejected("Replaced by a newer request".into()));
+            }
+            !same
+        });
+        if p.len() >= MAX_PENDING {
+            return Err("Too many phones are waiting to pair. Try again later.".into());
+        }
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        info!(id, path, addr, "pairing requested");
+        p.push(Pending {
+            id,
+            key,
+            code: format!("{sas:06}"),
+            name: "New device".into(),
+            path: path.to_string(),
+            addr: addr.to_string(),
+            expires: Instant::now() + REQUEST_TTL,
+            wrong: 0,
+            done: tx,
+        });
+        drop(p);
+        self.bump();
+        Ok((id, rx))
+    }
+
+    /// The device's name, once its Hello says it.
+    pub fn name_request(&self, id: u64, name: &str) {
+        let mut p = self.pending.lock().unwrap();
+        if let Some(x) = p.iter_mut().find(|x| x.id == id) {
+            x.name = name.chars().take(64).collect();
+        }
+        drop(p);
+        self.bump();
+    }
+
+    pub fn pair_requests(&self) -> Vec<PairRequest> {
+        let mut p = self.pending.lock().unwrap();
+        self.prune(&mut p);
+        let now = Instant::now();
+        p.iter()
+            .map(|x| PairRequest {
+                id: x.id,
+                name: x.name.clone(),
+                path: x.path.clone(),
+                addr: x.addr.clone(),
+                fingerprint: mira_link::secure::fingerprint(&x.key),
+                expires_in: x.expires.saturating_duration_since(now).as_secs(),
+                tries_left: REQUEST_TRIES - x.wrong,
+            })
+            .collect()
+    }
+
+    /// The PC's user typed `code` for request `id` (None: whichever is
+    /// waiting, as `mirad pair <code>` does). A match trusts the device and
+    /// tells its session; returns the device's name. A wrong code counts
+    /// against the request (against every waiting one when `id` is None),
+    /// and the third rejects it.
+    pub fn confirm_pairing(&self, id: Option<u64>, code: &str) -> Result<String, ConfirmError> {
+        let code = digits(code);
+        let mut p = self.pending.lock().unwrap();
+        self.prune(&mut p);
+        let candidates: Vec<usize> = (0..p.len())
+            .filter(|&i| id.is_none_or(|id| p[i].id == id))
+            .collect();
+        if candidates.is_empty() {
+            return Err(ConfirmError::NoRequest);
+        }
+        // Compare against every candidate (constant time each), then act.
+        let hits: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|&i| ct_eq(p[i].code.as_bytes(), code.as_bytes()))
+            .collect();
+        if let Some(&i) = hits.first() {
+            let x = p.remove(i);
+            drop(p);
+            self.trust(&x.key, &x.name);
+            x.finish(PairOutcome::Accepted);
+            self.bump();
+            return Ok(x.name);
+        }
+        let mut left = REQUEST_TRIES;
+        for &i in &candidates {
+            p[i].wrong += 1;
+            left = left.min(REQUEST_TRIES.saturating_sub(p[i].wrong));
+        }
+        p.retain(|x| {
+            let over = x.wrong >= REQUEST_TRIES;
+            if over {
+                info!(id = x.id, "pairing rejected after too many wrong codes");
+                x.finish(PairOutcome::Rejected(
+                    "The code was typed wrong on the PC too many times".into(),
+                ));
+            }
+            !over
+        });
+        drop(p);
+        self.bump();
+        Err(ConfirmError::Wrong { tries_left: left })
+    }
+
+    /// The PC's user declined, or the phone cancelled.
+    pub fn reject_pairing(&self, id: u64, reason: &str) -> bool {
+        let mut p = self.pending.lock().unwrap();
+        let before = p.len();
+        p.retain(|x| {
+            let hit = x.id == id;
+            if hit {
+                x.finish(PairOutcome::Rejected(reason.into()));
+            }
+            !hit
+        });
+        let removed = p.len() != before;
+        drop(p);
+        if removed {
+            self.bump();
+        }
+        removed
+    }
+
+    // ---- legacy pairing codes (shown by the PC, typed on an old app) -------------
 
     /// Opens a pairing window and returns the code.
     pub fn start_pairing(&self) -> (String, u64) {
@@ -292,6 +585,94 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mira-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn right_code_trusts_the_device_and_tells_the_session() {
+        let dir = temp("req-ok");
+        let s = Security::load(&dir).unwrap();
+        let k = Identity::generate().public;
+        let (id, rx) = s.request_pairing(k, 42, "usb", "USB").unwrap();
+        s.name_request(id, "Pixel");
+        assert_eq!(s.pair_requests()[0].name, "Pixel");
+        assert!(!s.is_trusted(&k), "nothing is trusted before the code");
+        assert_eq!(s.confirm_pairing(Some(id), "000 042"), Ok("Pixel".into()));
+        assert!(s.is_trusted(&k));
+        assert_eq!(*rx.borrow(), Some(PairOutcome::Accepted));
+        assert!(s.pair_requests().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn three_wrong_codes_reject() {
+        let dir = temp("req-wrong");
+        let s = Security::load(&dir).unwrap();
+        let k = Identity::generate().public;
+        let (id, rx) = s.request_pairing(k, 123456, "wifi", "192.168.1.9").unwrap();
+        assert_eq!(s.confirm_pairing(Some(id), "111111"), Err(ConfirmError::Wrong { tries_left: 2 }));
+        assert_eq!(s.confirm_pairing(None, "222222"), Err(ConfirmError::Wrong { tries_left: 1 }));
+        assert_eq!(s.confirm_pairing(Some(id), "333333"), Err(ConfirmError::Wrong { tries_left: 0 }));
+        assert!(matches!(*rx.borrow(), Some(PairOutcome::Rejected(_))));
+        // The right code is too late now.
+        assert_eq!(s.confirm_pairing(Some(id), "123456"), Err(ConfirmError::NoRequest));
+        assert!(!s.is_trusted(&k));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn requests_expire() {
+        let dir = temp("req-expire");
+        let s = Security::load(&dir).unwrap();
+        let k = Identity::generate().public;
+        let (id, rx) = s.request_pairing(k, 7, "usb", "USB").unwrap();
+        s.pending.lock().unwrap()[0].expires = Instant::now() - Duration::from_secs(1);
+        assert!(s.pair_requests().is_empty());
+        assert!(matches!(*rx.borrow(), Some(PairOutcome::Rejected(_))));
+        assert_eq!(s.confirm_pairing(Some(id), "000007"), Err(ConfirmError::NoRequest));
+        assert!(!s.is_trusted(&k));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn requests_are_rate_limited_and_capped() {
+        let dir = temp("req-rate");
+        let s = Security::load(&dir).unwrap();
+        let mut keep = vec![];
+        for _ in 0..REQUESTS_PER_MINUTE {
+            keep.push(s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.5").unwrap());
+        }
+        assert!(
+            s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.5").is_err(),
+            "per source"
+        );
+        // Other sources still may, up to the cap on waiting requests.
+        keep.push(s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.6").unwrap());
+        assert_eq!(s.pair_requests().len(), MAX_PENDING);
+        assert!(s.request_pairing(Identity::generate().public, 1, "usb", "USB").is_err(), "cap");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_closed_session_drops_its_request() {
+        let dir = temp("req-gone");
+        let s = Security::load(&dir).unwrap();
+        let (_, rx) = s.request_pairing(Identity::generate().public, 1, "usb", "USB").unwrap();
+        drop(rx);
+        assert!(s.pair_requests().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn constant_time_compare() {
+        assert!(ct_eq(b"123456", b"123456"));
+        assert!(!ct_eq(b"123456", b"123457"));
+        assert!(!ct_eq(b"12345", b"123456"));
     }
 
     #[test]

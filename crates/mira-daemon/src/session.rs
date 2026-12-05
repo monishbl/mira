@@ -15,6 +15,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         kind,
         peer,
     } = acc;
+    // Nothing below (state, layout, actions, media, input) until the
+    // device is trusted: an unknown one only gets the pairing exchange.
+    let Some(peer) = crate::pairing::admit(&hub.security, &hub.apk, &session, &mut events, peer).await else {
+        return;
+    };
     if let Some(k) = peer.key() {
         hub.security.bind_session(k, session.clone());
         hub.security.seen(&k);
@@ -669,16 +674,12 @@ async fn handle<F, Fut>(
                 send(ServerMsg::AiDetail(d)).await;
             }
         }
-        ClientMsg::RegisterDevice { pubkey, name } => {
-            // Only USB (loopback) sessions may vouch for a key.
-            match (peer, <[u8; 32]>::try_from(pubkey.as_slice())) {
-                (mira_link::secure::Peer::Local, Ok(k)) => {
-                    hub.security.trust(&k, &name);
-                    hub.security.bind_session(k, media.session.clone());
-                }
-                _ => warn!("device registration refused (not over USB)"),
-            }
-        }
+        // Apps before 1.13 vouched for their key over plain USB. Nothing
+        // pairs silently now: keys are trusted only through the code typed
+        // on the PC (see crate::pairing).
+        ClientMsg::RegisterDevice { .. } => warn!("device registration refused (pair with the code instead)"),
+        // Already paired: nothing to cancel.
+        ClientMsg::PairCancel => {}
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {

@@ -60,8 +60,8 @@ async fn fetch(http: &crate::net::Net, url: &str) -> Result<Vec<u8>> {
         let path = file_path(url).ok_or_else(|| anyhow!("{url} isn't a file on this PC"))?;
         return std::fs::read(&path).with_context(|| format!("reading {}", path.display()));
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        bail!("update URLs must be https://, http:// or file://");
+    if !(url.starts_with("https://") || plain_http_ok(url)) {
+        bail!("update URLs must be https:// or file:// (http:// only on this PC)");
     }
     let r = http
         .get(url)
@@ -70,6 +70,22 @@ async fn fetch(http: &crate::net::Net, url: &str) -> Result<Vec<u8>> {
         .await?
         .error_for_status()?;
     Ok(r.bytes().await?.to_vec())
+}
+
+/// Plain http only to this PC: the manifest carries the checksums, so
+/// anyone on the path of an http download (another machine on the Wi-Fi)
+/// could swap both the binary and its checksum.
+fn plain_http_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    let host = if let Some(v6) = host.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        host.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The local file a `file://` URL names. On Windows that's
@@ -181,8 +197,10 @@ pub async fn update_phones(hub: &crate::hub::Hub, m: &Manifest) -> Result<Vec<St
         .as_ref()
         .ok_or_else(|| anyhow!("this release has no Android app"))?;
     let bytes = download_verified(&hub.http, a).await?;
-    let apk = std::env::temp_dir().join(format!("mira-{}.apk", m.version));
-    std::fs::write(&apk, &bytes)?;
+    // In Mira's own folder, not the shared temp dir: another user there
+    // could pre-create (or swap) the file before adb installs it.
+    let apk = hub.config_path.with_file_name("phone-update.apk");
+    crate::config::write_private(&apk, &bytes)?;
     hub.apk.send_replace(Some(std::sync::Arc::new(Apk {
         version: m.version.clone(),
         sha256: a.sha256.to_ascii_lowercase(),
@@ -242,6 +260,17 @@ pub async fn install_apk(apk: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_only_on_this_pc() {
+        assert!(plain_http_ok("http://127.0.0.1:8000/latest.json"));
+        assert!(plain_http_ok("http://localhost/x"));
+        assert!(plain_http_ok("http://[::1]:9/x"));
+        assert!(!plain_http_ok("http://192.168.1.2/latest.json"));
+        assert!(!plain_http_ok("http://127.0.0.1.evil.example/x"));
+        assert!(!plain_http_ok("http://localhost@evil.example/x"));
+        assert!(!plain_http_ok("https://example.com/x"));
+    }
 
     #[test]
     fn versions() {

@@ -12,6 +12,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'background.dart';
 import 'media.dart';
+import 'pairing.dart';
 import 'pc_sleep.dart';
 import 'screen_timeout.dart';
 import 'debug_borders.dart';
@@ -151,6 +152,13 @@ class PcEntry {
   final String key; // base64 public key
   String name;
   List<String> urls;
+
+  /// The key's fingerprint, as the PC advertises it on the network.
+  String get fingerprint => _fps[key] ??= fingerprintOf(base64Decode(key));
+  static final _fps = <String, String>{};
+
+  /// The link's fingerprint function (tests swap it: no native library).
+  static String Function(Uint8List key) fingerprintOf = (k) => link.keyFingerprint(key: k);
   Map<String, dynamic> toJson() => {'key': key, 'name': name, 'urls': urls};
   factory PcEntry.fromJson(Map<String, dynamic> j) =>
       PcEntry(j['key'], j['name'] ?? 'PC', [for (final u in (j['urls'] as List? ?? const [])) u as String]);
@@ -573,6 +581,29 @@ class DeckState extends ChangeNotifier {
   /// Known PCs and the one we connect to.
   List<PcEntry> pcs = [];
   String? activePc;
+
+  // ---- pairing (code shown here, typed on the PC) ----
+
+  /// A pairing waiting for the PC's user, or one that just failed
+  /// ([pairFailed]): the pairing panel shows it.
+  PairingInfo? pairing;
+  String? pairFailed;
+
+  /// "Paired with …", shown briefly after success.
+  String? pairedWith;
+
+  /// No new pairing starts by itself (after a failure or cancel) until
+  /// [retryPairing].
+  bool pairBlocked = false;
+
+  /// Pairing over Wi-Fi with this PC (picked from the network list or typed).
+  String? _pairUrl;
+  bool _pairDismissed = false;
+
+  /// PCs running Mira on this network, by service name (mDNS).
+  final Map<String, FoundPc> found = {};
+  static const _discovery = MethodChannel('mira/discovery');
+  int _discovering = 0; // screens listing PCs right now
   String deviceName = 'Phone';
 
   List<CatalogEntry> catalog = [];
@@ -1370,10 +1401,102 @@ class DeckState extends ChangeNotifier {
             form: form,
             devicePrivate: _devPriv!,
             devicePublic: _devPub!,
-            pcKey: pcKey,
+            // Pairing with a picked PC: no key yet, its address only.
+            pcKey: _pairUrl == null ? pcKey : null,
+            pairUrl: _pairUrl,
           ),
         )
         .listen(_onEvent);
+  }
+
+  // ---- pairing ----
+
+  /// Pairs with a PC on this network (or a typed address): the phone shows
+  /// a code, the PC's user types it. Never trusts a PC by itself.
+  Future<void> pairWith(String address) async {
+    _pairUrl = address.contains('://') ? address : 'ws://$address:7701/link';
+    pairing = null;
+    pairFailed = null;
+    pairBlocked = false;
+    _pairDismissed = false;
+    notifyListeners();
+    await start(screenW: _screenW, screenH: _screenH, form: form);
+  }
+
+  /// Connects to a PC found on the network that this phone is paired with
+  /// (Noise IK with the key it remembered; a PC with another key can't
+  /// answer).
+  Future<void> connectFound(FoundPc f, PcEntry e) async {
+    e.urls = [f.url, ...e.urls.where((u) => u != f.url)];
+    _savePcs();
+    await switchPc(e.key);
+  }
+
+  /// Is [f] a PC this phone is paired with, one that changed its key, or new?
+  (FoundStatus, PcEntry?) statusOf(FoundPc f) {
+    final same = pcs.where((p) => f.fp.isNotEmpty && p.fingerprint == f.fp).firstOrNull;
+    if (same != null) return (FoundStatus.paired, same);
+    final named = pcs.where((p) => p.name.toLowerCase() == f.host.toLowerCase()).firstOrNull;
+    if (named != null) return (FoundStatus.changed, named);
+    return (FoundStatus.unpaired, null);
+  }
+
+  void cancelPairing() {
+    link.cancelPairing();
+    _pairDismissed = true;
+    pairBlocked = true;
+    _endPairing();
+  }
+
+  /// "Try again": over Wi-Fi redial the picked PC, over USB the link
+  /// starts a new pairing by itself once allowed.
+  Future<void> retryPairing() async {
+    pairFailed = null;
+    pairing = null;
+    pairBlocked = false;
+    _pairDismissed = false;
+    link.retryPairing();
+    notifyListeners();
+    if (_pairUrl != null) await start(screenW: _screenW, screenH: _screenH, form: form);
+  }
+
+  /// Closes the pairing panel (after a failure, or giving up).
+  void dismissPairing() {
+    _pairDismissed = true;
+    _endPairing();
+  }
+
+  void _endPairing() {
+    pairing = null;
+    pairFailed = null;
+    notifyListeners();
+    if (_pairUrl != null) {
+      _pairUrl = null;
+      unawaited(start(screenW: _screenW, screenH: _screenH, form: form)); // back to the paired PC
+    }
+  }
+
+  /// Lists PCs on this network while the connect screen shows.
+  Future<void> startDiscovery() async {
+    if (_discovering++ > 0) return;
+    _discovery.setMethodCallHandler((call) async {
+      final a = Map<String, dynamic>.from(call.arguments as Map);
+      switch (call.method) {
+        case 'found':
+          final f = FoundPc.fromMap(a);
+          if (f != null) found[f.name] = f;
+        case 'lost':
+          found.remove(a['name']);
+      }
+      notifyListeners();
+    });
+    await _discovery.invokeMethod('start').catchError((_) => null);
+  }
+
+  Future<void> stopDiscovery() async {
+    if (_discovering == 0 || --_discovering > 0) return;
+    found.clear();
+    await _discovery.invokeMethod('stop').catchError((_) => null);
   }
 
   void _loadPcs() {
@@ -1444,7 +1567,7 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Wi-Fi-only setup: pair with the code from the PC's admin panel.
+  /// Older PCs (before 1.13): pair with the code from the PC's admin panel.
   Future<String?> pairWithCode(String address, String code) async {
     try {
       final key = await link.pair(
@@ -1507,15 +1630,49 @@ class DeckState extends ChangeNotifier {
         nowPlaying = null;
         phoneMedia.onReset();
       case link.LinkEvent_PcKey(:final key):
-        // Whichever PC we reached (e.g. the one the USB cable is in) becomes active.
+        // Whichever paired PC we reached (e.g. the one the USB cable is in)
+        // becomes active. The link only reports a key this phone paired with.
         final k64 = base64Encode(key);
         pcKey = key;
         if (activePc != k64) {
           activePc = k64;
           lanUrls = _pcFor(k64).urls;
         }
-        _pcFor(k64);
+        final e = _pcFor(k64);
+        if (_pairUrl != null && !e.urls.contains(_pairUrl)) {
+          e.urls = [_pairUrl!, ...e.urls];
+          lanUrls = e.urls;
+        }
         _savePcs();
+      case link.LinkEvent_Pairing(:final code, host: final h, :final os, :final fingerprint, path: final p, :final expiresIn):
+        _pairDismissed = false;
+        pairFailed = null;
+        pairing = PairingInfo(code, h, os, fingerprint, p, DateTime.now().add(Duration(seconds: expiresIn)));
+      case link.LinkEvent_PairResult(:final ok, :final reason):
+        final was = pairing;
+        if (ok) {
+          pairedWith = was?.host ?? host;
+          pairing = null;
+          pairFailed = null;
+          if (was != null) {
+            final e = activePc == null ? null : _pcFor(activePc!);
+            if (e != null && (e.name == 'PC' || e.name.isEmpty)) e.name = was.host;
+            _savePcs();
+          }
+          _pairUrl = null; // paired: from now on it's an ordinary known PC
+          unawaited(Future.delayed(const Duration(seconds: 3), () {
+            pairedWith = null;
+            notifyListeners();
+          }));
+        } else {
+          pairBlocked = true;
+          if (_pairDismissed) {
+            pairing = null;
+          } else {
+            pairFailed = reason.isEmpty ? 'Pairing failed' : reason;
+            pairing ??= was;
+          }
+        }
       case link.LinkEvent_Media(:final stream, :final bytes):
         phoneMedia.onDatagram(stream, bytes);
         return; // high rate; no rebuild needed

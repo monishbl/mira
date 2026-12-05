@@ -36,7 +36,13 @@
          for the PC, the user's own put back after ("Modify system settings",
          granted by the user in Android's settings) -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+    <!-- No backups: the app's data holds this phone's private link key and
+         the PCs it trusts; a copy in a cloud backup or on another phone
+         would let that phone act as this one. -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Mira"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

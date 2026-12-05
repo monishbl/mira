@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private var updater: Updater? = null
     private var feedback: Feedback? = null
     private var speech: Speech? = null
+    private var discovery: Discovery? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,6 +176,7 @@ class MainActivity : FlutterActivity() {
         updater = Updater(this, flutterEngine.dartExecutor.binaryMessenger)
         feedback = Feedback(this, flutterEngine.dartExecutor.binaryMessenger)
         speech = Speech(this, flutterEngine.dartExecutor.binaryMessenger)
+        discovery = Discovery(this, flutterEngine.dartExecutor.binaryMessenger) // PCs on this network (pairing screen)
         UsbLink.attached(this, accessoryOf(intent))
     }
 

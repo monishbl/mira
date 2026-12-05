@@ -5,7 +5,22 @@
 //! * **Known** (`Noise_IK_25519_ChaChaPoly_BLAKE2s`): the phone knows the
 //!   PC's static key; the PC only accepts phones whose key it trusts.
 //! * **Pair** (`Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`): both sides prove
-//!   they know a short one-time code and learn each other's static key.
+//!   they know a short one-time code shown by the PC and learn each other's
+//!   static key. Legacy (apps before 1.13); only while the admin panel has
+//!   "pair an older app" open.
+//! * **Sas** (`Noise_XX_25519_ChaChaPoly_BLAKE2s` + commit/reveal): an
+//!   unknown device. Both static keys are exchanged, and both sides derive
+//!   the same 6-digit short authentication string (SAS). The phone shows
+//!   it; the PC's user types it into the PC. A man in the middle runs two
+//!   handshakes and gets two unrelated codes. The initiator commits to its
+//!   nonce and static key in message 1 and reveals them in message 3, so
+//!   neither side (nor a MITM playing either role) can grind its keys or
+//!   nonces until the two codes collide: the code is uniformly random to
+//!   whoever chose last. The path always comes back as
+//!   [`Peer::Unverified`], even for a key the PC trusts: a phone dials XX
+//!   only when it doesn't know (or couldn't reach) this PC's key, and it
+//!   adopts the PC's key only once the PC's user confirmed the code. The
+//!   application gives an unverified path no capabilities until then.
 //!
 //! The first message on a path is `b"M1"` + a mode byte + the first Noise
 //! handshake message. Afterwards each transport message is a flag byte
@@ -24,6 +39,7 @@ pub type Key = [u8; 32];
 
 const IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 const XXPSK: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
+const XX: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Plaintext per Noise message (65535 minus the 16-byte tag, rounded down).
 const CHUNK: usize = 60_000;
@@ -31,6 +47,14 @@ const CHUNK: usize = 60_000;
 const MODE_PLAIN: u8 = 0;
 const MODE_KNOWN: u8 = 1;
 const MODE_PAIR: u8 = 2;
+const MODE_SAS: u8 = 3;
+/// Sent (plain) instead of the IK answer when the device key isn't trusted,
+/// so the phone can fall back to pairing. Forging it only makes a phone
+/// offer to pair; it grants nothing.
+const UNKNOWN_DEVICE: u8 = 0xFF;
+
+/// Number of decimal digits in a pairing code.
+pub const SAS_DIGITS: u32 = 6;
 
 /// One side's long-term X25519 key pair.
 #[derive(Clone)]
@@ -67,6 +91,18 @@ pub enum ClientMode {
     Plain,
     Known { identity: Identity, server: Key },
     Pair { identity: Identity, code: String },
+    /// Unknown to the PC (or the PC unknown to us): Noise XX + a short
+    /// authentication string the users compare.
+    Sas { identity: Identity },
+}
+
+/// A secured client path.
+pub struct Secured {
+    pub path: PathHandle,
+    /// The PC's static key (from the handshake; None for plain).
+    pub server: Option<Key>,
+    /// For [`ClientMode::Sas`]: the code to show (0..10^6).
+    pub sas: Option<u32>,
 }
 
 /// Who is on the other end, as established by the handshake.
@@ -76,17 +112,59 @@ pub enum Peer {
     Local,
     /// A trusted device, authenticated by its static key.
     Device(Key),
-    /// A device that just paired with the one-time code.
+    /// A device that just paired with the PC-shown code (legacy XXpsk3).
     Paired(Key),
+    /// A device whose key was exchanged (Noise XX) but isn't trusted yet.
+    /// `sas` is the code its user must type on the PC. Give it nothing
+    /// until then.
+    Unverified { key: Key, sas: u32 },
 }
 
 impl Peer {
     pub fn key(&self) -> Option<Key> {
         match self {
             Peer::Local => None,
-            Peer::Device(k) | Peer::Paired(k) => Some(*k),
+            Peer::Device(k) | Peer::Paired(k) | Peer::Unverified { key: k, .. } => Some(*k),
         }
     }
+}
+
+/// A pairing code as shown to people: "123 456".
+pub fn format_sas(sas: u32) -> String {
+    let s = format!("{:06}", sas % 10u32.pow(SAS_DIGITS));
+    format!("{} {}", &s[..3], &s[3..])
+}
+
+/// A short, non-secret fingerprint of a public key (16 hex digits): lets
+/// people and phones tell PCs apart and notice a changed key.
+pub fn fingerprint(key: &Key) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"mira-fp-v1\0");
+    h.update(key);
+    h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sas_commit(static_key: &[u8], nonce: &[u8; 32]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"mira-sas-commit-v1\0");
+    h.update(static_key);
+    h.update(nonce);
+    h.finalize().into()
+}
+
+/// The code both ends of one XX handshake agree on.
+fn sas_of(handshake_hash: &[u8], initiator_nonce: &[u8; 32], responder_nonce: &[u8; 32]) -> u32 {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"mira-sas-v1\0");
+    h.update(handshake_hash);
+    h.update(initiator_nonce);
+    h.update(responder_nonce);
+    let d = h.finalize();
+    // 64 bits mod 10^6: the bias is below 2^-40.
+    (u64::from_le_bytes(d[..8].try_into().unwrap()) % 10u64.pow(SAS_DIGITS)) as u32
 }
 
 /// Server-side rules for accepting a path.
@@ -130,18 +208,15 @@ async fn send(io: &MsgPath, b: Vec<u8>) -> Result<(), LinkError> {
         .map_err(|_| LinkError::Transport("closed during handshake".into()))
 }
 
-/// Client handshake. Returns the frame path and, for Known/Pair, the
-/// server's static key (for Pair: the key to remember from now on).
-pub async fn client(
-    mut io: MsgPath,
-    mode: ClientMode,
-    queue: usize,
-) -> Result<(PathHandle, Option<Key>), LinkError> {
+/// Client handshake. Returns the frame path, the server's static key
+/// (Known/Pair/Sas) and, for Sas, the code to show.
+pub async fn client(mut io: MsgPath, mode: ClientMode, queue: usize) -> Result<Secured, LinkError> {
     let mut buf = vec![0u8; 65535];
+    let done = |path, server: Option<Key>, sas| Secured { path, server, sas };
     match mode {
         ClientMode::Plain => {
             send(&io, vec![b'M', b'1', MODE_PLAIN]).await?;
-            Ok((spawn_codec(io, None, queue), None))
+            Ok(done(spawn_codec(io, None, queue), None, None))
         }
         ClientMode::Known { identity, server } => {
             let mut hs = snow::Builder::new(IK.parse().unwrap())
@@ -154,10 +229,13 @@ pub async fn client(
             first.extend_from_slice(&buf[..n]);
             send(&io, first).await?;
             let reply = recv(&mut io).await?;
+            if reply.as_ref() == [UNKNOWN_DEVICE] {
+                return Err(LinkError::Rejected(UNKNOWN_DEVICE_MSG.into()));
+            }
             hs.read_message(&reply, &mut buf)
                 .map_err(|_| LinkError::Rejected("PC refused this device (not paired?)".into()))?;
             let t = hs.into_transport_mode().map_err(err)?;
-            Ok((spawn_codec(io, Some(t), queue), Some(server)))
+            Ok(done(spawn_codec(io, Some(t), queue), Some(server), None))
         }
         ClientMode::Pair { identity, code } => {
             let psk = pair_psk(&code);
@@ -187,10 +265,44 @@ pub async fn client(
             if ok.first() != Some(&0) || t.read_message(&ok[1..], &mut out).is_err() {
                 return Err(LinkError::Rejected("wrong or expired pairing code".into()));
             }
-            Ok((spawn_codec(io, Some(t), queue), Some(server)))
+            Ok(done(spawn_codec(io, Some(t), queue), Some(server), None))
+        }
+        ClientMode::Sas { identity } => {
+            let mut hs = snow::Builder::new(XX.parse().unwrap())
+                .local_private_key(&identity.private)
+                .and_then(|b| b.build_initiator())
+                .map_err(err)?;
+            // -> e, commit(s, nonce)
+            let nonce: [u8; 32] = rand::random();
+            let n = hs
+                .write_message(&sas_commit(&identity.public, &nonce), &mut buf)
+                .map_err(err)?;
+            let mut first = vec![b'M', b'1', MODE_SAS];
+            first.extend_from_slice(&buf[..n]);
+            send(&io, first).await?;
+            // <- e, ee, s, es, the PC's nonce
+            let m2 = recv(&mut io).await?;
+            let got = hs.read_message(&m2, &mut buf).map_err(err)?;
+            let theirs: [u8; 32] = buf[..got]
+                .try_into()
+                .map_err(|_| err("bad pairing message"))?;
+            let server: Key = hs
+                .get_remote_static()
+                .and_then(|k| k.try_into().ok())
+                .ok_or_else(|| err("no server key"))?;
+            // -> s, se, nonce (opens the commitment)
+            let n = hs.write_message(&nonce, &mut buf).map_err(err)?;
+            send(&io, buf[..n].to_vec()).await?;
+            let sas = sas_of(hs.get_handshake_hash(), &nonce, &theirs);
+            let t = hs.into_transport_mode().map_err(err)?;
+            Ok(done(spawn_codec(io, Some(t), queue), Some(server), Some(sas)))
         }
     }
 }
+
+/// What a client reports when the PC doesn't know its key (see
+/// [`UNKNOWN_DEVICE`]).
+pub const UNKNOWN_DEVICE_MSG: &str = "this PC doesn't know this device (pair it)";
 
 /// Server handshake for a fresh transport.
 pub async fn server(
@@ -219,6 +331,7 @@ pub async fn server(
                 .and_then(|k| k.try_into().ok())
                 .ok_or_else(|| err("no device key"))?;
             if !(policy.trusted)(&device) {
+                let _ = send(&io, vec![UNKNOWN_DEVICE]).await;
                 return Err(LinkError::Rejected("unknown device; pair it first".into()));
             }
             let n = hs.write_message(&[], &mut buf).map_err(err)?;
@@ -252,6 +365,36 @@ pub async fn server(
             ok.extend_from_slice(&buf[..n]);
             send(&io, ok).await?;
             Ok((spawn_codec(io, Some(t), queue), Peer::Paired(device)))
+        }
+        MODE_SAS => {
+            let mut hs = snow::Builder::new(XX.parse().unwrap())
+                .local_private_key(&policy.identity.private)
+                .and_then(|b| b.build_responder())
+                .map_err(err)?;
+            let got = hs.read_message(&first[3..], &mut buf).map_err(err)?;
+            let commit: [u8; 32] = buf[..got]
+                .try_into()
+                .map_err(|_| err("bad pairing message"))?;
+            let nonce: [u8; 32] = rand::random();
+            let n = hs.write_message(&nonce, &mut buf).map_err(err)?;
+            send(&io, buf[..n].to_vec()).await?;
+            let m3 = recv(&mut io).await?;
+            let got = hs.read_message(&m3, &mut buf).map_err(err)?;
+            let theirs: [u8; 32] = buf[..got]
+                .try_into()
+                .map_err(|_| err("bad pairing message"))?;
+            let device: Key = hs
+                .get_remote_static()
+                .and_then(|k| k.try_into().ok())
+                .ok_or_else(|| err("no device key"))?;
+            // The device must open exactly what it committed to before it
+            // saw our nonce (no grinding of its key or nonce).
+            if sas_commit(&device, &theirs) != commit {
+                return Err(LinkError::Rejected("pairing commitment mismatch".into()));
+            }
+            let sas = sas_of(hs.get_handshake_hash(), &theirs, &nonce);
+            let t = hs.into_transport_mode().map_err(err)?;
+            Ok((spawn_codec(io, Some(t), queue), Peer::Unverified { key: device, sas }))
         }
         m => Err(err(format!("unknown mode {m}"))),
     }
@@ -396,7 +539,7 @@ mod tests {
         let (c, s) = pipe();
         let p = policy(&server_id, false, Some(phone.public), None);
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
-        let (cp, key) = client(
+        let Secured { path: cp, server: key, .. } = client(
             c,
             ClientMode::Known {
                 identity: phone.clone(),
@@ -448,7 +591,7 @@ mod tests {
         let (c, s) = pipe();
         let p = policy(&server_id, false, None, Some("482916"));
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
-        let (cp, key) = client(
+        let Secured { path: cp, server: key, .. } = client(
             c,
             ClientMode::Pair {
                 identity: phone.clone(),
@@ -481,5 +624,125 @@ mod tests {
         .await;
         assert!(res.is_err());
         assert!(srv.await.unwrap().is_err());
+    }
+
+    /// Runs one SAS handshake; returns (phone's code, server's peer, phone's view of the PC key).
+    async fn sas_once(server_id: &Identity, phone: &Identity, trusted: Option<Key>) -> (u32, Peer, Key, PathHandle, PathHandle) {
+        let (c, s) = pipe();
+        let p = policy(server_id, false, trusted, None);
+        let srv = tokio::spawn(async move { server(s, &p, 64).await });
+        let got = client(c, ClientMode::Sas { identity: phone.clone() }, 64).await.unwrap();
+        let (sp, peer) = srv.await.unwrap().unwrap();
+        (got.sas.unwrap(), peer, got.server.unwrap(), got.path, sp)
+    }
+
+    #[tokio::test]
+    async fn sas_codes_match_on_both_sides() {
+        let (server_id, phone) = (Identity::generate(), Identity::generate());
+        let (code, peer, pc, cp, sp) = sas_once(&server_id, &phone, None).await;
+        assert_eq!(peer, Peer::Unverified { key: phone.public, sas: code });
+        assert_eq!(pc, server_id.public);
+        assert!(code < 1_000_000);
+        assert_eq!(format_sas(42).as_str(), "000 042");
+        roundtrip(cp, sp).await;
+        // A fresh handshake gives a fresh code (nonces), with the same keys.
+        let mut codes = std::collections::HashSet::new();
+        for _ in 0..4 {
+            codes.insert(sas_once(&server_id, &phone, None).await.0);
+        }
+        assert!(codes.len() > 1);
+    }
+
+    /// A phone that forgot the PC's key pairs again, even though the PC
+    /// still trusts its key: the phone adopts a PC key only through the code.
+    #[tokio::test]
+    async fn sas_from_a_trusted_key_still_needs_the_code() {
+        let (server_id, phone) = (Identity::generate(), Identity::generate());
+        let (code, peer, _, _, _) = sas_once(&server_id, &phone, Some(phone.public)).await;
+        assert_eq!(peer, Peer::Unverified { key: phone.public, sas: code });
+    }
+
+    /// A man in the middle terminates two handshakes: the phone's code and
+    /// the PC's code come from different handshakes and don't match.
+    #[tokio::test]
+    async fn sas_mitm_gets_different_codes() {
+        let (pc, phone, mitm) = (Identity::generate(), Identity::generate(), Identity::generate());
+        let mut equal = 0;
+        for _ in 0..3 {
+            // phone <-> MITM (posing as the PC)
+            let (phone_code, _, seen_pc, _, _) = sas_once(&mitm, &phone, None).await;
+            assert_ne!(seen_pc, pc.public, "the phone sees the MITM's key");
+            // MITM (posing as the phone) <-> PC
+            let (_, pc_peer, _, _, _) = sas_once(&pc, &mitm, None).await;
+            let Peer::Unverified { key, sas: pc_code } = pc_peer else { panic!() };
+            assert_eq!(key, mitm.public, "the PC sees the MITM's key, never the phone's");
+            if pc_code == phone_code {
+                equal += 1;
+            }
+        }
+        assert!(equal < 3, "codes of separate handshakes are independent");
+    }
+
+    /// The initiator must open the commitment it sent first: a different
+    /// nonce or key in message 3 is refused.
+    #[tokio::test]
+    async fn sas_commitment_is_checked() {
+        let (server_id, phone) = (Identity::generate(), Identity::generate());
+        let (mut c, s) = pipe();
+        let p = policy(&server_id, false, None, None);
+        let srv = tokio::spawn(async move { server(s, &p, 64).await });
+        let mut buf = vec![0u8; 65535];
+        let mut hs = snow::Builder::new(XX.parse().unwrap())
+            .local_private_key(&phone.private)
+            .unwrap()
+            .build_initiator()
+            .unwrap();
+        let committed: [u8; 32] = rand::random();
+        let n = hs.write_message(&sas_commit(&phone.public, &committed), &mut buf).unwrap();
+        let mut first = vec![b'M', b'1', MODE_SAS];
+        first.extend_from_slice(&buf[..n]);
+        c.tx.send(Bytes::from(first)).await.unwrap();
+        let m2 = c.rx.recv().await.unwrap();
+        hs.read_message(&m2, &mut buf).unwrap();
+        let other: [u8; 32] = rand::random(); // "ground" after seeing the PC's nonce
+        let n = hs.write_message(&other, &mut buf).unwrap();
+        c.tx.send(Bytes::from(buf[..n].to_vec())).await.unwrap();
+        assert!(matches!(srv.await.unwrap(), Err(LinkError::Rejected(_))));
+    }
+
+    #[tokio::test]
+    async fn unknown_device_learns_it_should_pair() {
+        let (server_id, phone) = (Identity::generate(), Identity::generate());
+        let (c, s) = pipe();
+        let p = policy(&server_id, false, None, None);
+        let srv = tokio::spawn(async move { server(s, &p, 64).await });
+        let res = client(c, ClientMode::Known { identity: phone, server: server_id.public }, 64).await;
+        assert!(matches!(res, Err(LinkError::Rejected(m)) if m == UNKNOWN_DEVICE_MSG));
+        assert!(srv.await.unwrap().is_err());
+    }
+
+    /// A PC whose key changed (reinstalled, or another machine answering
+    /// at that address) can't complete Noise IK with the key the phone
+    /// remembered: the phone never connects to it silently, and its
+    /// fingerprint differs from the one the phone stored.
+    #[tokio::test]
+    async fn changed_pc_key_is_never_accepted_silently() {
+        let (old_pc, new_pc, phone) = (Identity::generate(), Identity::generate(), Identity::generate());
+        let (c, s) = pipe();
+        // The new PC even trusts the phone: IK still fails (wrong PC key).
+        let p = policy(&new_pc, false, Some(phone.public), None);
+        let srv = tokio::spawn(async move { server(s, &p, 64).await });
+        let res = client(c, ClientMode::Known { identity: phone, server: old_pc.public }, 64).await;
+        assert!(res.is_err());
+        assert!(srv.await.unwrap().is_err());
+        assert_ne!(fingerprint(&old_pc.public), fingerprint(&new_pc.public));
+    }
+
+    #[test]
+    fn fingerprints_are_short_and_stable() {
+        let k = [9u8; 32];
+        assert_eq!(fingerprint(&k).len(), 16);
+        assert_eq!(fingerprint(&k), fingerprint(&k));
+        assert_ne!(fingerprint(&k), fingerprint(&[8u8; 32]));
     }
 }

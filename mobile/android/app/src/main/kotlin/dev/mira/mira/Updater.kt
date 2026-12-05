@@ -123,6 +123,12 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
             return "bad-hash"
         }
         val pm = activity.packageManager
+        // Only Mira itself, signed with this app's key: Android would refuse
+        // anything else at install time too, but this says why up front.
+        if (!sameApp(apk)) {
+            apk.delete()
+            throw IllegalStateException("this file isn't Mira signed with this app's key; not installed")
+        }
         if (!canInstall()) return "allow"
         val installer = pm.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -136,9 +142,37 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
             activity.applicationContext.registerReceiverCompat(StatusReceiver(), IntentFilter(action))
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val pi = PendingIntent.getBroadcast(activity, id, Intent(action).setPackage(activity.packageName), flags)
+            pendingSession = id
             s.commit(pi.intentSender)
         }
         return "started"
+    }
+
+    /** Is [apk] this package, signed by exactly the keys this app is signed with? */
+    @Suppress("DEPRECATION")
+    private fun sameApp(apk: File): Boolean {
+        val pm = activity.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            else android.content.pm.PackageManager.GET_SIGNATURES
+        val theirs = pm.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+        if (theirs.packageName != activity.packageName) return false
+        val mine = pm.getPackageInfo(activity.packageName, flags)
+        fun sigs(p: android.content.pm.PackageInfo): Set<String> {
+            val list = if (Build.VERSION.SDK_INT >= 28) {
+                val si = p.signingInfo ?: return emptySet()
+                if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            } else p.signatures
+            return list.orEmpty().map { s ->
+                MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val a = sigs(mine)
+        val b = sigs(theirs)
+        // Some Android versions don't read an archive's signers: then the
+        // installer's own same-signature rule is the check.
+        if (b.isEmpty()) return true
+        // Key rotation: the new APK's lineage contains our current key.
+        return a.isNotEmpty() && (a == b || b.containsAll(a) || a.containsAll(b))
     }
 
     /** May this app install updates? If not, opens the setting (one switch) and says no. */
@@ -151,16 +185,31 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
         return false
     }
 
-    /** Android asks the user to confirm: show its prompt. */
+    /**
+     * Android asks the user to confirm: show its prompt. Before Android 13 a
+     * runtime receiver is reachable by any app, so this only starts the
+     * installer's own screen for the session we opened (never an intent
+     * pointing back into Mira or carrying URI grants: intent redirection).
+     */
     private class StatusReceiver : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != pendingSession) return
             if (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -99) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 @Suppress("DEPRECATION")
                 val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
+                val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                val target = confirm.resolveActivity(c.packageManager)
+                if (target == null || target.packageName == c.packageName || confirm.flags and grants != 0) return
                 c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             runCatching { c.unregisterReceiver(this) }
         }
+    }
+
+    private companion object {
+        /** The install session this app opened last (-1: none). */
+        @Volatile var pendingSession = -1
     }
 
     private fun hash(f: File): String {

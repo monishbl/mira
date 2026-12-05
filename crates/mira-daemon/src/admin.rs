@@ -102,24 +102,86 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         )
         .merge(crate::desktop::admin::router())
         .merge(crate::hardware::router())
+        .merge(crate::pairing::router())
         .merge(crate::sound::routes())
         .merge(crate::dev::admin::routes())
         .fallback(get(static_file))
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
             async move {
-                let host = req
-                    .headers()
-                    .get(header::HOST)
-                    .and_then(|h| h.to_str().ok())
-                    .unwrap_or("");
-                if !allowed.iter().any(|a| a == host) {
-                    return (StatusCode::FORBIDDEN, "bad Host header").into_response();
+                if let Err(why) = guard(&allowed, req.method(), req.headers()) {
+                    return (StatusCode::FORBIDDEN, why).into_response();
                 }
-                next.run(req).await
+                let mut res = next.run(req).await;
+                // Never framed (clickjacking), never type-sniffed.
+                let h = res.headers_mut();
+                h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+                h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+                h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+                h.entry(header::CONTENT_SECURITY_POLICY)
+                    .or_insert(header::HeaderValue::from_static("frame-ancestors 'none'"));
+                res
             }
         }))
         .with_state(state)
+}
+
+/// Who may use the admin API: this PC's own panel and local programs
+/// (curl, `mirad hook`, `mirad pair`), nothing a website can trigger.
+///
+/// * Host must name this loopback address (DNS rebinding: a website's name
+///   resolving to 127.0.0.1 still sends its own Host).
+/// * A browser request must come from the panel itself: an Origin, when
+///   sent, is this address; a change (POST/PUT/DELETE) that the browser
+///   marks `Sec-Fetch-Site: cross-site`/`same-site` is refused. That stops
+///   cross-site form posts and `fetch(.., {mode: "no-cors"})` to body-less
+///   endpoints (CSRF), which the CORS preflight on JSON bodies didn't
+///   cover. Programs send neither header and are let through.
+fn guard(
+    allowed: &[String],
+    method: &axum::http::Method,
+    headers: &axum::http::HeaderMap,
+) -> Result<(), &'static str> {
+    use axum::http::Method;
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    if !allowed.iter().any(|a| a == host) {
+        return Err("bad Host header");
+    }
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let o = origin.to_str().unwrap_or("");
+        let h = o.strip_prefix("http://").unwrap_or("");
+        // `pnpm dev` (debug builds only): vite's proxy keeps its own Origin.
+        let dev = cfg!(debug_assertions) && matches!(h, "localhost:5173" | "127.0.0.1:5173");
+        if !(allowed.iter().any(|a| a == h) || dev) {
+            return Err("cross-origin request refused");
+        }
+        return Ok(());
+    }
+    let safe = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if !safe && matches!(site, Some("cross-site" | "same-site")) {
+        return Err("cross-site request refused");
+    }
+    Ok(())
+}
+
+/// Text into HTML (the Spotify callback page echoes what it was given).
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 type St = State<Arc<AppState>>;
@@ -1857,7 +1919,7 @@ async fn spotify_callback(
     axum::extract::Query(q): axum::extract::Query<SpotifyCb>,
 ) -> Response {
     let page = |msg: &str| {
-        Html(format!("<!doctype html><meta charset=utf-8><body style='font:16px system-ui;background:#000;color:#fff;padding:40px'><h2>{msg}</h2><a style='color:#9b8cff' href='/integrations'>Back to Mira</a>")).into_response()
+        Html(format!("<!doctype html><meta charset=utf-8><body style='font:16px system-ui;background:#000;color:#fff;padding:40px'><h2>{}</h2><a style='color:#9b8cff' href='/integrations'>Back to Mira</a>", html_escape(msg))).into_response()
     };
     let Some(code) = q.code else {
         return page(&format!(
@@ -1929,5 +1991,43 @@ async fn music_connect(State(st): St, Json(b): Json<ConnectBody>) -> Response {
     match crate::feeds::services::connect(&st.hub, &b.id).await {
         Ok(message) => Json(json!({ "ok": true, "message": message })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue, Method};
+
+    fn h(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        for (k, v) in pairs {
+            m.insert(*k, HeaderValue::from_static(v));
+        }
+        m
+    }
+
+    #[test]
+    fn only_this_pc_may_use_the_admin_api() {
+        let allowed = vec!["127.0.0.1:7700".to_string(), "localhost:7700".to_string()];
+        let ok = |m: &Method, hs: &[(&'static str, &'static str)]| guard(&allowed, m, &h(hs)).is_ok();
+        // curl / mirad CLI: no Origin.
+        assert!(ok(&Method::POST, &[("host", "127.0.0.1:7700")]));
+        // The panel itself.
+        assert!(ok(&Method::POST, &[("host", "127.0.0.1:7700"), ("origin", "http://127.0.0.1:7700"), ("sec-fetch-site", "same-origin")]));
+        // DNS rebinding: someone else's name.
+        assert!(!ok(&Method::GET, &[("host", "evil.example:7700")]));
+        // CSRF: a website posting to the panel.
+        assert!(!ok(&Method::POST, &[("host", "127.0.0.1:7700"), ("origin", "https://evil.example")]));
+        assert!(!ok(&Method::POST, &[("host", "127.0.0.1:7700"), ("origin", "null")]));
+        assert!(!ok(&Method::POST, &[("host", "127.0.0.1:7700"), ("sec-fetch-site", "cross-site")]));
+        // Following a link to the panel is fine; reading it from a site isn't.
+        assert!(ok(&Method::GET, &[("host", "127.0.0.1:7700"), ("sec-fetch-site", "cross-site")]));
+        assert!(!ok(&Method::GET, &[("host", "127.0.0.1:7700"), ("origin", "https://evil.example")]));
+    }
+
+    #[test]
+    fn echoed_text_is_escaped() {
+        assert_eq!(html_escape("<script>a&'\"</script>"), "&lt;script&gt;a&amp;&#39;&quot;&lt;/script&gt;");
     }
 }

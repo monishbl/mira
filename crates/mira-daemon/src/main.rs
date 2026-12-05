@@ -12,6 +12,7 @@ mod catalog;
 mod config;
 mod desktop;
 mod discord;
+mod discovery;
 mod extras;
 mod dev;
 mod feeds;
@@ -24,6 +25,7 @@ mod mcp;
 mod media;
 mod meetings;
 mod net;
+mod pairing;
 mod perf;
 mod plugins;
 mod presence;
@@ -112,6 +114,21 @@ enum Cmd {
     /// Play a soundboard clip (by id) on the running daemon, or `stop` them
     /// all. The clips' PC hotkeys run this.
     Sound { clip: String },
+    /// Pair a phone: with no code, list the phones waiting to pair; with
+    /// the 6-digit code a phone shows, trust that phone.
+    Pair {
+        code: Option<String>,
+        /// Which waiting phone (as listed); default: whichever shows `code`.
+        #[arg(long)]
+        id: Option<u64>,
+    },
+    /// Paired devices: `list` (default), or `revoke <key prefix | name>`
+    /// (cuts its live sessions too).
+    Devices {
+        #[arg(value_parser = ["list", "revoke"], default_value = "list")]
+        action: String,
+        which: Option<String>,
+    },
     /// Windows 11 phone camera: `status`, or `register` / `unregister` the
     /// camera source (`mira_vcam.dll` next to mirad; administrator prompt).
     Vcam {
@@ -123,7 +140,17 @@ enum Cmd {
 pub struct AppState {
     pub server: Server,
     pub hub: Arc<Hub>,
+    /// Security handshakes in progress on the device port (each costs a
+    /// few X25519 operations): a flood gets "busy" instead of all the CPU.
+    pub handshakes: Arc<tokio::sync::Semaphore>,
 }
+
+/// See [`AppState::handshakes`].
+const MAX_HANDSHAKES: usize = 64;
+/// Largest WebSocket message on the device port: a Noise message is at
+/// most 64 KiB (+ a 3-byte header); plain frames only carry an old app's
+/// Hello and update requests now.
+const MAX_WS_MESSAGE: usize = 128 * 1024;
 
 fn main() -> anyhow::Result<()> {
     // `mirad hook` runs on every Claude Code tool call (and `mirad
@@ -141,6 +168,15 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(Cmd::Vcam { state }) = &args.cmd {
         return vcam_cli(state);
+    }
+    if let Some(Cmd::Pair { code, id }) = &args.cmd {
+        return pairing::cli_pair(args.admin, code.as_deref(), *id);
+    }
+    if let Some(Cmd::Devices { action, which }) = &args.cmd {
+        if action == "revoke" && which.is_none() {
+            anyhow::bail!("mirad devices revoke <key prefix | name>");
+        }
+        return pairing::cli_devices(args.admin, which.as_deref().filter(|_| action == "revoke"));
     }
     let mode = match &args.cmd {
         Some(Cmd::Hook { observe: true }) => Some(hook::Mode::Observe),
@@ -217,6 +253,15 @@ fn hide_own_console() {
 }
 
 async fn daemon(args: Args) -> anyhow::Result<()> {
+    // The admin API has no login: on another address, anyone on that
+    // network could drive the PC. Remote admin goes through a tunnel or
+    // Tailscale serve to 127.0.0.1.
+    if !args.admin.ip().is_loopback() {
+        anyhow::bail!(
+            "--admin {} isn't a loopback address; keep the admin panel on 127.0.0.1 (use a tunnel for remote access)",
+            args.admin
+        );
+    }
     // The Spotify sign-in redirects back to the admin panel, wherever it is.
     feeds::music::set_admin_addr(args.admin);
     sound::set_admin_addr(args.admin);
@@ -312,6 +357,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     let state = Arc::new(AppState {
         server,
         hub: hub.clone(),
+        handshakes: Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES)),
     });
 
     tokio::spawn(async move {
@@ -355,6 +401,9 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     if !args.no_accessory {
         aoa::spawn(args.port);
+    }
+    if lan_on {
+        discovery::spawn(state.hub.clone(), args.port);
     }
 
     let device_addr: SocketAddr = if lan_on {
@@ -449,7 +498,12 @@ async fn link(
         warn!(%remote, "refused a link from a web page");
         return (axum::http::StatusCode::FORBIDDEN, "not for browsers\n").into_response();
     }
-    ws.on_upgrade(move |socket| async move {
+    let Ok(permit) = st.handshakes.clone().try_acquire_owned() else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "busy\n").into_response();
+    };
+    ws.max_message_size(MAX_WS_MESSAGE)
+        .max_frame_size(MAX_WS_MESSAGE)
+        .on_upgrade(move |socket| async move {
         let queue = LinkConfig::default().path_queue;
         let io = mira_link::ws_axum::path(socket, queue);
         let sec = st.hub.security.clone();
@@ -460,16 +514,33 @@ async fn link(
             trusted: Arc::new(move |k| sec.is_trusted(k)),
             pairing_code: Arc::new(move || sec2.pairing_attempt()),
         };
-        let (path, peer) = match mira_link::secure::server(io, &policy, queue).await {
+        let secured = mira_link::secure::server(io, &policy, queue).await;
+        drop(permit); // the handshake is done (or failed)
+        let (path, peer) = match secured {
             Ok(x) => x,
             Err(e) => {
                 warn!(%remote, %e, "connection refused");
                 return;
             }
         };
-        if let mira_link::secure::Peer::Paired(k) = peer {
-            st.hub.security.trust(&k, "New device");
-            st.hub.security.paired();
+        match peer {
+            // Legacy: the PC's user opened "pair an older app" and typed
+            // its code there.
+            mira_link::secure::Peer::Paired(k) => {
+                st.hub.security.trust(&k, "New device");
+                st.hub.security.paired();
+            }
+            // Unknown key: the session will wait for the code (see
+            // pairing::admit); note where it came from for the prompt.
+            mira_link::secure::Peer::Unverified { key, .. } => {
+                let (path, addr) = if remote.ip().is_loopback() {
+                    ("usb", "USB".to_string())
+                } else {
+                    ("wifi", remote.ip().to_string())
+                };
+                st.hub.security.note_source(key, path, &addr);
+            }
+            _ => {}
         }
         if let Err(e) = st.server.accept(path, peer).await {
             warn!(%e, "path handshake failed");
@@ -513,6 +584,7 @@ fn lan_urls(port: u16) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter(|i| !i.is_loopback() && !skip.iter().any(|p| i.name.starts_with(p)))
+        .filter(|i| discovery::is_lan(&i.name, i.ip(), i.is_loopback()))
         .filter_map(|i| match i.ip() {
             std::net::IpAddr::V4(v4) if v4.is_private() => Some(format!("ws://{v4}:{port}/link")),
             _ => None,

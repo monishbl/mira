@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import 'deck_state.dart';
 import 'debug_borders.dart';
+import 'pairing.dart';
 import 'power.dart';
 import 'theme.dart';
 import 'wtiles.dart' show looksOf, playerName;
@@ -992,6 +993,7 @@ class _SettingsState extends State<_Settings> {
   void initState() {
     super.initState();
     _recheck();
+    widget.state.startDiscovery();
     _life = AppLifecycleListener(onResume: _recheck);
   }
 
@@ -1003,6 +1005,7 @@ class _SettingsState extends State<_Settings> {
 
   @override
   void dispose() {
+    widget.state.stopDiscovery();
     _life.dispose();
     addr.dispose();
     pairAddr.dispose();
@@ -1411,15 +1414,36 @@ class _SettingsState extends State<_Settings> {
                   icon: Icons.computer_rounded,
                   iconColor: pc.key == s.activePc ? W.blue : W.raised,
                   title: pc.name,
-                  sub: pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', ''),
-                  trailing: pc.key == s.activePc ? const Icon(Icons.check_rounded, color: W.blue) : _Mini(icon: Icons.close_rounded, onTap: () => s.forgetPc(pc.key)),
+                  sub: '${pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', '')} · key ${spacedFingerprint(pc.fingerprint)}',
+                  trailing: _Mini(
+                    icon: Icons.close_rounded,
+                    onTap: () async {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (c) => AlertDialog(
+                          title: Text('Forget ${pc.name}?'),
+                          content: const Text('This phone stops trusting this PC. To use it again, pair again with a code. (To cut the phone off on the PC side, revoke it in the admin panel, Devices.)'),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep')),
+                            TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Forget this PC')),
+                          ],
+                        ),
+                      );
+                      if (ok == true) s.forgetPc(pc.key);
+                    },
+                  ),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),
                 ),
             ],
           ),
           WGroup(
+            title: 'PCs on this network',
+            footer: 'Tap a PC to pair: this phone shows a code, you type it on the PC. Paired PCs connect by themselves.',
+            children: [FoundPcList(state: s)],
+          ),
+          WGroup(
             title: 'Add a PC',
-            footer: 'Plug in USB once, or pair with the code from the admin panel (Devices). Wi‑Fi is encrypted; only paired phones get in.',
+            footer: 'Pair by address, or plug in USB: either way the phone shows a code to type on the PC. USB and Wi‑Fi are encrypted; only paired phones get in.',
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
@@ -1433,10 +1457,20 @@ class _SettingsState extends State<_Settings> {
                       },
                       child: const Text('Add'),
                     ),
+                    TextButton(
+                      onPressed: () {
+                        final a = addr.text.trim();
+                        if (a.isEmpty) return;
+                        addr.clear();
+                        s.pairWith(a);
+                        Navigator.of(context).maybePop();
+                      },
+                      child: const Text('Pair'),
+                    ),
                   ],
                 ),
               ),
-              WRow(icon: Icons.pin_rounded, iconColor: W.purple, title: 'Pair with a code', chevron: !showPair, onTap: () => setState(() => showPair = !showPair)),
+              WRow(icon: Icons.pin_rounded, iconColor: W.purple, title: 'Pair with a code from an older PC', sub: 'Mira before 1.13 shows the code on the PC', chevron: !showPair, onTap: () => setState(() => showPair = !showPair)),
               if (showPair)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(14, 4, 8, 8),

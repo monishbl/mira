@@ -88,7 +88,11 @@ Nothing on the phone needs developer options or USB debugging:
   ```
 
   (Windows keeps using adb for USB; Wi-Fi works everywhere.)
-- **Wi-Fi**: pair with a code from the admin panel (Devices).
+- **Pairing**: plug the phone in, or pick the PC under *PCs on this
+  network*; the phone shows a 6-digit code, type it in the prompt on the PC
+  (admin panel, notification, tray *Pair a phone…*, or `mirad pair 123456`).
+  `mirad devices` lists paired phones, `mirad devices revoke <name>` cuts
+  one off. See `docs/SECURITY.md`.
 - **Updates**: Admin → Update phones (or `curl --data-binary @app.apk
   'localhost:7700/api/update/phone-apk?version=X'`) offers the app to every
   connected phone; it downloads over the link and Android asks to install.
