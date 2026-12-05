@@ -177,6 +177,7 @@ Widget _tileOf(TileDef t, DeckState s) {
         _ => feedWidget(t, s),
       },
     'Stack' => SmartStackTile(tile: t, state: s),
+    'Panel' => PanelTile(tile: t, state: s),
     _ => Module(child: Center(child: Text(t.kind, style: const TextStyle(color: kMuted)))),
   };
 }

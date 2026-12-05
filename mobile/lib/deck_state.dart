@@ -39,7 +39,8 @@ class TileDef {
   final String kind; // Button, Toggle, Slider, NowPlaying, Mixer, Stat, Clock
   final String? metric; // for Stat
 
-  /// A Smart Stack's widgets (kind `Stack`), at this tile's size.
+  /// A Smart Stack's widgets (kind `Stack`), at this tile's size; or a
+  /// panel's buttons and toggles (kind `Panel`).
   final List<TileDef> stack;
 
   /// A tile of kind JSON [k] (`"Clock"` or `{"Stat": {"metric": "cpu"}}`).
@@ -49,8 +50,11 @@ class TileDef {
     final args = k is Map ? k.values.first as Map : const {};
     final metric = (args['metric'] ?? args['note'] ?? args['feed'] ?? args['view']) as String?;
     final items = kind == 'Stack' ? (args['items'] as List? ?? const []) : const [];
+    // A panel's parts come whole (their own ids `<panel>/<n>`, labels, icons).
+    final parts = kind == 'Panel' ? (args['parts'] as List? ?? const []) : const [];
     return TileDef(id, x, y, w, h, label, icon, kind, metric, stack: [
       for (var i = 0; i < items.length; i++) TileDef.ofKind('$id#$i', x, y, w, h, '', null, items[i] as Object),
+      for (final p in parts) TileDef.fromJson((p as Map).cast<String, dynamic>()),
     ]);
   }
 

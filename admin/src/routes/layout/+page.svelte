@@ -248,7 +248,7 @@
 					>
 						<div class="inner">
 							<span class="tlabel">{t.label || kindName(t.kind)}</span>
-							<span class="tkind">{kindName(t.kind)}{t.on_press ? ' · ⚡' : ''}</span>
+							<span class="tkind">{kindName(t.kind)}{t.parts?.length ? ` · ${t.parts.length} buttons` : ''}{t.on_press ? ' · ⚡' : ''}</span>
 						</div>
 						<span
 							class="handle"

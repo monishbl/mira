@@ -2057,6 +2057,7 @@ pub fn catalog_items(cfg: &SoundCfg) -> Vec<crate::catalog::Item> {
         on_press,
         on_release: None,
         off_press: None,
+        parts: vec![],
     };
     let item = |id: String, name: &str, w, h, tile| crate::catalog::Item { id, name: name.into(), category: "Audio".into(), w, h, tile };
     let feed = |f: &str| TileKind::Feed { feed: f.into() };

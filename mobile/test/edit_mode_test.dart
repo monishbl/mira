@@ -165,9 +165,10 @@ void main() {
     await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
     await _frames(tester);
     expect(find.text('No room here'), findsNothing, reason: 'sizes are free now');
-    expect(find.text('Controls'), findsOneWidget);
-    expect(find.text('Weather'), findsOneWidget);
-    expect(find.text('AI'), findsNothing, reason: 'empty chips are hidden');
+    // The rail and the headings under All: the PC's categories (Info reads Weather).
+    expect(find.text('Audio'), findsNWidgets(2));
+    expect(find.text('Weather'), findsNWidgets(2));
+    expect(find.text('Media'), findsNothing, reason: 'empty categories are hidden');
     // Tap the preview, not the name: the whole card counts.
     final name = tester.getRect(find.text('Mute'));
     await tester.tapAt(Offset(name.center.dx, name.top - 40));
@@ -178,6 +179,8 @@ void main() {
     expect(find.text('Add a widget'), findsNothing, reason: 'the picker closes');
     // Hold: the picker fades out of the way while dragging, closes on release.
     await tester.tap(find.byWidgetPredicate((w) => w is Icon && w.semanticLabel == 'Add widget'));
+    await _frames(tester);
+    await tester.tap(find.text('Weather').first); // its category, from the rail
     await _frames(tester);
     final g = await tester.startGesture(tester.getCenter(find.text('Huge')));
     await _frames(tester, 800);

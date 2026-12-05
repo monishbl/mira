@@ -1291,6 +1291,14 @@ pub enum TileKind {
     Stack {
         items: Vec<TileKind>,
     },
+    /// An app's panel: several buttons and toggles in one tile (OBS scenes
+    /// and record/stream, Home Assistant switches, a plugin's actions).
+    /// Each part is pressed and lit by its own id, `<panel id>/<n>`; the
+    /// phone lays the parts out in order to fill the tile. Only Button
+    /// and Toggle parts.
+    Panel {
+        parts: Vec<Tile>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -1515,7 +1523,7 @@ mod wire_order {
                 "Button", "Toggle", "Slider", "NowPlaying", "Mixer", "Touchpad", "Display", "Weather", "Notes",
                 "Notifications", "AiSessions", "AiUsage", "Glance", "Timer", "Pomodoro", "Stopwatch", "PhoneMic",
                 "PhoneCamera", "PcAudioHere", "Plugin", "Stat", "Clock", "Feed", "WeatherView", "MusicView",
-                "Controls", "Stack",
+                "Controls", "Stack", "Panel",
             ]
         );
     }

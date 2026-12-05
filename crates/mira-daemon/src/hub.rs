@@ -1374,7 +1374,8 @@ const HOLD: std::time::Duration = std::time::Duration::from_millis(350);
 /// completes before this returns, under the caller's config lock, so saves
 /// stay in order. If it fails, the old config comes back, so memory, disk
 /// and phones agree again, as when nothing was broadcast before the save.
-fn commit_config(tx: &watch::Sender<Arc<Config>>, path: &std::path::Path, cfg: Config) -> anyhow::Result<()> {
+fn commit_config(tx: &watch::Sender<Arc<Config>>, path: &std::path::Path, mut cfg: Config) -> anyhow::Result<()> {
+    cfg.number_parts();
     cfg.validate().map_err(anyhow::Error::msg)?;
     let cfg = Arc::new(cfg);
     let old = tx.send_replace(cfg.clone());

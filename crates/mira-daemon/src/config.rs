@@ -357,6 +357,37 @@ pub struct TileCfg {
     /// Toggles without `bind`: runs when switching off (`on_press` runs when switching on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_press: Option<Action>,
+    /// A panel's buttons and toggles (kind [`TileKind::Panel`]), each with
+    /// its own actions and bind. Their ids are `<this id>/<n>` (see
+    /// [`Config::number_parts`]); the phone presses them by that id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<TileCfg>,
+}
+
+impl TileCfg {
+    /// What the phone gets for this tile's kind: a panel carries its parts
+    /// (labels and icons only, no actions).
+    pub fn wire_kind(&self) -> TileKind {
+        match &self.kind {
+            TileKind::Panel { .. } => TileKind::Panel {
+                parts: self
+                    .parts
+                    .iter()
+                    .map(|p| Tile {
+                        id: p.id.clone(),
+                        x: 0,
+                        y: 0,
+                        w: 1,
+                        h: 1,
+                        label: p.label.clone(),
+                        icon: p.icon.clone(),
+                        kind: p.kind.clone(),
+                    })
+                    .collect(),
+            },
+            k => k.clone(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -701,6 +732,7 @@ impl Config {
                 }
             };
             let mut cfg = cfg;
+            cfg.number_parts();
             if cfg.add_widget_home() {
                 tracing::info!("added the Widget Home screen");
                 cfg.save(path)?;
@@ -808,11 +840,27 @@ impl Config {
                             h: t.h,
                             label: t.label.clone(),
                             icon: t.icon.clone(),
-                            kind: t.kind.clone(),
+                            kind: t.wire_kind(),
                         })
                         .collect(),
                 })
                 .collect(),
+        }
+    }
+
+    /// Gives every panel part its id, `<panel id>/<n>`, whatever it was
+    /// saved or copied with (added from the catalog, duplicated, undone).
+    pub fn number_parts(&mut self) {
+        for l in self.layouts.values_mut() {
+            for p in &mut l.pages {
+                for t in &mut p.tiles {
+                    let id = t.id.clone();
+                    for (n, part) in t.parts.iter_mut().enumerate() {
+                        part.id = format!("{id}/{n}");
+                        part.parts.clear(); // one level only
+                    }
+                }
+            }
         }
     }
 
@@ -822,8 +870,9 @@ impl Config {
 }
 
 impl LayoutCfg {
+    /// Every tile, and every panel's parts after their panel.
     pub fn tiles(&self) -> impl Iterator<Item = &TileCfg> {
-        self.pages.iter().flat_map(|p| &p.tiles)
+        self.pages.iter().flat_map(|p| &p.tiles).flat_map(|t| std::iter::once(t).chain(&t.parts))
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -939,6 +988,48 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_parts_are_numbered_and_found() {
+        let mut c = Config::starter();
+        let part = |label: &str| TileCfg {
+            id: "whatever".into(),
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            label: label.into(),
+            icon: None,
+            kind: TileKind::Toggle,
+            bind: Some(format!("obs:{label}")),
+            on_press: None,
+            on_release: None,
+            off_press: None,
+            parts: vec![],
+        };
+        let form = c.layouts.keys().next().unwrap().clone();
+        let pages = &mut c.layouts.get_mut(&form).unwrap().pages;
+        let mut page = pages[0].clone();
+        page.id = "apps".into();
+        page.tiles.clear();
+        page.tiles.push(TileCfg {
+            id: "obs-panel".into(),
+            kind: TileKind::Panel { parts: vec![] },
+            parts: vec![part("rec"), part("live")],
+            ..part("OBS")
+        });
+        pages.push(page);
+        c.number_parts();
+        c.validate().unwrap();
+        assert_eq!(c.tile(&form, "obs-panel/1").map(|t| t.label.as_str()), Some("live"));
+        // Lit like any tile (tile_states walks tiles()).
+        assert!(c.tiles().any(|t| t.id == "obs-panel/0" && t.bind.as_deref() == Some("obs:rec")));
+        // The phone gets the parts by id, without actions.
+        let l = c.layout(&form);
+        let t = l.pages.iter().flat_map(|p| &p.tiles).find(|t| t.id == "obs-panel").unwrap();
+        let TileKind::Panel { parts } = &t.kind else { panic!("not a panel") };
+        assert_eq!(parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["obs-panel/0", "obs-panel/1"]);
+    }
 
     #[cfg(unix)]
     #[test]

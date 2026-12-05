@@ -1204,6 +1204,7 @@ fn tile(label: &str, icon: Option<&str>, kind: TileKind) -> TileCfg {
         on_press: None,
         on_release: None,
         off_press: None,
+        parts: vec![],
     }
 }
 

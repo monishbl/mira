@@ -495,6 +495,7 @@ pub fn catalog(hub: &Hub) -> Vec<crate::catalog::Item> {
             on_press: None,
             on_release: None,
             off_press: None,
+        parts: vec![],
         },
     };
     let mut v = Vec::new();

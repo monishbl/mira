@@ -29,6 +29,7 @@ fn tile(label: &str, icon: Option<&str>, kind: TileKind) -> TileCfg {
         on_press: None,
         on_release: None,
         off_press: None,
+        parts: vec![],
     }
 }
 
@@ -914,6 +915,8 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             },
         });
     }
+    let panels = app_panels(&v);
+    v.extend(panels);
     v
 }
 
@@ -1065,6 +1068,67 @@ pub struct Built {
 
 static CACHE: Mutex<Option<Arc<Built>>> = Mutex::new(None);
 
+/// Categories of Mira's own widgets; every other category is an app or
+/// integration (Discord, OBS, Home Assistant, a plugin…). The phone's
+/// gallery splits on the same list (picker_gallery.dart `builtInCategories`).
+pub const BUILT_IN: &[&str] = &[
+    "Media", "Audio", "System", "Info", "Time", "Input", "Desktop", "Power & focus", "Tools", "Phone media", "Notes",
+    "Custom",
+];
+
+/// Most parts a generated panel holds.
+const PANEL_MAX: usize = 12;
+
+/// One panel per app holding its buttons and toggles, so an app's controls
+/// can go on the deck as one tile instead of one tile each. Only for apps
+/// with two or more; a panel holds at most [PANEL_MAX], in catalog order.
+pub fn app_panels(items: &[Item]) -> Vec<Item> {
+    let mut by_app: Vec<(&str, Vec<&TileCfg>)> = Vec::new();
+    for i in items {
+        let single = matches!(i.tile.kind, TileKind::Button | TileKind::Toggle) && i.w * i.h <= 2;
+        if !single || BUILT_IN.contains(&i.category.as_str()) {
+            continue;
+        }
+        match by_app.iter_mut().find(|(c, _)| *c == i.category) {
+            Some((_, v)) => v.push(&i.tile),
+            None => by_app.push((&i.category, vec![&i.tile])),
+        }
+    }
+    by_app
+        .into_iter()
+        .filter(|(_, parts)| parts.len() >= 2)
+        .map(|(app, parts)| {
+            let id = format!("panel:{app}");
+            let parts: Vec<TileCfg> = parts
+                .into_iter()
+                .take(PANEL_MAX)
+                .enumerate()
+                .map(|(n, p)| TileCfg { id: format!("{id}/{n}"), ..p.clone() })
+                .collect();
+            let (w, h) = panel_size(parts.len());
+            Item {
+                id,
+                name: format!("{app} panel"),
+                category: app.to_string(),
+                w,
+                h,
+                tile: TileCfg { parts, ..tile(app, Some("dashboard"), TileKind::Panel { parts: vec![] }) },
+            }
+        })
+        .collect()
+}
+
+/// A panel's natural size for [n] parts: room for each at a comfortable size.
+fn panel_size(n: usize) -> (u8, u8) {
+    match n {
+        0..=2 => (2, 1),
+        3..=4 => (2, 2),
+        5..=6 => (3, 2),
+        7..=8 => (4, 2),
+        _ => (4, 3),
+    }
+}
+
 /// The current gallery (see [`Built`]).
 pub fn built(hub: &crate::hub::Hub) -> Arc<Built> {
     let key = fingerprint(hub);
@@ -1081,7 +1145,7 @@ pub fn built(hub: &crate::hub::Hub) -> Arc<Built> {
             name: i.name.clone(),
             category: i.category.clone(),
             icon: i.tile.icon.clone(),
-            kind: i.tile.kind.clone(),
+            kind: i.tile.wire_kind(),
             w: i.w,
             h: i.h,
         })
@@ -1259,5 +1323,34 @@ mod tests {
             serde_json::from_value::<Action>(serde_json::json!({"type":"meeting","cmd":"hand","app":"zoom"})).unwrap(),
             Action::Meeting { cmd: MeetingCmd::Hand, app: Some("zoom".into()) }
         );
+    }
+
+    #[test]
+    fn apps_get_one_panel_of_their_buttons() {
+        let btn = |cat: &str, id: &str| Item {
+            id: id.into(),
+            name: id.into(),
+            category: cat.into(),
+            w: 1,
+            h: 1,
+            tile: TileCfg { bind: Some(format!("b:{id}")), ..tile(id, Some("bolt"), TileKind::Toggle) },
+        };
+        let items = vec![
+            btn("OBS", "rec"),
+            btn("OBS", "live"),
+            btn("OBS", "pause"),
+            btn("Input", "copy"),
+            btn("Input", "paste"),
+            btn("Radio", "lofi"),
+        ];
+        let panels = app_panels(&items);
+        // Built-in categories and single-button apps get none.
+        assert_eq!(panels.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["panel:OBS"]);
+        let p = &panels[0];
+        assert_eq!((p.category.as_str(), p.w, p.h), ("OBS", 2, 2));
+        assert_eq!(p.tile.parts.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["rec", "live", "pause"]);
+        // The phone gets the parts (no actions) inside the kind.
+        let TileKind::Panel { parts } = p.tile.wire_kind() else { panic!("not a panel") };
+        assert_eq!(parts.len(), 3);
     }
 }

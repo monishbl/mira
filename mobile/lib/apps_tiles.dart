@@ -1,4 +1,4 @@
-// Smart Stack and the app widgets: batteries, truck telemetry, Minecraft,
+// Smart Stack, app panels and the app widgets: batteries, truck telemetry, Minecraft,
 // meeting. Their data are feeds from the PC (see the daemon's apps.rs);
 // nothing here goes online.
 import 'dart:math' as math;
@@ -424,5 +424,89 @@ class MeetingTile extends StatelessWidget {
         ),
       ]),
     );
+  }
+}
+
+// ---- app panel ----------------------------------------------------------------------------------
+
+/// How a panel of [n] parts fills [width] x [height]: (columns, rows), the
+/// grid whose cells come out largest, so the buttons are as big as they
+/// can be. Ties go to fewer rows (wider cells take a label beside the icon).
+(int, int) panelGrid(int n, double width, double height, {double gap = 8}) {
+  if (n <= 0) return (1, 1);
+  var best = (n, 1);
+  var bestSide = -1.0;
+  for (var cols = 1; cols <= n; cols++) {
+    final rows = (n / cols).ceil();
+    if ((cols - 1) * rows >= n) continue; // a column to spare: same grid, narrower
+    final cw = (width - gap * (cols - 1)) / cols, ch = (height - gap * (rows - 1)) / rows;
+    final side = math.min(cw, ch);
+    if (side > bestSide + 0.5) {
+      bestSide = side;
+      best = (cols, rows);
+    }
+  }
+  return best;
+}
+
+/// An app's panel: its buttons and toggles in one tile (OBS, Home
+/// Assistant, a plugin…). Each part presses and lights by its own id, like
+/// a tile of its own; a header names the app when there's room.
+class PanelTile extends StatelessWidget {
+  const PanelTile({super.key, required this.tile, required this.state});
+  final TileDef tile;
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = tile.stack;
+    return Module(
+      circle: false,
+      padding: 10,
+      child: LayoutBuilder(builder: (context, c) {
+        final header = c.maxHeight > 130 && tile.label.isNotEmpty;
+        final h = c.maxHeight - (header ? 30 : 0);
+        if (parts.isEmpty) {
+          return Center(child: Text('No buttons', style: W.body(13, color: W.ink3)));
+        }
+        const gap = 8.0;
+        final (cols, rows) = panelGrid(parts.length, c.maxWidth, h, gap: gap);
+        final cw = (c.maxWidth - gap * (cols - 1)) / cols, ch = (h - gap * (rows - 1)) / rows;
+        // Wide cells: a pill with the label beside the icon; else round.
+        final wide = cw > ch * 1.6;
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (header) ...[WHeader(title: tile.label, icon: Icons.dashboard_rounded), const SizedBox(height: 6)],
+          for (var r = 0; r < rows; r++) ...[
+            if (r > 0) const SizedBox(height: gap),
+            SizedBox(
+              height: ch,
+              child: Row(children: [
+                for (var col = 0; col < cols; col++) ...[
+                  if (col > 0) const SizedBox(width: gap),
+                  SizedBox(
+                    width: cw,
+                    child: r * cols + col < parts.length ? _part(parts[r * cols + col], wide) : null,
+                  ),
+                ],
+              ]),
+            ),
+          ],
+        ]);
+      }),
+    );
+  }
+
+  Widget _part(TileDef p, bool wide) {
+    // Sized as a 1x1 (round) or 2x1 (pill) tile so PressTile draws it so.
+    final t = TileDef(p.id, 0, 0, wide ? 2 : 1, 1, p.label, p.icon, p.kind, p.metric);
+    final button = PressTile(tile: t, state: state, toggle: p.kind == 'Toggle');
+    if (wide) return button;
+    // Round buttons are icon only: the name goes under it (several Home
+    // Assistant lights share one icon).
+    return Column(children: [
+      Expanded(child: button),
+      const SizedBox(height: 4),
+      Text(p.label, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: W.body(11, color: W.ink2)),
+    ]);
   }
 }

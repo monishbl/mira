@@ -31,6 +31,8 @@ export type TileCfg = {
 	id: string; x: number; y: number; w?: number; h?: number; label?: string; icon?: string | null;
 	kind: string | Record<string, unknown>; bind?: string;
 	on_press?: Action; on_release?: Action; off_press?: Action;
+	/** A panel's buttons and toggles (kind Panel). */
+	parts?: TileCfg[];
 };
 export type PageCfg = { id: string; name: string; apps?: string[]; tiles: TileCfg[] };
 export type LayoutCfg = { cols: number; rows: number; pages: PageCfg[] };
