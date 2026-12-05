@@ -30,9 +30,12 @@ import java.security.MessageDigest
  *   brightness {level} → this window's backlight (0..1, negative = system)
  *   lightSensor → whether there is one;  lux → one reading of it (or null)
  *   locks {cpu, wifi} → what the link needs held right now (see Locks)
- *   pcSleep {on, lock, wake} → sleep with the PC (see MainActivity.pcSleep)
- *   adminActive / askAdmin / dropAdmin → the optional device admin that
- *     lets "sleep with the PC" turn the screen off at once (see ScreenAdmin)
+ *   pcSleep {on, timeoutMs, wake} → sleep with the PC (see MainActivity.pcSleep)
+ *   screenTimeout → {user: the user's own screen timeout in ms (or null),
+ *     canWrite: may Mira shorten it} (see ScreenTimeout)
+ *   perms → {notifications, battery, overlay, writeSettings} granted?
+ *   askPerm {id} → that one's system prompt or settings page (see Perms)
+ *   appDetails → Mira's page in Android's settings
  */
 class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/native")
@@ -61,18 +64,21 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                 "pcSleep" -> {
                     (activity as? MainActivity)?.pcSleep(
                         call.argument<Boolean>("on") ?: false,
-                        call.argument<Boolean>("lock") ?: false,
+                        call.argument<Number>("timeoutMs")?.toInt() ?: 0,
                         call.argument<Boolean>("wake") ?: false,
                     )
                     result.success(null)
                 }
-                "adminActive" -> result.success(ScreenAdmin.active(activity))
-                "askAdmin" -> {
-                    ScreenAdmin.ask(activity)
+                "screenTimeout" -> result.success(
+                    mapOf("user" to ScreenTimeout.user(activity), "canWrite" to ScreenTimeout.canWrite(activity))
+                )
+                "perms" -> result.success(Perms.status(activity))
+                "askPerm" -> {
+                    Perms.ask(activity, call.argument<String>("id") ?: "")
                     result.success(null)
                 }
-                "dropAdmin" -> {
-                    ScreenAdmin.drop(activity)
+                "appDetails" -> {
+                    Perms.openAppDetails(activity)
                     result.success(null)
                 }
                 "locks" -> {

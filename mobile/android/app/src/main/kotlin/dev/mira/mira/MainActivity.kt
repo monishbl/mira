@@ -4,11 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
-import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,9 +19,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Leftovers from a run that ended without cleaning up (crash, kill,
+        // update): the user's screen timeout back, no device admin.
+        ScreenTimeout.restore(this)
+        Perms.dropOldAdmin(this)
         stayAwake()
         applyFrameRate()
-        askToRunFreely()
     }
 
     /**
@@ -77,33 +78,36 @@ class MainActivity : FlutterActivity() {
 
     /** Mira was on screen when it went dark for the PC (it may light it again). */
     private var sleptOurs = false
-    private var lockedAt = 0L
+
+    /** While dark: the screen timeout to use (ms; 0 = Android's own). */
+    private var darkTimeoutMs = 0
 
     /**
      * Nobody at the PC ([on]): let the screen go off. The backlight drops
-     * to 0 behind Dart's black, keep-screen-on goes, and [lock] (Mira is a
-     * device admin) turns it off at once; else Android's own screen timeout
-     * does. Mira may come back over the lock screen afterwards.
+     * to 0 behind Dart's black, keep-screen-on goes, and Android's screen
+     * timeout turns it off: shortened to [timeoutMs] meanwhile when Mira
+     * may ("Modify system settings"; see ScreenTimeout), the user's own
+     * put back as soon as Mira lights again or leaves the front. Mira may
+     * come back over the lock screen afterwards.
      *
      * Someone's back (![on]): keep-screen-on again, and with [wake] the
      * screen is turned on and Mira brought to the front. Only when Mira is
      * what the screen showed: no screen is turned off, or on, from under
      * another app.
      */
-    fun pcSleep(on: Boolean, lock: Boolean, wake: Boolean) {
+    fun pcSleep(on: Boolean, timeoutMs: Int, wake: Boolean) {
         pcAsleep = on
+        darkTimeoutMs = if (on) timeoutMs else 0
         if (on) {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (!ours()) return
             sleptOurs = true
             setBacklight(0f)
             showOverLockScreen(true)
-            if (lock) {
-                lockedAt = android.os.SystemClock.uptimeMillis()
-                ScreenAdmin.lockNow(this)
-            }
+            ScreenTimeout.shorten(this, timeoutMs)
             return
         }
+        ScreenTimeout.restore(this)
         stayAwake()
         if (wake && (ours() || sleptOurs)) {
             wakeScreen()
@@ -157,24 +161,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * Once: ask Android not to put Mira to sleep or kill it to save battery
-     * (one system prompt). Phones with their own battery managers may also
-     * need "Allow background activity" in Mira's app settings.
-     */
-    private fun askToRunFreely() {
-        val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
-        if (prefs.getBoolean("asked_battery", false)) return
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        if (pm.isIgnoringBatteryOptimizations(packageName)) return
-        prefs.edit().putBoolean("asked_battery", true).apply()
-        try {
-            @Suppress("BatteryLife") // an always-on panel is exactly the allowed use
-            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-        } catch (_: Exception) {
-        }
-    }
-
     /** Screensaver: dim the backlight (0..1); negative = the system's own. */
     fun setBacklight(level: Float) {
         val a = window.attributes
@@ -203,6 +189,8 @@ class MainActivity : FlutterActivity() {
         resumed = true
         pausedByScreenOff = false
         stayAwake()
+        // Back in front while still dark: the short timeout again.
+        if (pcAsleep && darkTimeoutMs > 0) ScreenTimeout.shorten(this, darkTimeoutMs)
         applyFrameRate()
         UsbLink.start(this)
         Locks.foreground(this, true)
@@ -217,9 +205,12 @@ class MainActivity : FlutterActivity() {
         // Left for another app (not the screen going off): Mira no longer
         // shows over the lock screen.
         if (!pausedByScreenOff && !pcAsleep) showOverLockScreen(false)
-        // Left for another app: the PC coming back mustn't pull Mira over it
-        // (a pause right after Mira's own lockNow is the screen going off).
-        if (!pausedByScreenOff && android.os.SystemClock.uptimeMillis() - lockedAt > 1500) sleptOurs = false
+        // Left for another app: the PC coming back mustn't pull Mira over
+        // it, and that app gets the user's own screen timeout.
+        if (!pausedByScreenOff) {
+            sleptOurs = false
+            ScreenTimeout.restore(this)
+        }
         Locks.foreground(this, false)
         super.onPause()
     }
@@ -237,6 +228,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ScreenTimeout.restore(this)
         Locks.foreground(this, false)
         media?.stopAll()
         feedback?.release()

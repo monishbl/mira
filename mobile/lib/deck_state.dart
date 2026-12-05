@@ -13,6 +13,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'background.dart';
 import 'media.dart';
 import 'pc_sleep.dart';
+import 'screen_timeout.dart';
 import 'debug_borders.dart';
 import 'feedback.dart';
 import 'theme.dart';
@@ -790,16 +791,16 @@ class DeckState extends ChangeNotifier {
   final pcSleep = PcSleep();
 
   /// The screen is dark for the PC right now (Home draws black over
-  /// everything; the phone's own screen timeout, or the device admin's
-  /// lock, turns it off).
+  /// everything; Android's screen timeout, shortened to [screenOffAfter]
+  /// meanwhile, turns it off).
   final pcDark = ValueNotifier<bool>(false);
 
   /// The setting: the screen goes off while nobody's at the PC.
   bool sleepWithPc = true;
 
-  /// Mira may lock the screen at once (device admin granted), else Android
-  /// turns it off after its own screen timeout.
-  bool sleepAdmin = false;
+  /// "Turn the screen off after" (ms; 0 = Android's own timeout): how long
+  /// the dark screen stays on with no touches (see screen_timeout.dart).
+  int screenOffAfter = defaultScreenOff;
 
   /// On the charger (asked when the screen goes dark).
   bool _charging = false;
@@ -824,21 +825,12 @@ class DeckState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Asks Android whether Mira is a device admin (after the prompt, too).
-  Future<void> checkSleepAdmin() async {
-    if (pressSink != null) return;
-    final on = await _native.invokeMethod<bool>('adminActive').catchError((_) => false) ?? false;
-    if (on == sleepAdmin) return;
-    sleepAdmin = on;
+  Future<void> setScreenOffAfter(int ms) async {
+    screenOffAfter = screenOffChoice(ms);
+    await _prefs?.setInt('screen_off_after', screenOffAfter);
+    // Dark right now: the new timeout at once.
+    if (pcDark.value) _sendSleep(true, false);
     notifyListeners();
-  }
-
-  /// On: Android's prompt to make Mira a device admin (only to lock the
-  /// screen); off: gives that up.
-  Future<void> setSleepAdmin(bool on) async {
-    if (pressSink != null) return;
-    await _native.invokeMethod(on ? 'askAdmin' : 'dropAdmin').catchError((_) => null);
-    await checkSleepAdmin();
   }
 
   /// You touched the dark screen: it stays on until the PC is back.
@@ -866,6 +858,7 @@ class DeckState extends ChangeNotifier {
     // phone turns its screen on by itself.
     final wake = !dark && pcSleep.reason(now) == null;
     onPcDark?.call(dark, wake);
+    _sendSleep(dark, wake);
     if (pressSink != null) return; // tests and previews: no phone
     if (dark) {
       unawaited(
@@ -878,7 +871,31 @@ class DeckState extends ChangeNotifier {
     } else {
       WakelockPlus.enable().catchError((_) {});
     }
-    _native.invokeMethod('pcSleep', {'on': dark, 'lock': sleepAdmin, 'wake': wake}).catchError((_) => null);
+  }
+
+  /// The phone's side of going dark / lit, in order (a lit can't overtake
+  /// the dark before it while that asks for the screen timeout).
+  Future<void> _sleepSent = Future.value();
+
+  /// Tests: send "sleep with the PC" to the (mocked) phone even with a
+  /// [pressSink].
+  @visibleForTesting
+  bool sleepToPhone = false;
+
+  /// Settled once every [_sendSleep] so far has reached the phone.
+  @visibleForTesting
+  Future<void> get sleepSent => _sleepSent;
+
+  void _sendSleep(bool dark, bool wake) {
+    if (pressSink != null && !sleepToPhone) return; // tests and previews: no phone
+    _sleepSent = _sleepSent.then((_) async {
+      var ms = 0;
+      if (dark && screenOffAfter != androidTimeout) {
+        final t = await _native.invokeMethod<Map>('screenTimeout').catchError((_) => null);
+        ms = darkTimeout(chosenMs: screenOffAfter, userMs: (t?['user'] as num?)?.toInt(), canWrite: t?['canWrite'] == true) ?? 0;
+      }
+      await _native.invokeMethod('pcSleep', {'on': dark, 'timeoutMs': ms, 'wake': wake}).catchError((_) => null);
+    });
   }
 
   /// The screensaver's backlight: night is a third of it (never quite off).
@@ -1089,6 +1106,49 @@ class DeckState extends ChangeNotifier {
   }
 
   void allowReopen() => _native.invokeMethod('allowReopen');
+
+  // ---- permissions (the first-launch setup, Settings → Permissions) ----
+
+  /// What Android has granted: 'notifications', 'battery' (not battery
+  /// optimized), 'overlay' (display over other apps), 'writeSettings'
+  /// (modify system settings). Empty until first asked.
+  final perms = ValueNotifier<Map<String, bool>>(const {});
+
+  /// May Mira shorten the screen timeout while dark? (See screen_timeout.dart.)
+  bool get canWriteSettings => perms.value['writeSettings'] ?? false;
+
+  /// Reads them again (on start, and whenever Mira comes back to the front:
+  /// most are granted on a system settings page).
+  Future<void> checkPerms() async {
+    final m = await _native.invokeMethod<Map>('perms').catchError((_) => null);
+    if (m == null) return;
+    final now = {for (final e in m.entries) '${e.key}': e.value == true};
+    if (mapEquals(now, perms.value)) return;
+    perms.value = now;
+    canReopen = now['overlay'] ?? canReopen;
+    notifyListeners();
+  }
+
+  /// That permission's system prompt or settings page; the answer shows on
+  /// resume ([checkPerms]).
+  Future<void> askPerm(String id) async {
+    await _native.invokeMethod('askPerm', {'id': id}).catchError((_) => null);
+    await checkPerms();
+  }
+
+  /// Mira's page in Android's settings (where ColorOS, MIUI and One UI keep
+  /// "allow background activity").
+  void openAppDetails() => _native.invokeMethod('appDetails').catchError((_) => null);
+
+  /// Show the first-launch setup (until it's done or skipped).
+  final setupShowing = ValueNotifier<bool>(false);
+
+  /// The setup is done (or skipped): never shown by itself again.
+  Future<void> finishSetup() async {
+    setupShowing.value = false;
+    _prefs ??= await SharedPreferences.getInstance();
+    await _prefs!.setBool('setup_done', true);
+  }
   RandomAccessFile? _apk;
   String? _apkPath;
   int _apkNext = 0;
@@ -1234,6 +1294,10 @@ class DeckState extends ChangeNotifier {
     layoutBorders.value = _prefs!.getBool('layout_borders') ?? false;
     edgeToEdge = _prefs!.getBool('edge_to_edge_on') ?? false;
     sleepWithPc = _prefs!.getBool('sleep_with_pc') ?? true;
+    screenOffAfter = screenOffChoice(_prefs!.getInt('screen_off_after'));
+    // First launch (or the first since the setup was added): the setup
+    // comes up over everything; pairing and the link go on behind it.
+    if (defaultTargetPlatform == TargetPlatform.android && !(_prefs!.getBool('setup_done') ?? false)) setupShowing.value = true;
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {
@@ -1291,7 +1355,7 @@ class DeckState extends ChangeNotifier {
     lanUrls = active?.urls ?? (_prefs!.getStringList('lan_urls') ?? []);
     if (stayConnected) unawaited(Background.start(statusText));
     _startVitals();
-    unawaited(checkSleepAdmin());
+    if (pressSink == null) unawaited(checkPerms());
     await _sub?.cancel();
     _sub = link
         .start(
