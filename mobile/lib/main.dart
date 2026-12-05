@@ -553,7 +553,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     final secs = state.dimAfter;
     if (secs <= 0) return;
     _idle = Timer(Duration(seconds: secs), () async {
-      if (!mounted || state.editing || dragging || saverOn || state.pcDark.value) return;
+      if (!mounted || state.editing || dragging || saverOn || state.pcDark.value || _pairUp) return;
       // A finger is still down (holding push-to-talk, a slider…): not idle.
       if (_fingers > 0) {
         _touched();
@@ -785,7 +785,18 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     });
   }
 
+  bool _pairUp = false;
+
   void _onState() {
+    // A PC asking to pair (or a pairing that failed): out of the
+    // screensaver, so the code can be read; no screensaver while it's up.
+    final pairUp = state.pairing != null || state.pairFailed != null;
+    if (pairUp && !_pairUp) {
+      state.saverBacklight(false);
+      saverDismiss.value++;
+      _touched();
+    }
+    _pairUp = pairUp;
     _syncAmbient();
     if (mounted) _precacheQueue();
     if (state.errorSeq != _errorSeen && mounted) {
