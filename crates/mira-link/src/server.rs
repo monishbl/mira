@@ -21,6 +21,10 @@ pub struct Accepted {
 struct Entry {
     token: Token,
     handle: SessionHandle,
+    /// The device key that opened it (None: plain loopback). Another path
+    /// only joins with the same key, so a token alone never moves a
+    /// session to a different (or unauthenticated) device.
+    key: Option<crate::secure::Key>,
 }
 
 /// Accepts paths and routes each one to a new or existing session.
@@ -89,7 +93,7 @@ impl Server {
                 sessions.retain(|_, e| !e.handle.is_closed());
                 sessions
                     .get(&resume.session_id)
-                    .filter(|e| e.token.matches(&resume.token))
+                    .filter(|e| e.token.matches(&resume.token) && e.key == peer.key())
                     .map(|e| e.handle.clone())
             };
             let Some(handle) = handle else {
@@ -133,6 +137,7 @@ impl Server {
             Entry {
                 token,
                 handle: handle.clone(),
+                key: peer.key(),
             },
         );
         info!(session = %id, %kind, "new session");

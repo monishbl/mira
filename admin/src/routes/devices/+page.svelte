@@ -11,8 +11,12 @@
 		phone_sleep_idle_min?: number;
 	};
 
+	type PairState = { fingerprint: string; discovery: boolean; device_fingerprints: Record<string, string> };
+
 	let info = $state<Info | null>(null);
+	let pair = $state<PairState | null>(null);
 	let err = $state('');
+	let showLegacy = $state(false);
 
 	async function call(method: string, path: string, body?: unknown) {
 		const r = await fetch(path, {
@@ -24,7 +28,10 @@
 		if (!r.ok || d.error) throw new Error(d.error ?? r.statusText);
 		return d;
 	}
-	const load = async () => (info = await call('GET', '/api/devices').catch((e) => ((err = e.message), info)));
+	const load = async () => {
+		info = await call('GET', '/api/devices').catch((e) => ((err = e.message), info));
+		pair = await call('GET', '/api/pair').catch(() => pair);
+	};
 	onMount(() => {
 		load();
 		const t = setInterval(load, 1000);
@@ -37,6 +44,11 @@
 		return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
 	};
 	const fp = (k: string) => k.slice(0, 16).match(/.{4}/g)!.join(' ');
+	/** A key's fingerprint as phones and `mirad devices` show it. */
+	const dfp = (key: string) => {
+		const f = pair?.device_fingerprints[key];
+		return f ? fp(f) : `${fp(key)}…`;
+	};
 	const act = (p: Promise<unknown>) => p.then(load).catch((e) => (err = e.message));
 
 	// "Sleep with the PC": minutes without keyboard/mouse input before
@@ -72,36 +84,61 @@
 		<section class="card">
 			<h2>Paired devices</h2>
 			{#if info.devices.length === 0}
-				<p class="muted">None yet. Plug a phone in over USB once (it pairs automatically), or pair over Wi-Fi with a code.</p>
+				<p class="muted">None yet. Open Mira on the phone and plug it in over USB, or pick this PC from its list: the phone shows a code to type here.</p>
 			{/if}
 			{#each info.devices as d (d.key)}
 				<div class="dev">
 					<div class="grow">
 						<input class="name" value={d.name} onchange={(e) => act(call('PUT', `/api/devices/${d.key}`, { name: (e.currentTarget as HTMLInputElement).value }))} />
-						<div class="muted small">key {fp(d.key)}… · seen {ago(d.last_seen)}</div>
+						<div class="muted small">key {dfp(d.key)} · last seen {ago(d.last_seen)}</div>
 					</div>
 					<span class="badge" class:off={!d.connected}>{d.connected ? 'connected' : 'offline'}</span>
-					<button onclick={() => confirm(`Remove ${d.name}? It will need to pair again.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Remove</button>
+					<button onclick={() => confirm(`Revoke ${d.name}? It is disconnected now and must pair again with a code.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Revoke</button>
 				</div>
 			{/each}
 		</section>
 
 		<section class="card">
-			<h2>Pair without USB</h2>
-			{#if info.pairing}
-				<p>On the phone: <b>Settings → Pair with code</b>, enter this PC's address and:</p>
-				<div class="code">{info.pairing.code.slice(0, 3)} {info.pairing.code.slice(3)}</div>
-				<p class="muted">Expires in {info.pairing.expires_in}s · works once · 5 tries</p>
-				<p class="muted small">PC address: {info.lan_urls.map((u) => u.replace('ws://', '').replace(':7701/link', '')).join(' or ')}</p>
-				<button onclick={() => act(call('DELETE', '/api/pairing'))}>Cancel</button>
-			{:else}
-				<p class="muted">Plugging in over USB pairs automatically. Without a cable, show a one-time code here and type it on the phone.</p>
-				<button class="primary" onclick={() => act(call('POST', '/api/pairing'))}>Show pairing code</button>
-			{/if}
-			<p class="muted small" style="margin-top:16px">
-				All Wi-Fi traffic is encrypted (Noise, X25519 + ChaCha20-Poly1305). Only paired devices can connect.
-				This PC's key: <code>{fp(info.pc_key)}…</code>
+			<h2>Pair a phone</h2>
+			<p>
+				On the phone, open Mira and plug it in over USB, or pick <b>{pair ? 'this PC' : 'your PC'}</b> under
+				<b>PCs on this network</b>. The phone shows a 6-digit code; a prompt opens here to type it (also
+				<code>mirad pair 123456</code>). Nothing pairs without the code.
 			</p>
+			<p class="muted small">
+				USB and Wi-Fi are encrypted (Noise, X25519 + ChaCha20-Poly1305); only paired devices can connect.
+				This PC's key: <code>{pair ? fp(pair.fingerprint) : `${fp(info.pc_key)}…`}</code>
+			</p>
+			{#if pair}
+				<label class="toggle">
+					<input
+						type="checkbox"
+						checked={pair.discovery}
+						onchange={(e) => act(call('POST', '/api/pair/discovery', { on: (e.currentTarget as HTMLInputElement).checked }))}
+					/>
+					Show this PC to phones on the network
+				</label>
+				<p class="muted small">
+					Announces the name, OS and key fingerprint on the local network (mDNS), never a secret. Being found grants nothing.
+				</p>
+			{/if}
+
+			<button class="link" onclick={() => (showLegacy = !showLegacy)}>Pair an older Mira app (before 1.13)…</button>
+			{#if showLegacy}
+				{#if info.pairing}
+					<p>On the older app: <b>Settings → Pair with code</b>, enter this PC's address and:</p>
+					<div class="code">{info.pairing.code.slice(0, 3)} {info.pairing.code.slice(3)}</div>
+					<p class="muted">Expires in {info.pairing.expires_in}s · works once · 3 tries</p>
+					<p class="muted small">PC address: {info.lan_urls.map((u) => u.replace('ws://', '').replace(':7701/link', '')).join(' or ')}</p>
+					<button onclick={() => act(call('DELETE', '/api/pairing'))}>Cancel</button>
+				{:else}
+					<p class="muted small">
+						Older apps can't show a code; this PC shows one for them instead. Prefer updating the app (Overview → Update phones):
+						this older method is weaker against someone on your network during the two minutes it is open.
+					</p>
+					<button onclick={() => act(call('POST', '/api/pairing'))}>Show a code for an older app</button>
+				{/if}
+			{/if}
 		</section>
 
 		<section class="card">
@@ -136,4 +173,6 @@
 	.small { font-size: 12px; }
 	.idle { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 	.code { font: 700 44px/1.1 ui-monospace, monospace; letter-spacing: 0.08em; margin: 12px 0; }
+	.toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+	.link { border: 0; background: transparent; color: var(--accent); padding: 0; margin-top: 14px; }
 </style>

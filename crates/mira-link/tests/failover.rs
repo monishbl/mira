@@ -292,3 +292,25 @@ async fn closed_transport_lingers_shorter_than_silence() {
     .await;
     assert!(gone.is_err(), "a silent path keeps the long linger");
 }
+
+/// A second path joins a session only when its handshake authenticated the
+/// same device key: a stolen token on another key (or plain) is refused.
+#[tokio::test]
+async fn resume_needs_the_same_device_key() {
+    use mira_link::secure::Peer;
+    let a = [1u8; 32];
+    for (peer, ok) in [(Peer::Unverified { key: a, sas: 1 }, true), (Peer::Device([2u8; 32]), false), (Peer::Local, false)] {
+        let cfg = LinkConfig::fast();
+        let (server, mut incoming) = Server::new(cfg.clone());
+        let (c_end, s_end, _cut) = memory_pair(cfg.path_queue);
+        let srv = server.clone();
+        tokio::spawn(async move { srv.accept(s_end, Peer::Device(a)).await });
+        let (client, _ev, _w) = connect(c_end, PathKind::Usb, cfg.clone()).await.unwrap();
+        let _acc = incoming.recv().await.unwrap();
+        let (c_end, s_end, _cut2) = memory_pair(cfg.path_queue);
+        let srv = server.clone();
+        let accepted = tokio::spawn(async move { srv.accept(s_end, peer).await });
+        let _ = client.attach(c_end, PathKind::Lan).await;
+        assert_eq!(accepted.await.unwrap().is_ok(), ok, "{peer:?}");
+    }
+}

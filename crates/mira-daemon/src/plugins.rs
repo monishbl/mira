@@ -246,10 +246,14 @@ fn load_one(dir: &Path) -> Result<Loaded> {
     }
     #[cfg(feature = "plugins")]
     {
-        let m = extism::Manifest::new([extism::Wasm::file(wasm)])
-            .with_allowed_hosts(manifest.hosts.clone().into_iter())
+        let hosts = public_hosts(&manifest.id, &manifest.hosts);
+        let mut m = extism::Manifest::new([extism::Wasm::file(wasm)])
+            .with_allowed_hosts(hosts.into_iter())
             .with_memory_max(1024) // 64 KiB pages -> 64 MiB
             .with_timeout(std::time::Duration::from_secs(10));
+        // An HTTP answer is read into host memory before the plugin sees it.
+        m.memory.max_http_response_bytes = Some(8 << 20);
+        m.memory.max_var_bytes = Some(1 << 20);
         let plugin = extism::Plugin::new(&m, [], true).context("instantiating plugin")?;
         Ok(Loaded {
             manifest,
@@ -257,6 +261,81 @@ fn load_one(dir: &Path) -> Result<Loaded> {
             plugin: Mutex::new(plugin),
         })
     }
+}
+
+/// The manifest's hosts minus any that would reach this PC or the LAN: the
+/// admin API on 127.0.0.1 has no login, so a plugin allowed `localhost`
+/// (or `*`) could change the config and run commands outside its
+/// sandbox; LAN devices (routers, the phone) aren't a plugin's business
+/// either. Patterns are Extism globs, so each is tried against such hosts.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub fn public_hosts(id: &str, hosts: &[String]) -> Vec<String> {
+    const PROBES: &[&str] = &[
+        "localhost", "a.localhost", "127.0.0.1", "127.1.2.3", "0.0.0.0", "[::1]", "[::]",
+        "[::ffff:127.0.0.1]", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+        "100.64.0.1", "[fe80::1]", "[fd00::1]", "[fd7a:115c:a1e0::1]",
+    ];
+    let local_ip = |s: &str| {
+        let s = s.trim_start_matches('[').trim_end_matches(']');
+        match s.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(v4)) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                    || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64)
+            }
+            Ok(std::net::IpAddr::V6(v6)) => {
+                v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                    || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private())
+            }
+            Err(_) => false,
+        }
+    };
+    hosts
+        .iter()
+        .filter(|h| {
+            let lower = h.trim().to_ascii_lowercase();
+            // Character classes ([…]) aren't needed for a host name and
+            // would make the probes below unreliable: refused (so are IPv6
+            // literals; plugins use names).
+            let bad = lower.is_empty()
+                || lower.contains(['[', ']', '{', '}', '!', '\\'])
+                || local_ip(&lower)
+                || lower.ends_with(".localhost")
+                || PROBES.iter().any(|p| glob_match(lower.as_bytes(), p.as_bytes()));
+            if bad {
+                warn!(plugin = id, host = %h, "plugin host refused: it would reach this PC or the LAN");
+            }
+            !bad
+        })
+        .cloned()
+        .collect()
+}
+
+/// `*` (any run) and `?` (one byte) glob, as Extism matches hosts.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+fn glob_match(pat: &[u8], s: &[u8]) -> bool {
+    let (mut p, mut i) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while i < s.len() {
+        if p < pat.len() && (pat[p] == b'?' || pat[p] == s[i]) {
+            p += 1;
+            i += 1;
+        } else if p < pat.len() && pat[p] == b'*' {
+            star = Some(p);
+            mark = i;
+            p += 1;
+        } else if let Some(sp) = star {
+            p = sp + 1;
+            mark += 1;
+            i = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pat.len() && pat[p] == b'*' {
+        p += 1;
+    }
+    p == pat.len()
 }
 
 impl Loaded {
@@ -354,4 +433,23 @@ fn readable(e: &extism::Error) -> String {
         .chars()
         .take(160)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugins_cant_reach_this_pc_or_the_lan() {
+        let hosts: Vec<String> = [
+            "api.github.com", "*.example.com", "*", "localhost", "127.0.0.1", "127.0.0.9", "1*",
+            "*.*.*.*", "[::1]", "x.localhost", "192.168.1.20", "10.*", "loc?lhost", "[a-z]*", "",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(public_hosts("t", &hosts), ["api.github.com", "*.example.com"]);
+        assert!(glob_match(b"*.example.com", b"api.example.com"));
+        assert!(!glob_match(b"*.example.com", b"example.org"));
+    }
 }

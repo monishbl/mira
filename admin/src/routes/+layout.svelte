@@ -1,6 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import { page } from '$app/state';
+	import PairPrompt from '#lib/PairPrompt.svelte';
 	let { children } = $props();
 	const nav = [
 		{ href: '/', label: 'Overview' },
@@ -29,6 +30,7 @@
 	</aside>
 	<main>{@render children()}</main>
 </div>
+<PairPrompt />
 
 <style>
 	.shell { display: grid; grid-template-columns: 200px 1fr; min-height: 100vh; }

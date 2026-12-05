@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `identity_of`, `lan`, `link_url`, `rt`, `run`, `running`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `usb`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `identity_of`, `lan`, `link_url`, `may_pair`, `refused`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `usb`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Running`, `SessionGuard`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
 
@@ -17,8 +17,19 @@ part 'client.freezed.dart';
 (Uint8List, Uint8List) generateIdentity() =>
     RustLib.instance.api.crateApiClientGenerateIdentity();
 
-/// Pairs over Wi-Fi with the code shown in the PC's admin panel. Returns
-/// the PC's public key to store.
+/// A PC key's fingerprint (16 hex digits), as the PC's mDNS advert and
+/// admin panel show it.
+String keyFingerprint({required List<int> key}) =>
+    RustLib.instance.api.crateApiClientKeyFingerprint(key: key);
+
+/// The user gave up on a pairing (the PC drops the request).
+void cancelPairing() => RustLib.instance.api.crateApiClientCancelPairing();
+
+/// "Try again" after a failed or cancelled pairing.
+void retryPairing() => RustLib.instance.api.crateApiClientRetryPairing();
+
+/// Legacy: pairs over Wi-Fi with a code shown in an older PC's admin panel
+/// (before 1.13). Returns the PC's public key to store.
 Future<Uint8List> pair({
   required String url,
   required String code,
@@ -121,8 +132,12 @@ class ClientConfig {
   final Uint8List devicePrivate;
   final Uint8List devicePublic;
 
-  /// The PC's public key, once known (learned over USB or by pairing).
+  /// The PC's public key, once known (learned by pairing).
   final Uint8List? pcKey;
+
+  /// Pair with the PC at this address (a PC found on the network, or one
+  /// the user typed): Noise XX + code over Wi-Fi, USB left alone.
+  final String? pairUrl;
 
   const ClientConfig({
     required this.usbUrl,
@@ -136,6 +151,7 @@ class ClientConfig {
     required this.devicePrivate,
     required this.devicePublic,
     this.pcKey,
+    this.pairUrl,
   });
 
   @override
@@ -150,7 +166,8 @@ class ClientConfig {
       form.hashCode ^
       devicePrivate.hashCode ^
       devicePublic.hashCode ^
-      pcKey.hashCode;
+      pcKey.hashCode ^
+      pairUrl.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -167,7 +184,8 @@ class ClientConfig {
           form == other.form &&
           devicePrivate == other.devicePrivate &&
           devicePublic == other.devicePublic &&
-          pcKey == other.pcKey;
+          pcKey == other.pcKey &&
+          pairUrl == other.pairUrl;
 }
 
 @freezed
@@ -199,6 +217,26 @@ sealed class LinkEvent with _$LinkEvent {
     required Uint8List bytes,
   }) = LinkEvent_Media;
 
-  /// The PC's public key (store it; needed for encrypted Wi-Fi).
+  /// The PC's public key (store it; needed for encrypted Wi-Fi). Only
+  /// ever a key this phone was already paired with or just paired with.
   const factory LinkEvent.pcKey({required Uint8List key}) = LinkEvent_PcKey;
+
+  /// A PC that doesn't know this phone yet: show `code` ("123 456") big,
+  /// with the PC's name; its user types it on the PC. `path`: "usb" or
+  /// "wifi", `fingerprint`: the PC key's, `expires_in`: seconds.
+  const factory LinkEvent.pairing({
+    required String code,
+    required String host,
+    required String os,
+    required String fingerprint,
+    required String path,
+    required int expiresIn,
+  }) = LinkEvent_Pairing;
+
+  /// The pairing ended: paired (`ok`), or not (`reason`). After a failure
+  /// the phone doesn't pair again until [`retry_pairing`] or [`start`].
+  const factory LinkEvent.pairResult({
+    required bool ok,
+    required String reason,
+  }) = LinkEvent_PairResult;
 }

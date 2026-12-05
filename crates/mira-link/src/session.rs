@@ -197,6 +197,7 @@ pub(crate) fn spawn(
         peer_acked: 0,
         rx_seq: 0,
         reorder: BTreeMap::new(),
+        reorder_bytes: 0,
         ack_dirty: false,
         paths: HashMap::new(),
         next_path_id: 0,
@@ -259,6 +260,9 @@ struct Actor {
 
     rx_seq: u64,
     reorder: BTreeMap<u64, Bytes>,
+    /// Bytes held in `reorder` (capped: a peer can't make us buffer more
+    /// than its own send window allows).
+    reorder_bytes: usize,
     ack_dirty: bool,
 
     paths: HashMap<PathId, PathState>,
@@ -513,9 +517,17 @@ impl Actor {
             self.emit(Event::Message(payload));
             while let Some(next) = self.reorder.remove(&(self.rx_seq + 1)) {
                 self.rx_seq += 1;
+                self.reorder_bytes -= next.len();
                 self.emit(Event::Message(next));
             }
-        } else if self.reorder.len() < self.cfg.max_unacked_frames * 2 {
+        } else if self.reorder.len() < self.cfg.max_unacked_frames * 2
+            // An honest peer is never further ahead than its window: keep
+            // nothing beyond it (it's retransmitted if it was real).
+            && seq - self.rx_seq <= (self.cfg.max_unacked_frames * 2) as u64
+            && self.reorder_bytes + payload.len() <= self.cfg.max_unacked_bytes * 2
+            && !self.reorder.contains_key(&seq)
+        {
+            self.reorder_bytes += payload.len();
             self.reorder.insert(seq, payload);
         }
     }

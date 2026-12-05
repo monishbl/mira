@@ -31,6 +31,11 @@ impl TrayInfo {
         crate::battery::summary(&crate::battery::phones())
     }
 
+    /// Admin → Devices, where a waiting phone's code is typed.
+    fn pair_url(&self) -> String {
+        format!("{}/devices", self.admin_url.trim_end_matches('/'))
+    }
+
     /// Tooltip: "Mira — 1 phone connected · Phone 64% ⚡".
     fn tooltip(&self) -> String {
         match self.battery_line() {
@@ -128,6 +133,14 @@ mod imp {
             status.into_iter().chain(vec![
                 MenuItem::Separator,
                 StandardItem {
+                    label: "Pair a phone…".into(),
+                    activate: Box::new(|t: &mut Self| {
+                        let _ = open::that_detached(t.0.pair_url());
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
                     label: "Open admin panel".into(),
                     activate: Box::new(|t: &mut Self| {
                         let _ = open::that_detached(&t.0.admin_url);
@@ -210,6 +223,7 @@ mod imp {
         // The phone's battery (blank until a phone tells it).
         let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
         let open = MenuItem::new("Open admin panel", true, None);
+        let pair = MenuItem::new("Pair a phone…", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
@@ -217,6 +231,7 @@ mod imp {
             &status,
             &battery,
             &PredefinedMenuItem::separator(),
+            &pair,
             &open,
             &login,
             &PredefinedMenuItem::separator(),
@@ -244,6 +259,8 @@ mod imp {
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
                     let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *pair.id() {
+                    let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {
                     let want = !crate::autostart::enabled();
                     if let Err(e) = crate::autostart::set(want) {
@@ -327,10 +344,11 @@ mod imp {
         let status = MenuItem::new(info.status_line(), false, None);
         let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
         let open = MenuItem::new("Open admin panel", true, None);
+        let pair = MenuItem::new("Pair a phone…", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
-        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &open, &login, &PredefinedMenuItem::separator(), &quit])?;
+        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &pair, &open, &login, &PredefinedMenuItem::separator(), &quit])?;
         let tray = TrayIconBuilder::new()
             .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
             .with_tooltip(info.tooltip())
@@ -350,6 +368,8 @@ mod imp {
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
                     let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *pair.id() {
+                    let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {
                     let want = !crate::autostart::enabled();
                     if let Err(e) = crate::autostart::set(want) {

@@ -14,6 +14,7 @@ import 'context_menu.dart';
 import 'controls.dart' show kRoundControl, showToggleChooser;
 import 'deck_state.dart';
 import 'grid.dart';
+import 'pairing.dart';
 import 'src/rust/frb_generated.dart';
 import 'debug_borders.dart';
 import 'fps_meter.dart';
@@ -1176,7 +1177,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
               child: Column(
                 children: [
                   Expanded(
-                    child: layout == null
+                    child: state.pairing != null || state.pairFailed != null
+                        // A PC that doesn't know this phone: the code to type there.
+                        ? PairingPanel(state: state)
+                        : layout == null
                         ? _Waiting(state: state)
                         : LayoutBuilder(
                             builder: (context, c) {
@@ -2624,42 +2628,87 @@ class _DeckGridState extends State<DeckGrid>
   }
 }
 
-class _Waiting extends StatelessWidget {
+class _Waiting extends StatefulWidget {
   const _Waiting({required this.state});
   final DeckState state;
   @override
-  Widget build(BuildContext context) => Center(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const SizedBox(
-          width: 28,
-          height: 28,
-          child: CircularProgressIndicator(
-            strokeWidth: 2.5,
-            color: Colors.white,
-          ),
+  State<_Waiting> createState() => _WaitingState();
+}
+
+/// Looking for the PC; meanwhile lists the PCs on this network to pick.
+class _WaitingState extends State<_Waiting> {
+  @override
+  void initState() {
+    super.initState();
+    widget.state.startDiscovery();
+  }
+
+  @override
+  void dispose() {
+    widget.state.stopDiscovery();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Looking for your PC…',
+              style: TextStyle(
+                color: kText,
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              state.lanUrls.isEmpty
+                  ? 'Pick your PC below, or plug the phone in over USB:\nMira shows a code to type on the PC.'
+                  : 'Trying USB and ${state.lanUrls.length} Wi‑Fi address${state.lanUrls.length == 1 ? '' : 'es'}.',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: kMuted),
+            ),
+            if (state.pairBlocked) ...[
+              const SizedBox(height: 10),
+              TextButton(onPressed: state.retryPairing, child: const Text('Pair over USB again')),
+            ],
+            if (state.pairedWith != null) ...[
+              const SizedBox(height: 10),
+              Text('Paired with ${state.pairedWith}', style: const TextStyle(color: kText)),
+            ],
+            const SizedBox(height: 22),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(14, 0, 14, 6),
+                    child: Text('PCS ON THIS NETWORK', style: TextStyle(color: kMuted, fontSize: 11, letterSpacing: 1.2)),
+                  ),
+                  FoundPcList(state: state, dense: true),
+                ],
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 18),
-        const Text(
-          'Looking for your PC…',
-          style: TextStyle(
-            color: kText,
-            fontSize: 17,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          state.lanUrls.isEmpty
-              ? 'Plug the phone into your PC once and Mira\nremembers it for Wi‑Fi. Or pair with a code in Settings.'
-              : 'Trying USB and ${state.lanUrls.length} Wi‑Fi address${state.lanUrls.length == 1 ? '' : 'es'}.',
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: kMuted),
-        ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 /// A PC notification as a capsule that drops in at the top and leaves.

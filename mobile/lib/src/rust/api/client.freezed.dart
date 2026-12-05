@@ -56,7 +56,7 @@ extension LinkEventPatterns on LinkEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,TResult Function( LinkEvent_PcKey value)?  pcKey,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,TResult Function( LinkEvent_PcKey value)?  pcKey,TResult Function( LinkEvent_Pairing value)?  pairing,TResult Function( LinkEvent_PairResult value)?  pairResult,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -65,7 +65,9 @@ return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
 return reset(_that);case LinkEvent_Media() when media != null:
 return media(_that);case LinkEvent_PcKey() when pcKey != null:
-return pcKey(_that);case _:
+return pcKey(_that);case LinkEvent_Pairing() when pairing != null:
+return pairing(_that);case LinkEvent_PairResult() when pairResult != null:
+return pairResult(_that);case _:
   return orElse();
 
 }
@@ -83,7 +85,7 @@ return pcKey(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,required TResult Function( LinkEvent_PcKey value)  pcKey,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,required TResult Function( LinkEvent_PcKey value)  pcKey,required TResult Function( LinkEvent_Pairing value)  pairing,required TResult Function( LinkEvent_PairResult value)  pairResult,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status():
@@ -92,7 +94,9 @@ return message(_that);case LinkEvent_Art():
 return art(_that);case LinkEvent_Reset():
 return reset(_that);case LinkEvent_Media():
 return media(_that);case LinkEvent_PcKey():
-return pcKey(_that);}
+return pcKey(_that);case LinkEvent_Pairing():
+return pairing(_that);case LinkEvent_PairResult():
+return pairResult(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -106,7 +110,7 @@ return pcKey(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,TResult? Function( LinkEvent_PcKey value)?  pcKey,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,TResult? Function( LinkEvent_PcKey value)?  pcKey,TResult? Function( LinkEvent_Pairing value)?  pairing,TResult? Function( LinkEvent_PairResult value)?  pairResult,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -115,7 +119,9 @@ return message(_that);case LinkEvent_Art() when art != null:
 return art(_that);case LinkEvent_Reset() when reset != null:
 return reset(_that);case LinkEvent_Media() when media != null:
 return media(_that);case LinkEvent_PcKey() when pcKey != null:
-return pcKey(_that);case _:
+return pcKey(_that);case LinkEvent_Pairing() when pairing != null:
+return pairing(_that);case LinkEvent_PairResult() when pairResult != null:
+return pairResult(_that);case _:
   return null;
 
 }
@@ -132,7 +138,7 @@ return pcKey(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult Function( bool ok,  String reason)?  pairResult,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
@@ -140,7 +146,9 @@ return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
-return pcKey(_that.key);case _:
+return pcKey(_that.key);case LinkEvent_Pairing() when pairing != null:
+return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult() when pairResult != null:
+return pairResult(_that.ok,_that.reason);case _:
   return orElse();
 
 }
@@ -158,7 +166,7 @@ return pcKey(_that.key);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,required TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)  pairing,required TResult Function( bool ok,  String reason)  pairResult,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status():
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message():
@@ -166,7 +174,9 @@ return message(_that.json);case LinkEvent_Art():
 return art(_that.key,_that.bytes);case LinkEvent_Reset():
 return reset();case LinkEvent_Media():
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey():
-return pcKey(_that.key);}
+return pcKey(_that.key);case LinkEvent_Pairing():
+return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult():
+return pairResult(_that.ok,_that.reason);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -180,7 +190,7 @@ return pcKey(_that.key);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,TResult? Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult? Function( bool ok,  String reason)?  pairResult,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host);case LinkEvent_Message() when message != null:
@@ -188,7 +198,9 @@ return message(_that.json);case LinkEvent_Art() when art != null:
 return art(_that.key,_that.bytes);case LinkEvent_Reset() when reset != null:
 return reset();case LinkEvent_Media() when media != null:
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
-return pcKey(_that.key);case _:
+return pcKey(_that.key);case LinkEvent_Pairing() when pairing != null:
+return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult() when pairResult != null:
+return pairResult(_that.ok,_that.reason);case _:
   return null;
 
 }
@@ -572,6 +584,154 @@ class _$LinkEvent_PcKeyCopyWithImpl<$Res>
   return _then(LinkEvent_PcKey(
 key: null == key ? _self.key : key // ignore: cast_nullable_to_non_nullable
 as Uint8List,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_Pairing extends LinkEvent {
+  const LinkEvent_Pairing({required this.code, required this.host, required this.os, required this.fingerprint, required this.path, required this.expiresIn}): super._();
+  
+
+ final  String code;
+ final  String host;
+ final  String os;
+ final  String fingerprint;
+ final  String path;
+ final  int expiresIn;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_PairingCopyWith<LinkEvent_Pairing> get copyWith => _$LinkEvent_PairingCopyWithImpl<LinkEvent_Pairing>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_Pairing&&(identical(other.code, code) || other.code == code)&&(identical(other.host, host) || other.host == host)&&(identical(other.os, os) || other.os == os)&&(identical(other.fingerprint, fingerprint) || other.fingerprint == fingerprint)&&(identical(other.path, path) || other.path == path)&&(identical(other.expiresIn, expiresIn) || other.expiresIn == expiresIn));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,code,host,os,fingerprint,path,expiresIn);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.pairing(code: $code, host: $host, os: $os, fingerprint: $fingerprint, path: $path, expiresIn: $expiresIn)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_PairingCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_PairingCopyWith(LinkEvent_Pairing value, $Res Function(LinkEvent_Pairing) _then) = _$LinkEvent_PairingCopyWithImpl;
+@useResult
+$Res call({
+ String code, String host, String os, String fingerprint, String path, int expiresIn
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_PairingCopyWithImpl<$Res>
+    implements $LinkEvent_PairingCopyWith<$Res> {
+  _$LinkEvent_PairingCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_Pairing _self;
+  final $Res Function(LinkEvent_Pairing) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? code = null,Object? host = null,Object? os = null,Object? fingerprint = null,Object? path = null,Object? expiresIn = null,}) {
+  return _then(LinkEvent_Pairing(
+code: null == code ? _self.code : code // ignore: cast_nullable_to_non_nullable
+as String,host: null == host ? _self.host : host // ignore: cast_nullable_to_non_nullable
+as String,os: null == os ? _self.os : os // ignore: cast_nullable_to_non_nullable
+as String,fingerprint: null == fingerprint ? _self.fingerprint : fingerprint // ignore: cast_nullable_to_non_nullable
+as String,path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
+as String,expiresIn: null == expiresIn ? _self.expiresIn : expiresIn // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_PairResult extends LinkEvent {
+  const LinkEvent_PairResult({required this.ok, required this.reason}): super._();
+  
+
+ final  bool ok;
+ final  String reason;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_PairResultCopyWith<LinkEvent_PairResult> get copyWith => _$LinkEvent_PairResultCopyWithImpl<LinkEvent_PairResult>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_PairResult&&(identical(other.ok, ok) || other.ok == ok)&&(identical(other.reason, reason) || other.reason == reason));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,ok,reason);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.pairResult(ok: $ok, reason: $reason)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_PairResultCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_PairResultCopyWith(LinkEvent_PairResult value, $Res Function(LinkEvent_PairResult) _then) = _$LinkEvent_PairResultCopyWithImpl;
+@useResult
+$Res call({
+ bool ok, String reason
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_PairResultCopyWithImpl<$Res>
+    implements $LinkEvent_PairResultCopyWith<$Res> {
+  _$LinkEvent_PairResultCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_PairResult _self;
+  final $Res Function(LinkEvent_PairResult) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? ok = null,Object? reason = null,}) {
+  return _then(LinkEvent_PairResult(
+ok: null == ok ? _self.ok : ok // ignore: cast_nullable_to_non_nullable
+as bool,reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
+as String,
   ));
 }
 

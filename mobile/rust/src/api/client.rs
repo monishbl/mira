@@ -5,6 +5,14 @@
 //! starts a fresh session if the old one expires. Dart only sees a stream
 //! of [`LinkEvent`]s and a few input functions.
 //!
+//! Pairing: a PC this phone doesn't know (or that doesn't know it) gets a
+//! Noise XX handshake; both ends derive a 6-digit code and the PC answers
+//! `PairPending`. The app shows the code ([`LinkEvent::Pairing`]) and the
+//! PC's user types it there. Only then ([`LinkEvent::PairResult`]) does the
+//! phone remember the PC's key, so a changed or impersonated PC is never
+//! trusted silently. Known PCs use Noise IK. Plain (unencrypted) links are
+//! gone.
+//!
 //! The phone never goes online: every URL is checked with
 //! [`mira_link::local`] before it is dialled, so only this device (USB) and
 //! LAN IP addresses are ever reached, never a relay, a public address or a
@@ -37,8 +45,23 @@ pub enum LinkEvent {
     Reset,
     /// A media datagram from the PC (e.g. PC audio on stream 3).
     Media { stream: u8, bytes: Vec<u8> },
-    /// The PC's public key (store it; needed for encrypted Wi-Fi).
+    /// The PC's public key (store it; needed for encrypted Wi-Fi). Only
+    /// ever a key this phone was already paired with or just paired with.
     PcKey { key: Vec<u8> },
+    /// A PC that doesn't know this phone yet: show `code` ("123 456") big,
+    /// with the PC's name; its user types it on the PC. `path`: "usb" or
+    /// "wifi", `fingerprint`: the PC key's, `expires_in`: seconds.
+    Pairing {
+        code: String,
+        host: String,
+        os: String,
+        fingerprint: String,
+        path: String,
+        expires_in: u32,
+    },
+    /// The pairing ended: paired (`ok`), or not (`reason`). After a failure
+    /// the phone doesn't pair again until [`retry_pairing`] or [`start`].
+    PairResult { ok: bool, reason: String },
 }
 
 pub struct ClientConfig {
@@ -56,8 +79,11 @@ pub struct ClientConfig {
     /// This device's key pair (from [`generate_identity`], stored by the app).
     pub device_private: Vec<u8>,
     pub device_public: Vec<u8>,
-    /// The PC's public key, once known (learned over USB or by pairing).
+    /// The PC's public key, once known (learned by pairing).
     pub pc_key: Option<Vec<u8>>,
+    /// Pair with the PC at this address (a PC found on the network, or one
+    /// the user typed): Noise XX + code over Wi-Fi, USB left alone.
+    pub pair_url: Option<String>,
 }
 
 /// A new device key pair: (private, public). The app stores both.
@@ -67,8 +93,32 @@ pub fn generate_identity() -> (Vec<u8>, Vec<u8>) {
     (id.private.to_vec(), id.public.to_vec())
 }
 
-/// Pairs over Wi-Fi with the code shown in the PC's admin panel. Returns
-/// the PC's public key to store.
+/// A PC key's fingerprint (16 hex digits), as the PC's mDNS advert and
+/// admin panel show it.
+#[flutter_rust_bridge::frb(sync)]
+pub fn key_fingerprint(key: Vec<u8>) -> String {
+    <secure::Key>::try_from(key.as_slice()).map(|k| secure::fingerprint(&k)).unwrap_or_default()
+}
+
+/// The user gave up on a pairing (the PC drops the request).
+#[flutter_rust_bridge::frb(sync)]
+pub fn cancel_pairing() {
+    if let Some(r) = running().lock().unwrap().as_ref() {
+        r.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    send(ClientMsg::PairCancel);
+}
+
+/// "Try again" after a failed or cancelled pairing.
+#[flutter_rust_bridge::frb(sync)]
+pub fn retry_pairing() {
+    if let Some(r) = running().lock().unwrap().as_ref() {
+        r.pairing_blocked.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Legacy: pairs over Wi-Fi with a code shown in an older PC's admin panel
+/// (before 1.13). Returns the PC's public key to store.
 pub async fn pair(
     url: String,
     code: String,
@@ -86,10 +136,11 @@ pub async fn pair(
             .await
             .map_err(|_| "PC not reachable".to_string())?
             .map_err(|e| format!("PC not reachable: {e}"))?;
-        let (_path, key) = secure::client(io, secure::ClientMode::Pair { identity, code }, 64)
+        let got = secure::client(io, secure::ClientMode::Pair { identity, code }, 64)
             .await
             .map_err(|e| e.to_string())?;
-        key.map(|k| k.to_vec())
+        got.server
+            .map(|k| k.to_vec())
             .ok_or_else(|| "no key from PC".to_string())
     })
     .await
@@ -108,6 +159,8 @@ struct Running {
     /// Current session, for datagrams (they skip the ordered queue).
     session: Option<SessionHandle>,
     lan: Arc<Mutex<Vec<String>>>,
+    /// No new pairing until the user asks (after a failure or cancel).
+    pairing_blocked: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -201,11 +254,13 @@ pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
     }
     let saved: Vec<String> = cfg.lan_urls.iter().filter(|u| check_dial(u, tailnet_ok(u)).is_ok()).cloned().collect();
     let lan = Arc::new(Mutex::new(saved));
-    let task = rt().spawn(run(cfg, sink, rx, lan.clone()));
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = rt().spawn(run(cfg, sink, rx, lan.clone(), blocked.clone()));
     *running().lock().unwrap() = Some(Running {
         tx,
         session: None,
         lan,
+        pairing_blocked: blocked,
         task,
     });
 }
@@ -359,41 +414,91 @@ const DIAL_TIMEOUT: Duration = Duration::from_millis(1500);
 #[derive(Clone)]
 struct Dialer {
     identity: Option<secure::Identity>,
+    /// The PC this phone is paired with (Noise IK).
     pc_key: Arc<Mutex<Option<secure::Key>>>,
     lan: Arc<Mutex<Vec<String>>>,
+    /// Pairing with this address (Wi-Fi); USB is left alone meanwhile.
+    pair_url: Option<String>,
+    /// The PC key and code of the last pairing handshake (the key is
+    /// remembered only once the PC confirms the code).
+    seen: Arc<Mutex<Option<(secure::Key, u32)>>>,
+    pairing_blocked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Has the PC refused this device's key (not just failed to answer)?
+fn refused(e: &mira_link::LinkError) -> bool {
+    matches!(e, mira_link::LinkError::Rejected(_) | mira_link::LinkError::Protocol(_))
 }
 
 impl Dialer {
-    /// USB, no encryption needed (it never leaves the cable): `urls` is
-    /// "a|b", tried in order — the accessory bridge (`unix:@mira-usb`, no
-    /// USB debugging needed), then adb reverse on loopback.
+    fn may_pair(&self) -> bool {
+        !self.pairing_blocked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Secures a fresh transport: Noise IK with the paired PC; else (or if
+    /// that PC doesn't know us, e.g. another PC on the cable) pairing.
+    async fn secure(&self, url: &str, io: secure::MsgPath, may_pair: bool) -> Result<mira_link::PathHandle, String> {
+        let identity = self.identity.clone().ok_or("no device key")?;
+        let pc = *self.pc_key.lock().unwrap();
+        let io = match pc {
+            Some(server) => {
+                let mode = secure::ClientMode::Known { identity: identity.clone(), server };
+                match secure::client(io, mode, 8192).await {
+                    Ok(s) => return Ok(s.path),
+                    Err(e) if may_pair && refused(&e) => dial(url).await?,
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            None => io,
+        };
+        if !may_pair {
+            return Err("not paired yet".into());
+        }
+        let s = secure::client(io, secure::ClientMode::Sas { identity }, 8192)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let (Some(k), Some(code)) = (s.server, s.sas) {
+            *self.seen.lock().unwrap() = Some((k, code));
+        }
+        Ok(s.path)
+    }
+
+    /// USB: `urls` is "a|b", tried in order — the accessory bridge
+    /// (`unix:@mira-usb`, no USB debugging needed), then adb reverse on
+    /// loopback. Encrypted like Wi-Fi, and plugging into a PC that doesn't
+    /// know this phone starts a pairing (code shown here, typed there).
     async fn usb(&self, urls: &str) -> Result<mira_link::PathHandle, String> {
+        if self.pair_url.is_some() {
+            return Err("pairing over Wi-Fi".into());
+        }
         let mut last = "no USB address".to_string();
-        let mut io = None;
         for url in urls.split('|').filter(|u| !u.is_empty()) {
             // USB is this device only: the accessory socket or loopback.
             if mira_link::local::peer_of(url) != Some(mira_link::local::Peer::Device) {
                 last = format!("{url}: not a USB address");
                 continue;
             }
-            match tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192)).await {
-                Ok(Ok(x)) => {
-                    io = Some(x);
-                    break;
-                }
-                Ok(Err(e)) => last = e.to_string(),
-                Err(_) => last = "timeout".to_string(),
+            match dial(url).await {
+                Ok(io) => return self.secure(url, io, self.may_pair()).await,
+                Err(e) => last = e,
             }
         }
-        let io = io.ok_or(last)?;
-        let (p, _) = secure::client(io, secure::ClientMode::Plain, 8192)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(p)
+        Err(last)
     }
 
-    /// Wi-Fi: encrypted with the PC's known key; needs pairing first.
+    /// Wi-Fi: encrypted with the PC's known key, or pairing with
+    /// `pair_url` when the user picked a PC to pair with.
     async fn lan(&self) -> Result<mira_link::PathHandle, String> {
+        if let Some(url) = &self.pair_url
+            && self.pc_key.lock().unwrap().is_none()
+        {
+            if !self.may_pair() {
+                return Err("pairing stopped".into());
+            }
+            check_dial(url, tailnet_ok(url))?;
+            let io = dial(url).await?;
+            return self.secure(url, io, true).await;
+        }
         let (Some(identity), Some(server)) = (self.identity.clone(), *self.pc_key.lock().unwrap())
         else {
             return Err("not paired yet".into());
@@ -411,11 +516,19 @@ impl Dialer {
                 identity: identity.clone(),
                 server,
             };
-            if let Ok((p, _)) = secure::client(io, mode, 8192).await {
-                return Ok(p);
+            if let Ok(s) = secure::client(io, mode, 8192).await {
+                return Ok(s.path);
             }
         }
         Err("no Wi-Fi address reachable".into())
+    }
+}
+
+async fn dial(url: &str) -> Result<secure::MsgPath, String> {
+    match tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(url, 8192)).await {
+        Ok(Ok(x)) => Ok(x),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("timeout".to_string()),
     }
 }
 
@@ -424,13 +537,28 @@ async fn run(
     sink: StreamSink<LinkEvent>,
     mut rx: mpsc::UnboundedReceiver<ClientMsg>,
     lan: Arc<Mutex<Vec<String>>>,
+    pairing_blocked: Arc<std::sync::atomic::AtomicBool>,
 ) {
+    let pair_url = cfg.pair_url.clone().map(link_url).filter(|u| {
+        allow_tailnet(u); // typed or picked by the user
+        check_dial(u, tailnet_ok(u)).is_ok()
+    });
     let dialer = Dialer {
         identity: identity_of(&cfg.device_private, &cfg.device_public),
         pc_key: Arc::new(Mutex::new(
             cfg.pc_key.as_deref().and_then(|k| k.try_into().ok()),
         )),
         lan: lan.clone(),
+        pair_url,
+        seen: Arc::new(Mutex::new(None)),
+        pairing_blocked,
+    };
+    let hello = ClientMsg::Hello {
+        device_name: cfg.device_name.clone(),
+        platform: cfg.platform.clone(),
+        app_version: cfg.app_version.clone(),
+        screen: (cfg.screen_w, cfg.screen_h),
+        form: cfg.form.clone(),
     };
     let offline = || LinkEvent::Status {
         active: None,
@@ -501,15 +629,8 @@ async fn run(
             keepers: vec![usb_keeper, lan_keeper],
         };
 
-        let _ = session
-            .send(encode(&ClientMsg::Hello {
-                device_name: cfg.device_name.clone(),
-                platform: cfg.platform.clone(),
-                app_version: cfg.app_version.clone(),
-                screen: (cfg.screen_w, cfg.screen_h),
-                form: cfg.form.clone(),
-            }))
-            .await;
+        let _ = session.send(encode(&hello)).await;
+        let mut pending = false; // a pairing is waiting for the PC's user
 
         // A replacement session: tell the app now (not while offline), so
         // what it re-sends (e.g. reopening media streams) isn't discarded.
@@ -542,20 +663,34 @@ async fn run(
                             Ok(ServerMsg::ApkChunk { offset, total, bytes }) => {
                                 let _ = sink.add(LinkEvent::Art { key: format!("apk:{offset}:{total}"), bytes });
                             }
-                            Ok(msg) => {
-                                if let ServerMsg::Welcome { host: h, lan_urls, pubkey, .. } = &msg {
-                                    if let Ok(k) = <secure::Key>::try_from(pubkey.as_slice()) {
+                            Ok(ServerMsg::PairPending { host: h, os, fingerprint, path, expires_in }) => {
+                                pending = true;
+                                let code = dialer.seen.lock().unwrap().map(|(_, c)| secure::format_sas(c)).unwrap_or_default();
+                                let _ = sink.add(LinkEvent::Pairing { code, host: h, os, fingerprint, path, expires_in });
+                            }
+                            Ok(ServerMsg::PairResult { ok, reason }) => {
+                                pending = false;
+                                if ok {
+                                    // The PC's user typed our code: now (and
+                                    // only now) this PC's key is remembered.
+                                    let seen = dialer.seen.lock().unwrap().map(|(k, _)| k);
+                                    if let Some(k) = seen {
                                         *dialer.pc_key.lock().unwrap() = Some(k);
                                         let _ = sink.add(LinkEvent::PcKey { key: k.to_vec() });
                                     }
-                                    // Over USB, vouch for this device's key so Wi-Fi works.
-                                    if active == Some(PathKind::Usb) {
-                                        let _ = session
-                                            .send(encode(&ClientMsg::RegisterDevice {
-                                                pubkey: cfg.device_public.clone(),
-                                                name: cfg.device_name.clone(),
-                                            }))
-                                            .await;
+                                    let _ = session.send(encode(&hello)).await;
+                                } else {
+                                    dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                                let _ = sink.add(LinkEvent::PairResult { ok, reason });
+                            }
+                            Ok(msg) => {
+                                if let ServerMsg::Welcome { host: h, lan_urls, .. } = &msg {
+                                    // Only a paired PC welcomes us (its key
+                                    // came from the handshake, never from here).
+                                    let k = *dialer.pc_key.lock().unwrap();
+                                    if let Some(k) = k {
+                                        let _ = sink.add(LinkEvent::PcKey { key: k.to_vec() });
                                     }
                                     host = Some(h.clone());
                                     // Its Tailscale address, learned over
@@ -595,7 +730,15 @@ async fn run(
                             active = k;
                             let _ = sink.add(status(active, usb_up, lan_up, &host));
                         }
-                        Event::Closed(_) => break,
+                        Event::Closed(_) => {
+                            if pending {
+                                // Ended without an answer (timed out, PC
+                                // restarted): don't start another by itself.
+                                dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+                                let _ = sink.add(LinkEvent::PairResult { ok: false, reason: "The PC ended the pairing".into() });
+                            }
+                            break;
+                        }
                         Event::Datagram { stream, payload } => {
                             let _ = sink.add(LinkEvent::Media { stream, bytes: payload.to_vec() });
                         }
@@ -679,6 +822,9 @@ mod tests {
             identity: identity_of(&generate_identity().0, &generate_identity().1),
             pc_key: Arc::new(Mutex::new(Some([7u8; 32]))),
             lan: Arc::new(Mutex::new(vec!["ws://8.8.8.8:7701/link".into(), "ws://relay.example.com/link".into()])),
+            pair_url: None,
+            seen: Arc::new(Mutex::new(None)),
+            pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let t = std::time::Instant::now();
         assert!(d.lan().await.is_err());

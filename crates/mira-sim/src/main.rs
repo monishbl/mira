@@ -9,11 +9,17 @@
 //! `mic on|off`, `camera <file.h264> [w h fps]` / `camera off`,
 //! and for AI asks: `answer <id> <question>=<answer> || <question>=<answer>…` (the
 //! phone's answers to a question card), `skip <id>`.
+//!
+//! Pairing works like the app's: the sim keeps a device key (and the PC's
+//! key once paired) in `--identity`. Unknown to the PC, it prints the code
+//! (`pair code: 123 456`); type it on the PC (`mirad pair 123456`, or the
+//! admin panel) and the session carries on. `cancel` gives up.
 
 use anyhow::{Context, bail};
 use clap::Parser;
 use mira_link::{
-    Event, LinkConfig, LinkCutter, PathHandle, PathKind, connect, keep_path, memory_pair, ws_client,
+    Event, LinkConfig, LinkCutter, PathHandle, PathKind, connect, keep_path, memory_pair, secure,
+    ws_client,
 };
 use mira_proto::{ClientMsg, ServerMsg, decode, encode};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,20 +38,118 @@ struct Args {
     /// Echo messages per second.
     #[arg(long, default_value_t = 200)]
     rate: u64,
+    /// This fake phone's key pair and its PC's key (created if missing).
+    /// Default: mira-sim-identity.json in the temp dir.
+    #[arg(long)]
+    identity: Option<std::path::PathBuf>,
+}
+
+/// The sim's device key and what it knows of the PC.
+struct Keys {
+    file: std::path::PathBuf,
+    me: secure::Identity,
+    /// The PC's key, once paired.
+    pc: Mutex<Option<secure::Key>>,
+    /// The PC key the last handshake saw (remembered once pairing succeeds).
+    seen: Mutex<Option<secure::Key>>,
+    /// The code of the last pairing handshake.
+    sas: Mutex<Option<u32>>,
+}
+
+fn hex(k: &[u8]) -> String {
+    k.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<secure::Key> {
+    let b: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect::<Option<_>>()?;
+    b.try_into().ok()
+}
+
+impl Keys {
+    fn load(file: std::path::PathBuf) -> anyhow::Result<Arc<Self>> {
+        let j: serde_json::Value = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let part = |k: &str| j[k].as_str().and_then(unhex);
+        let (me, fresh) = match (part("private"), part("public")) {
+            (Some(a), Some(b)) => (secure::Identity::from_parts(a, b), false),
+            _ => (secure::Identity::generate(), true),
+        };
+        let keys = Arc::new(Self {
+            file,
+            me,
+            pc: Mutex::new(part("pc")),
+            seen: Mutex::new(None),
+            sas: Mutex::new(None),
+        });
+        if fresh {
+            keys.save()?;
+        }
+        Ok(keys)
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        let pc = self.pc.lock().unwrap().map(|k| hex(&k));
+        let text = serde_json::json!({ "private": hex(&self.me.private), "public": hex(&self.me.public), "pc": pc }).to_string();
+        std::fs::write(&self.file, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    }
+
+    /// Paired: remember the PC this handshake reached.
+    fn paired(&self) {
+        let seen = *self.seen.lock().unwrap();
+        if seen.is_some() {
+            *self.pc.lock().unwrap() = seen;
+            let _ = self.save();
+        }
+    }
+
+    /// Secures a fresh transport: Noise IK with a known PC, else pairing
+    /// (Noise XX + code). A PC that no longer knows us gets a pairing too.
+    async fn secure(&self, url: &str) -> anyhow::Result<PathHandle> {
+        let pc = *self.pc.lock().unwrap();
+        if let Some(server) = pc {
+            let raw = ws_client::dial(url, 8192).await?;
+            let mode = secure::ClientMode::Known { identity: self.me.clone(), server };
+            match secure::client(raw, mode, 8192).await {
+                Ok(s) => return Ok(s.path),
+                Err(mira_link::LinkError::Rejected(m)) if m == secure::UNKNOWN_DEVICE_MSG => {
+                    println!(">> the PC doesn't know this device: pairing");
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let raw = ws_client::dial(url, 8192).await?;
+        let s = secure::client(raw, secure::ClientMode::Sas { identity: self.me.clone() }, 8192).await?;
+        *self.seen.lock().unwrap() = s.server;
+        *self.sas.lock().unwrap() = s.sas;
+        Ok(s.path)
+    }
 }
 
 struct Ctl {
     url: String,
     plugged: AtomicBool,
     cutter: Mutex<Option<LinkCutter>>,
+    keys: Arc<Keys>,
 }
 
 impl Ctl {
-    fn new(url: String) -> Arc<Self> {
+    fn new(url: String, keys: Arc<Keys>) -> Arc<Self> {
         Arc::new(Self {
             url,
             plugged: AtomicBool::new(true),
             cutter: Mutex::new(None),
+            keys,
         })
     }
 
@@ -54,10 +158,7 @@ impl Ctl {
         if !self.plugged.load(Ordering::SeqCst) {
             bail!("unplugged");
         }
-        let raw = ws_client::dial(&self.url, 8192).await?;
-        // The sim runs on this PC: loopback paths may skip encryption.
-        let (ws, _) =
-            mira_link::secure::client(raw, mira_link::secure::ClientMode::Plain, 8192).await?;
+        let ws = self.keys.secure(&self.url).await?;
         let (inner, outer, cut) = memory_pair(8192);
         bridge(outer, ws);
         *self.cutter.lock().unwrap() = Some(cut);
@@ -102,12 +203,17 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
+    let keys = Keys::load(
+        args.identity
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("mira-sim-identity.json")),
+    )?;
     let mut ctls: Vec<(PathKind, Arc<Ctl>)> = Vec::new();
     if let Some(u) = args.usb {
-        ctls.push((PathKind::Usb, Ctl::new(u)));
+        ctls.push((PathKind::Usb, Ctl::new(u, keys.clone())));
     }
     if let Some(u) = args.lan {
-        ctls.push((PathKind::Lan, Ctl::new(u)));
+        ctls.push((PathKind::Lan, Ctl::new(u, keys.clone())));
     }
     if ctls.is_empty() {
         bail!("give at least one of --usb / --lan");
@@ -135,21 +241,24 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    session
-        .send(encode(&ClientMsg::Hello {
-            device_name: "mira-sim".into(),
-            platform: "sim".into(),
-            app_version: env!("CARGO_PKG_VERSION").into(),
-            screen: (1080, 2400),
-            form: "phone".into(),
-        }))
-        .await?;
+    let hello = ClientMsg::Hello {
+        device_name: "mira-sim".into(),
+        platform: "sim".into(),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        screen: (1080, 2400),
+        form: "phone".into(),
+    };
+    session.send(encode(&hello)).await?;
 
-    // Echo producer.
+    // Echo producer, once the PC has welcomed us (an unpaired session gets
+    // nothing until the code is typed on the PC).
+    let welcomed = Arc::new(tokio::sync::Notify::new());
     let t0 = Instant::now();
     let tx = session.clone();
     let period = Duration::from_micros(1_000_000 / args.rate.max(1));
+    let go = welcomed.clone();
     tokio::spawn(async move {
+        go.notified().await;
         let mut tick = tokio::time::interval(period);
         for n in 0.. {
             tick.tick().await;
@@ -330,6 +439,10 @@ async fn main() -> anyhow::Result<()> {
                 }
                 // Scripts (stdin from a file): pause between commands.
                 ["wait", ms] => tokio::time::sleep(Duration::from_millis(ms.parse().unwrap_or(1000))).await,
+                ["cancel"] => {
+                    let _ = cmd_session.send(encode(&ClientMsg::PairCancel)).await;
+                    println!(">> pairing cancelled");
+                }
                 ["quit"] => {
                     cmd_session.close().await;
                     std::process::exit(0);
@@ -363,7 +476,18 @@ async fn main() -> anyhow::Result<()> {
                     }
                     Ok(ServerMsg::Welcome { host, os, daemon_version, .. }) => {
                         println!("connected to {host} ({os}), mirad {daemon_version}");
+                        welcomed.notify_one();
                     }
+                    Ok(ServerMsg::PairPending { host, fingerprint, path, expires_in, .. }) => {
+                        let code = keys.sas.lock().unwrap().map(secure::format_sas).unwrap_or_else(|| "?".into());
+                        println!("pair code: {code}  (type it on {host}: `mirad pair {}`; PC key {fingerprint}, over {path}, {expires_in} s)", code.replace(' ', ""));
+                    }
+                    Ok(ServerMsg::PairResult { ok: true, .. }) => {
+                        println!("paired");
+                        keys.paired();
+                        let _ = session.send(encode(&hello)).await;
+                    }
+                    Ok(ServerMsg::PairResult { ok: false, reason }) => println!("pairing failed: {reason}"),
                     // One line each, for scripts that answer asks.
                     Ok(ServerMsg::AgentQueue { asks, ended }) => {
                         for a in &asks {

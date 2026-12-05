@@ -81,12 +81,16 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
   trusted devices are in `devices.json`.
 - **Network paths** are Noise `IK` (phone knows the PC's key; PC only accepts
   trusted device keys). Large frames are chunked under Noise's 64 KiB limit.
-- **USB** (loopback via adb reverse) may be plain: it never leaves the PC, and
-  adb already required authorising the PC on the phone. Over USB the phone
-  learns the PC's key and registers its own, so plugging in once pairs it.
-- **Without USB**: the admin panel shows a 6-digit code (2 min, 5 tries); the
-  phone pairs with Noise `XXpsk3` (psk from the code).
-- Revoking a device in the admin panel closes its sessions immediately.
+- **Pairing** (USB or Wi-Fi): an unknown phone runs Noise `XX` with a
+  commit/reveal short code; the phone shows 6 digits, the PC's user types
+  them (prompt in the admin panel, desktop notification, tray, `mirad pair`).
+  Until then the session gets nothing. Nothing pairs silently; plain USB
+  from apps before 1.13 only gets an update. Old apps over Wi-Fi can still
+  pair with a PC-shown code (`XXpsk3`, opt-in, weaker).
+- **Discovery**: mDNS `_mira._tcp` on LAN interfaces (name, OS, key
+  fingerprint; toggle in Devices). It never grants anything.
+- Revoking a device (admin panel, `mirad devices revoke`) closes its
+  sessions immediately. Details and threat model: `docs/SECURITY.md`.
 - Session tokens are only accepted inside an authenticated path.
 - The phone dials only USB, the LAN and, with **Remote over Tailscale**
   switched on (off by default), its PC's tailnet address (100.64.0.0/10,

@@ -42,6 +42,8 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 extism = { version = "1", optional = true, default-features = false, features = ["http", "register-http", "register-filesystem"] }
 open = "5"
 if-addrs = "0.15.0"
+# LAN discovery (mDNS / DNS-SD `_mira._tcp`): pure Rust, no async runtime.
+mdns-sd = { version = "0.22", default-features = false }
 # SIMD byte search for the Claude log scanner (already in the tree via serde_json/regex).
 memchr = "2"
 

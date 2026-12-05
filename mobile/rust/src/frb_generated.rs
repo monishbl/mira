@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 198232652;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -876997763;
 
 // Section: executor
 
@@ -73,6 +73,37 @@ fn wire__crate__api__client__add_lan_url_impl(
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::add_lan_url(api_url);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__cancel_pairing_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cancel_pairing",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::cancel_pairing();
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -232,6 +263,36 @@ fn wire__crate__api__client__key_combo_impl(
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::key_combo(api_combo);
                 })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__key_fingerprint_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "key_fingerprint",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_key = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::client::key_fingerprint(api_key))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -471,6 +532,37 @@ fn wire__crate__api__client__release_impl(
             transform_result_sse::<_, ()>((move || {
                 let output_ok = Ok::<_, ()>({
                     crate::api::client::release(api_tile);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__api__client__retry_pairing_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "retry_pairing",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>({
+                    crate::api::client::retry_pairing();
                 })?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -826,6 +918,7 @@ impl SseDecode for crate::api::client::ClientConfig {
         let mut var_devicePrivate = <Vec<u8>>::sse_decode(deserializer);
         let mut var_devicePublic = <Vec<u8>>::sse_decode(deserializer);
         let mut var_pcKey = <Option<Vec<u8>>>::sse_decode(deserializer);
+        let mut var_pairUrl = <Option<String>>::sse_decode(deserializer);
         return crate::api::client::ClientConfig {
             usb_url: var_usbUrl,
             lan_urls: var_lanUrls,
@@ -838,6 +931,7 @@ impl SseDecode for crate::api::client::ClientConfig {
             device_private: var_devicePrivate,
             device_public: var_devicePublic,
             pc_key: var_pcKey,
+            pair_url: var_pairUrl,
         };
     }
 }
@@ -899,6 +993,30 @@ impl SseDecode for crate::api::client::LinkEvent {
             5 => {
                 let mut var_key = <Vec<u8>>::sse_decode(deserializer);
                 return crate::api::client::LinkEvent::PcKey { key: var_key };
+            }
+            6 => {
+                let mut var_code = <String>::sse_decode(deserializer);
+                let mut var_host = <String>::sse_decode(deserializer);
+                let mut var_os = <String>::sse_decode(deserializer);
+                let mut var_fingerprint = <String>::sse_decode(deserializer);
+                let mut var_path = <String>::sse_decode(deserializer);
+                let mut var_expiresIn = <u32>::sse_decode(deserializer);
+                return crate::api::client::LinkEvent::Pairing {
+                    code: var_code,
+                    host: var_host,
+                    os: var_os,
+                    fingerprint: var_fingerprint,
+                    path: var_path,
+                    expires_in: var_expiresIn,
+                };
+            }
+            7 => {
+                let mut var_ok = <bool>::sse_decode(deserializer);
+                let mut var_reason = <String>::sse_decode(deserializer);
+                return crate::api::client::LinkEvent::PairResult {
+                    ok: var_ok,
+                    reason: var_reason,
+                };
             }
             _ => {
                 unimplemented!("");
@@ -990,10 +1108,10 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        4 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__client__pair_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__client__init_app_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__client__pair_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__client__start_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__client__stop_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1007,23 +1125,26 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         1 => wire__crate__api__client__add_lan_url_impl(ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__client__edit_impl(ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__client__generate_identity_impl(ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__client__key_impl(ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__client__key_combo_impl(ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__client__media_impl(ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__client__pointer_button_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__client__pointer_move_impl(ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__client__pointer_scroll_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__client__send_media_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__client__send_message_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__client__set_tailscale_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__client__cancel_pairing_impl(ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__client__edit_impl(ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__client__generate_identity_impl(ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__client__key_impl(ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__client__key_combo_impl(ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__client__key_fingerprint_impl(ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__client__media_impl(ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__client__pointer_button_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__client__pointer_move_impl(ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__client__pointer_scroll_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__client__press_impl(ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__client__release_impl(ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__client__retry_pairing_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__client__send_media_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__client__send_message_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__client__set_mute_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__client__set_tailscale_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__client__set_volume_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__client__slider_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__client__type_text_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1045,6 +1166,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::ClientConfig {
             self.device_private.into_into_dart().into_dart(),
             self.device_public.into_into_dart().into_dart(),
             self.pc_key.into_into_dart().into_dart(),
+            self.pair_url.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1096,6 +1218,29 @@ impl flutter_rust_bridge::IntoDart for crate::api::client::LinkEvent {
             crate::api::client::LinkEvent::PcKey { key } => {
                 [5.into_dart(), key.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::client::LinkEvent::Pairing {
+                code,
+                host,
+                os,
+                fingerprint,
+                path,
+                expires_in,
+            } => [
+                6.into_dart(),
+                code.into_into_dart().into_dart(),
+                host.into_into_dart().into_dart(),
+                os.into_into_dart().into_dart(),
+                fingerprint.into_into_dart().into_dart(),
+                path.into_into_dart().into_dart(),
+                expires_in.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::client::LinkEvent::PairResult { ok, reason } => [
+                7.into_dart(),
+                ok.into_into_dart().into_dart(),
+                reason.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -1155,6 +1300,7 @@ impl SseEncode for crate::api::client::ClientConfig {
         <Vec<u8>>::sse_encode(self.device_private, serializer);
         <Vec<u8>>::sse_encode(self.device_public, serializer);
         <Option<Vec<u8>>>::sse_encode(self.pc_key, serializer);
+        <Option<String>>::sse_encode(self.pair_url, serializer);
     }
 }
 
@@ -1208,6 +1354,27 @@ impl SseEncode for crate::api::client::LinkEvent {
             crate::api::client::LinkEvent::PcKey { key } => {
                 <i32>::sse_encode(5, serializer);
                 <Vec<u8>>::sse_encode(key, serializer);
+            }
+            crate::api::client::LinkEvent::Pairing {
+                code,
+                host,
+                os,
+                fingerprint,
+                path,
+                expires_in,
+            } => {
+                <i32>::sse_encode(6, serializer);
+                <String>::sse_encode(code, serializer);
+                <String>::sse_encode(host, serializer);
+                <String>::sse_encode(os, serializer);
+                <String>::sse_encode(fingerprint, serializer);
+                <String>::sse_encode(path, serializer);
+                <u32>::sse_encode(expires_in, serializer);
+            }
+            crate::api::client::LinkEvent::PairResult { ok, reason } => {
+                <i32>::sse_encode(7, serializer);
+                <bool>::sse_encode(ok, serializer);
+                <String>::sse_encode(reason, serializer);
             }
             _ => {
                 unimplemented!("");

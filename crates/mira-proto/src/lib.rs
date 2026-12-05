@@ -189,6 +189,9 @@ pub enum ClientMsg {
         source: String,
         follow: bool,
     },
+    /// The phone's user cancelled a pending pairing (see
+    /// [`ServerMsg::PairPending`]): the PC drops the request.
+    PairCancel,
 }
 
 /// How the phone answered an AI agent's question.
@@ -331,13 +334,34 @@ pub enum LayoutEdit {
     },
     /// Several edits applied as one change (one undo step).
     Batch {
+        #[serde(deserialize_with = "shallow_edits")]
         edits: Vec<LayoutEdit>,
     },
     /// Several edits that finish the change before them (no undo step of
     /// their own): a widget carried onto the screen made for it.
     Join {
+        #[serde(deserialize_with = "shallow_edits")]
         edits: Vec<LayoutEdit>,
     },
+}
+
+/// How deep [`LayoutEdit::Batch`] / [`LayoutEdit::Join`] may nest. Postcard
+/// has no recursion limit, and each level costs a couple of bytes: without
+/// this, one small message could overflow the PC's stack.
+pub const MAX_EDIT_DEPTH: u8 = 4;
+
+thread_local!(static EDIT_DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
+
+fn shallow_edits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LayoutEdit>, D::Error> {
+    EDIT_DEPTH.with(|c| {
+        if c.get() >= MAX_EDIT_DEPTH {
+            return Err(serde::de::Error::custom("edits nested too deep"));
+        }
+        c.set(c.get() + 1);
+        let r = <Vec<LayoutEdit> as Deserialize>::deserialize(d);
+        c.set(c.get() - 1);
+        r
+    })
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -594,6 +618,27 @@ pub enum ServerMsg {
     /// when it changes), and whether the PC runs in lite mode. `Sensors`
     /// keeps its single `gpu` / `battery` for apps that predate this.
     Hardware(Hardware),
+    /// Sent instead of [`ServerMsg::Welcome`] to a device the PC doesn't
+    /// trust yet (its path came up with a Noise XX handshake). The phone
+    /// shows the code it derived from that handshake ("Type this code on
+    /// your PC"); nothing else reaches it until the PC's user types it.
+    /// `path`: "usb" or "wifi"; `fingerprint`: the PC key's
+    /// (`mira_link::secure::fingerprint`), `expires_in`: seconds.
+    PairPending {
+        host: String,
+        os: String,
+        fingerprint: String,
+        path: String,
+        expires_in: u32,
+    },
+    /// The end of a pending pairing. `ok`: the PC trusts this device now
+    /// (the phone remembers the PC's key and sends its Hello again, which
+    /// gets the usual Welcome). Not ok: `reason` says why; the PC closes
+    /// the session.
+    PairResult {
+        ok: bool,
+        reason: String,
+    },
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1321,7 +1366,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute", "Logs",
+                "AgentProgress", "SetAskRoute", "Logs", "PairCancel",
             ]
         );
     }
@@ -1337,8 +1382,28 @@ mod wire_order {
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
+                "PairPending", "PairResult",
             ]
         );
+    }
+
+    /// A deeply nested edit is refused while decoding (no stack overflow).
+    #[test]
+    fn nested_edits_are_bounded() {
+        let mut e = LayoutEdit::Undo;
+        for _ in 0..MAX_EDIT_DEPTH {
+            e = LayoutEdit::Batch { edits: vec![e] };
+        }
+        let ok = encode(&ClientMsg::Edit(e.clone()));
+        assert!(decode::<ClientMsg>(&ok).is_ok());
+        let deep = encode(&ClientMsg::Edit(LayoutEdit::Join { edits: vec![e] }));
+        assert!(decode::<ClientMsg>(&deep).is_err());
+        // A hostile message: 100k levels in ~200 KB.
+        let mut evil = vec![9u8]; // ClientMsg::Edit
+        for _ in 0..100_000 {
+            evil.extend([17u8, 1]); // Batch, one edit
+        }
+        assert!(decode::<ClientMsg>(&evil).is_err());
     }
 
     #[test]

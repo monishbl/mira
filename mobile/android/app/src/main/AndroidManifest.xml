@@ -32,7 +32,13 @@
     <!-- Sleep with the PC: Mira turns the screen back on when the PC is back
          (a wake lock that wakes the screen; Android 14 asks apps to declare it) -->
     <uses-permission android:name="android.permission.TURN_SCREEN_ON"/>
+    <!-- No backups: the app's data holds this phone's private link key and
+         the PCs it trusts; a copy in a cloud backup or on another phone
+         would let that phone act as this one. -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Mira"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

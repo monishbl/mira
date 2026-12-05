@@ -35,6 +35,10 @@ pub struct Config {
     /// Lite mode and plugins (see crate::perf).
     #[serde(default, skip_serializing_if = "crate::perf::PerfCfg::is_default")]
     pub performance: crate::perf::PerfCfg,
+    /// Advertise this PC on the LAN (mDNS `_mira._tcp`) so phones list it.
+    /// On by default; finding a PC grants nothing (see crate::discovery).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub discovery: bool,
     // `offline` (1.11–1.12) is gone: the PC always has the internet and
     // the phone is the side that never goes online. An old config's
     // `"offline": true` is ignored on load (serde skips unknown keys) and
@@ -335,6 +339,10 @@ pub struct Rule {
 
 fn yes() -> bool {
     true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
 }
 
 /// What starts a rule. JSON: `{"type": "app_focused", "app": "obs"}`.
@@ -639,7 +647,7 @@ impl Config {
                 AnyConfig::V2(c) => *c,
                 AnyConfig::V1 { cols, rows, pages } => {
                     let backup = path.with_extension("v1.json");
-                    std::fs::write(&backup, &text)?;
+                    write_private(&backup, text.as_bytes())?;
                     tracing::info!(backup = %backup.display(), "migrated config to per-device layouts");
                     let cfg = Config {
                         version: 2,
@@ -653,6 +661,7 @@ impl Config {
                         notes: default_notes(),
                         rules: vec![],
                         update_url: None,
+                        discovery: true,
                     };
                     cfg.save(path)?;
                     cfg
@@ -702,7 +711,7 @@ impl Config {
             let _ = backup(path);
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        write_private(&tmp, serde_json::to_string_pretty(self)?.as_bytes())?;
         std::fs::rename(tmp, path)?; // atomic replace
         Ok(())
     }
@@ -859,7 +868,7 @@ fn backup(path: &Path) -> anyhow::Result<()> {
     let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
     std::fs::create_dir_all(&dir)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
-    std::fs::copy(path, dir.join(format!("config-{stamp}.json")))?;
+    write_private(&dir.join(format!("config-{stamp}.json")), &std::fs::read(path)?)?;
     let mut all: Vec<_> = std::fs::read_dir(&dir)?
         .flatten()
         .map(|e| e.path())
@@ -875,9 +884,46 @@ fn backup(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes a file only this user can read (0600 on Unix): the config holds
+/// tokens and passwords (Home Assistant, Spotify, webhook secrets). On
+/// Windows the file inherits the profile folder's ACL (this user, SYSTEM,
+/// Administrators). An existing file keeps its inode but loses other
+/// users' access.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::io::Write::write_all(&mut f, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn config_and_backups_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("mira-cfg-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("config.json");
+        std::fs::write(&path, "{}").unwrap(); // an old, world-readable one
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Config::starter().save(&path).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        for b in std::fs::read_dir(d.join("backups")).unwrap().flatten() {
+            assert_eq!(mode(&b.path()), 0o600);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     /// A 1.11–1.12 config with the old PC offline switch on still loads,
     /// the switch is ignored (the PC always has the internet), and the next

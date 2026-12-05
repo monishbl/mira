@@ -789,7 +789,15 @@ impl Hub {
                         hub.toast(m);
                     }
                     if let Some(url) = res.open {
-                        // Plugins may only open web links.
+                        // Plugins may only open web links, and not to this
+                        // PC (the admin panel trusts the user's browser).
+                        let host = url.split_once("://").map_or("", |(_, r)| r).to_ascii_lowercase();
+                        let auth = host.split(['/', '?', '#', '\\']).next().unwrap_or("");
+                        let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h).to_string();
+                        let to_pc = host.starts_with("localhost") || host.starts_with("127.") || host.starts_with("[::") || host.starts_with("0.") || host.split(':').next().is_some_and(|h| h.ends_with(".localhost") || h.starts_with("0x") || h.chars().all(|c| c.is_ascii_digit()));
+                        if to_pc {
+                            anyhow::bail!("plugin asked to open a page on this PC; refused");
+                        }
                         if url.starts_with("https://") || url.starts_with("http://") {
                             open::that_detached(&url)?;
                         } else {
