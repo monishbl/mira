@@ -132,6 +132,8 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
     // Devices that aren't phones (keyboards, hubs…): not looked at again.
     let mut not_phone: HashSet<Key> = HashSet::new();
     let mut denied: HashMap<Key, Instant> = HashMap::new();
+    // Phones (by USB serial) whose accessory link ended quickly.
+    let short: Arc<Mutex<HashMap<String, Instant>>> = Arc::default();
     let mut plugged = usb_changes();
     // After a plug event, look again each second for a bit: a phone that
     // was just asked to switch, or whose permissions land a moment late.
@@ -148,13 +150,21 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
             let Ok(desc) = dev.device_descriptor() else { continue };
             if desc.vendor_id() == GOOGLE && ACCESSORY.contains(&desc.product_id()) {
                 if active.lock().unwrap().insert(key) {
-                    let (active, rt) = (active.clone(), rt.clone());
+                    let serial = serial(&dev);
+                    let (active, rt, short) = (active.clone(), rt.clone(), short.clone());
                     std::thread::Builder::new()
                         .name("mira-aoa-link".into())
                         .spawn(move || {
+                            let began = Instant::now();
                             match bridge(&dev, port, &rt) {
                                 Ok(()) => info!("USB accessory link ended (unplugged)"),
                                 Err(e) => warn!(%e, "USB accessory link ended"),
+                            }
+                            // Ended within a minute: the user switched the
+                            // phone to another USB mode (tethering, files)
+                            // or dismissed Mira. Don't grab it again for a while.
+                            if let Some(s) = serial.filter(|_| began.elapsed() < SHORT_LINK) {
+                                short.lock().unwrap().insert(s, Instant::now());
                             }
                             active.lock().unwrap().remove(&key);
                         })
@@ -168,6 +178,15 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
             if !is_android(&dev, desc.vendor_id()) {
                 not_phone.insert(key);
                 continue;
+            }
+            if let Some(s) = serial(&dev) {
+                let mut short = short.lock().unwrap();
+                short.retain(|_, t| t.elapsed() < LEAVE_ALONE);
+                if short.contains_key(&s) {
+                    asked.insert(key, Instant::now()); // leave it until it's re-plugged after the pause
+                    debug!("phone left in its own USB mode (Mira's USB link ended quickly last time)");
+                    continue;
+                }
             }
             asked.insert(key, Instant::now());
             match switch(&dev) {
@@ -217,7 +236,8 @@ fn watch(ctx: Context, port: u16, active: Arc<Mutex<HashSet<Key>>>, rt: tokio::r
 }
 
 /// A phone worth asking: it shows adb, or it's from a phone maker and has no
-/// "File transfer"/"PTP" interface (the user picked that mode: leave it).
+/// "File transfer"/"PTP"/tethering/MIDI interface (the user picked that
+/// mode: leave it).
 fn is_android(dev: &Device<Context>, vendor: u16) -> bool {
     let Ok(cfg) = dev.active_config_descriptor() else { return false };
     let mut adb = false;
@@ -227,11 +247,28 @@ fn is_android(dev: &Device<Context>, vendor: u16) -> bool {
             match (d.class_code(), d.sub_class_code(), d.protocol_code()) {
                 (0xff, 0x42, 0x01) => adb = true,
                 (0x06, 0x01, 0x01) | (0xff, 0xff, 0x00) => files = true,
+                // USB tethering (RNDIS, CDC ECM/NCM and their data
+                // interface) or USB MIDI: the user picked that mode too.
+                (0xe0, 0x01, 0x03) | (0xef, 0x04, 0x01) | (0x02, 0x06, _) | (0x02, 0x0d, _) | (0x0a, _, _) | (0x01, 0x03, _) => {
+                    files = true
+                }
                 _ => {}
             }
         }
     }
     !files && (adb || ANDROID_VENDORS.contains(&vendor))
+}
+
+/// An accessory link shorter than this means the user moved the phone to
+/// another USB mode; then it's left alone for [`LEAVE_ALONE`].
+const SHORT_LINK: Duration = Duration::from_secs(60);
+const LEAVE_ALONE: Duration = Duration::from_secs(30 * 60);
+
+/// The device's USB serial (the same before and after the accessory switch).
+fn serial(dev: &Device<Context>) -> Option<String> {
+    let desc = dev.device_descriptor().ok()?;
+    let h = dev.open().ok()?;
+    h.read_serial_number_string_ascii(&desc).ok().filter(|s| !s.is_empty())
 }
 
 /// AOA: check the protocol, send our identity, start accessory mode.
