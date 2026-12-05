@@ -792,6 +792,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     // screensaver, so the code can be read; no screensaver while it's up.
     final pairUp = state.pairing != null || state.pairFailed != null;
     if (pairUp && !_pairUp) {
+      state.wakeScreen();
       state.saverBacklight(false);
       saverDismiss.value++;
       _touched();

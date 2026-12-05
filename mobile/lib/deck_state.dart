@@ -929,6 +929,12 @@ class DeckState extends ChangeNotifier {
     });
   }
 
+  /// Turns the screen on (a PC asking to pair: the code must be readable).
+  void wakeScreen() {
+    if (pcDark.value || pressSink != null) return; // dark for the PC (no one to type it) / tests
+    _native.invokeMethod('wakeForPairing').catchError((_) => null);
+  }
+
   /// The screensaver's backlight: night is a third of it (never quite off).
   double saverLevel({bool night = false}) => night ? (saverBrightness / 3).clamp(0.01, 0.05) : saverBrightness;
 

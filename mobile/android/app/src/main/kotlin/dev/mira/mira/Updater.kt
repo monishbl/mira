@@ -69,6 +69,10 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                     )
                     result.success(null)
                 }
+                "wakeForPairing" -> {
+                    (activity as? MainActivity)?.wakeForPairing()
+                    result.success(null)
+                }
                 "screenTimeout" -> result.success(
                     mapOf("user" to ScreenTimeout.user(activity), "canWrite" to ScreenTimeout.canWrite(activity))
                 )

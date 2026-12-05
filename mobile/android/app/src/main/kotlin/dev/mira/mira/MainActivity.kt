@@ -121,6 +121,17 @@ class MainActivity : FlutterActivity() {
         sleptOurs = false
     }
 
+    /** A PC asks to pair: screen on and Mira in front (over the lock screen
+     *  for the moment), so the code can be read. */
+    fun wakeForPairing() {
+        if (pcAsleep) return
+        showOverLockScreen(true)
+        wakeScreen()
+        window.decorView.postDelayed({
+            if (!pcAsleep && Build.VERSION.SDK_INT >= 27) setTurnScreenOn(false)
+        }, 3000)
+    }
+
     private fun showOverLockScreen(on: Boolean) {
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(on)
