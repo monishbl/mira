@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tracing::info;
+use tracing::{info, warn};
 
 const PAIR_TTL: Duration = Duration::from_secs(120);
 const PAIR_ATTEMPTS: u32 = 3;
@@ -40,6 +40,29 @@ pub struct Device {
     pub added: u64,
     #[serde(default)]
     pub last_seen: u64,
+    /// How it was paired: "code" (a code checked on both sides). Empty for
+    /// devices trusted before 1.21, when USB registered keys silently;
+    /// those are dropped at start and pair again with a code.
+    #[serde(default)]
+    pub via: String,
+}
+
+/// Keeps only devices paired with a code; the others are moved aside to
+/// devices.pre-1.21.json and logged.
+fn drop_uncoded(dir: &Path, devices: Vec<Device>) -> Vec<Device> {
+    let (keep, old): (Vec<_>, Vec<_>) = devices.into_iter().partition(|d| !d.via.is_empty());
+    if !old.is_empty() {
+        if let Ok(text) = serde_json::to_string_pretty(&old) {
+            let _ = write_private(&dir.join("devices.pre-1.21.json"), &text);
+        }
+        for d in &old {
+            warn!(device = %d.name, key = &d.key[..12.min(d.key.len())], "trusted without a pairing code (before 1.21): pair it again");
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&keep) {
+            let _ = write_private(&dir.join("devices.json"), &text);
+        }
+    }
+    keep
 }
 
 #[derive(Serialize, Deserialize)]
@@ -205,10 +228,11 @@ impl Security {
                 id
             }
         };
-        let devices = std::fs::read_to_string(dir.join("devices.json"))
+        let devices: Vec<Device> = std::fs::read_to_string(dir.join("devices.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let devices = drop_uncoded(dir, devices);
         Ok(Self {
             identity,
             dir: dir.to_path_buf(),
@@ -256,6 +280,7 @@ impl Security {
                     name: name.to_string(),
                     added: now(),
                     last_seen: now(),
+                    via: "code".into(),
                 });
             }
         }
@@ -690,5 +715,30 @@ mod tests {
             "window closes after too many attempts"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod uncoded_tests {
+    use super::*;
+
+    #[test]
+    fn devices_trusted_without_a_code_must_pair_again() {
+        let dir = std::env::temp_dir().join(format!("mira-uncoded-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let k = [7u8; 32];
+        std::fs::write(
+            dir.join("devices.json"),
+            format!(r#"[{{"key":"{}","name":"Old","added":1}},{{"key":"{}","name":"New","added":2,"via":"code"}}]"#, hex(&[1u8; 32]), hex(&k)),
+        )
+        .unwrap();
+        let s = Security::load(&dir).unwrap();
+        assert!(!s.is_trusted(&[1u8; 32]));
+        assert!(s.is_trusted(&k));
+        assert!(dir.join("devices.pre-1.21.json").exists());
+        // Newly paired ones are marked and survive a restart.
+        s.trust(&[9u8; 32], "Paired");
+        assert!(Security::load(&dir).unwrap().is_trusted(&[9u8; 32]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
