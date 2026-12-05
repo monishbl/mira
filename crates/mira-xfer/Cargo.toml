@@ -1,0 +1,20 @@
+[package]
+name = "mira-xfer"
+description = "File and text sharing between the Mira phone app and PC, over a mira-link session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mira-link.workspace = true
+mira-proto.workspace = true
+tokio.workspace = true
+futures.workspace = true
+bytes.workspace = true
+serde.workspace = true
+rand.workspace = true
+tracing.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -34,6 +34,14 @@ pub struct LinkConfig {
     pub max_unacked_bytes: usize,
     /// Back-pressure: the sender blocks while this many frames are unacked.
     pub max_unacked_frames: usize,
+    /// Bulk lane ([`crate::SessionHandle::send_bulk`], file transfers): a
+    /// bulk message goes out only while fewer bytes than this are unacked
+    /// (all traffic counted) and no reliable message is waiting…
+    pub max_bulk_unacked_bytes: usize,
+    /// …and while the oldest unacked message is younger than this. On a
+    /// slow path acks come late, so bulk data stops before it can queue
+    /// up in front of a tap for longer than about this.
+    pub bulk_max_delay: Duration,
     /// Per-path outbound queue. A path that can't absorb this many frames
     /// counts as broken.
     pub path_queue: usize,
@@ -57,6 +65,8 @@ impl Default for LinkConfig {
             handshake_timeout: Duration::from_secs(5),
             max_unacked_bytes: 8 * 1024 * 1024,
             max_unacked_frames: 2048,
+            max_bulk_unacked_bytes: 1024 * 1024,
+            bulk_max_delay: Duration::from_millis(60),
             path_queue: 8192,
         }
     }

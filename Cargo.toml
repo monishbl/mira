@@ -12,6 +12,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 mira-link = { path = "crates/mira-link" }
 mira-proto = { path = "crates/mira-proto" }
+mira-xfer = { path = "crates/mira-xfer" }
 # Everything but `signal` and `parking_lot` ("full" minus what no crate here uses).
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "process", "io-util", "io-std", "fs", "signal"] }
 futures = "0.3"

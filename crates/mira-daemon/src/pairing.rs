@@ -359,7 +359,7 @@ async fn set_discovery(State(st): St, Json(t): Json<Toggle>) -> Response {
 
 /// One request to the running daemon's admin API (loopback, no Origin:
 /// allowed by the admin API's browser checks).
-fn http(admin: std::net::SocketAddr, method: &str, path: &str, body: Option<&str>) -> anyhow::Result<(u16, serde_json::Value)> {
+pub(crate) fn http(admin: std::net::SocketAddr, method: &str, path: &str, body: Option<&str>) -> anyhow::Result<(u16, serde_json::Value)> {
     use anyhow::Context;
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect_timeout(&admin, Duration::from_secs(2)).context("is mirad running?")?;

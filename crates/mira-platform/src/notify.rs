@@ -42,6 +42,29 @@ pub async fn send(title: &str, body: &str) {
     let _ = (title, body);
 }
 
+/// A notification with buttons: `actions` are (key, label); the key
+/// `"default"` is a click on the notification itself. Resolves with the key
+/// the user picked, or `None` once it was dismissed or expired (after an
+/// hour at most). Buttons need a freedesktop notification server (Linux);
+/// elsewhere this is a plain [`send`] and resolves to `None` at once.
+/// `body` is plain text (escaped for servers that read markup).
+pub async fn send_with_actions(title: &str, body: &str, icon: &str, actions: &[(&str, &str)]) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        match linux::send_with_actions(title, body, icon, actions).await {
+            Ok(a) => return a,
+            Err(e) => tracing::debug!(%e, "desktop notification failed"),
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (icon, actions);
+        send(title, body).await;
+        None
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use windows::Data::Xml::Dom::XmlDocument;
@@ -100,6 +123,63 @@ mod linux {
         )
         .await?;
         Ok(())
+    }
+
+    pub async fn send_with_actions(
+        title: &str,
+        body: &str,
+        icon: &str,
+        actions: &[(&str, &str)],
+    ) -> zbus::Result<Option<String>> {
+        let conn = zbus::Connection::session().await?;
+        // Subscribe before showing it, so a quick click isn't missed.
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.Notifications")?
+            .path("/org/freedesktop/Notifications")?
+            .build();
+        let mut stream = zbus::MessageStream::for_match_rule(rule, &conn, Some(16)).await?;
+        let acts: Vec<&str> = actions.iter().flat_map(|(k, l)| [*k, *l]).collect();
+        let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        let body = escape(body);
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(super::APP_NAME, 0u32, icon, title, body.as_str(), acts, hints, -1i32),
+            )
+            .await?;
+        let id: u32 = reply.body().deserialize()?;
+        let wait = async {
+            while let Some(Ok(msg)) = stream.next().await {
+                match msg.header().member().map(|m| m.to_string()).as_deref() {
+                    Some("ActionInvoked") => {
+                        if let Ok((n, key)) = msg.body().deserialize::<(u32, String)>()
+                            && n == id
+                        {
+                            return Some(key);
+                        }
+                    }
+                    Some("NotificationClosed") => {
+                        if let Ok((n, _)) = msg.body().deserialize::<(u32, u32)>()
+                            && n == id
+                        {
+                            return None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        };
+        Ok(tokio::time::timeout(std::time::Duration::from_secs(3600), wait).await.ok().flatten())
+    }
+
+    /// Bodies may be read as markup: names from a phone stay text.
+    fn escape(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     }
 
     pub async fn run(tx: mpsc::Sender<PcNotification>) {

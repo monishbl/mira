@@ -39,10 +39,42 @@ pub struct Config {
     /// On by default; finding a PC grants nothing (see crate::discovery).
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub discovery: bool,
+    /// Sharing files and texts with phones (see crate::files).
+    #[serde(default, skip_serializing_if = "FilesCfg::is_default")]
+    pub files: FilesCfg,
     // `offline` (1.11–1.12) is gone: the PC always has the internet and
     // the phone is the side that never goes online. An old config's
     // `"offline": true` is ignored on load (serde skips unknown keys) and
     // dropped at the next save.
+}
+
+/// File sharing with phones (Admin → Files).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct FilesCfg {
+    /// Where files from phones go (None: Downloads/Mira).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Ask before accepting a file from a phone (off: paired phones may
+    /// send right away).
+    pub ask: bool,
+    /// Texts and links from phones go to the clipboard (else they only show
+    /// in a notification and the Files page).
+    pub clipboard: bool,
+    /// Largest file accepted from a phone, in MiB.
+    pub max_mb: u64,
+}
+
+impl Default for FilesCfg {
+    fn default() -> Self {
+        Self { folder: None, ask: false, clipboard: true, max_mb: 4096 }
+    }
+}
+
+impl FilesCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A landscape grid that fills the screen (portrait shows it transposed).
@@ -662,6 +694,7 @@ impl Config {
                         rules: vec![],
                         update_url: None,
                         discovery: true,
+                        files: FilesCfg::default(),
                     };
                     cfg.save(path)?;
                     cfg

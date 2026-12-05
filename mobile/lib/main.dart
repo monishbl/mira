@@ -44,6 +44,7 @@ import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 import 'feedback.dart';
+import 'files_sheet.dart' show showFilesSheet;
 import 'morph.dart';
 import 'pc_dark.dart';
 import 'setup.dart' show SetupLayer;
@@ -350,6 +351,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   int _showSeen = 0;
   int _toastSeen = 0;
   int _bannerSeen = 0;
+  int _filesSeen = 0;
 
   // The left menu (0 closed .. 1 open); follows the finger.
   late final AnimationController _menu = AnimationController(
@@ -793,6 +795,11 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       Fb.bump();
       showToast(context, state.lastError ?? 'Edit failed', seconds: 4);
     }
+    // A file the PC offers (asking first) or something shared: the Files sheet.
+    if (state.filesSheetSeq != _filesSeen && mounted) {
+      _filesSeen = state.filesSheetSeq;
+      if (ModalRoute.of(context)?.isCurrent ?? true) showFilesSheet(context, state);
+    }
     if (state.toastSeq != _toastSeen && mounted) {
       _toastSeen = state.toastSeq;
       showToast(context, state.lastToast ?? '', seconds: state.toastSeconds);
@@ -1140,6 +1147,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                           onSettings: () {
                             _closeMenu();
                             _settings(context);
+                          },
+                          onFiles: () {
+                            _closeMenu();
+                            showFilesSheet(context, state);
                           },
                         ),
                       ),

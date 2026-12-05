@@ -192,6 +192,50 @@ pub enum ClientMsg {
     /// The phone's user cancelled a pending pairing (see
     /// [`ServerMsg::PairPending`]): the PC drops the request.
     PairCancel,
+    /// File sharing, phone side (see [`FileMsg`]).
+    File(FileMsg),
+}
+
+/// File and text sharing, either way (phone -> PC in [`ClientMsg::File`],
+/// PC -> phone in [`ServerMsg::File`]). Only trusted (paired) sessions
+/// exchange these. `id` is picked by the sender of the file and names the
+/// transfer in both directions (the receiver keys its transfers by the
+/// sender's ids, separately from its own outgoing ones).
+///
+/// A transfer: `Offer` -> `Accept { offset }` (or `Decline`) -> `Chunk`s
+/// from `offset` on the link's bulk lane (lower priority than everything
+/// else), each window acknowledged with `Ack` -> `Done` (on the bulk lane
+/// too, so it follows the last chunk) -> `Finished`. After the link drops
+/// and comes back (a new session), the sender offers the same `id` again
+/// and the receiver answers with how much it has (`Accept { offset }`): the
+/// transfer resumes there. Either side may stop it: `Cancel` (sender) or
+/// `Decline` (receiver), at any time.
+///
+/// Wire format: postcard numbers variants by position; ADD only at the END.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum FileMsg {
+    /// Both ends say this once per session (the other end can share files).
+    /// `max_size`: the largest file this end accepts (bytes).
+    Ready { max_size: u64 },
+    /// "I'd like to send you this file" (or resume it, same `id`).
+    Offer { id: u64, name: String, size: u64, mime: String },
+    /// Receiver: send from `offset` (0 = from the start; more = resume).
+    Accept { id: u64, offset: u64 },
+    /// Receiver: no (or no more): too big, no space, declined, cancelled.
+    Decline { id: u64, reason: String },
+    /// Sender: `data` at `offset` (bulk lane).
+    Chunk { id: u64, offset: u64, data: bytes::Bytes },
+    /// Receiver: everything before `offset` is written (flow control: the
+    /// sender keeps a bounded window ahead of it).
+    Ack { id: u64, offset: u64 },
+    /// Sender: that was all; the SHA-256 of the whole file (bulk lane).
+    Done { id: u64, sha256: [u8; 32] },
+    /// Receiver: verified and saved (`ok`), or not (`reason`).
+    Finished { id: u64, ok: bool, reason: String },
+    /// Sender: stop, the transfer is off.
+    Cancel { id: u64, reason: String },
+    /// A text or link (the PC copies it to its clipboard); no transfer.
+    Text { id: u64, text: String },
 }
 
 /// How the phone answered an AI agent's question.
@@ -639,6 +683,8 @@ pub enum ServerMsg {
         ok: bool,
         reason: String,
     },
+    /// File sharing, PC side (see [`FileMsg`]).
+    File(FileMsg),
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1366,7 +1412,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute", "Logs", "PairCancel",
+                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File",
             ]
         );
     }
@@ -1382,7 +1428,7 @@ mod wire_order {
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
-                "PairPending", "PairResult",
+                "PairPending", "PairResult", "File",
             ]
         );
     }
@@ -1404,6 +1450,24 @@ mod wire_order {
             evil.extend([17u8, 1]); // Batch, one edit
         }
         assert!(decode::<ClientMsg>(&evil).is_err());
+    }
+
+    #[test]
+    fn file_messages_keep_their_places() {
+        assert_eq!(
+            names::<FileMsg>(),
+            ["Ready", "Offer", "Accept", "Decline", "Chunk", "Ack", "Done", "Finished", "Cancel", "Text"]
+        );
+    }
+
+    /// A chunk's bytes go on the wire as they are (length + bytes).
+    #[test]
+    fn file_chunks_are_compact() {
+        let data = bytes::Bytes::from(vec![7u8; 60_000]);
+        let m = ClientMsg::File(FileMsg::Chunk { id: 1, offset: 2, data: data.clone() });
+        let b = encode(&m);
+        assert!(b.len() < 60_000 + 16, "{}", b.len());
+        assert_eq!(decode::<ClientMsg>(&b).unwrap(), m);
     }
 
     #[test]

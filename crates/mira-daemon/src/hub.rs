@@ -136,6 +136,8 @@ pub struct Hub {
     pub presence: watch::Sender<mira_proto::PcPresence>,
     /// Desktop widgets' state (power/focus profiles, brightness, keep awake).
     pub desktop: Arc<crate::desktop::Desktop>,
+    /// Files and texts to and from phones.
+    pub files: Arc<crate::files::Files>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,8 +254,14 @@ impl Hub {
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
         let http = http.await.context("starting the HTTP client")??;
+        let config = watch::Sender::new(Arc::new(cfg));
+        let files = crate::files::Files::new(
+            config.subscribe(),
+            security.clone(),
+            config_path.with_file_name("outbox"),
+        );
         let hub = Arc::new(Self {
-            config: watch::Sender::new(Arc::new(cfg)),
+            config,
             config_path,
             config_lock: Default::default(),
             audio,
@@ -312,7 +320,19 @@ impl Hub {
             presence: watch::Sender::new(Default::default()),
             apk: watch::Sender::new(None),
             desktop: Arc::new(crate::desktop::Desktop::new()),
+            files,
         });
+        {
+            let weak = Arc::downgrade(&hub);
+            hub.files.set_saver(move |c| {
+                let hub = weak.upgrade().ok_or_else(|| anyhow::anyhow!("stopping"))?;
+                hub.update_config(|cfg| {
+                    let changed = cfg.files != c;
+                    cfg.files = c;
+                    changed
+                })
+            });
+        }
         Ok(hub)
     }
 

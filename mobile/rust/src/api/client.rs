@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+#[derive(Clone)]
 pub enum LinkEvent {
     /// Connection state. `active` is "usb", "lan" or None (offline). The
     /// phone never dials a "remote" path.
@@ -62,6 +63,19 @@ pub enum LinkEvent {
     /// The pairing ended: paired (`ok`), or not (`reason`). After a failure
     /// the phone doesn't pair again until [`retry_pairing`] or [`start`].
     PairResult { ok: bool, reason: String },
+    /// File sharing: the transfer list changed (`mira_xfer::Snapshot` as
+    /// JSON; progress at most 4 times a second).
+    Files { json: String },
+    /// The PC offers a file: make a place for it and [`files_accept`], or
+    /// [`files_decline`]. `name` is already safe to use.
+    FileOffer { id: i64, name: String, size: i64, mime: String },
+    /// A file from the PC arrived whole and verified at `path` (what
+    /// [`files_accept`] was given): publish it.
+    FileReceived { id: i64, name: String, mime: String, size: i64, path: String },
+    /// An accepted file from the PC won't complete: delete what's at `path`.
+    FileDiscard { id: i64, path: String },
+    /// A text or link from the PC.
+    FileText { id: i64, text: String },
 }
 
 pub struct ClientConfig {
@@ -245,6 +259,8 @@ pub fn init_app() {
 /// Starts (or restarts) the link. Events arrive on the returned stream.
 pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
     stop();
+    *files_sink().lock().unwrap() = Some(sink.clone());
+    files(); // queued files are listed even before the PC is there
     let (tx, rx) = mpsc::unbounded_channel();
     // Saved addresses were added by the user or learned from a PC's
     // Welcome (private addresses only), so a saved tailnet one is the
@@ -376,6 +392,127 @@ pub fn send_media(stream: u8, data: Vec<u8>) {
     {
         s.send_datagram(stream, data);
     }
+}
+
+// ---- file sharing -----------------------------------------------------------
+
+/// Where file events go (the app's current event stream).
+fn files_sink() -> &'static Mutex<Option<StreamSink<LinkEvent>>> {
+    static S: OnceLock<Mutex<Option<StreamSink<LinkEvent>>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn file_event(ev: LinkEvent) {
+    if let Some(s) = files_sink().lock().unwrap().as_ref() {
+        let _ = s.add(ev);
+    }
+}
+
+/// The phone's side: every decision and every file goes through the app
+/// (Android's MediaStore lives there).
+struct PhoneHost;
+
+impl mira_xfer::Host for PhoneHost {
+    fn offer(&self, o: &mira_xfer::Offered) -> mira_xfer::Decision {
+        file_event(LinkEvent::FileOffer { id: o.id as i64, name: o.name.clone(), size: o.size as i64, mime: o.mime.clone() });
+        mira_xfer::Decision::Ask
+    }
+    fn received(&self, t: &mira_xfer::Transfer) -> Result<String, String> {
+        file_event(LinkEvent::FileReceived {
+            id: t.id as i64,
+            name: t.name.clone(),
+            mime: t.mime.clone(),
+            size: t.size as i64,
+            path: t.path.clone(),
+        });
+        Ok(t.path.clone())
+    }
+    fn discard(&self, t: &mira_xfer::Transfer) {
+        file_event(LinkEvent::FileDiscard { id: t.id as i64, path: t.path.clone() });
+    }
+    fn text(&self, id: u64, text: &str) {
+        file_event(LinkEvent::FileText { id: id as i64, text: text.to_string() });
+    }
+    fn changed(&self, s: &mira_xfer::Snapshot) {
+        if let Ok(json) = serde_json::to_string(s) {
+            file_event(LinkEvent::Files { json });
+        }
+    }
+}
+
+/// Largest file the phone takes (its free space is checked when it
+/// accepts one).
+const PHONE_MAX_FILE: u64 = 64 << 30;
+
+/// One engine for the app's lifetime: files queue while the PC is away.
+fn files() -> &'static mira_xfer::Engine {
+    static E: OnceLock<mira_xfer::Engine> = OnceLock::new();
+    E.get_or_init(|| {
+        let _rt = rt().enter();
+        mira_xfer::Engine::new(Arc::new(PhoneHost), PHONE_MAX_FILE, "the PC")
+    })
+}
+
+#[cfg(unix)]
+fn file_of(fd: i32) -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the app hands over a descriptor it detached for us (Android's
+    // ParcelFileDescriptor.detachFd); from here the File owns and closes it.
+    (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(not(unix))]
+fn file_of(_fd: i32) -> Option<std::fs::File> {
+    None
+}
+
+/// Queues a file for the PC (sent now, or once it's connected). `fd`: an
+/// open, readable descriptor this library now owns; `cleanup`: a copy in
+/// the app's cache to delete when it's done. Returns the transfer id (-1:
+/// bad descriptor).
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_send(fd: i32, name: String, size: i64, mime: String, path: String, cleanup: Option<String>) -> i64 {
+    let Some(f) = file_of(fd) else { return -1 };
+    files().send_file(f, &name, size.max(0) as u64, &mime, &path, cleanup.map(std::path::PathBuf::from)) as i64
+}
+
+/// Sends a text or link (copied to the PC's clipboard).
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_send_text(text: String) -> i64 {
+    files().send_text(&text) as i64
+}
+
+/// Accepts a file the PC offered: written to `fd` (owned by this library
+/// from now on); `path` says where, for [`LinkEvent::FileReceived`].
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_accept(id: i64, fd: i32, path: String) {
+    match file_of(fd) {
+        Some(f) => files().accept(id as u64, f, &path),
+        None => files().decline(id as u64, "The phone couldn't save it"),
+    }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_decline(id: i64, reason: String) {
+    files().decline(id as u64, &reason);
+}
+
+/// Stops a transfer either way.
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_cancel(id: i64) {
+    files().cancel(id as u64);
+}
+
+/// Forgets finished transfers.
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_clear() {
+    files().clear();
+}
+
+/// The transfer list now (`mira_xfer::Snapshot` as JSON).
+#[flutter_rust_bridge::frb(sync)]
+pub fn files_snapshot() -> String {
+    serde_json::to_string(&files().snapshot()).unwrap_or_default()
 }
 
 // ---- touchpad & keyboard ----------------------------------------------------
@@ -628,6 +765,7 @@ async fn run(
             session: session.clone(),
             keepers: vec![usb_keeper, lan_keeper],
         };
+        let mut files_linked = false;
 
         let _ = session.send(encode(&hello)).await;
         let mut pending = false; // a pairing is waiting for the PC's user
@@ -668,6 +806,7 @@ async fn run(
                                 let code = dialer.seen.lock().unwrap().map(|(_, c)| secure::format_sas(c)).unwrap_or_default();
                                 let _ = sink.add(LinkEvent::Pairing { code, host: h, os, fingerprint, path, expires_in });
                             }
+                            Ok(ServerMsg::File(m)) => files().peer(m),
                             Ok(ServerMsg::PairResult { ok, reason }) => {
                                 pending = false;
                                 if ok {
@@ -686,6 +825,13 @@ async fn run(
                             }
                             Ok(msg) => {
                                 if let ServerMsg::Welcome { host: h, lan_urls, .. } = &msg {
+                                    // A trusted session (pairing ones get no
+                                    // Welcome): files go through it.
+                                    if !files_linked {
+                                        files_linked = true;
+                                        let wrap: fn(mira_proto::FileMsg) -> Vec<u8> = |m| encode(&ClientMsg::File(m));
+                                        files().set_link(Some(Arc::new(mira_xfer::SessionLink { session: session.clone(), wrap })));
+                                    }
                                     // Only a paired PC welcomes us (its key
                                     // came from the handshake, never from here).
                                     let k = *dialer.pc_key.lock().unwrap();
@@ -761,6 +907,7 @@ struct SessionGuard {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
+        files().set_link(None);
         for k in &self.keepers {
             k.abort();
         }

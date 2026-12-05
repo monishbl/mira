@@ -17,6 +17,7 @@ import 'pc_sleep.dart';
 import 'screen_timeout.dart';
 import 'debug_borders.dart';
 import 'feedback.dart';
+import 'files.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -621,6 +622,21 @@ class DeckState extends ChangeNotifier {
   /// Message from the PC (e.g. a plugin result), shown as a snackbar.
   String? lastToast;
   int toastSeq = 0;
+
+  /// Files and texts to and from the PC (see files.dart).
+  late final files = FileShare()
+    ..toast = (m) {
+      lastToast = m;
+      toastSeq++;
+      notifyListeners();
+    }
+    ..wantSheet = () {
+      filesSheetSeq++;
+      notifyListeners();
+    };
+
+  /// Bumped when the Files sheet should open (an offer to answer, a share).
+  int filesSheetSeq = 0;
 
   /// How long the next toast shows (the shell sets it back to 3 after).
   int toastSeconds = 3;
@@ -1360,6 +1376,7 @@ class DeckState extends ChangeNotifier {
     };
     phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
+    if (pressSink == null) unawaited(files.init(_prefs!));
     if (pressSink == null) {
       appVersion = await _native.invokeMethod<String>('version').catchError((_) => null) ?? appVersion;
     }
@@ -1604,6 +1621,7 @@ class DeckState extends ChangeNotifier {
         usbUp = usb;
         wifiUp = lan;
         host = h ?? host;
+        files.pcName = host ?? 'PC';
         pcSleep.link(path != LinkPath.offline, sleepClock());
         _evalSleep();
         if (path != _lastPath) {
@@ -1676,6 +1694,13 @@ class DeckState extends ChangeNotifier {
       case link.LinkEvent_Media(:final stream, :final bytes):
         phoneMedia.onDatagram(stream, bytes);
         return; // high rate; no rebuild needed
+      case link.LinkEvent_Files() ||
+          link.LinkEvent_FileOffer() ||
+          link.LinkEvent_FileReceived() ||
+          link.LinkEvent_FileDiscard() ||
+          link.LinkEvent_FileText():
+        files.onEvent(ev);
+        return; // the Files sheet listens to `files` itself
     }
     notifyListeners();
   }

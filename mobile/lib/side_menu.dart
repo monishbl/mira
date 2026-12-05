@@ -26,6 +26,7 @@ class SideMenu extends StatefulWidget {
     required this.onEdit,
     required this.onSettings,
     required this.onClose,
+    this.onFiles,
   });
   final DeckState state;
   final DeckLayout deck;
@@ -33,6 +34,9 @@ class SideMenu extends StatefulWidget {
   final Size deckSize; // the page area, for true-to-shape previews
   final ValueChanged<int> onPage;
   final VoidCallback onEdit, onSettings, onClose;
+
+  /// "Send": files and texts to the PC (and what's on its way).
+  final VoidCallback? onFiles;
 
   @override
   State<SideMenu> createState() => _SideMenuState();
@@ -197,6 +201,10 @@ extension on _SideMenuState {
                     const SizedBox(width: 8),
                     action(Icons.apps_rounded, 'Edit', widget.onEdit),
                     const SizedBox(width: 8),
+                    if (widget.onFiles != null) ...[
+                      action(Icons.ios_share_rounded, 'Send', widget.onFiles!),
+                      const SizedBox(width: 8),
+                    ],
                     action(Icons.tune_rounded, 'Settings', widget.onSettings),
                   ],
                 ),
