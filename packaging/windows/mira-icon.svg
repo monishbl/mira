@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 32 32">
+  <!-- Same mark as the tray icon (crates/mira-daemon/src/tray.rs): rounded
+       square, #5b5bd6 -> #c084fc diagonal gradient, corner radius 8 of 32.
+       mira.ico is made from it:
+         for s in 16 24 32 48 64 256; do rsvg-convert -w $s -h $s mira-icon.svg -o /tmp/mi-$s.png; done
+         magick /tmp/mi-{16,24,32,48,64,256}.png mira.ico -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5bd6"/>
+      <stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="32" height="32" rx="8" ry="8" fill="url(#g)"/>
+</svg>

@@ -17,11 +17,14 @@ On the Windows box (Rust MSVC toolchain, Visual Studio Build Tools with
 
 ```powershell
 git clone <repo> mira; cd mira
-powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
-cd dist\mira-windows-*; powershell -ExecutionPolicy Bypass -File .\install.ps1
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1   # + Inno Setup 6, WiX v5
+cd dist\mira-windows-*-x64; powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-- [ ] Build finishes; `dist\mira-windows-<ver>.zip` has mirad.exe,
+The installers (`dist\Mira-Setup-<ver>-x64.exe`, `dist\Mira-<ver>-x64.msi`)
+have their own checklist in "Installers" below.
+
+- [ ] Build finishes; `dist\mira-windows-<ver>-x64.zip` has mirad.exe,
       mira_vcam.dll, install.ps1, uninstall.ps1, README.txt, SHA256SUMS
       (+ adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll when adb was found).
 - [ ] install.ps1 asks for UAC once; `%ProgramFiles%\Mira` holds the files.
@@ -188,6 +191,77 @@ Claude Code on Windows runs hooks through Git Bash.
 - [ ] Ducking during a Discord call; sleep timer fade → pause → volumes
       back, and suspend when asked; emergency mute and exact restore.
 - [ ] Meetings: a Teams/Zoom call with the mic active shows "Mic in use".
+
+## Installers (Setup.exe and MSI)
+
+Run each of these for `Mira-Setup-<ver>-x64.exe` and `Mira-<ver>-x64.msi`
+(start them as the signed-in user, not from an elevated prompt, so the UAC
+split is exercised):
+
+- [ ] One UAC prompt ("unknown publisher": unsigned); license page shows
+      the GPL; Setup.exe offers "Start Mira when I sign in" (checked).
+- [ ] After install: files in `%ProgramFiles%\Mira`, camera CLSID →
+      `mira_vcam.dll` (ThreadingModel Both), both firewall rules, HKCU Run
+      value (headless conhost), Start menu: Mira, Mira admin panel,
+      Uninstall Mira, with the Mira icon; Apps & features lists "Mira
+      <ver>" with the icon.
+- [ ] "Launch Mira" on the last page starts mirad **not elevated**, as the
+      signed-in user, under `conhost --headless`; tray icon, no window;
+      `http://127.0.0.1:7700/api/status` answers.
+- [ ] Phone camera (or `mira-sim … camera <file.h264>`) shows in the
+      Camera app.
+- [ ] Reinstall the same version and install a newer one, while mirad runs
+      and the Camera app has the camera open: mirad is stopped, files
+      replaced, no reboot asked, one Apps entry with the new version.
+      Setup.exe: a silent upgrade restarts mirad. Start at sign-in stays as
+      the user left it (turn it off in the tray first).
+- [ ] An older MSI over a newer one is refused; Setup.exe refuses while the
+      MSI is installed and the MSI refuses while Setup.exe's copy is.
+- [ ] Uninstall: folder, camera registration, firewall rules, Run value,
+      Start menu and Apps entry gone; `%APPDATA%\mira` kept. With the box
+      ticked (Setup.exe) / `PURGESETTINGS=1` (MSI) it's deleted too.
+
+## Installer results 2026-12-05 (VM)
+
+Same VM (Windows 11 Enterprise eval 26100, UAC on, secure desktop), built
+from main `b9142fb` (1.20.2) with Inno Setup 6.7.4 and WiX 5.0.2 via
+`scripts\package-windows.ps1`. Wizards driven in the signed-in desktop
+session with real UAC prompts; silent runs from an elevated scheduled task
+in that session. "Upgrade" = a dummy 1.20.3 built from the same files.
+
+| Check | Setup.exe | MSI | zip (install.ps1) |
+|---|---|---|---|
+| Build from one command, SHA256SUMS-windows.txt | PASS | PASS | PASS |
+| UAC once, license page, wizard → finish | PASS | PASS (WixUI_Minimal) | PASS (UAC once) |
+| Files, camera CLSID, both firewall rules (Private allow 7701 / Public block) | PASS | PASS | PASS |
+| Start at sign-in → HKCU Run of the signed-in user | PASS (task, `runasoriginaluser`) | PASS (`AUTOSTART=1`, impersonated CA) | PASS |
+| Launch Mira at finish: not elevated, user `mira`, parent `conhost --headless`; admin API answers | PASS | PASS | PASS |
+| Start menu shortcuts + Apps & features entry with icon | PASS | PASS (admin panel is a .lnk to the URL) | n/a |
+| Camera app shows the sim's H.264 through the installed DLL | PASS | PASS | (covered in §0/§2) |
+| Same-version reinstall while mirad + Camera app run | PASS (mirad stopped, DLL renamed, mirad restarted, no reboot) | PASS (new build of same version; mirad stopped, Restart Manager closed the Camera app, no reboot) | — |
+| Upgrade 1.20.2 → 1.20.3, autostart left off by the user stays off / on stays on | PASS (silent) | PASS (silent) | — |
+| Downgrade refused | — | PASS ("A newer version of Mira is already installed.") | — |
+| Refuses while the other installer's copy is installed | PASS | (launch condition; not run) | — |
+| Setup.exe over a zip install (old ps1 files removed, mirad restarted) | PASS | — | — |
+| Uninstall: everything above removed, `%APPDATA%\mira` kept | PASS (interactive: checkbox form + Windows' confirm) | PASS (interactive `msiexec /x`) | PASS (uninstall.ps1) |
+| Uninstall deleting settings | PASS (`/VERYSILENT /PURGESETTINGS`) | PASS (`/qn PURGESETTINGS=1`, Camera app open) | — |
+
+Not covered: a standard (non-admin) user approving UAC with another
+account's credentials (HKCU then belongs to the approving admin at
+uninstall time, so the Run value of the real user can stay behind,
+pointing at a missing file), MSI pushed as SYSTEM (use `AUTOSTART=0`),
+SmartScreen on a downloaded copy (the VM files aren't Mark-of-the-Web
+tagged; expect "Windows protected your PC" until signed).
+
+Final artifacts (built with `-Adb` pointing at Google's platform-tools
+37.0.3, so adb.exe + its DLLs are bundled): Setup.exe, MSI and zip each
+installed silently, mirad started, admin API answered, then uninstalled
+with nothing left. **FAIL → fixed** on the way: mirad's adb server kept
+the bundled adb.exe running after mirad was stopped, so uninstall left
+`%ProgramFiles%\Mira\adb.exe` behind (and an upgrade would hit a locked
+file). The installers now run `adb kill-server` after stopping mirad;
+install.ps1 / uninstall.ps1 stop any mirad/adb running from
+`%ProgramFiles%\Mira`.
 
 ## VM results 2026-12-05
 

@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Builds Mira for Windows into dist\mira-windows-<version>\ and a .zip of it.
+  Builds Mira for Windows into dist\mira-windows-<version>-x64\ and a .zip of it.
+  scripts\package-windows.ps1 runs this and also makes the Setup .exe and .msi.
   No installer framework: the folder carries install.ps1 / uninstall.ps1.
 
 .DESCRIPTION
@@ -37,7 +38,7 @@ $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-$out = "dist\mira-windows-$version"
+$out = "dist\mira-windows-$version-x64"
 Write-Host "==> Mira $version for Windows -> $out"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force $out | Out-Null

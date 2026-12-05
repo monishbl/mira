@@ -20,8 +20,9 @@ $rule = "Mira (phones over Wi-Fi)"
 $publicRule = "Mira (not on public networks)"
 
 function Stop-InstalledMira {
-    Get-Process mirad -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and ($_.Path -ieq $exe) } |
+    # adb too: the server mirad started keeps the bundled adb.exe locked.
+    Get-Process mirad, adb -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and ($_.Path -like "$dest\*") } |
         Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
 }

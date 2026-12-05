@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mira for Windows: WiX Toolset v5 source for Mira-<version>-x64.msi.
+
+  Built by scripts\package-windows.ps1:
+    wix build -arch x64 -ext WixToolset.Firewall.wixext -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext
+              -d AppVersion=1.20.2 -d SourceDir=<staged folder> -d HasAdb=1 -d LicenseRtf=<LICENSE.rtf>
+              -o dist\Mira-1.20.2-x64.msi packaging\windows\mira.wxs
+
+  Same result as Mira-Setup-<version>-x64.exe (packaging\windows\mira.iss):
+    - per-machine, %ProgramFiles%\Mira, MajorUpgrade (any newer or same
+      version replaces the installed one; older is refused),
+    - the virtual camera source's COM registration written as MSI registry
+      rows (exactly what mira_vcam.dll's DllRegisterServer writes), so
+      Windows Installer removes it on uninstall and rolls it back on failure,
+    - firewall rules with the WiX Firewall extension (same names as
+      install.ps1: TCP 7701 allowed for mirad on Private networks, mirad
+      blocked on Public ones),
+    - Start menu: Mira, Mira admin panel (http://127.0.0.1:7700), Uninstall,
+    - "Launch Mira" on the last page (headless conhost: tray icon only).
+
+  Start at sign-in (AUTOSTART, default 1; `msiexec /i Mira.msi AUTOSTART=0`
+  to skip): an MSI's elevated part runs as SYSTEM, so writing "the user's"
+  HKCU from it is unreliable. Instead a deferred custom action that
+  impersonates the installing user runs `mirad autostart on`, exactly as
+  the tray's "Start at login" does (HKCU Run key, headless conhost). Upgrades
+  leave the setting as the user last chose it; uninstall runs `mirad
+  autostart off` for the user who uninstalls. Machine-wide deployments
+  (SCCM/Intune as SYSTEM) should pass AUTOSTART=0 and let users turn it on
+  from the tray. HKLM Run (every user) was not used: the tray toggle could
+  not turn it off without admin rights.
+
+  Settings in %APPDATA%\mira are kept on uninstall unless PURGESETTINGS=1
+  (`msiexec /x Mira.msi PURGESETTINGS=1`).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?ifndef AppVersion ?>
+    <?error Pass -d AppVersion=<x.y.z> ?>
+  <?endif?>
+  <?ifndef SourceDir ?>
+    <?error Pass -d SourceDir=<staged folder> ?>
+  <?endif?>
+  <?ifndef HasAdb ?>
+    <?define HasAdb = 0 ?>
+  <?endif?>
+
+  <!-- Never change UpgradeCode: it is how upgrades find the installed copy. -->
+  <Package Name="Mira" Manufacturer="Mira" Version="$(AppVersion)"
+           UpgradeCode="2AFA056E-2B14-4AF9-A791-219E608D1188"
+           Scope="perMachine" Compressed="yes" InstallerVersion="500">
+    <SummaryInformation Description="Mira $(AppVersion) (x64)" Manufacturer="Mira" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Mira is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Launch Condition="VersionNT64" Message="Mira needs 64-bit Windows 10 or 11." />
+    <Launch Condition="Installed OR VersionNT &gt;= 603" Message="Mira needs Windows 10 or 11." />
+
+    <!-- The Setup.exe (Inno) build installs to the same folder: one at a time. -->
+    <Property Id="INNOINSTALLED">
+      <RegistrySearch Id="InnoUninstallKey" Root="HKLM" Bitness="always64" Type="raw" Name="UninstallString"
+                      Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A6BCD4CA-7CE5-4B9E-97F7-A7F86961952B}_is1" />
+    </Property>
+    <Launch Condition="Installed OR NOT INNOINSTALLED"
+            Message="Mira is already installed with Mira-Setup.exe. Uninstall it first (Settings &gt; Apps), then run this installer." />
+
+    <Property Id="AUTOSTART" Value="1" Secure="yes" />
+    <Property Id="PURGESETTINGS" Secure="yes" />
+
+    <Icon Id="mira.ico" SourceFile="mira.ico" />
+    <Property Id="ARPPRODUCTICON" Value="mira.ico" />
+    <Property Id="ARPCOMMENTS" Value="Phone control deck for your PC" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Mira" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MiraMenuFolder" Name="Mira" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Mira" Level="1">
+      <ComponentGroupRef Id="MiraFiles" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+
+    <!-- ===== UI: license, install, finish with "Launch Mira" ===== -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Mira" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMira"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+    <!-- Runs in the UI process, i.e. as the (unelevated) user. -->
+    <CustomAction Id="LaunchMira" Directory="INSTALLFOLDER" Return="asyncNoWait" Impersonate="yes"
+                  ExeCommand="&quot;[System64Folder]conhost.exe&quot; --headless &quot;[INSTALLFOLDER]mirad.exe&quot;" />
+
+    <!-- ===== Custom actions ===== -->
+    <!-- Stop a running mirad (and its adb server, which keeps the bundled
+         adb.exe locked) before files are checked/replaced (no files-in-use
+         prompt). The immediate one runs as the user (their own mirad); the
+         deferred one as SYSTEM (anyone's). -->
+    <SetProperty Id="WixQuietExec64CmdLine" Before="StopMiraUser" Sequence="execute"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[System64Folder]taskkill.exe&quot; /f /im mirad.exe &amp; if exist &quot;[INSTALLFOLDER]adb.exe&quot; &quot;[INSTALLFOLDER]adb.exe&quot; kill-server&quot;" />
+    <CustomAction Id="StopMiraUser" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="immediate" Return="ignore" />
+    <SetProperty Id="StopMiraSystem" Before="StopMiraSystem" Sequence="execute"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[System64Folder]taskkill.exe&quot; /f /im mirad.exe &amp; if exist &quot;[INSTALLFOLDER]adb.exe&quot; &quot;[INSTALLFOLDER]adb.exe&quot; kill-server&quot;" />
+    <CustomAction Id="StopMiraSystem" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <SetProperty Id="AutostartOn" Before="AutostartOn" Sequence="execute"
+                 Value="&quot;[INSTALLFOLDER]mirad.exe&quot; autostart on" />
+    <CustomAction Id="AutostartOn" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <SetProperty Id="AutostartOff" Before="AutostartOff" Sequence="execute"
+                 Value="&quot;[INSTALLFOLDER]mirad.exe&quot; autostart off" />
+    <CustomAction Id="AutostartOff" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <SetProperty Id="PurgeSettings" Before="PurgeSettings" Sequence="execute"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c rmdir /s /q &quot;[AppDataFolder]mira&quot;" />
+    <CustomAction Id="PurgeSettings" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopMiraUser" Before="InstallValidate" />
+      <Custom Action="StopMiraSystem" After="InstallInitialize" />
+      <!-- Before the files go: mirad.exe is needed to turn it off. -->
+      <Custom Action="AutostartOff" Before="RemoveFiles"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="PurgeSettings" After="RemoveFiles"
+              Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PURGESETTINGS=&quot;1&quot;" />
+      <Custom Action="AutostartOn" After="InstallFiles"
+              Condition="NOT Installed AND NOT REMOVE AND AUTOSTART=&quot;1&quot; AND NOT WIX_UPGRADE_DETECTED" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="MiraFiles" Directory="INSTALLFOLDER">
+      <Component Id="Mirad">
+        <File Id="mirad.exe" Source="$(SourceDir)\mirad.exe" KeyPath="yes">
+          <fw:FirewallException Id="FwPrivate" Name="Mira (phones over Wi-Fi)" Description="Phones connect to Mira over Wi-Fi"
+                                Action="allow" Protocol="tcp" Port="7701" Profile="private" Scope="any" />
+          <!-- On a Public network no allow rule applies, so Windows would ask
+               "allow public and private networks?" when Mira starts listening,
+               and "Allow" would open it on public Wi-Fi too. Say no up front. -->
+          <fw:FirewallException Id="FwPublic" Name="Mira (not on public networks)" Description="Mira does not accept phones on public networks"
+                                Action="block" Profile="public" Scope="any" />
+        </File>
+      </Component>
+
+      <!-- The Frame Server loads this into its own service: HKLM only. -->
+      <Component Id="Vcam">
+        <File Id="mira_vcam.dll" Source="$(SourceDir)\mira_vcam.dll" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\CLSID\{5EF0CF6C-C484-469E-A12D-9C286D8797E6}">
+          <RegistryValue Type="string" Value="Mira Phone Camera" />
+          <RegistryKey Key="InprocServer32">
+            <RegistryValue Type="string" Value="[#mira_vcam.dll]" />
+            <RegistryValue Name="ThreadingModel" Type="string" Value="Both" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+
+      <?if $(HasAdb) = 1 ?>
+      <Component Id="Adb">
+        <File Id="adb.exe" Source="$(SourceDir)\adb.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="AdbWinApi">
+        <File Id="AdbWinApi.dll" Source="$(SourceDir)\AdbWinApi.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="AdbWinUsbApi">
+        <File Id="AdbWinUsbApi.dll" Source="$(SourceDir)\AdbWinUsbApi.dll" KeyPath="yes" />
+      </Component>
+      <?endif?>
+
+      <Component Id="License">
+        <File Id="LICENSE" Source="$(SourceDir)\LICENSE" KeyPath="yes" />
+      </Component>
+      <Component Id="IconFile">
+        <File Id="mira.ico" Source="mira.ico" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenu" Directory="MiraMenuFolder">
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Mira" Name="InstalledBy" Type="string" Value="msi" KeyPath="yes" />
+      <Shortcut Id="MiraShortcut" Name="Mira" Description="Start Mira (tray icon)"
+                Target="[System64Folder]conhost.exe" Arguments="--headless &quot;[#mirad.exe]&quot;"
+                WorkingDirectory="INSTALLFOLDER" Icon="mira.ico" />
+      <util:InternetShortcut Id="AdminShortcut" Name="Mira admin panel" Target="http://127.0.0.1:7700/"
+                             IconFile="[#mira.ico]" IconIndex="0" />
+      <Shortcut Id="UninstallShortcut" Name="Uninstall Mira" Description="Remove Mira"
+                Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]" Icon="mira.ico" />
+      <RemoveFolder Id="RemoveMiraMenuFolder" On="uninstall" />
+    </Component>
+  </Fragment>
+</Wix>
