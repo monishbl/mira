@@ -10,6 +10,10 @@
 //! and for AI asks: `answer <id> <question>=<answer> || <question>=<answer>…` (the
 //! phone's answers to a question card), `skip <id>`.
 //!
+//! File sharing like the app: `file <path>` sends a file to the PC, `text
+//! <text>` a text or link, `files` lists transfers; files from the PC are
+//! accepted into `--files` (prints `received: <path>`).
+//!
 //! Pairing works like the app's: the sim keeps a device key (and the PC's
 //! key once paired) in `--identity`. Unknown to the PC, it prints the code
 //! (`pair code: 123 456`); type it on the PC (`mirad pair 123456`, or the
@@ -42,6 +46,48 @@ struct Args {
     /// Default: mira-sim-identity.json in the temp dir.
     #[arg(long)]
     identity: Option<std::path::PathBuf>,
+    /// Where files from the PC go (default: mira-sim-files in the temp dir).
+    #[arg(long)]
+    files: Option<std::path::PathBuf>,
+}
+
+/// Files from the PC go into a folder, like the app's Download/Mira.
+struct SimFiles {
+    dir: std::path::PathBuf,
+}
+
+impl SimFiles {
+    fn temp(&self, id: u64) -> std::path::PathBuf {
+        self.dir.join(format!(".mira-{id:x}.part"))
+    }
+}
+
+impl mira_xfer::Host for SimFiles {
+    fn offer(&self, o: &mira_xfer::Offered) -> mira_xfer::Decision {
+        let _ = std::fs::create_dir_all(&self.dir);
+        match std::fs::File::create(self.temp(o.id)) {
+            Ok(file) => mira_xfer::Decision::Accept { file, path: self.dir.display().to_string() },
+            Err(e) => mira_xfer::Decision::Decline(e.to_string()),
+        }
+    }
+    fn received(&self, t: &mira_xfer::Transfer) -> Result<String, String> {
+        let p = mira_xfer::name::place(&self.temp(t.id), &self.dir, &t.name).map_err(|e| e.to_string())?;
+        println!("received: {}", p.display());
+        Ok(p.display().to_string())
+    }
+    fn discard(&self, t: &mira_xfer::Transfer) {
+        let _ = std::fs::remove_file(self.temp(t.id));
+    }
+    fn text(&self, _id: u64, text: &str) {
+        println!("text from the PC: {text}");
+    }
+    fn sent(&self, t: &mira_xfer::Transfer, ok: bool) {
+        if ok {
+            println!("sent: {}", t.name);
+        } else {
+            println!("not sent: {} ({})", t.name, t.note);
+        }
+    }
 }
 
 /// The sim's device key and what it knows of the PC.
@@ -219,6 +265,9 @@ async fn main() -> anyhow::Result<()> {
         bail!("give at least one of --usb / --lan");
     }
 
+    let files_dir = args.files.clone().unwrap_or_else(|| std::env::temp_dir().join("mira-sim-files"));
+    let files = mira_xfer::Engine::new(Arc::new(SimFiles { dir: files_dir }), u64::MAX, "the PC");
+
     let (first_kind, first_ctl) = ctls[0].clone();
     let path = first_ctl.clone().dial().await.context("first dial")?;
     let (session, mut events, watch) = connect(path, first_kind, LinkConfig::default()).await?;
@@ -278,6 +327,7 @@ async fn main() -> anyhow::Result<()> {
     let mic_stop = Arc::new(AtomicBool::new(true));
     let cam_stop = Arc::new(AtomicBool::new(true));
     let cmd_session = session.clone();
+    let cmd_files = files.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -443,12 +493,33 @@ async fn main() -> anyhow::Result<()> {
                     let _ = cmd_session.send(encode(&ClientMsg::PairCancel)).await;
                     println!(">> pairing cancelled");
                 }
+                ["file", ..] => {
+                    let path = line.trim_start().strip_prefix("file").unwrap_or_default().trim();
+                    match std::fs::File::open(path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+                        Ok((f, size)) => {
+                            let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let id = cmd_files.send_file(f, &name, size, "application/octet-stream", path, None);
+                            println!(">> sending {name} ({size} bytes), id {id}");
+                        }
+                        Err(e) => println!("!! {path}: {e}"),
+                    }
+                }
+                ["text", ..] => {
+                    let text = line.trim_start().strip_prefix("text").unwrap_or_default().trim();
+                    cmd_files.send_text(text);
+                    println!(">> text queued");
+                }
+                ["files"] => {
+                    for t in cmd_files.snapshot().transfers {
+                        println!("{} {} {:?} {}/{} {}", if t.outgoing { "->" } else { "<-" }, t.name, t.status, t.done, t.size, t.note);
+                    }
+                }
                 ["quit"] => {
                     cmd_session.close().await;
                     std::process::exit(0);
                 }
                 [] => {}
-                _ => println!("commands: unplug|plug|hang|unhang <usb|lan>, send <ClientMsg JSON>, wait <ms>, stats, quit"),
+                _ => println!("commands: unplug|plug|hang|unhang <usb|lan>, send <ClientMsg JSON>, file <path>, text <text>, files, wait <ms>, stats, quit"),
             }
         }
     });
@@ -474,8 +545,11 @@ async fn main() -> anyhow::Result<()> {
                         win_sum += rtt;
                         win_max = win_max.max(rtt);
                     }
+                    Ok(ServerMsg::File(m)) => files.peer(m),
                     Ok(ServerMsg::Welcome { host, os, daemon_version, .. }) => {
                         println!("connected to {host} ({os}), mirad {daemon_version}");
+                        let wrap: fn(mira_proto::FileMsg) -> Vec<u8> = |m| encode(&ClientMsg::File(m));
+                        files.set_link(Some(Arc::new(mira_xfer::SessionLink { session: session.clone(), wrap })));
                         welcomed.notify_one();
                     }
                     Ok(ServerMsg::PairPending { host, fingerprint, path, expires_in, .. }) => {

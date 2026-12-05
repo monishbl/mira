@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 mira-link = { workspace = true, features = ["ws-client"] }
 mira-proto.workspace = true
+mira-xfer.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

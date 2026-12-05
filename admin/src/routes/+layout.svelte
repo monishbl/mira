@@ -8,6 +8,7 @@
 		{ href: '/pc', label: 'This PC' },
 		{ href: '/layout', label: 'Layout' },
 		{ href: '/devices', label: 'Devices' },
+		{ href: '/files', label: 'Files' },
 		{ href: '/notes', label: 'Notes' },
 		{ href: '/rules', label: 'Rules' },
 		{ href: '/desktop', label: 'Desktop' },

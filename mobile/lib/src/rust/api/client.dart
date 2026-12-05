@@ -9,9 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `identity_of`, `lan_route`, `lan`, `link_url`, `may_pair`, `net_changed`, `net`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `until_net_changes`, `url_ipv4`, `usb`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `Running`, `SessionGuard`, `TetherScan`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `file_event`, `file_of`, `files_sink`, `files`, `identity_of`, `lan_route`, `lan`, `link_url`, `may_pair`, `net_changed`, `net`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `until_net_changes`, `url_ipv4`, `usb`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `PhoneHost`, `Running`, `SessionGuard`, `TetherScan`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `changed`, `clone`, `clone`, `discard`, `drop`, `offer`, `received`, `text`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// The phone's interfaces changed (network callback, tethering on/off).
@@ -103,6 +103,52 @@ bool sendMessage({required String json}) =>
 /// Media datagram to the PC (mic PCM, camera H.264). Best effort.
 void sendMedia({required int stream, required List<int> data}) =>
     RustLib.instance.api.crateApiClientSendMedia(stream: stream, data: data);
+
+/// Queues a file for the PC (sent now, or once it's connected). `fd`: an
+/// open, readable descriptor this library now owns; `cleanup`: a copy in
+/// the app's cache to delete when it's done. Returns the transfer id (-1:
+/// bad descriptor).
+PlatformInt64 filesSend({
+  required int fd,
+  required String name,
+  required PlatformInt64 size,
+  required String mime,
+  required String path,
+  String? cleanup,
+}) => RustLib.instance.api.crateApiClientFilesSend(
+  fd: fd,
+  name: name,
+  size: size,
+  mime: mime,
+  path: path,
+  cleanup: cleanup,
+);
+
+/// Sends a text or link (copied to the PC's clipboard).
+PlatformInt64 filesSendText({required String text}) =>
+    RustLib.instance.api.crateApiClientFilesSendText(text: text);
+
+/// Accepts a file the PC offered: written to `fd` (owned by this library
+/// from now on); `path` says where, for [`LinkEvent::FileReceived`].
+void filesAccept({
+  required PlatformInt64 id,
+  required int fd,
+  required String path,
+}) =>
+    RustLib.instance.api.crateApiClientFilesAccept(id: id, fd: fd, path: path);
+
+void filesDecline({required PlatformInt64 id, required String reason}) =>
+    RustLib.instance.api.crateApiClientFilesDecline(id: id, reason: reason);
+
+/// Stops a transfer either way.
+void filesCancel({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateApiClientFilesCancel(id: id);
+
+/// Forgets finished transfers.
+void filesClear() => RustLib.instance.api.crateApiClientFilesClear();
+
+/// The transfer list now (`mira_xfer::Snapshot` as JSON).
+String filesSnapshot() => RustLib.instance.api.crateApiClientFilesSnapshot();
 
 void pointerMove({required int dx, required int dy}) =>
     RustLib.instance.api.crateApiClientPointerMove(dx: dx, dy: dy);
@@ -255,6 +301,41 @@ sealed class LinkEvent with _$LinkEvent {
     required bool ok,
     required String reason,
   }) = LinkEvent_PairResult;
+
+  /// File sharing: the transfer list changed (`mira_xfer::Snapshot` as
+  /// JSON; progress at most 4 times a second).
+  const factory LinkEvent.files({required String json}) = LinkEvent_Files;
+
+  /// The PC offers a file: make a place for it and [`files_accept`], or
+  /// [`files_decline`]. `name` is already safe to use.
+  const factory LinkEvent.fileOffer({
+    required PlatformInt64 id,
+    required String name,
+    required PlatformInt64 size,
+    required String mime,
+  }) = LinkEvent_FileOffer;
+
+  /// A file from the PC arrived whole and verified at `path` (what
+  /// [`files_accept`] was given): publish it.
+  const factory LinkEvent.fileReceived({
+    required PlatformInt64 id,
+    required String name,
+    required String mime,
+    required PlatformInt64 size,
+    required String path,
+  }) = LinkEvent_FileReceived;
+
+  /// An accepted file from the PC won't complete: delete what's at `path`.
+  const factory LinkEvent.fileDiscard({
+    required PlatformInt64 id,
+    required String path,
+  }) = LinkEvent_FileDiscard;
+
+  /// A text or link from the PC.
+  const factory LinkEvent.fileText({
+    required PlatformInt64 id,
+    required String text,
+  }) = LinkEvent_FileText;
 }
 
 /// One IPv4 address of one of the phone's network interfaces, as Android

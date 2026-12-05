@@ -56,7 +56,7 @@ extension LinkEventPatterns on LinkEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,TResult Function( LinkEvent_PcKey value)?  pcKey,TResult Function( LinkEvent_Pairing value)?  pairing,TResult Function( LinkEvent_PairResult value)?  pairResult,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( LinkEvent_Status value)?  status,TResult Function( LinkEvent_Message value)?  message,TResult Function( LinkEvent_Art value)?  art,TResult Function( LinkEvent_Reset value)?  reset,TResult Function( LinkEvent_Media value)?  media,TResult Function( LinkEvent_PcKey value)?  pcKey,TResult Function( LinkEvent_Pairing value)?  pairing,TResult Function( LinkEvent_PairResult value)?  pairResult,TResult Function( LinkEvent_Files value)?  files,TResult Function( LinkEvent_FileOffer value)?  fileOffer,TResult Function( LinkEvent_FileReceived value)?  fileReceived,TResult Function( LinkEvent_FileDiscard value)?  fileDiscard,TResult Function( LinkEvent_FileText value)?  fileText,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -67,7 +67,12 @@ return reset(_that);case LinkEvent_Media() when media != null:
 return media(_that);case LinkEvent_PcKey() when pcKey != null:
 return pcKey(_that);case LinkEvent_Pairing() when pairing != null:
 return pairing(_that);case LinkEvent_PairResult() when pairResult != null:
-return pairResult(_that);case _:
+return pairResult(_that);case LinkEvent_Files() when files != null:
+return files(_that);case LinkEvent_FileOffer() when fileOffer != null:
+return fileOffer(_that);case LinkEvent_FileReceived() when fileReceived != null:
+return fileReceived(_that);case LinkEvent_FileDiscard() when fileDiscard != null:
+return fileDiscard(_that);case LinkEvent_FileText() when fileText != null:
+return fileText(_that);case _:
   return orElse();
 
 }
@@ -85,7 +90,7 @@ return pairResult(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,required TResult Function( LinkEvent_PcKey value)  pcKey,required TResult Function( LinkEvent_Pairing value)  pairing,required TResult Function( LinkEvent_PairResult value)  pairResult,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( LinkEvent_Status value)  status,required TResult Function( LinkEvent_Message value)  message,required TResult Function( LinkEvent_Art value)  art,required TResult Function( LinkEvent_Reset value)  reset,required TResult Function( LinkEvent_Media value)  media,required TResult Function( LinkEvent_PcKey value)  pcKey,required TResult Function( LinkEvent_Pairing value)  pairing,required TResult Function( LinkEvent_PairResult value)  pairResult,required TResult Function( LinkEvent_Files value)  files,required TResult Function( LinkEvent_FileOffer value)  fileOffer,required TResult Function( LinkEvent_FileReceived value)  fileReceived,required TResult Function( LinkEvent_FileDiscard value)  fileDiscard,required TResult Function( LinkEvent_FileText value)  fileText,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status():
@@ -96,7 +101,12 @@ return reset(_that);case LinkEvent_Media():
 return media(_that);case LinkEvent_PcKey():
 return pcKey(_that);case LinkEvent_Pairing():
 return pairing(_that);case LinkEvent_PairResult():
-return pairResult(_that);}
+return pairResult(_that);case LinkEvent_Files():
+return files(_that);case LinkEvent_FileOffer():
+return fileOffer(_that);case LinkEvent_FileReceived():
+return fileReceived(_that);case LinkEvent_FileDiscard():
+return fileDiscard(_that);case LinkEvent_FileText():
+return fileText(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -110,7 +120,7 @@ return pairResult(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,TResult? Function( LinkEvent_PcKey value)?  pcKey,TResult? Function( LinkEvent_Pairing value)?  pairing,TResult? Function( LinkEvent_PairResult value)?  pairResult,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( LinkEvent_Status value)?  status,TResult? Function( LinkEvent_Message value)?  message,TResult? Function( LinkEvent_Art value)?  art,TResult? Function( LinkEvent_Reset value)?  reset,TResult? Function( LinkEvent_Media value)?  media,TResult? Function( LinkEvent_PcKey value)?  pcKey,TResult? Function( LinkEvent_Pairing value)?  pairing,TResult? Function( LinkEvent_PairResult value)?  pairResult,TResult? Function( LinkEvent_Files value)?  files,TResult? Function( LinkEvent_FileOffer value)?  fileOffer,TResult? Function( LinkEvent_FileReceived value)?  fileReceived,TResult? Function( LinkEvent_FileDiscard value)?  fileDiscard,TResult? Function( LinkEvent_FileText value)?  fileText,}){
 final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
@@ -121,7 +131,12 @@ return reset(_that);case LinkEvent_Media() when media != null:
 return media(_that);case LinkEvent_PcKey() when pcKey != null:
 return pcKey(_that);case LinkEvent_Pairing() when pairing != null:
 return pairing(_that);case LinkEvent_PairResult() when pairResult != null:
-return pairResult(_that);case _:
+return pairResult(_that);case LinkEvent_Files() when files != null:
+return files(_that);case LinkEvent_FileOffer() when fileOffer != null:
+return fileOffer(_that);case LinkEvent_FileReceived() when fileReceived != null:
+return fileReceived(_that);case LinkEvent_FileDiscard() when fileDiscard != null:
+return fileDiscard(_that);case LinkEvent_FileText() when fileText != null:
+return fileText(_that);case _:
   return null;
 
 }
@@ -138,7 +153,7 @@ return pairResult(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult Function( bool ok,  String reason)?  pairResult,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult Function( String json)?  message,TResult Function( String key,  Uint8List bytes)?  art,TResult Function()?  reset,TResult Function( int stream,  Uint8List bytes)?  media,TResult Function( Uint8List key)?  pcKey,TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult Function( bool ok,  String reason)?  pairResult,TResult Function( String json)?  files,TResult Function( PlatformInt64 id,  String name,  PlatformInt64 size,  String mime)?  fileOffer,TResult Function( PlatformInt64 id,  String name,  String mime,  PlatformInt64 size,  String path)?  fileReceived,TResult Function( PlatformInt64 id,  String path)?  fileDiscard,TResult Function( PlatformInt64 id,  String text)?  fileText,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message() when message != null:
@@ -148,7 +163,12 @@ return reset();case LinkEvent_Media() when media != null:
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
 return pcKey(_that.key);case LinkEvent_Pairing() when pairing != null:
 return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult() when pairResult != null:
-return pairResult(_that.ok,_that.reason);case _:
+return pairResult(_that.ok,_that.reason);case LinkEvent_Files() when files != null:
+return files(_that.json);case LinkEvent_FileOffer() when fileOffer != null:
+return fileOffer(_that.id,_that.name,_that.size,_that.mime);case LinkEvent_FileReceived() when fileReceived != null:
+return fileReceived(_that.id,_that.name,_that.mime,_that.size,_that.path);case LinkEvent_FileDiscard() when fileDiscard != null:
+return fileDiscard(_that.id,_that.path);case LinkEvent_FileText() when fileText != null:
+return fileText(_that.id,_that.text);case _:
   return orElse();
 
 }
@@ -166,7 +186,7 @@ return pairResult(_that.ok,_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,required TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)  pairing,required TResult Function( bool ok,  String reason)  pairResult,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)  status,required TResult Function( String json)  message,required TResult Function( String key,  Uint8List bytes)  art,required TResult Function()  reset,required TResult Function( int stream,  Uint8List bytes)  media,required TResult Function( Uint8List key)  pcKey,required TResult Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)  pairing,required TResult Function( bool ok,  String reason)  pairResult,required TResult Function( String json)  files,required TResult Function( PlatformInt64 id,  String name,  PlatformInt64 size,  String mime)  fileOffer,required TResult Function( PlatformInt64 id,  String name,  String mime,  PlatformInt64 size,  String path)  fileReceived,required TResult Function( PlatformInt64 id,  String path)  fileDiscard,required TResult Function( PlatformInt64 id,  String text)  fileText,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status():
 return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message():
@@ -176,7 +196,12 @@ return reset();case LinkEvent_Media():
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey():
 return pcKey(_that.key);case LinkEvent_Pairing():
 return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult():
-return pairResult(_that.ok,_that.reason);}
+return pairResult(_that.ok,_that.reason);case LinkEvent_Files():
+return files(_that.json);case LinkEvent_FileOffer():
+return fileOffer(_that.id,_that.name,_that.size,_that.mime);case LinkEvent_FileReceived():
+return fileReceived(_that.id,_that.name,_that.mime,_that.size,_that.path);case LinkEvent_FileDiscard():
+return fileDiscard(_that.id,_that.path);case LinkEvent_FileText():
+return fileText(_that.id,_that.text);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -190,7 +215,7 @@ return pairResult(_that.ok,_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,TResult? Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult? Function( bool ok,  String reason)?  pairResult,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String? active,  bool usb,  bool lan,  String? host,  bool tether,  String lanVia)?  status,TResult? Function( String json)?  message,TResult? Function( String key,  Uint8List bytes)?  art,TResult? Function()?  reset,TResult? Function( int stream,  Uint8List bytes)?  media,TResult? Function( Uint8List key)?  pcKey,TResult? Function( String code,  String host,  String os,  String fingerprint,  String path,  int expiresIn)?  pairing,TResult? Function( bool ok,  String reason)?  pairResult,TResult? Function( String json)?  files,TResult? Function( PlatformInt64 id,  String name,  PlatformInt64 size,  String mime)?  fileOffer,TResult? Function( PlatformInt64 id,  String name,  String mime,  PlatformInt64 size,  String path)?  fileReceived,TResult? Function( PlatformInt64 id,  String path)?  fileDiscard,TResult? Function( PlatformInt64 id,  String text)?  fileText,}) {final _that = this;
 switch (_that) {
 case LinkEvent_Status() when status != null:
 return status(_that.active,_that.usb,_that.lan,_that.host,_that.tether,_that.lanVia);case LinkEvent_Message() when message != null:
@@ -200,7 +225,12 @@ return reset();case LinkEvent_Media() when media != null:
 return media(_that.stream,_that.bytes);case LinkEvent_PcKey() when pcKey != null:
 return pcKey(_that.key);case LinkEvent_Pairing() when pairing != null:
 return pairing(_that.code,_that.host,_that.os,_that.fingerprint,_that.path,_that.expiresIn);case LinkEvent_PairResult() when pairResult != null:
-return pairResult(_that.ok,_that.reason);case _:
+return pairResult(_that.ok,_that.reason);case LinkEvent_Files() when files != null:
+return files(_that.json);case LinkEvent_FileOffer() when fileOffer != null:
+return fileOffer(_that.id,_that.name,_that.size,_that.mime);case LinkEvent_FileReceived() when fileReceived != null:
+return fileReceived(_that.id,_that.name,_that.mime,_that.size,_that.path);case LinkEvent_FileDiscard() when fileDiscard != null:
+return fileDiscard(_that.id,_that.path);case LinkEvent_FileText() when fileText != null:
+return fileText(_that.id,_that.text);case _:
   return null;
 
 }
@@ -735,6 +765,364 @@ class _$LinkEvent_PairResultCopyWithImpl<$Res>
   return _then(LinkEvent_PairResult(
 ok: null == ok ? _self.ok : ok // ignore: cast_nullable_to_non_nullable
 as bool,reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_Files extends LinkEvent {
+  const LinkEvent_Files({required this.json}): super._();
+  
+
+ final  String json;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_FilesCopyWith<LinkEvent_Files> get copyWith => _$LinkEvent_FilesCopyWithImpl<LinkEvent_Files>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_Files&&(identical(other.json, json) || other.json == json));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,json);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.files(json: $json)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_FilesCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_FilesCopyWith(LinkEvent_Files value, $Res Function(LinkEvent_Files) _then) = _$LinkEvent_FilesCopyWithImpl;
+@useResult
+$Res call({
+ String json
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_FilesCopyWithImpl<$Res>
+    implements $LinkEvent_FilesCopyWith<$Res> {
+  _$LinkEvent_FilesCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_Files _self;
+  final $Res Function(LinkEvent_Files) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? json = null,}) {
+  return _then(LinkEvent_Files(
+json: null == json ? _self.json : json // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_FileOffer extends LinkEvent {
+  const LinkEvent_FileOffer({required this.id, required this.name, required this.size, required this.mime}): super._();
+  
+
+ final  PlatformInt64 id;
+ final  String name;
+ final  PlatformInt64 size;
+ final  String mime;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_FileOfferCopyWith<LinkEvent_FileOffer> get copyWith => _$LinkEvent_FileOfferCopyWithImpl<LinkEvent_FileOffer>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_FileOffer&&(identical(other.id, id) || other.id == id)&&(identical(other.name, name) || other.name == name)&&(identical(other.size, size) || other.size == size)&&(identical(other.mime, mime) || other.mime == mime));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,id,name,size,mime);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.fileOffer(id: $id, name: $name, size: $size, mime: $mime)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_FileOfferCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_FileOfferCopyWith(LinkEvent_FileOffer value, $Res Function(LinkEvent_FileOffer) _then) = _$LinkEvent_FileOfferCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64 id, String name, PlatformInt64 size, String mime
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_FileOfferCopyWithImpl<$Res>
+    implements $LinkEvent_FileOfferCopyWith<$Res> {
+  _$LinkEvent_FileOfferCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_FileOffer _self;
+  final $Res Function(LinkEvent_FileOffer) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? name = null,Object? size = null,Object? mime = null,}) {
+  return _then(LinkEvent_FileOffer(
+id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
+as String,size: null == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,mime: null == mime ? _self.mime : mime // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_FileReceived extends LinkEvent {
+  const LinkEvent_FileReceived({required this.id, required this.name, required this.mime, required this.size, required this.path}): super._();
+  
+
+ final  PlatformInt64 id;
+ final  String name;
+ final  String mime;
+ final  PlatformInt64 size;
+ final  String path;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_FileReceivedCopyWith<LinkEvent_FileReceived> get copyWith => _$LinkEvent_FileReceivedCopyWithImpl<LinkEvent_FileReceived>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_FileReceived&&(identical(other.id, id) || other.id == id)&&(identical(other.name, name) || other.name == name)&&(identical(other.mime, mime) || other.mime == mime)&&(identical(other.size, size) || other.size == size)&&(identical(other.path, path) || other.path == path));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,id,name,mime,size,path);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.fileReceived(id: $id, name: $name, mime: $mime, size: $size, path: $path)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_FileReceivedCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_FileReceivedCopyWith(LinkEvent_FileReceived value, $Res Function(LinkEvent_FileReceived) _then) = _$LinkEvent_FileReceivedCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64 id, String name, String mime, PlatformInt64 size, String path
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_FileReceivedCopyWithImpl<$Res>
+    implements $LinkEvent_FileReceivedCopyWith<$Res> {
+  _$LinkEvent_FileReceivedCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_FileReceived _self;
+  final $Res Function(LinkEvent_FileReceived) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? name = null,Object? mime = null,Object? size = null,Object? path = null,}) {
+  return _then(LinkEvent_FileReceived(
+id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,name: null == name ? _self.name : name // ignore: cast_nullable_to_non_nullable
+as String,mime: null == mime ? _self.mime : mime // ignore: cast_nullable_to_non_nullable
+as String,size: null == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_FileDiscard extends LinkEvent {
+  const LinkEvent_FileDiscard({required this.id, required this.path}): super._();
+  
+
+ final  PlatformInt64 id;
+ final  String path;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_FileDiscardCopyWith<LinkEvent_FileDiscard> get copyWith => _$LinkEvent_FileDiscardCopyWithImpl<LinkEvent_FileDiscard>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_FileDiscard&&(identical(other.id, id) || other.id == id)&&(identical(other.path, path) || other.path == path));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,id,path);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.fileDiscard(id: $id, path: $path)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_FileDiscardCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_FileDiscardCopyWith(LinkEvent_FileDiscard value, $Res Function(LinkEvent_FileDiscard) _then) = _$LinkEvent_FileDiscardCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64 id, String path
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_FileDiscardCopyWithImpl<$Res>
+    implements $LinkEvent_FileDiscardCopyWith<$Res> {
+  _$LinkEvent_FileDiscardCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_FileDiscard _self;
+  final $Res Function(LinkEvent_FileDiscard) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? path = null,}) {
+  return _then(LinkEvent_FileDiscard(
+id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class LinkEvent_FileText extends LinkEvent {
+  const LinkEvent_FileText({required this.id, required this.text}): super._();
+  
+
+ final  PlatformInt64 id;
+ final  String text;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$LinkEvent_FileTextCopyWith<LinkEvent_FileText> get copyWith => _$LinkEvent_FileTextCopyWithImpl<LinkEvent_FileText>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is LinkEvent_FileText&&(identical(other.id, id) || other.id == id)&&(identical(other.text, text) || other.text == text));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,id,text);
+}
+
+@override
+String toString() {
+    return 'LinkEvent.fileText(id: $id, text: $text)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $LinkEvent_FileTextCopyWith<$Res> implements $LinkEventCopyWith<$Res> {
+  factory $LinkEvent_FileTextCopyWith(LinkEvent_FileText value, $Res Function(LinkEvent_FileText) _then) = _$LinkEvent_FileTextCopyWithImpl;
+@useResult
+$Res call({
+ PlatformInt64 id, String text
+});
+
+
+
+
+}
+/// @nodoc
+class _$LinkEvent_FileTextCopyWithImpl<$Res>
+    implements $LinkEvent_FileTextCopyWith<$Res> {
+  _$LinkEvent_FileTextCopyWithImpl(this._self, this._then);
+
+  final LinkEvent_FileText _self;
+  final $Res Function(LinkEvent_FileText) _then;
+
+/// Create a copy of LinkEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? id = null,Object? text = null,}) {
+  return _then(LinkEvent_FileText(
+id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
+as PlatformInt64,text: null == text ? _self.text : text // ignore: cast_nullable_to_non_nullable
 as String,
   ));
 }

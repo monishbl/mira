@@ -26,6 +26,12 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     }
     let id = session.id();
     info!(session = %id, %kind, "phone connected");
+    // Files to and from this device go through this session now.
+    let files_key = peer.key();
+    if let Some(k) = files_key {
+        hub.files.attach(k, &session);
+    }
+    let _files = FilesGuard { files: hub.files.clone(), key: files_key, session: id };
 
     let mut cfg_rx = hub.config.subscribe();
     let mut toggles_rx = hub.toggles.subscribe();
@@ -137,10 +143,18 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 let Some(ev) = ev else { break };
                 match ev {
                     Event::Message(bytes) => match decode::<ClientMsg>(&bytes) {
+                        Ok(ClientMsg::File(m)) => {
+                            if let Some(k) = files_key {
+                                hub.files.on_phone_msg(k, m);
+                            }
+                        }
                         Ok(msg) => {
                             let had_form = form.is_some();
                             if let ClientMsg::Hello { device_name: n, .. } = &msg {
                                 device_name = n.clone();
+                                if let Some(k) = files_key {
+                                    hub.files.set_name(k, n);
+                                }
                             }
                             if let ClientMsg::Vitals { battery, charging, .. } = &msg {
                                 crate::battery::report(&hub, &device_name, *battery, *charging);
@@ -385,6 +399,21 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send_unsupported(&hub, &send, &mut sent).await;
                 }
             }
+        }
+    }
+}
+
+/// Detaches the session from file sharing however the session ends.
+struct FilesGuard {
+    files: Arc<crate::files::Files>,
+    key: Option<mira_link::secure::Key>,
+    session: mira_link::SessionId,
+}
+
+impl Drop for FilesGuard {
+    fn drop(&mut self) {
+        if let Some(k) = self.key {
+            self.files.detach(k, self.session);
         }
     }
 }
@@ -680,6 +709,7 @@ async fn handle<F, Fut>(
         ClientMsg::RegisterDevice { .. } => warn!("device registration refused (pair with the code instead)"),
         // Already paired: nothing to cancel.
         ClientMsg::PairCancel => {}
+        ClientMsg::File(_) => {} // taken by the session loop
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {

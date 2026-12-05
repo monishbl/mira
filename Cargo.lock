@@ -2769,6 +2769,7 @@ dependencies = [
  "mira-link",
  "mira-platform",
  "mira-proto",
+ "mira-xfer",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -2842,6 +2843,7 @@ dependencies = [
 name = "mira-proto"
 version = "1.21.0"
 dependencies = [
+ "bytes",
  "postcard",
  "serde",
  "serde_json",
@@ -2855,6 +2857,7 @@ dependencies = [
  "clap",
  "mira-link",
  "mira-proto",
+ "mira-xfer",
  "serde_json",
  "tokio",
  "tracing",
@@ -2867,6 +2870,21 @@ version = "1.21.0"
 dependencies = [
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "mira-xfer"
+version = "1.21.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "mira-link",
+ "mira-proto",
+ "rand 0.9.5",
+ "serde",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3784,6 +3802,7 @@ dependencies = [
  "flutter_rust_bridge",
  "mira-link",
  "mira-proto",
+ "mira-xfer",
  "serde_json",
  "tokio",
 ]

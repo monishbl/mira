@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
     private var speech: Speech? = null
     private var discovery: Discovery? = null
     private var netWatch: NetWatch? = null
+    private var files: Files? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -191,6 +192,7 @@ class MainActivity : FlutterActivity() {
         discovery = Discovery(this, flutterEngine.dartExecutor.binaryMessenger) // PCs on this network (pairing screen)
         netWatch?.stop()
         netWatch = NetWatch(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // USB tethering / Wi-Fi / Ethernet for the link
+        files = Files(this, flutterEngine.dartExecutor.binaryMessenger) // send to / receive from the PC
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -237,6 +239,13 @@ class MainActivity : FlutterActivity() {
         else @Suppress("DEPRECATION") i.getParcelableExtra(UsbManager.EXTRA_ACCESSORY)
     }
 
+    @Deprecated("FlutterActivity has no activity-result API; the picker answers here")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (files?.onActivityResult(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         media?.onPermissionResult(requestCode, grantResults)
@@ -251,6 +260,7 @@ class MainActivity : FlutterActivity() {
         updater?.release()
         speech?.release()
         netWatch?.stop()
+        files?.release()
         super.onDestroy()
     }
 }

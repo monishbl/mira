@@ -29,7 +29,8 @@ Everything runs locally; no account, no cloud.
 | `crates/mira-link` | Transport-independent **session layer**: multipath, seq/ack, retransmit, resume, failover. Shared by daemon and phone. |
 | `crates/mira-proto` | Application messages (layout, button events, state, media control). |
 | `crates/mira-daemon` | Desktop binary: device server, adb watcher, admin API, actions. |
-| `crates/mira-sim` | CLI fake phone, used to test failover without a real device. |
+| `crates/mira-xfer` | File and text sharing engine (chunking, bulk lane, SHA-256, resume), shared by daemon, phone and sim. |
+| `crates/mira-sim` | CLI fake phone, used to test failover (and file sharing: `file`, `text`) without a real device. |
 | `crates/mira-platform` *(M2)* | OS traits (input, audio, media, launch, sysinfo) + per-OS impls. |
 | `crates/mira-plugin-api` *(M4)* | Extism/WASM plugin ABI. |
 | `admin/` *(M2)* | SvelteKit admin panel, built to static files and embedded in the daemon. |
@@ -383,6 +384,53 @@ secret fires only for requests carrying it (`X-Mira-Secret` header or
 `?secret=`). From other machines a secret is always required; the device
 port answers 403 when no rule takes the request. The secret travels in the
 clear over plain HTTP on the LAN, so treat it like a LAN password.
+
+### File sharing (`crates/mira-xfer`, `files.rs`, `mobile/lib/files.dart`)
+
+Photos, videos, any files, texts and links, both ways, over whatever link
+is up (USB accessory, adb, tethering, Wi-Fi): no USB mode switching.
+
+- **Engine** (`mira-xfer`, shared by the daemon, the app's Rust library
+  and `mira-sim`): one per peer, outliving sessions. Protocol
+  `mira_proto::FileMsg` (`ClientMsg::File` / `ServerMsg::File`): `Ready`
+  both ways per session, then `Offer` → `Accept { offset }` / `Decline` →
+  `Chunk`s (60 KiB) → `Done { sha256 }` → `Finished`; `Cancel` (sender)
+  or `Decline` (receiver) at any time. The receiver acks every 256 KiB
+  and the sender stays at most 4 MiB ahead (a slow disk never piles chunks
+  up in memory). Files go one at a time, in order; texts at once.
+- **Priority**: chunks and `Done` use the link's **bulk lane**
+  (`SessionHandle::send_bulk`): a bulk message is sent only when no
+  ordinary reliable message waits, less than 1 MiB is unacked, and the
+  oldest unacked message is younger than 60 ms. Input, controls and
+  datagrams (camera, audio) go first; on a slow path the file waits
+  instead of queuing in front of a tap. Loopback, release build: ~60 MB/s
+  each way at once with echo RTT ~7 ms average while it runs.
+- **Resume**: a failover inside a session loses nothing (the link
+  retransmits). If the session itself ends, both engines keep their
+  state; on the next session the sender offers the same id again and the
+  receiver answers `Accept { offset: <what it has> }`; the sender re-reads
+  the part before it for the checksum. A half-received file the sender
+  doesn't offer again within 30 s of reconnecting (it restarted) is given
+  up and deleted.
+- **PC** (`files.rs`): saves to Admin → Files' folder (default
+  Downloads/Mira), as `.mira-<id>.part` (0600), renamed after the SHA-256
+  matched under the sanitized name, never overwriting (`name (1).ext`,
+  via hard link; 0644). Free space and the size limit (default 4 GiB) are
+  checked first. A notification offers Open / Show in folder (buttons on
+  Linux); programs and scripts only show in their folder. Texts go to the
+  clipboard (setting) with "Open link" for http(s) links. Optional: ask
+  before accepting (notification buttons, Admin → Files). Sending: Admin →
+  Files (upload staged in Mira's config folder, 0600, deleted when the
+  transfer ends), tray **Send a file to phone…** (xdg-desktop-portal,
+  zenity or kdialog; the system dialog on Windows and macOS), `mirad send
+  <file>… [--to <device>]`, `mirad send --text "…"`.
+- **Phone**: Mira in the share sheet (`ShareActivity`), Menu → **Send**
+  (photo picker, file picker, the clipboard). Received files go into
+  MediaStore (Pictures/Mira, Movies/Mira, else Download/Mira; Android 7–9:
+  the app's own Download/Mira), pending until verified, then published
+  with a notification (Open / Share). Optional: ask before accepting files
+  from the PC. Descriptors from Kotlin are handed to Rust (no copies), so
+  the bytes never cross into Dart.
 
 ## Wire format
 

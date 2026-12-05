@@ -144,8 +144,9 @@ unlocked PC.
   `INTERNET` is only needed for LAN/loopback sockets.
 - Exported components: `MainActivity` (launcher, USB accessory attach; it
   only opens an accessory Android already granted), `ScreenAdmin` (guarded
-  by `BIND_DEVICE_ADMIN`). `Updated` and the foreground service are not
-  exported. No content providers, no WebView, no FileProvider.
+  by `BIND_DEVICE_ADMIN`), `ShareActivity` (the share sheet, see *File
+  sharing*). `Updated` and the foreground service are not exported. No
+  content providers, no WebView, no FileProvider.
 - The USB accessory bridge listens on the abstract socket `@mira-usb` and
   accepts only connections from this app's own UID.
 - The install-status receiver (dynamically registered; reachable by other
@@ -158,6 +159,38 @@ unlocked PC.
 - The phone's X25519 private key is kept in app-private storage
   (SharedPreferences, excluded from backup), not the Android Keystore; see
   residual risks.
+
+## File sharing
+
+- Only trusted sessions exchange files: the PC attaches a device's
+  transfer engine after `pairing::admit` (an unverified or legacy plain
+  session never gets one), the phone only after a `Welcome` (sent only by a
+  PC that trusts it). Revoking a device closes its sessions.
+- Received names are sanitized the same way on every OS
+  (`mira_xfer::name::sanitize`): last path component only, no `..`,
+  control characters, `<>:"|?*`, bidi overrides (extension spoofing),
+  Windows device names, leading dots; at most 200 bytes. Nothing is ever
+  overwritten (hard link onto a free name). Files are written to a hidden
+  temp name (0600), checked against the sender's SHA-256, then renamed
+  (0644, never executable). A size limit (default 4 GiB) and a free-space
+  check come first; the receiver writes only what was offered, in order.
+- Nothing received is run: "Open" on the PC refuses programs, scripts,
+  shortcuts and disk images (`name::risky`; they only show in their
+  folder); on the phone APKs are never opened (Share only). "Open link"
+  opens http(s) URLs only.
+- `ShareActivity` (exported, any app may share to it) reads only content://
+  URIs the sharing app granted, and refuses Mira's own authorities, so
+  another app can't make Mira send its private files (link key, PC list)
+  with a `file://` or self-provider URI. No storage permission: the photo
+  picker, the system file picker and MediaStore inserts need none.
+- Ask before accepting: off by default for paired devices on both sides
+  (Admin → Files, phone: Files → Receiving).
+- Admin API: `/api/files*` sits behind the same Host/Origin/Sec-Fetch guard
+  (tested). `POST /api/files/send` takes paths on this PC (for `mirad
+  send` and the tray): like the rest of the admin API, any local program
+  can use it (see *Residual risks*).
+- The phone still never reaches the internet: files only travel on the
+  existing link.
 
 ## Pairing and discovery
 

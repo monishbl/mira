@@ -14,6 +14,10 @@ pub struct TrayInfo {
     pub admin_url: String,
     /// Number of connected phones, kept fresh by the daemon.
     pub phones: Arc<AtomicUsize>,
+    /// "Send a file to phone…".
+    pub files: Arc<crate::files::Files>,
+    /// The daemon's runtime (the Windows and macOS menus run on threads of their own).
+    pub rt: tokio::runtime::Handle,
 }
 
 #[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
@@ -29,6 +33,11 @@ impl TrayInfo {
     /// "Phone 64% ⚡", while a connected phone has told its battery.
     fn battery_line(&self) -> Option<String> {
         crate::battery::summary(&crate::battery::phones())
+    }
+
+    /// "Send a file to phone…": a file chooser, then off to the connected phone.
+    fn send_files(&self) {
+        self.rt.spawn(crate::files::send_from_tray(self.files.clone(), self.admin_url.clone()));
     }
 
     /// Admin → Devices, where a waiting phone's code is typed.
@@ -133,6 +142,12 @@ mod imp {
             status.into_iter().chain(vec![
                 MenuItem::Separator,
                 StandardItem {
+                    label: "Send a file to phone…".into(),
+                    activate: Box::new(|t: &mut Self| t.0.send_files()),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
                     label: "Pair a phone…".into(),
                     activate: Box::new(|t: &mut Self| {
                         let _ = open::that_detached(t.0.pair_url());
@@ -224,6 +239,7 @@ mod imp {
         let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
         let open = MenuItem::new("Open admin panel", true, None);
         let pair = MenuItem::new("Pair a phone…", true, None);
+        let send = MenuItem::new("Send a file to phone…", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
@@ -231,6 +247,7 @@ mod imp {
             &status,
             &battery,
             &PredefinedMenuItem::separator(),
+            &send,
             &pair,
             &open,
             &login,
@@ -259,6 +276,8 @@ mod imp {
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
                     let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *send.id() {
+                    info.send_files();
                 } else if ev.id == *pair.id() {
                     let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {
@@ -345,10 +364,11 @@ mod imp {
         let battery = MenuItem::new(info.battery_line().unwrap_or_else(|| "Phone battery: —".into()), false, None);
         let open = MenuItem::new("Open admin panel", true, None);
         let pair = MenuItem::new("Pair a phone…", true, None);
+        let send = MenuItem::new("Send a file to phone…", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
-        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &pair, &open, &login, &PredefinedMenuItem::separator(), &quit])?;
+        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &send, &pair, &open, &login, &PredefinedMenuItem::separator(), &quit])?;
         let tray = TrayIconBuilder::new()
             .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
             .with_tooltip(info.tooltip())
@@ -368,6 +388,8 @@ mod imp {
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
                     let _ = open::that_detached(&info.admin_url);
+                } else if ev.id == *send.id() {
+                    info.send_files();
                 } else if ev.id == *pair.id() {
                     let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {

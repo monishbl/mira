@@ -108,6 +108,7 @@ pub struct SessionHandle {
     id: SessionId,
     cmd: mpsc::Sender<Cmd>,
     data: mpsc::Sender<Bytes>,
+    bulk: mpsc::Sender<Bytes>,
 }
 
 impl SessionHandle {
@@ -118,6 +119,20 @@ impl SessionHandle {
     /// Reliable send. Waits while too much data is unacked (back-pressure).
     pub async fn send(&self, payload: impl Into<Bytes>) -> Result<(), LinkError> {
         self.data
+            .send(payload.into())
+            .await
+            .map_err(|_| LinkError::Closed)
+    }
+
+    /// Reliable, low-priority send (file transfers): same ordering and
+    /// delivery guarantees as [`Self::send`] among bulk messages, but a
+    /// bulk message only goes out while no [`Self::send`] message is
+    /// waiting and less than `max_bulk_unacked_bytes` is in flight, so
+    /// input and controls overtake it. Waits (back-pressure) meanwhile, and
+    /// while no path is up. A [`Self::send`] message may overtake bulk
+    /// messages queued before it.
+    pub async fn send_bulk(&self, payload: impl Into<Bytes>) -> Result<(), LinkError> {
+        self.bulk
             .send(payload.into())
             .await
             .map_err(|_| LinkError::Closed)
@@ -184,6 +199,8 @@ pub(crate) fn spawn(
 ) -> (SessionHandle, Events) {
     let (cmd_tx, cmd_rx) = mpsc::channel(256);
     let (data_tx, data_rx) = mpsc::channel(256);
+    // Short: a bulk message waiting here isn't in anyone's way.
+    let (bulk_tx, bulk_rx) = mpsc::channel(2);
     let (ev_tx, ev_rx) = mpsc::channel(EVENTS_CAP);
     let (in_tx, in_rx) = mpsc::channel(1024);
     let actor = Actor {
@@ -193,6 +210,7 @@ pub(crate) fn spawn(
         token,
         next_seq: 1,
         unacked: VecDeque::new(),
+        sent_at: VecDeque::new(),
         unacked_bytes: 0,
         peer_acked: 0,
         rx_seq: 0,
@@ -207,6 +225,8 @@ pub(crate) fn spawn(
         cmd_rx,
         data_rx,
         data_open: true,
+        bulk_rx,
+        bulk_open: true,
         events: ev_tx,
         overflowed: std::cell::Cell::new(false),
         changes,
@@ -218,6 +238,7 @@ pub(crate) fn spawn(
             id,
             cmd: cmd_tx,
             data: data_tx,
+            bulk: bulk_tx,
         },
         ev_rx,
     )
@@ -255,6 +276,9 @@ struct Actor {
 
     next_seq: u64,
     unacked: VecDeque<(u64, Bytes)>,
+    /// When each unacked message was first sent (seq, time): the bulk lane
+    /// waits while the oldest is too old (see `LinkConfig::bulk_max_delay`).
+    sent_at: VecDeque<(u64, Instant)>,
     unacked_bytes: usize,
     peer_acked: u64,
 
@@ -275,6 +299,8 @@ struct Actor {
     cmd_rx: mpsc::Receiver<Cmd>,
     data_rx: mpsc::Receiver<Bytes>,
     data_open: bool,
+    bulk_rx: mpsc::Receiver<Bytes>,
+    bulk_open: bool,
     events: mpsc::Sender<Event>,
     /// A reliable message didn't fit in `events` (see [Events]).
     overflowed: std::cell::Cell<bool>,
@@ -296,6 +322,14 @@ impl Actor {
             let can_send = self.data_open
                 && self.unacked_bytes < self.cfg.max_unacked_bytes
                 && self.unacked.len() < self.cfg.max_unacked_frames;
+            // Bulk only on a live path, with little in flight, and only
+            // when no reliable message waits (`biased`: data comes first).
+            let now = Instant::now();
+            let can_bulk = self.bulk_open
+                && self.active.is_some()
+                && self.unacked_bytes < self.cfg.max_bulk_unacked_bytes
+                && self.unacked.len() < self.cfg.max_unacked_frames
+                && self.sent_at.front().is_none_or(|(_, t)| now - *t < self.cfg.bulk_max_delay);
             tokio::select! {
                 biased;
                 cmd = self.cmd_rx.recv() => match cmd {
@@ -306,6 +340,10 @@ impl Actor {
                 data = self.data_rx.recv(), if can_send => match data {
                     Some(payload) => self.send_reliable(payload),
                     None => self.data_open = false,
+                },
+                bulk = self.bulk_rx.recv(), if can_bulk => match bulk {
+                    Some(payload) => self.send_reliable(payload),
+                    None => self.bulk_open = false,
                 },
                 _ = tokio::time::sleep_until(wake) => self.on_tick(),
             }
@@ -538,6 +576,9 @@ impl Actor {
             return;
         }
         self.peer_acked = ack;
+        while self.sent_at.front().is_some_and(|(seq, _)| *seq <= ack) {
+            self.sent_at.pop_front();
+        }
         while let Some((seq, b)) = self.unacked.front() {
             if *seq > ack {
                 break;
@@ -560,6 +601,7 @@ impl Actor {
         self.next_seq += 1;
         self.unacked_bytes += payload.len();
         self.unacked.push_back((seq, payload.clone()));
+        self.sent_at.push_back((seq, Instant::now()));
         if let Some(a) = self.active {
             self.ack_dirty = false;
             if !self.send_frame(

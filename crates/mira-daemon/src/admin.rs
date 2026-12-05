@@ -17,13 +17,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
-    let allowed: Arc<Vec<String>> = Arc::new(vec![
-        addr.to_string(),
-        format!("localhost:{}", addr.port()),
-        format!("127.0.0.1:{}", addr.port()),
-        format!("[::1]:{}", addr.port()),
-    ]);
-    Router::new()
+    let r = Router::new()
         .route("/api/status", get(status))
         .route("/api/state", get(live_state))
         .route("/api/config", get(get_config).put(put_config))
@@ -105,8 +99,20 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .merge(crate::pairing::router())
         .merge(crate::sound::routes())
         .merge(crate::dev::admin::routes())
-        .fallback(get(static_file))
-        .layer(middleware::from_fn(move |req: Request, next: Next| {
+        .merge(crate::files::routes(state.hub.files.clone()))
+        .fallback(get(static_file));
+    protect(r, addr).with_state(state)
+}
+
+/// The admin API's guard (see [`guard`]) and security headers, on `r`.
+pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: SocketAddr) -> Router<S> {
+    let allowed: Arc<Vec<String>> = Arc::new(vec![
+        addr.to_string(),
+        format!("localhost:{}", addr.port()),
+        format!("127.0.0.1:{}", addr.port()),
+        format!("[::1]:{}", addr.port()),
+    ]);
+    r.layer(middleware::from_fn(move |req: Request, next: Next| {
             let allowed = allowed.clone();
             async move {
                 if let Err(why) = guard(&allowed, req.method(), req.headers()) {
@@ -123,7 +129,6 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
                 res
             }
         }))
-        .with_state(state)
 }
 
 /// Who may use the admin API: this PC's own panel and local programs

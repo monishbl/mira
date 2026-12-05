@@ -14,6 +14,7 @@ mod desktop;
 mod discord;
 mod discovery;
 mod extras;
+mod files;
 mod dev;
 mod feeds;
 mod hardware;
@@ -129,6 +130,20 @@ enum Cmd {
         action: String,
         which: Option<String>,
     },
+    /// Send files to a phone (the connected one, or `--to <name | key>`);
+    /// follows them until they're there. `--text "…"` sends a text or link.
+    Send {
+        files: Vec<PathBuf>,
+        /// A text or link instead (copied to the phone's clipboard).
+        #[arg(long)]
+        text: Option<String>,
+        /// Which phone: its name or 6+ characters of its key (`mirad devices`).
+        #[arg(long)]
+        to: Option<String>,
+        /// Don't wait for them to arrive.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Windows 11 phone camera: `status`, or `register` / `unregister` the
     /// camera source (`mira_vcam.dll` next to mirad; administrator prompt).
     Vcam {
@@ -168,6 +183,15 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(Cmd::Vcam { state }) = &args.cmd {
         return vcam_cli(state);
+    }
+    if let Some(Cmd::Send { files, text, to, no_wait }) = &args.cmd {
+        if let Some(t) = text {
+            return files::cli_text(args.admin, t, to.as_deref());
+        }
+        if files.is_empty() {
+            anyhow::bail!("mirad send <file>… [--to <device>]");
+        }
+        return files::cli_send(args.admin, files, to.as_deref(), !no_wait);
     }
     if let Some(Cmd::Pair { code, id }) = &args.cmd {
         return pairing::cli_pair(args.admin, code.as_deref(), *id);
@@ -392,6 +416,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         tray::spawn(tray::TrayInfo {
             admin_url: format!("http://{}", args.admin),
             phones,
+            files: state.hub.files.clone(),
+            rt: tokio::runtime::Handle::current(),
         });
     }
 
