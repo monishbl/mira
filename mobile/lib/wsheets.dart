@@ -1434,14 +1434,14 @@ class _SettingsState extends State<_Settings> {
                         context: context,
                         builder: (c) => AlertDialog(
                           title: Text('Forget ${pc.name}?'),
-                          content: const Text('This phone stops trusting this PC. To use it again, pair again with a code. (To cut the phone off on the PC side, revoke it in the admin panel, Devices.)'),
+                          content: const Text('This phone disconnects and stops trusting this PC, and the PC removes this phone too. To use it again, pair again with a code.'),
                           actions: [
                             TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep')),
                             TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Forget this PC')),
                           ],
                         ),
                       );
-                      if (ok == true) s.forgetPc(pc.key);
+                      if (ok == true) await s.forgetPc(pc.key);
                     },
                   ),
                   onTap: pc.key == s.activePc ? null : () => s.switchPc(pc.key),

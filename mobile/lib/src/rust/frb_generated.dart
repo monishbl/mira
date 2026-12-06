@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -538575445;
+  int get rustContentHash => 1133283354;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -170,6 +170,8 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiClientStop();
 
   void crateApiClientTypeText({required String text});
+
+  Future<void> crateApiClientUnpair();
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -1040,6 +1042,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiClientTypeTextConstMeta =>
       const TaskConstMeta(debugName: "type_text", argNames: ["text"]);
+
+  @override
+  Future<void> crateApiClientUnpair() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 35,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientUnpairConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientUnpairConstMeta =>
+      const TaskConstMeta(debugName: "unpair", argNames: []);
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {

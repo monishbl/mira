@@ -709,6 +709,12 @@ async fn handle<F, Fut>(
         ClientMsg::RegisterDevice { .. } => warn!("device registration refused (pair with the code instead)"),
         // Already paired: nothing to cancel.
         ClientMsg::PairCancel => {}
+        ClientMsg::Unpair => {
+            if let Some(k) = peer.key() {
+                info!("the phone forgot this PC: removing it here too");
+                hub.security.revoke(&crate::security::hex(&k)).await;
+            }
+        }
         ClientMsg::File(_) => {} // taken by the session loop
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream

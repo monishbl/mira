@@ -194,6 +194,9 @@ pub enum ClientMsg {
     PairCancel,
     /// File sharing, phone side (see [`FileMsg`]).
     File(FileMsg),
+    /// The phone's user forgot this PC: the PC removes the phone too (it
+    /// has to pair again with a code), then the session closes.
+    Unpair,
 }
 
 /// File and text sharing, either way (phone -> PC in [`ClientMsg::File`],
@@ -1420,7 +1423,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File",
+                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair",
             ]
         );
     }

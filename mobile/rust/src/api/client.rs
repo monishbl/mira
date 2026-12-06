@@ -243,6 +243,14 @@ pub fn cancel_pairing() {
     send(ClientMsg::PairCancel);
 }
 
+/// The user forgot the PC this phone is connected to: tells it to remove
+/// this phone as well (so nothing reconnects without a new code). Waits a
+/// moment for the message to leave before the app stops the link.
+pub fn unpair() {
+    send(ClientMsg::Unpair);
+    std::thread::sleep(Duration::from_millis(400));
+}
+
 /// "Try again" after a failed or cancelled pairing.
 #[flutter_rust_bridge::frb(sync)]
 pub fn retry_pairing() {
@@ -951,19 +959,31 @@ async fn run(
 
         // 1. Get a session over whatever works: USB (accessory, adb), then
         //    USB tethering, then Wi-Fi / Ethernet.
+        // Pairing with a PC the user picked: after a few failed tries, say
+        // why (instead of looking for it silently forever).
+        let mut pair_fails = 0u32;
         let (session, mut events, kind, watch) = loop {
             while rx.try_recv().is_ok() {} // don't replay taps made while offline
             let attempt = match dialer.usb(&cfg.usb_url).await {
-                Ok(p) => Some((p, PathKind::Usb)),
+                Ok(p) => Ok((p, PathKind::Usb)),
                 Err(_) => match dialer.tether(false).await {
-                    Ok(p) => Some((p, PathKind::Tether)),
-                    Err(_) => dialer.lan().await.ok().map(|p| (p, PathKind::Lan)),
+                    Ok(p) => Ok((p, PathKind::Tether)),
+                    Err(_) => dialer.lan().await.map(|p| (p, PathKind::Lan)),
                 },
             };
-            if let Some((path, kind)) = attempt
-                && let Ok((s, ev, w)) = connect(path, kind, LinkConfig::default()).await
-            {
-                break (s, ev, kind, w);
+            let failed = match attempt {
+                Ok((path, kind)) => match connect(path, kind, LinkConfig::default()).await {
+                    Ok((s, ev, w)) => break (s, ev, kind, w),
+                    Err(e) => e.to_string(),
+                },
+                Err(e) => e,
+            };
+            if dialer.pair_url.is_some() && dialer.may_pair() {
+                pair_fails += 1;
+                if pair_fails >= 3 {
+                    dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let _ = sink.add(LinkEvent::PairResult { ok: false, reason: format!("Couldn't reach that PC ({failed})") });
+                }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         };

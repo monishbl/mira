@@ -1437,7 +1437,11 @@ class DeckState extends ChangeNotifier {
     if (stayConnected) unawaited(Background.start(statusText));
     _startVitals();
     if (pressSink == null) unawaited(checkPerms());
-    await _sub?.cancel();
+    // Not awaited: while the link is offline its stream is quiet and the
+    // cancel only completes once the old link stops, which link.start
+    // below does. Awaiting it hung every restart (picking a PC to pair
+    // with, forgetting one) while no PC was connected.
+    unawaited(_sub?.cancel());
     _sub = link
         .start(
           cfg: link.ClientConfig(
@@ -1647,15 +1651,29 @@ class DeckState extends ChangeNotifier {
     await _discovery.invokeMethod('stop').catchError((_) => null);
   }
 
+  @visibleForTesting
+  Future<void> loadPcsForTest() async {
+    _prefs ??= await SharedPreferences.getInstance();
+    _loadPcs();
+  }
+
   void _loadPcs() {
     final raw = _prefs!.getString('pcs');
     pcs = raw == null ? [] : [for (final p in jsonDecode(raw) as List) PcEntry.fromJson(p)];
     activePc = _prefs!.getString('active_pc');
     // Migrate the single-PC settings of older versions.
+    // Once: the old setting goes after it's moved, so a PC forgotten later
+    // can't come back from it.
     final legacy = _prefs!.getString('pc_key');
-    if (pcs.isEmpty && legacy != null) {
-      pcs = [PcEntry(legacy, 'PC', _prefs!.getStringList('lan_urls') ?? [])];
-      activePc = legacy;
+    if (legacy != null) {
+      // Only from a version that never saved a list: an empty list means
+      // every PC was forgotten.
+      if (raw == null) {
+        pcs = [PcEntry(legacy, 'PC', _prefs!.getStringList('lan_urls') ?? [])];
+        activePc = legacy;
+        _savePcs();
+      }
+      unawaited(_prefs!.remove('pc_key'));
     }
     activePc ??= pcs.firstOrNull?.key;
   }
@@ -1685,11 +1703,26 @@ class DeckState extends ChangeNotifier {
     await start(screenW: _screenW, screenH: _screenH, form: form);
   }
 
-  void forgetPc(String key) {
+  /// Forgets a PC: this phone stops trusting it. The one it's connected
+  /// to is also told to remove this phone (so neither side reconnects
+  /// without a new code), and the link drops it now: its key and saved
+  /// addresses go, and the phone moves to another paired PC, if any.
+  Future<void> forgetPc(String key) async {
+    final current = activePc == key || (pcKey != null && base64Encode(pcKey!) == key);
+    if (current && path != LinkPath.offline) await link.unpair().catchError((_) {});
     pcs.removeWhere((p) => p.key == key);
     if (activePc == key) activePc = pcs.firstOrNull?.key;
+    if (activePc == null) await _prefs?.remove('active_pc');
     _savePcs();
     notifyListeners();
+    if (current) {
+      pcKey = null;
+      lanUrls = [];
+      host = null;
+      await _prefs?.setStringList('lan_urls', lanUrls);
+      // Another paired PC, or none: either way the old key is out of the link.
+      await start(screenW: _screenW, screenH: _screenH, form: form);
+    }
   }
 
   Future<void> addPcAddress(String address) async {

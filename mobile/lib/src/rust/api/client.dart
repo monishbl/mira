@@ -37,6 +37,11 @@ String keyFingerprint({required List<int> key}) =>
 /// The user gave up on a pairing (the PC drops the request).
 void cancelPairing() => RustLib.instance.api.crateApiClientCancelPairing();
 
+/// The user forgot the PC this phone is connected to: tells it to remove
+/// this phone as well (so nothing reconnects without a new code). Waits a
+/// moment for the message to leave before the app stops the link.
+Future<void> unpair() => RustLib.instance.api.crateApiClientUnpair();
+
 /// "Try again" after a failed or cancelled pairing.
 void retryPairing() => RustLib.instance.api.crateApiClientRetryPairing();
 
