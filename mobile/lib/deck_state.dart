@@ -667,6 +667,16 @@ class DeckState extends ChangeNotifier {
   /// How long the next toast shows (the shell sets it back to 3 after).
   int toastSeconds = 3;
 
+  /// The next toast offers "Update" (the shell clears it after showing).
+  bool toastUpdate = false;
+
+  void _toast(String text, {int seconds = 4}) {
+    lastToast = text;
+    toastSeconds = seconds;
+    toastSeq++;
+    notifyListeners();
+  }
+
   /// Last refused edit, shown as a snackbar; [errorSeq] bumps on each one.
   String? lastError;
   int errorSeq = 0;
@@ -1146,7 +1156,9 @@ class DeckState extends ChangeNotifier {
     // Android tells us when the percentage or charging changes: the PC
     // hears it at once (its tray, low-battery notices, rules).
     _native.setMethodCallHandler((call) async {
-      if (call.method == 'battery' && call.arguments is Map) {
+      if (call.method == 'updateStatus' && call.arguments is Map) {
+        _installStatus(call.arguments as Map);
+      } else if (call.method == 'battery' && call.arguments is Map) {
         final b = call.arguments as Map;
         if (batteryChanged(_lastBattery, b)) unawaited(sendVitals(battery: b));
       }
@@ -1251,15 +1263,38 @@ class DeckState extends ChangeNotifier {
 
   void _offer(Map<String, dynamic> u) {
     final sha = '${u['sha256']}';
-    // Same version, or this exact file was installed already: nothing to do.
-    if (u['version'] == appVersion || _prefs?.getString('apk_installed') == sha) return;
+    // Already running this version: nothing to do. (Not "the install
+    // started": a cancelled or failed install must be offered again.)
+    if (u['version'] == appVersion) return;
     final fresh = appUpdate?['sha256'] != sha;
     appUpdate = u;
     unawaited(checkReopen());
     if (fresh) {
-      lastToast = 'Mira ${u['version']} is ready: Settings → Update';
+      lastToast = 'Mira ${u['version']} is ready';
+      toastUpdate = true;
+      toastSeconds = 12;
       toastSeq++;
     }
+  }
+
+  /// Android's answer once an install ends: {status, message}.
+  void _installStatus(Map m) {
+    final status = m['status'] as int? ?? -99;
+    final msg = '${m['message'] ?? ''}';
+    updateProgress = null;
+    switch (status) {
+      case 0: // success: Android restarts the app into the new version
+        return;
+      case 3: // aborted: the user said no
+        updateError = 'Update cancelled; tap Update to try again';
+      case 5: // conflict: another signature or a newer version installed
+        updateError = 'Android refused the update: the installed Mira is signed differently (an old test build?). Uninstall it once; after that updates install over it.';
+      case 6:
+        updateError = 'Not enough space on the phone for the update';
+      default:
+        updateError = 'Update failed${msg.isEmpty ? '' : ': $msg'}';
+    }
+    _toast(updateError!, seconds: 8);
   }
 
   /// Download the offered update from the PC, then hand it to Android's installer.
@@ -1270,13 +1305,13 @@ class DeckState extends ChangeNotifier {
     try {
       if (await _native.invokeMethod<bool>('canInstall') != true) {
         updateError = 'Allow Mira to install apps, then tap Update again';
-        notifyListeners();
+        _toast(updateError!, seconds: 6);
         return;
       }
       _apkPath = await _native.invokeMethod<String>('apkPath');
       _apk = await File(_apkPath!).open(mode: FileMode.write);
       updateProgress = 0;
-      notifyListeners();
+      _toast('Getting Mira ${u['version']} from your PC…');
       _askApk(0);
     } catch (e) {
       _updateFailed('$e');
@@ -1306,12 +1341,13 @@ class DeckState extends ChangeNotifier {
       updateProgress = null;
       switch (r) {
         case 'started':
-          await _prefs?.setString('apk_installed', sha);
+          break;
         case 'allow':
           updateError = 'Allow Mira to install apps, then tap Update again';
         case 'bad-hash':
           updateError = 'The download was damaged; try again';
       }
+      if (updateError != null) _toast(updateError!, seconds: 6);
       notifyListeners();
     } catch (e) {
       _updateFailed('$e');
@@ -1323,7 +1359,7 @@ class DeckState extends ChangeNotifier {
     _apk = null;
     updateProgress = null;
     updateError = 'Update failed: $e';
-    notifyListeners();
+    _toast(updateError!, seconds: 6);
   }
 
   /// PC quick action: Lock, DisplayOff, DisplayOn.

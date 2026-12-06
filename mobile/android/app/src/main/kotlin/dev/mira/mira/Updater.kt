@@ -45,6 +45,12 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     fun release() = battery.release()
 
     init {
+        // An install ended: tell Dart how (it says so on screen).
+        onStatus = { status, message ->
+            activity.runOnUiThread {
+                channel.invokeMethod("updateStatus", mapOf("status" to status, "message" to message))
+            }
+        }
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "usb" -> result.success(UsbLink.connected)
@@ -198,22 +204,36 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
     private class StatusReceiver : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != pendingSession) return
-            if (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -99) == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            val status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -99)
+            if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                // The end: success (the app restarts) or why it failed.
+                onStatus?.invoke(status, i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
+                runCatching { c.unregisterReceiver(this) }
+                return
+            }
+            run {
                 @Suppress("DEPRECATION")
                 val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                 val target = confirm.resolveActivity(c.packageManager)
-                if (target == null || target.packageName == c.packageName || confirm.flags and grants != 0) return
+                if (target == null || target.packageName == c.packageName || confirm.flags and grants != 0) {
+                    // Never silent: say the prompt couldn't open.
+                    onStatus?.invoke(PackageInstaller.STATUS_FAILURE, "Android's install prompt couldn't be opened")
+                    runCatching { c.unregisterReceiver(this) }
+                    return
+                }
                 c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            runCatching { c.unregisterReceiver(this) }
+            // Stays registered: the install's final status comes next.
         }
     }
 
     private companion object {
         /** The install session this app opened last (-1: none). */
         @Volatile var pendingSession = -1
+        /** Reports an install's final status to Dart. */
+        @Volatile var onStatus: ((Int, String?) -> Unit)? = null
     }
 
     private fun hash(f: File): String {

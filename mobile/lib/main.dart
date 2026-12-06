@@ -814,8 +814,16 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     }
     if (state.toastSeq != _toastSeen && mounted) {
       _toastSeen = state.toastSeq;
-      showToast(context, state.lastToast ?? '', seconds: state.toastSeconds);
+      final update = state.toastUpdate;
+      showToast(
+        context,
+        state.lastToast ?? '',
+        seconds: state.toastSeconds,
+        action: update ? 'Update' : null,
+        onAction: update ? state.installUpdate : null,
+      );
       state.toastSeconds = 3;
+      state.toastUpdate = false;
     }
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;
