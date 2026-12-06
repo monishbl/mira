@@ -108,6 +108,10 @@ pub struct DiscordState {
     pub vesktop: bool,
     /// The channel whose speaking/voice-state events we're subscribed to.
     subscribed: Option<String>,
+    /// Without RPC: what Mira's own mute / deafen presses last set
+    /// (Discord can't tell; a change made in Discord itself isn't seen).
+    pub guess_mute: Option<bool>,
+    pub guess_deaf: Option<bool>,
 }
 
 /// A command Mira sends: (cmd, args, evt).
@@ -248,6 +252,15 @@ impl DiscordState {
         })
     }
 
+    /// Remembers what a mute / deafen press sent without RPC did.
+    pub fn guess(&mut self, act: DiscordAct) {
+        match act {
+            DiscordAct::Mute => self.guess_mute = Some(!self.guess_mute.unwrap_or(false)),
+            DiscordAct::Deafen => self.guess_deaf = Some(!self.guess_deaf.unwrap_or(false)),
+            _ => {}
+        }
+    }
+
     /// The "Discord voice" widget's list.
     pub fn feed(&self) -> mira_proto::Feed {
         let note = |title: &str, sub: &str| mira_proto::Feed {
@@ -296,7 +309,11 @@ impl DiscordState {
 
     pub fn bound(&self, key: &str) -> Option<bool> {
         if !self.connected() {
-            return None;
+            return match key {
+                "mute" => self.guess_mute,
+                "deaf" => self.guess_deaf,
+                _ => None,
+            };
         }
         match key {
             "mute" => Some(self.mute),

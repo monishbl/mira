@@ -68,6 +68,7 @@ SetupLogging=yes
 
 [Tasks]
 Name: autostart; Description: "Start Mira when I sign in"; GroupDescription: "Startup:"
+Name: vbcable; Description: "Install VB-CABLE so the phone can be a microphone (virtual audio cable by VB-Audio, www.vb-cable.com; donationware, all participations are welcome)"; GroupDescription: "Phone as microphone:"; Check: not CableInstalled
 
 [Files]
 Source: "{#SourceDir}\mirad.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -78,6 +79,8 @@ Source: "{#SourceDir}\adb.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsou
 Source: "{#SourceDir}\AdbWinApi.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist uninsrestartdelete
 Source: "{#SourceDir}\AdbWinUsbApi.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist uninsrestartdelete
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+; Kept in Mira's folder: Mira can install it later (Admin), e.g. after a silent update.
+Source: "{#SourceDir}\vbcable\*"; DestDir: "{app}\vbcable"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "mira.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
@@ -96,6 +99,8 @@ Name: "{autoprograms}\Mira\Mira admin panel"; Filename: "http://127.0.0.1:7700/"
 Name: "{autoprograms}\Mira\Uninstall Mira"; Filename: "{uninstallexe}"; IconFilename: "{app}\mira.ico"
 
 [Run]
+; Not on silent (automatic) updates: a driver is installed only when the user ticks it.
+Filename: "{app}\vbcable\VBCABLE_Setup_x64.exe"; Parameters: "-i -h"; Tasks: vbcable; Check: not WizardSilent; Flags: runhidden waituntilterminated skipifdoesntexist; StatusMsg: "Installing VB-CABLE (phone as microphone)..."
 ; As the user who started Setup: their HKCU Run key, not the admin's.
 ; A silent upgrade leaves it as the user last set it (the tray toggles it too).
 Filename: "{app}\mirad.exe"; Parameters: "autostart on"; Tasks: autostart; Check: not SilentUpgrade; Flags: runasoriginaluser runhidden waituntilterminated; StatusMsg: "Turning on start at sign-in..."
@@ -125,6 +130,11 @@ begin
   if not Result then
     SuppressibleMsgBox('Mira is already installed from the Mira .msi package. ' +
       'Uninstall it first (Settings > Apps), then run this Setup again.', mbError, MB_OK, IDOK);
+end;
+
+function CableInstalled(): Boolean;
+begin
+  Result := FileExists(ExpandConstant('{sys}\drivers\vbaudio_cable64_win10.sys'));
 end;
 
 function MiradRunning(): Boolean;

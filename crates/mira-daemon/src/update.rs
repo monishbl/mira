@@ -162,6 +162,11 @@ async fn download_verified(http: &crate::net::Net, a: &Asset) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
+/// SHA-256 of `b` as lowercase hex.
+pub fn sha256_hex(b: &[u8]) -> String {
+    hex(&Sha256::digest(b))
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

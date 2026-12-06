@@ -73,6 +73,10 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/update/check", post(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/update/phones", post(update_phones))
+        .route("/api/network", get(network_status))
+        .route("/api/virtual-mic", get(vmic_status))
+        .route("/api/virtual-mic/install", post(vmic_install))
+        .route("/api/network/private", post(network_private))
         .route(
             "/api/update/phone-apk",
             post(offer_apk).layer(axum::extract::DefaultBodyLimit::max(200 << 20)),
@@ -1892,6 +1896,34 @@ async fn update_apply(State(st): St) -> Response {
             Json(json!({ "ok": true, "version": m.version, "installer": true })).into_response()
         }
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+/// Virtual microphones for the phone's mic (Windows: VB-CABLE).
+async fn vmic_status() -> Json<serde_json::Value> {
+    Json(json!({ "windows": cfg!(windows), "cables": crate::vcable::installed() }))
+}
+
+/// Installs VB-CABLE (Windows asks for admin rights).
+async fn vmic_install(State(st): St) -> Response {
+    let dir = st.hub.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    match crate::vcable::install(&st.hub.http, &dir).await {
+        Ok(()) => Json(json!({ "ok": true, "cables": crate::vcable::installed() })).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+/// Windows networks set to Public (Mira's port is blocked on those).
+async fn network_status() -> Json<serde_json::Value> {
+    Json(json!({ "public": crate::winnet::check().await }))
+}
+
+/// Makes the Public networks Private (Windows asks for admin rights).
+async fn network_private() -> Response {
+    let idx: Vec<u32> = crate::winnet::check().await.iter().map(|n| n.index).collect();
+    match crate::winnet::make_private(&idx) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 

@@ -2209,7 +2209,8 @@ class _DeckGridState extends State<DeckGrid>
   /// Widget style, at rest: widgets open on tap and show their menu on a
   /// long press; controls keep their own touches.
   Widget _widgetGestures(TileDef t, Widget child) {
-    if (t.kind == 'Controls') return _groupHold(t, child);
+    // Quick toggles and app panels: their buttons act where they are.
+    if (t.kind == 'Controls' || t.kind == 'Panel') return _groupHold(t, child);
     if (_controlKinds.contains(t.kind)) return child;
     return _opener(t, child);
   }

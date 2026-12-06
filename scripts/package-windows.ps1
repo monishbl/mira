@@ -57,6 +57,22 @@ foreach ($f in "mirad.exe", "mira_vcam.dll", "LICENSE") {
 }
 $hasAdb = if (Test-Path (Join-Path $stage "adb.exe")) { 1 } else { 0 }
 
+# ---- VB-CABLE (phone as microphone) ------------------------------------------
+# VB-Audio's donationware virtual cable, bundled as is (their licensing page
+# allows it with credit: www.vb-cable.com, "VB-CABLE is a donationware, all
+# participations are welcome"). Pinned by checksum.
+$cableUrl = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
+$cableSha = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90"
+$cableZip = Join-Path $dist "VBCABLE_Driver_Pack46.zip"
+if (-not (Test-Path $cableZip) -or (Get-FileHash $cableZip -Algorithm SHA256).Hash.ToLower() -ne $cableSha) {
+    Invoke-WebRequest -UseBasicParsing $cableUrl -OutFile $cableZip
+}
+if ((Get-FileHash $cableZip -Algorithm SHA256).Hash.ToLower() -ne $cableSha) { throw "VB-CABLE download doesn't match its checksum" }
+$cableDir = Join-Path $stage "vbcable"
+if (Test-Path $cableDir) { Remove-Item -Recurse -Force $cableDir }
+Expand-Archive -Force $cableZip $cableDir
+Set-Content -Path (Join-Path $cableDir "ABOUT.txt") -Value "VB-CABLE Virtual Audio Device by VB-Audio Software - www.vb-cable.com`r`nVB-CABLE is a donationware, all participations are welcome.`r`nMira installs it so your phone can be a microphone on this PC."
+
 # ---- Setup .exe (Inno Setup 6) ------------------------------------------------
 $iscc = @(
     (Get-Command ISCC.exe -ErrorAction SilentlyContinue | ForEach-Object Source),

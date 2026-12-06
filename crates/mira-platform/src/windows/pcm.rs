@@ -95,7 +95,9 @@ fn find_render(hint: &str) -> Result<(IMMDevice, String)> {
 /// Known virtual audio cables, best first: (product, what its playback
 /// side's name contains).
 const CABLES: &[(&str, &[&str])] = &[
-    ("VB-CABLE", &["cable input", "cable-a input", "cable-b input", "cable-c input", "cable-d input"]),
+    // Newer VB-CABLE packs name the playback side "Speakers (VB-Audio
+    // Virtual Cable)" on some PCs instead of "CABLE Input (…)".
+    ("VB-CABLE", &["cable input", "cable-a input", "cable-b input", "cable-c input", "cable-d input", "(vb-audio virtual cable)"]),
     ("Hi-Fi Cable", &["hi-fi cable input"]),
     ("Virtual Audio Cable", &["virtual audio cable", "virtual cable"]),
     ("Virtual Audio Driver", &["virtual audio driver", "virtual speaker"]),
@@ -141,7 +143,8 @@ pub fn virtual_cables() -> Result<Vec<crate::pcm::VirtualCable>> {
             Some((rank, crate::pcm::VirtualCable { product: product.into(), render: n.clone(), render_id: id.clone(), capture: pair(n, &ins) }))
         })
         .collect();
-    v.sort_by_key(|(r, c)| (*r, c.render.clone()));
+    // VB-CABLE's extra "CABLE In 16 Ch" endpoint after its stereo one.
+    v.sort_by_key(|(r, c)| (*r, c.render.to_lowercase().contains("16 ch"), c.render.clone()));
     Ok(v.into_iter().map(|(_, c)| c).collect())
 }
 
@@ -491,5 +494,9 @@ mod tests {
         assert_eq!(pair("CABLE Input (VB-Audio Virtual Cable)", &ins).as_deref(), Some("CABLE Output (VB-Audio Virtual Cable)"));
         assert_eq!(classify("CABLE Input (VB-Audio Virtual Cable)").map(|c| c.1), Some("VB-CABLE"));
         assert!(classify("Speakers (Realtek)").is_none());
+        // VB-CABLE pack 46 as installed silently on Windows 11.
+        assert_eq!(classify("Speakers (VB-Audio Virtual Cable)").map(|c| c.1), Some("VB-CABLE"));
+        let ins46 = vec![("x".to_string(), "CABLE Output (VB-Audio Virtual Cable)".to_string())];
+        assert_eq!(pair("Speakers (VB-Audio Virtual Cable)", &ins46).as_deref(), Some("CABLE Output (VB-Audio Virtual Cable)"));
     }
 }

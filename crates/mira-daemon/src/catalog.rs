@@ -1086,7 +1086,9 @@ pub fn app_panels(items: &[Item]) -> Vec<Item> {
     let mut by_app: Vec<(&str, Vec<&TileCfg>)> = Vec::new();
     for i in items {
         let single = matches!(i.tile.kind, TileKind::Button | TileKind::Toggle) && i.w * i.h <= 2;
-        if !single || BUILT_IN.contains(&i.category.as_str()) {
+        // Discord's keybind-only buttons: the live Mute / Deafen toggles
+        // fall back to the same keys.
+        if !single || BUILT_IN.contains(&i.category.as_str()) || matches!(i.id.as_str(), "discord_mute" | "discord_deafen") {
             continue;
         }
         match by_app.iter_mut().find(|(c, _)| *c == i.category) {

@@ -30,6 +30,33 @@
 			.find((h) => { const o = h.split('.').map(Number); return o.length === 4 && o[0] === 100 && o[1] >= 64 && o[1] < 128; }) ?? null
 	);
 	let pair = $state<PairState | null>(null);
+	// Windows: networks set to Public block phones over Wi-Fi.
+	let publicNets = $state<{ index: number; name: string }[]>([]);
+	let netMsg = $state('');
+	onMount(() => {
+		fetch('/api/network').then((r) => r.json()).then((r) => (publicNets = r.public ?? [])).catch(() => {});
+	});
+	// Windows: the virtual microphone the phone's mic plays into (VB-CABLE).
+	let vmic = $state<{ windows: boolean; cables: string[] } | null>(null);
+	let vmicMsg = $state('');
+	onMount(() => {
+		fetch('/api/virtual-mic').then((r) => r.json()).then((r) => (vmic = r)).catch(() => {});
+	});
+	async function installCable() {
+		vmicMsg = 'Installing… allow it in the Windows prompt.';
+		const r = await fetch('/api/virtual-mic/install', { method: 'POST' }).then((r) => r.json());
+		if (r.error) vmicMsg = r.error;
+		else {
+			vmic = { windows: true, cables: r.cables ?? [] };
+			vmicMsg = 'Installed. In your apps, pick “CABLE Output” as the microphone.';
+		}
+	}
+	async function makePrivate() {
+		netMsg = 'Windows asks for permission…';
+		const r = await fetch('/api/network/private', { method: 'POST' }).then((r) => r.json());
+		netMsg = r.error ?? 'Allow it in the Windows prompt, then phones connect over Wi-Fi.';
+		setTimeout(() => fetch('/api/network').then((r) => r.json()).then((r) => (publicNets = r.public ?? [])), 8000);
+	}
 	let err = $state('');
 	let showLegacy = $state(false);
 
@@ -176,6 +203,35 @@
 			</label>
 			{#if sleepMsg}<p class="muted small">{sleepMsg}</p>{/if}
 		</section>
+
+		{#if publicNets.length}
+			<section class="card warn">
+				<h2>Phones can't use Wi-Fi</h2>
+				<p>
+					Windows has <b>{publicNets.map((n) => n.name).join(', ')}</b> set as a <b>Public</b> network, so it blocks Mira there:
+					phones find this PC but only connect over USB.
+				</p>
+				<div class="row"><button class="primary" onclick={makePrivate}>Make it private</button></div>
+				{#if netMsg}<p class="muted small">{netMsg}</p>{/if}
+			</section>
+		{/if}
+
+		{#if vmic?.windows}
+			<section class="card">
+				<div class="row">
+					<h2>Phone as microphone</h2>
+					<span class="badge" class:off={!vmic.cables.length}>{vmic.cables.length ? 'ready' : 'not set up'}</span>
+				</div>
+				{#if vmic.cables.length}
+					<p class="small">The phone's mic plays into <b>{vmic.cables[0]}</b>. In Discord, Zoom or OBS pick <b>CABLE Output</b> as the microphone.</p>
+				{:else}
+					<p class="small">Windows has no virtual microphone of its own. Mira uses VB-CABLE, a free virtual audio cable.</p>
+					<div class="row"><button class="primary" onclick={installCable}>Install VB-CABLE</button></div>
+				{/if}
+				<p class="muted small">VB-CABLE is by VB-Audio (<a href="https://vb-cable.com" target="_blank" rel="noreferrer">vb-cable.com</a>). It's donationware: all participations are welcome.</p>
+				{#if vmicMsg}<p class="muted small">{vmicMsg}</p>{/if}
+			</section>
+		{/if}
 
 		<section class="card">
 			<div class="row">

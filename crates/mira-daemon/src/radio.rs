@@ -1,4 +1,6 @@
-//! Internet radio (C3): one station at a time, played on the PC with mpv.
+//! Internet radio (C3): one station at a time, played on the PC with mpv
+//! where it's installed; on Windows without mpv, by Mira itself
+//! ([crate::radio_native]), so nothing needs installing.
 
 use crate::config::Station;
 use anyhow::{Context, Result};
@@ -9,8 +11,14 @@ use tokio::sync::watch;
 use tracing::info;
 
 
+/// What's playing: mpv, or Mira's own player.
+enum Playing {
+    Mpv(Child),
+    Native(crate::radio_native::Player),
+}
+
 pub struct Radio {
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<Playing>>,
     url: Mutex<Option<String>>,
     /// Name of the station playing, if any.
     pub playing: watch::Sender<Option<String>>,
@@ -31,11 +39,15 @@ impl Radio {
     }
 
     /// Plays `station`, or stops if it's the one already playing.
-    pub fn toggle(&self, station: Option<&Station>) -> Result<()> {
+    pub fn toggle(&self, http: &crate::net::Net, station: Option<&Station>) -> Result<()> {
         let mut c = self.child.lock().unwrap();
         let current = self.playing.borrow().clone();
-        if let Some(mut old) = c.take() {
-            let _ = old.start_kill();
+        match c.take() {
+            Some(Playing::Mpv(mut old)) => {
+                let _ = old.start_kill();
+            }
+            Some(Playing::Native(p)) => p.stop(),
+            None => {}
         }
         self.playing.send_replace(None);
         *self.url.lock().unwrap() = None;
@@ -46,21 +58,20 @@ impl Radio {
         if !(st.url.starts_with("http://") || st.url.starts_with("https://")) {
             anyhow::bail!("station URL must be http(s)");
         }
-        let child = Command::new("mpv")
-            .args([
-                "--no-video",
-                "--really-quiet",
-                "--no-terminal",
-                "--force-media-title",
-                &st.name,
-                &st.url,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("starting mpv (install it to play radio)")?;
+        let child = if cfg!(windows) && !on_path("mpv") {
+            Playing::Native(crate::radio_native::play(http, &st.url)?)
+        } else {
+            Playing::Mpv(
+                Command::new("mpv")
+                    .args(["--no-video", "--really-quiet", "--no-terminal", "--force-media-title", &st.name, &st.url])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("starting mpv (install it to play radio)")?,
+            )
+        };
         info!(station = %st.name, "radio playing");
         *c = Some(child);
         *self.url.lock().unwrap() = Some(st.url.clone());
@@ -68,16 +79,25 @@ impl Radio {
         Ok(())
     }
 
-    /// Notices when mpv exits on its own (stream ended, network error).
-    pub fn reap(&self) {
+    /// Notices when the player exits on its own (stream ended, network
+    /// error). Returns the station's name when it stopped with an error.
+    pub fn reap(&self) -> Option<String> {
         let mut c = self.child.lock().unwrap();
-        if let Some(ch) = c.as_mut()
-            && matches!(ch.try_wait(), Ok(Some(_)))
-        {
-            *c = None;
-            self.playing.send_replace(None);
-        }
+        let ok = match c.as_mut()? {
+            Playing::Mpv(ch) => ch.try_wait().ok().flatten()?.success(),
+            Playing::Native(p) => p.ended()?,
+        };
+        *c = None;
+        *self.url.lock().unwrap() = None;
+        let name = self.playing.send_replace(None);
+        (!ok).then_some(name).flatten()
     }
+}
+
+/// Is `exe` on the PATH?
+fn on_path(exe: &str) -> bool {
+    let names: Vec<String> = if cfg!(windows) { vec![format!("{exe}.exe")] } else { vec![exe.to_string()] };
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| names.iter().any(|n| d.join(n).is_file())))
 }
 
 /// radio-browser.info search (free, no key): (name, stream url, country, tags).

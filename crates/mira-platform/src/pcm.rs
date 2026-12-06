@@ -5,8 +5,8 @@
 use crate::Result;
 
 /// What to tell someone with no virtual audio cable.
-pub const CABLE_HELP: &str = "Windows has no built-in virtual microphone: install VB-CABLE (free, vb-audio.com/Cable) \
-or VirtualDrivers/Virtual-Audio-Driver, then pick its output (e.g. “CABLE Output”) as the microphone in your apps";
+pub const CABLE_HELP: &str = "No virtual microphone yet: install VB-CABLE from Mira's admin panel (Devices → Phone as microphone, \
+one click), then pick “CABLE Output” as the microphone in your apps";
 
 /// Captures audio. Dropping it stops capture.
 pub struct Capture {

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'controls.dart' show kRoundControl;
 import 'deck_state.dart';
 import 'theme.dart';
 import 'tiles.dart';
@@ -499,7 +500,12 @@ class PanelTile extends StatelessWidget {
   Widget _part(TileDef p, bool wide) {
     // Sized as a 1x1 (round) or 2x1 (pill) tile so PressTile draws it so.
     final t = TileDef(p.id, 0, 0, wide ? 2 : 1, 1, p.label, p.icon, p.kind, p.metric);
-    final button = PressTile(tile: t, state: state, toggle: p.kind == 'Toggle');
+    // Marked so holding a button (push to talk) doesn't open the panel's menu.
+    final button = MetaData(
+      metaData: kRoundControl,
+      behavior: HitTestBehavior.translucent,
+      child: PressTile(tile: t, state: state, toggle: p.kind == 'Toggle'),
+    );
     if (wide) return button;
     // Round buttons are icon only: the name goes under it (several Home
     // Assistant lights share one icon).

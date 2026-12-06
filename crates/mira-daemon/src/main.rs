@@ -31,6 +31,7 @@ mod perf;
 mod plugins;
 mod presence;
 mod radio;
+mod radio_native;
 mod rules;
 mod security;
 mod session;
@@ -41,6 +42,8 @@ mod templates;
 mod termdrive;
 mod tray;
 mod update;
+mod vcable;
+mod winnet;
 mod weather;
 
 use anyhow::Context;
@@ -353,12 +356,16 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     apps::spawn(hub.clone());
     templates::spawn(hub.clone());
     update::spawn_auto(hub.clone());
+    winnet::spawn();
     {
-        let radio = hub.radio.clone();
+        let hub = hub.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                radio.reap();
+                if let Some(name) = hub.radio.reap() {
+                    tracing::warn!(station = %name, "radio stopped: the stream didn't play");
+                    hub.toast(format!("{name} stopped: the station's stream didn't play"));
+                }
             }
         });
     }

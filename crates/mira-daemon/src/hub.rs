@@ -731,7 +731,7 @@ impl Hub {
                         ),
                         None => None,
                     };
-                    hub.radio.toggle(st.as_ref())?;
+                    hub.radio.toggle(&hub.http, st.as_ref())?;
                 }
                 Action::Obs { request, data } => {
                     hub.obs.request(&request, data).await?;
@@ -882,19 +882,34 @@ impl Hub {
         if rpc && !(ptt && !key.is_empty()) && !(ptt && crate::discord::vesktop_present()) {
             return self.discord.rpc(act).await;
         }
-        if !(ptt && !key.is_empty()) && crate::discord::vesktop_present() {
-            return crate::discord::vesktop(act).await;
+        let r = if !(ptt && !key.is_empty()) && crate::discord::vesktop_present() {
+            crate::discord::vesktop(act).await
+        } else {
+            // Discord's own shortcuts for mute and deafen when none are set.
+            let key = match act {
+                _ if !key.is_empty() => key,
+                D::Mute => "ctrl+shift+m".to_string(),
+                D::Deafen => "ctrl+shift+d".to_string(),
+                D::Leave => anyhow::bail!(
+                    "Leaving a call needs Discord connected (Admin → Integrations → Discord) or a leave keybind set there"
+                ),
+                D::PttDown | D::PttUp => anyhow::bail!(
+                    "Push to talk needs its Discord keybind in Admin → Integrations → Discord (set the same one in Discord)"
+                ),
+            };
+            let combo: Combo = key.parse().map_err(anyhow::Error::msg)?;
+            match act {
+                // Held for as long as the tile is.
+                D::PttDown => self.with_input(move |i| combo.0.iter().try_for_each(|k| i.key(*k, true))).await,
+                D::PttUp => self.with_input(move |i| combo.0.iter().rev().try_for_each(|k| i.key(*k, false))).await,
+                _ => self.with_input(move |i| i.combo(&combo)).await,
+            }
+        };
+        if r.is_ok() {
+            // No live state without RPC: light the toggle as pressed.
+            self.discord.state.send_modify(|s| s.guess(act));
         }
-        if key.is_empty() {
-            anyhow::bail!("Connect Discord in the admin panel (or set its keybinds there)");
-        }
-        let combo: Combo = key.parse().map_err(anyhow::Error::msg)?;
-        match act {
-            // Held for as long as the tile is.
-            D::PttDown => self.with_input(move |i| combo.0.iter().try_for_each(|k| i.key(*k, true))).await,
-            D::PttUp => self.with_input(move |i| combo.0.iter().rev().try_for_each(|k| i.key(*k, false))).await,
-            _ => self.with_input(move |i| i.combo(&combo)).await,
-        }
+        r
     }
 
     pub async fn set_volume(&self, target: &str, v: f32) -> anyhow::Result<()> {

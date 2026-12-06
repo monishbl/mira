@@ -513,6 +513,11 @@ async fn handle<F, Fut>(
             if let Some(a) = offer {
                 send(offer_of(&a)).await;
             }
+            // Windows blocking Wi-Fi (network set to Public): say why the
+            // phone only connects over USB.
+            if let Some(text) = crate::winnet::warning() {
+                send(ServerMsg::Toast { text }).await;
+            }
             *form = Some(device_form);
         }
         ClientMsg::Echo { n, sent_us } => {
