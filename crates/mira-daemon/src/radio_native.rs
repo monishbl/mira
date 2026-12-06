@@ -74,7 +74,7 @@ pub fn play(http: &crate::net::Net, url: &str) -> Result<Player> {
     let hint = url.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
     let (s, d) = (stop.clone(), done.clone());
     std::thread::Builder::new().name("radio".into()).spawn(move || {
-        let r = run(Chunks { rx, buf: Vec::new(), at: 0 }, hint.as_deref(), &s).map_err(|e| format!("{e:#}"));
+        let r = run(Chunks { rx: Mutex::new(rx), buf: Vec::new(), at: 0 }, hint.as_deref(), &s).map_err(|e| format!("{e:#}"));
         if let Err(e) = &r {
             tracing::warn!("radio: {e}");
         }
@@ -94,7 +94,8 @@ fn first_stream(playlist: &str) -> Option<String> {
 
 /// The network chunks as a byte stream.
 struct Chunks {
-    rx: mpsc::Receiver<Vec<u8>>,
+    // A Mutex only so the stream is Sync, as symphonia wants.
+    rx: Mutex<mpsc::Receiver<Vec<u8>>>,
     buf: Vec<u8>,
     at: usize,
 }
@@ -102,7 +103,7 @@ struct Chunks {
 impl Read for Chunks {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         while self.at >= self.buf.len() {
-            match self.rx.recv_timeout(std::time::Duration::from_secs(15)) {
+            match self.rx.get_mut().unwrap().recv_timeout(std::time::Duration::from_secs(15)) {
                 Ok(b) => (self.buf, self.at) = (b, 0),
                 Err(_) => return Ok(0), // stream ended or stalled
             }
