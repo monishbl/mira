@@ -390,7 +390,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                     None => println!("no such path"),
                 },
-                ["mic", "on"] => {
+                ["mic", mode @ ("on" | "clicks")] => {
+                    let clicks = *mode == "clicks";
                     let _ = cmd_session
                         .send(encode(&ClientMsg::MediaOpen {
                             stream: mira_proto::STREAM_MIC,
@@ -404,14 +405,23 @@ async fn main() -> anyhow::Result<()> {
                     let stop = mic_stop.clone();
                     stop.store(false, Ordering::SeqCst);
                     tokio::spawn(async move {
-                        // 440 Hz sine, 20 ms packets, real time.
+                        // 440 Hz sine, 20 ms packets, real time. `clicks`:
+                        // silence with a 20 ms burst every second, its send
+                        // time printed (to measure the delay to the PC's mic).
                         let mut phase = 0f32;
                         let mut tick = tokio::time::interval(Duration::from_millis(20));
+                        let mut n = 0u64;
                         while !stop.load(Ordering::SeqCst) {
                             tick.tick().await;
+                            n += 1;
+                            let loud = !clicks || n % 50 == 0;
+                            if clicks && loud {
+                                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                                println!("click sent {ms}");
+                            }
                             let mut pkt = Vec::with_capacity(960 * 2);
                             for _ in 0..960 {
-                                let v = (phase.sin() * 8000.0) as i16;
+                                let v = if loud { (phase.sin() * 16000.0) as i16 } else { 0 };
                                 pkt.extend_from_slice(&v.to_le_bytes());
                                 phase += 2.0 * std::f32::consts::PI * 440.0 / 48000.0;
                             }

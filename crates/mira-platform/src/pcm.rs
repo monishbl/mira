@@ -84,6 +84,18 @@ pub fn capture_output(
     }
 }
 
+/// Microphones: (endpoint id, name). Windows only; elsewhere empty.
+pub fn inputs() -> Vec<(String, String)> {
+    #[cfg(windows)]
+    {
+        crate::windows::pcm::endpoints(::windows::Win32::Media::Audio::eCapture).unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 /// Records a microphone (endpoint id; None = the default one) as s16le,
 /// ~20 ms chunks from a background thread.
 pub fn capture_input(
