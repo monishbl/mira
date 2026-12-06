@@ -143,8 +143,8 @@ pub fn virtual_cables() -> Result<Vec<crate::pcm::VirtualCable>> {
             Some((rank, crate::pcm::VirtualCable { product: product.into(), render: n.clone(), render_id: id.clone(), capture: pair(n, &ins) }))
         })
         .collect();
-    // VB-CABLE's extra "CABLE In 16 Ch" endpoint after its stereo one.
-    v.sort_by_key(|(r, c)| (*r, c.render.to_lowercase().contains("16 ch"), c.render.clone()));
+    // VB-CABLE's extra "CABLE In 16ch" endpoint after its stereo one.
+    v.sort_by_key(|(r, c)| (*r, c.render.to_lowercase().replace(' ', "").contains("16ch"), c.render.clone()));
     Ok(v.into_iter().map(|(_, c)| c).collect())
 }
 
