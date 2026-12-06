@@ -74,10 +74,10 @@
 	.head { display: flex; align-items: center; justify-content: space-between; }
 	.head h1 { margin: 0; }
 	.row { display: flex; align-items: center; gap: 8px; }
-	.title { font: 650 16px system-ui; flex: 1; border: 1px solid transparent; background: transparent; color: var(--text); padding: 4px 6px; border-radius: 8px; }
-	.title:hover, .title:focus { border-color: var(--line); }
+	.title { font: 600 16px 'Inter', sans-serif; flex: 1; border: 0; box-shadow: none; background: transparent; color: var(--text); padding: 4px 6px; border-radius: 8px; }
+	.title:hover, .title:focus { box-shadow: inset 0 0 0 1px var(--line); }
 	.item { margin: 4px 0; }
-	.txt { flex: 1; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.txt { flex: 1; font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.done { text-decoration: line-through; color: var(--muted); }
 	section { display: flex; flex-direction: column; gap: 6px; }
 </style>

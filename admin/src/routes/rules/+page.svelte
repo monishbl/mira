@@ -292,11 +292,11 @@
 	.grow { flex: 1; }
 	.rule { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
 	.rule.off { opacity: 0.6; }
-	.name { font: 650 16px system-ui; flex: 1; border: 1px solid transparent; background: transparent; color: var(--text); padding: 4px 6px; border-radius: 8px; }
-	.name:hover, .name:focus { border-color: var(--line); }
+	.name { font: 600 16px 'Inter', sans-serif; flex: 1; border: 0; box-shadow: none; background: transparent; color: var(--text); padding: 4px 6px; border-radius: 8px; }
+	.name:hover, .name:focus { box-shadow: inset 0 0 0 1px var(--line); }
 	.inline { display: flex; align-items: center; gap: 4px; font-size: 13px; }
 	.day { font-size: 12px; }
-	.when select, .when input[type='text'], .when input[type='time'], .actions select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.when select, .when input[type='text'], .when input[type='time'], .actions select { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.when input[type='text'] { width: auto; flex: 1; min-width: 180px; }
 	.actions { display: flex; flex-direction: column; gap: 8px; }
 	.small { font-size: 12px; }

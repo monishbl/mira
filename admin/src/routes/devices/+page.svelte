@@ -174,14 +174,14 @@
 {/if}
 
 <style>
-	.dev { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+	.dev { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 	.dev:last-child { border-bottom: 0; }
-	.grow { flex: 1; min-width: 0; }
-	.name { font: inherit; font-weight: 600; border: 1px solid transparent; background: transparent; color: var(--text); padding: 2px 4px; border-radius: 6px; width: 100%; }
-	.name:hover, .name:focus { border-color: var(--line); }
+	.grow { flex: 1 1 180px; min-width: 0; }
+	.name { font: 600 16px/1.3 'Inter', sans-serif; background: transparent; box-shadow: none; color: var(--text); padding: 3px 6px; margin-left: -6px; border-radius: 10px; width: 100%; }
+	.name:hover, .name:focus { box-shadow: inset 0 0 0 1px var(--line); }
 	.small { font-size: 12px; }
 	.idle { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-	.code { font: 700 44px/1.1 ui-monospace, monospace; letter-spacing: 0.08em; margin: 12px 0; }
+	.code { font: 700 44px/1.1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.08em; margin: 12px 0; }
 	.toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-	.link { border: 0; background: transparent; color: var(--accent); padding: 0; margin-top: 14px; }
+	.link { border: 0; background: transparent; color: var(--link); box-shadow: none; padding: 0; margin-top: 14px; }
 </style>

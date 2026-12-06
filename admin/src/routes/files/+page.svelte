@@ -280,7 +280,7 @@
 	.drop { border: 2px dashed var(--line); border-radius: var(--radius); padding: 18px; text-align: center; margin: 10px 0; }
 	.drop.on { border-color: var(--accent); background: var(--accent-soft); }
 	.drop p { margin: 0 0 10px; }
-	.button { display: inline-block; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; background: var(--panel); }
+	.button { display: inline-block; }
 	.button:hover { border-color: var(--accent); }
 	.pickdev select { flex: 1; }
 	.texts { margin-top: 10px; }
@@ -288,12 +288,12 @@
 	.xfer { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 	.xfer:last-child { border-bottom: 0; }
 	.xfer .bar { margin-top: 6px; }
-	.dir { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+	.dir { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--row-hi); color: var(--ink); font-weight: 700; }
 	.name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.field { display: block; margin: 8px 0; }
 	.field .row { margin-top: 6px; }
 	.field input { font: inherit; }
 	.toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-	select { font: inherit; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
-	.link { border: 0; background: transparent; color: var(--accent); padding: 0; }
+	select { width: auto; }
+	.link { border: 0; background: transparent; color: var(--link); box-shadow: none; padding: 0; }
 </style>

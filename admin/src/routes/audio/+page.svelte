@@ -558,10 +558,10 @@
 	.clip.lifted { opacity: 0.45; }
 	.handle { cursor: grab; color: var(--muted); padding: 4px 2px; user-select: none; font-size: 16px; }
 	.pad { width: 32px; height: 32px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; border: 1.5px solid var(--line); font-size: 17px; flex: none; }
-	.kbd { font-family: ui-monospace, monospace; font-size: 11px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; color: var(--muted); }
+	.kbd { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; color: var(--muted); }
 	.details { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 4px 44px; }
 	.lbl { width: 78px; flex: none; font-size: 12px; color: var(--muted); }
-	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.txt { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.name { min-width: 160px; flex: 0 1 260px; }
 	.hk { width: 140px; }
 	.xs { width: 80px; }
@@ -580,6 +580,6 @@
 	.badge.alarm { background: var(--bad, #ff453a); color: white; }
 	.save { margin: -4px 0 16px; }
 	label.inline { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; margin: 4px 0; }
-	.file { cursor: pointer; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+	.file { cursor: pointer; padding: 10px 16px; border-radius: 99px; background: var(--control); color: var(--ink); font-size: 13.5px; font-weight: 600; box-shadow: inset 0 1px 0 var(--sheen); }
 	.file input { display: none; }
 </style>

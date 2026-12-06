@@ -2,6 +2,8 @@
 	import ActionEditor from '#lib/ActionEditor.svelte';
 	import { ICONS, api, kindName, type Action, type CatalogItem, type Config, type LiveState, type Templates, type TileCfg } from '#lib/api.js';
 	import { placeTile, type Box } from '#lib/grid.js';
+	import { tileIcon } from '#lib/icons.js';
+	import { categories, categoryIcon, categoryLabel, isApp, isSingle } from '#lib/categories.js';
 	import { onMount } from 'svelte';
 
 	let cfg = $state<Config | null>(null);
@@ -172,16 +174,27 @@
 			err = `Import failed: ${(x as Error).message}`;
 		}
 	}
-	const byCat = $derived(
-		catalog.reduce<Record<string, CatalogItem[]>>((m, c) => ((m[c.category] ??= []).push(c), m), {})
-	);
+	// The gallery: Mira's widgets or apps & integrations, by category (as on the phone).
+	let appsTab = $state(false);
+	const cats = $derived(categories(catalog, appsTab));
+	const inCat = (c: string) => catalog.filter((i) => i.category === c);
+	// The clock tile shows the time, as on the phone.
+	let now = $state(new Date());
+	onMount(() => {
+		const t = setInterval(() => (now = new Date()), 15000);
+		return () => clearInterval(t);
+	});
+	const hhmm = $derived(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+	/** A tile's look on the board: what its kind is on the phone. */
+	const look = (k: string) =>
+		k === 'NowPlaying' || k === 'MusicView' ? 'music' : k === 'Weather' || k === 'WeatherView' ? 'sky' : k === 'Clock' ? 'clock' : 'plain';
 </script>
 
 <div class="head">
 	<h1>Layout</h1>
 	<div class="row">
 		<button onclick={exportConfig}>⤓ Export</button>
-		<label class="btn">⤒ Import<input type="file" accept="application/json" onchange={importConfig} hidden /></label>
+		<label class="button">⤒ Import<input type="file" accept="application/json" onchange={importConfig} hidden /></label>
 		<button onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Hide' : 'Edit'} JSON</button>
 	</div>
 </div>
@@ -234,6 +247,7 @@
 				{/each}
 				{#each page.tiles as t (t.id)}
 					{@const b = shown(t)}
+					{@const k = kindName(t.kind)}
 					<div
 						class="tile"
 						class:sel={t.id === selected}
@@ -246,9 +260,13 @@
 						role="button"
 						tabindex="0"
 					>
-						<div class="inner">
-							<span class="tlabel">{t.label || kindName(t.kind)}</span>
-							<span class="tkind">{kindName(t.kind)}{t.parts?.length ? ` · ${t.parts.length} buttons` : ''}{t.on_press ? ' · ⚡' : ''}</span>
+						<div class="inner {look(k)}" title={`${t.label || k} · ${k}`}>
+							<span class="mi ticon">{tileIcon(k, t.icon)}</span>
+							{#if look(k) === 'clock' && !(b.w === 1 && b.h === 1)}
+								<span class="time">{hhmm}</span>
+							{/if}
+							<span class="tlabel" class:hide={look(k) === 'clock' && !(b.w === 1 && b.h === 1)}>{t.label || k}</span>
+							<span class="tkind" class:hide={look(k) === 'clock'}>{k}{t.parts?.length ? ` · ${t.parts.length} buttons` : ''}{t.on_press ? ' · ⚡' : ''}</span>
 						</div>
 						<span
 							class="handle"
@@ -327,16 +345,34 @@
 					<button disabled={lay.pages.length <= 1} onclick={() => { edit({ RemovePage: { page: page.id } }, 'Screen deleted.'); pageIdx = 0; }}>Delete screen</button>
 				</div>
 
-				<h2 style="margin-top:20px">Add a control</h2>
-				{#each Object.entries(byCat) as [cat, items] (cat)}
-					<p class="cat">{cat}</p>
-					<div class="gallery">
-						{#each items as c (c.id)}
-							<button class="gi" onclick={() => edit({ Add: { page: page.id, catalog: c.id, at: null } }, `Added ${c.name}.`)}>
-								{c.name}<span class="muted"> {c.w}×{c.h}</span>
-							</button>
-						{/each}
+				<div class="addhead">
+					<h2>Add a control</h2>
+					<div class="seg" role="tablist">
+						<button role="tab" class:on={!appsTab} aria-selected={!appsTab} onclick={() => (appsTab = false)}>Widgets</button>
+						<button role="tab" class:on={appsTab} aria-selected={appsTab} onclick={() => (appsTab = true)}>Apps</button>
 					</div>
+				</div>
+				{#if appsTab && !cats.length}
+					<p class="muted small">No apps connected yet. Set them up under Integrations.</p>
+				{/if}
+				{#each cats as cat (cat)}
+					{@const items = inCat(cat)}
+					{@const panels = isApp(cat) ? items.filter((i) => !isSingle(i)) : items}
+					{@const singles = isApp(cat) ? items.filter(isSingle) : []}
+					<div class="cat"><span class="mi">{categoryIcon(cat)}</span>{categoryLabel(cat)}<span class="count">{items.length}</span></div>
+					{#each [[panels, panels.length && singles.length ? 'Panel · all its controls in one tile' : ''], [singles, panels.length && singles.length ? 'Single tiles' : '']] as [list, sub], gi (gi)}
+						{@const l = list as typeof items}
+						{#if l.length}
+							{#if sub}<p class="sub">{sub}</p>{/if}
+							<div class="gallery">
+								{#each l as c (c.id)}
+									<button class="gi" onclick={() => edit({ Add: { page: page.id, catalog: c.id, at: null } }, `Added ${c.name}.`)}>
+										<span class="mi">{tileIcon(kindName(c.tile.kind), c.tile.icon)}</span>{c.name}<span class="size">{c.w}×{c.h}</span>
+									</button>
+								{/each}
+							</div>
+						{/if}
+					{/each}
 				{/each}
 			{/if}
 		</aside>
@@ -361,32 +397,58 @@
 	.grow { flex: 1; }
 	.tabs { margin: 12px 0; }
 	.ok { color: var(--ok); }
-	.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 	.split { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
-	.stage { background: #000; border-color: #222; }
+	.stage { background: #000; box-shadow: inset 0 0 0 1px var(--hairline); padding: 18px; }
 	.grid { position: relative; width: 100%; aspect-ratio: calc(var(--cols) * 1.25) / var(--rows); touch-action: none; user-select: none; }
 	.cell { position: absolute; width: calc(100% / var(--cols)); height: calc(100% / var(--rows)); box-sizing: border-box; padding: 5px; }
-	.cell::after { content: ''; display: block; height: 100%; border: 1px dashed #2a2a2e; border-radius: 12px; }
+	.cell::after { content: ''; display: block; height: 100%; border: 1px dashed rgb(255 255 255 / 0.07); border-radius: 16px; }
 	.tile { position: absolute; padding: 5px; box-sizing: border-box; cursor: grab; transition: left .18s, top .18s, width .18s, height .18s; }
 	.tile.dragging { transition: none; z-index: 2; cursor: grabbing; opacity: .9; }
-	.inner { height: 100%; background: #1c1c1e; border-radius: 18px; padding: 10px; color: #fff; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; border: 2px solid transparent; }
+	/* As the phone draws them: near-black widgets, music and weather in colour. */
+	.inner {
+		position: relative; height: 100%; border-radius: 22px; padding: 12px 13px; color: #fff; display: flex; flex-direction: column;
+		justify-content: flex-end; gap: 1px; overflow: hidden;
+		background: linear-gradient(180deg, var(--surface-top), var(--surface));
+		box-shadow: inset 0 1px 0 var(--sheen), 0 0 0 1px rgb(255 255 255 / 0.04);
+		transition: box-shadow .18s var(--ease), transform .18s var(--ease);
+	}
+	.inner.music { background: radial-gradient(120% 90% at 20% 10%, #6b4bd8 0%, #3a2a7a 45%, #140f26 100%); }
+	.inner.sky { background: linear-gradient(180deg, #2f7fd6 0%, #1d5aa8 55%, #12396e 100%); }
+	.inner.clock { background: radial-gradient(90% 90% at 50% 0%, #1d1d21, #08080a); }
+	.ticon { position: absolute; top: 12px; left: 13px; font-size: 20px; color: var(--ink2); }
+	.time { position: absolute; inset: 0; display: grid; place-items: center; font-size: clamp(22px, 4vw, 52px); font-weight: 300; letter-spacing: -0.03em; color: #fff; }
+	.hide { display: none; }
 	.round { display: flex; align-items: center; justify-content: center; }
-	.round .inner { border-radius: 999px; align-items: center; justify-content: center; text-align: center; aspect-ratio: 1; height: 100%; width: auto; padding: 6px; }
-	.round .tlabel { font-size: 11px; white-space: normal; line-height: 1.15; }
+	.round .inner {
+		border-radius: 999px; align-items: center; justify-content: center; text-align: center; aspect-ratio: 1; height: 100%; width: auto; padding: 6px;
+		background: linear-gradient(180deg, #2a2a2e, #1c1c1f);
+	}
+	.round .ticon { position: static; font-size: 24px; color: #fff; }
+	.round .tlabel { font-size: 10px; white-space: normal; line-height: 1.15; color: var(--ink3); font-weight: 500; }
 	.round .tkind { display: none; }
-	.tile.sel .inner { border-color: var(--accent); }
-	.tlabel { font-weight: 650; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.tkind { font-size: 11px; color: #9a9aa3; }
+	.tile:hover .inner { transform: scale(0.985); }
+	.tile.sel .inner { box-shadow: 0 0 0 2px #fff, 0 0 24px rgb(255 255 255 / 0.18); }
+	.tlabel { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; position: relative; }
+	.tkind { font-size: 11px; color: var(--ink3); position: relative; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.handle { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #0008; cursor: nwse-resize; opacity: 0; transition: opacity .15s; }
 	.tile:hover .handle, .tile.sel .handle { opacity: 1; }
 	.hint { margin: 10px 4px 0; font-size: 12px; }
 	.side { display: flex; flex-direction: column; gap: 12px; max-height: 80vh; overflow: auto; }
 	.side h2 { margin: 0; }
-	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-	label input, label select { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
-	.act { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-	.cat { margin: 6px 0 0; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 700; }
+	label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ink3); }
+	.act { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+	.addhead { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
+	.addhead h2 { margin: 0; }
+	.seg { display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: var(--surface-low); box-shadow: inset 0 0 0 1px var(--hairline); }
+	.seg button { padding: 7px 14px; background: transparent; box-shadow: none; color: var(--ink2); font-size: 12.5px; }
+	.seg button.on { background: #fff; color: #000; }
+	.cat { display: flex; align-items: center; gap: 8px; margin: 14px 0 2px; font-size: 15px; font-weight: 700; color: var(--ink); }
+	.cat .mi { font-size: 18px; color: var(--ink2); }
+	.count { font-size: 12px; font-weight: 500; color: var(--ink4); }
+	.sub { margin: 4px 0 0; font: 500 10.5px/1.4 'JetBrains Mono', monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--ink3); }
 	.gallery { display: flex; flex-wrap: wrap; gap: 6px; }
-	.gi { font-size: 12.5px; }
+	.gi { font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px 8px 10px; }
+	.gi .mi { font-size: 16px; color: var(--ink2); }
+	.size { color: var(--ink4); font-weight: 500; }
 	@media (max-width: 1000px) { .split { grid-template-columns: 1fr; } }
 </style>

@@ -343,7 +343,7 @@
 	.head { display: flex; align-items: center; justify-content: space-between; }
 	.head h1 { margin: 0; }
 	section { margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; }
-	h2 { margin: 0; font-size: 17px; }
+	h2 { margin: 0; }
 	h3 { margin: 8px 0 0; font-size: 14px; }
 	.row { display: flex; align-items: center; gap: 8px; }
 	.wrap { flex-wrap: wrap; }
@@ -354,14 +354,14 @@
 	.small { font-size: 12px; }
 	.entry { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 	.slot { padding-left: 12px; flex-wrap: wrap; }
-	.txt { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.txt { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	textarea.txt { resize: vertical; }
 	.sm { min-width: 180px; }
 	.xs { width: 110px; }
 	.num { width: 64px; }
 	.wide { width: 100%; box-sizing: border-box; }
 	.out { min-width: 80px; }
-	select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	select { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 	label.inline { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
 	.steps { margin: 4px 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

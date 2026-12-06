@@ -309,7 +309,7 @@
 	section { margin-bottom: 16px; display: flex; flex-direction: column; gap: 10px; }
 	.grow { flex: 1; }
 	.small { font-size: 12px; }
-	.mono { font-family: ui-monospace, monospace; }
+	.mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 	.project { border-top: 1px solid var(--line); padding-top: 10px; }
 	table { width: 100%; border-collapse: collapse; }
 	td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -317,10 +317,10 @@
 	td.last { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.inline { display: flex; align-items: center; gap: 4px; font-size: 12px; }
 	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-	.log pre { margin: 0; max-height: 420px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
-	.units { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+	.log pre { margin: 0; max-height: 420px; overflow: auto; background: var(--surface-low); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 16px; padding: 10px; font: 12px/1.45 'JetBrains Mono', ui-monospace, monospace; white-space: pre-wrap; }
+	.units { max-height: 300px; overflow: auto; box-shadow: inset 0 0 0 1px var(--line); border-radius: 16px; }
 	.unit { padding: 4px 10px; border-bottom: 1px solid var(--line); }
 	.chips { display: flex; flex-wrap: wrap; gap: 6px; }
 	.chip { font-size: 12px; padding: 3px 8px; }
-	select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	select { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 </style>

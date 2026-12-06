@@ -89,13 +89,16 @@
 {#if done}<div class="toast card">{done}</div>{/if}
 
 <style>
-	.veil { position: fixed; inset: 0; background: rgb(0 0 0 / 0.45); display: grid; place-items: center; z-index: 50; }
-	.box { width: min(560px, 92vw); }
+	.veil { position: fixed; inset: 0; background: rgb(0 0 0 / 0.6); backdrop-filter: blur(14px); display: grid; place-items: center; z-index: 50; animation: fade 0.25s var(--ease); }
+	.box { width: min(560px, 92vw); padding: 28px; border-radius: 32px; box-shadow: inset 0 1px 0 var(--sheen), 0 30px 80px rgb(0 0 0 / 0.6); animation: rise 0.32s var(--ease); }
+	.box h2 { font: 700 22px/1.2 'Inter', sans-serif; letter-spacing: -0.01em; text-transform: none; color: var(--ink); margin-bottom: 6px; }
+	@keyframes fade { from { opacity: 0; } }
+	@keyframes rise { from { opacity: 0; transform: translateY(16px) scale(0.97); } }
 	.req { border-top: 1px solid var(--line); padding: 12px 0 4px; }
 	.who { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 	.row { display: flex; gap: 8px; align-items: center; }
-	.code { font: 700 24px/1.2 ui-monospace, monospace; letter-spacing: 0.12em; width: 9ch; }
+	.code { font: 700 24px/1.2 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.12em; width: 10ch; text-align: center; }
 	.small { font-size: 12px; }
-	.ghost { border-color: transparent; background: transparent; color: var(--muted); }
-	.toast { position: fixed; right: 20px; bottom: 20px; z-index: 51; }
+	.ghost { box-shadow: none; background: transparent; color: var(--muted); }
+	.toast { position: fixed; right: 20px; bottom: 20px; z-index: 51; padding: 14px 20px; border-radius: 99px; color: var(--ink); animation: rise 0.32s var(--ease); }
 </style>

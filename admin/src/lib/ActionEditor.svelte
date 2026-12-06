@@ -395,7 +395,7 @@
 <style>
 	.action { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
 	.row { display: flex; gap: 8px; align-items: center; }
-	select, input[type='number'] { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	select, input[type='number'] { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.steps { display: flex; flex-direction: column; gap: 8px; padding-left: 12px; border-left: 2px solid var(--accent-soft); }
 	.x { padding: 4px 8px; margin-left: auto; }
 </style>

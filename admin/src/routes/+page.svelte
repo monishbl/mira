@@ -136,12 +136,15 @@
 			{#if batt}
 				<div class="batt">
 					<label class="inline"><input type="checkbox" bind:checked={batt.notify} /> Notify me on this PC about the phone battery</label>
-					<div class="row">
-						<span class="muted small">Low at</span>
-						<input class="num-in" placeholder="20, 10" bind:value={battLow} disabled={!batt.notify} />
-						<span class="muted small">% (unplugged) · unplug at</span>
-						<input class="num-in" type="number" min="0" max="100" bind:value={batt.full} disabled={!batt.notify} />
-						<span class="muted small">% (0 = off)</span>
+					<div class="battform">
+						<label>
+							<span class="muted small">Low, unplugged (%)</span>
+							<input class="num-in" placeholder="20, 10" bind:value={battLow} disabled={!batt.notify} />
+						</label>
+						<label>
+							<span class="muted small">Unplug at (%, 0 = off)</span>
+							<input class="num-in" type="number" min="0" max="100" bind:value={batt.full} disabled={!batt.notify} />
+						</label>
 						<button onclick={saveBatt}>Save</button>
 					</div>
 					{#if battMsg}<p class="muted small">{battMsg}</p>{/if}
@@ -203,7 +206,10 @@
 {/if}
 
 <style>
-	.txt { flex: 1; font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	.battform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+	.battform label { display: flex; flex-direction: column; gap: 5px; flex: 1 1 110px; }
+	.battform input { width: 100%; max-width: none; }
+	.txt { flex: 1; font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.small { font-size: 12px; }
 	.kv { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
 	.kv span { color: var(--muted); }
@@ -220,5 +226,4 @@
 	.stale { opacity: 0.6; }
 	.bar .low { background: var(--bad); }
 	.batt { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
-	.num-in { width: 72px; font: inherit; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 </style>

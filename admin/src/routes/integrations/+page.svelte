@@ -851,9 +851,9 @@
 	.plugins { margin-bottom: 16px; }
 	.hidden { display: none; }
 	.quota { margin: 8px 0 2px; color: var(--text); }
-	.btn { padding: 6px 12px; border-radius: 8px; background: var(--accent, #9b8cff); color: #000; text-decoration: none; font-weight: 600; }
+	.btn { padding: 10px 16px; border-radius: 99px; background: #fff; color: #000; text-decoration: none; font-weight: 600; font-size: 13.5px; }
 	textarea.txt { resize: vertical; }
-	.txt { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); min-width: 260px; }
+	.txt { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); min-width: 260px; }
 	.inline { flex-direction: row; align-items: center; gap: 4px; }
 	.sm { min-width: 160px; }
 	.st { padding: 4px 0; border-bottom: 1px solid var(--line); }
@@ -870,11 +870,11 @@
 	.switch { color: var(--text); font-weight: 600; }
 	.svc { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 6px; }
 	.badge.found, .badge.setup { background: transparent; border: 1px solid var(--warn); color: var(--warn); }
-	.link { color: var(--accent); }
+	.link { color: var(--link); }
 	.steps { margin: 4px 0 10px; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; }
 	.row:has(.xs) { flex-wrap: wrap; }
 	label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); max-width: 420px; }
-	label input { font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+	label input { font: inherit; padding: 9px 13px; border-radius: 14px; border: 0; box-shadow: inset 0 0 0 1px var(--line); background-color: var(--surface-low); color: var(--text); }
 	.item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0;
 		border-bottom: 1px solid var(--line); }
 	.item:last-child { border-bottom: 0; }
