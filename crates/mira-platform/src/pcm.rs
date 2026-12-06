@@ -88,6 +88,10 @@ pub fn capture_output(
 pub fn inputs() -> Vec<(String, String)> {
     #[cfg(windows)]
     {
+        // COM on this thread (a no-op if it already has it).
+        unsafe {
+            let _ = ::windows::Win32::System::Com::CoInitializeEx(None, ::windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
         crate::windows::pcm::endpoints(::windows::Win32::Media::Audio::eCapture).unwrap_or_default()
     }
     #[cfg(not(windows))]
