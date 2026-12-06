@@ -144,11 +144,10 @@
 		({ running: 'var(--ok)', active: 'var(--ok)', failed: 'var(--bad)', exited: 'var(--muted)', done: 'var(--accent)', activating: 'var(--warn)' })[s] ?? 'var(--muted)';
 </script>
 
-<h1>Dev</h1>
+<h1>Developer tools</h1>
 <p class="muted">
-	Project tasks, containers and services on the phone: pick what to show here, then add the tiles from the phone's
-	gallery (category <b>Dev</b>). Tasks run under Mira in their own process group; stopping one stops everything it started,
-	and they stop when Mira exits.
+	Start and stop your project scripts, containers and services from the phone. Pick what to show here, then add the
+	widgets on the phone (Developer). Anything Mira starts stops when Mira does.
 </p>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
@@ -156,7 +155,7 @@
 <section class="card">
 	<div class="row"><h2>Project tasks</h2><span class="grow"></span>
 		<button onclick={() => act(() => call('POST', '/api/dev/rescan'), 'Rescanned.')}>Rescan</button></div>
-	<p class="muted small">Finds <code>package.json</code> scripts, Cargo, Makefile targets and <code>justfile</code> recipes in the folder and the folders right below it.</p>
+	<p class="muted small">Add a project folder: Mira finds its npm scripts, Cargo commands, Makefile and justfile tasks.</p>
 	<div class="row">
 		<input type="text" bind:value={newPath} placeholder="~/Projects/my-app" />
 		<button class="primary" disabled={!newPath.trim()} onclick={() => act(async () => { await call('POST', '/api/dev/projects', { path: newPath }); newPath = ''; }, 'Added. Tick the tasks to show on the phones.')}>Add folder</button>
@@ -207,10 +206,10 @@
 		<span class="badge" class:off={!ov?.docker.cfg}>{ov?.docker.cfg ? (ov.docker.state.error || 'on') : 'off'}</span>
 		{#if ov?.docker.cfg}<button onclick={() => setDocker(null)}>Turn off</button>{:else}<button class="primary" onclick={() => setDocker({})}>Turn on</button>{/if}
 	</div>
-	<p class="muted small">Talks to the engine's socket (<code>/var/run/docker.sock</code>, rootless Docker or <code>podman.socket</code>) and follows its events, so it costs nothing while idle. Your user needs access to the socket.</p>
+	<p class="muted small">Shows your Docker or Podman containers and their status. Your account needs permission to use Docker.</p>
 	{#if ov?.docker.cfg}
 		<div class="row">
-			<input type="text" placeholder="socket path (empty = find it)" value={ov.docker.cfg.socket ?? ''}
+			<input type="text" placeholder="Where Docker is (leave empty to find it)" value={ov.docker.cfg.socket ?? ''}
 				onchange={(e) => setDocker({ ...ov!.docker.cfg, socket: (e.currentTarget as HTMLInputElement).value.trim() })} />
 		</div>
 		{#if ov.docker.state.socket}<p class="small muted">Using {ov.docker.state.socket}</p>{/if}
@@ -238,11 +237,10 @@
 </section>
 
 <section class="card">
-	<div class="row"><h2>systemd services</h2></div>
+	<div class="row"><h2>Background services</h2></div>
 	<p class="muted small">
-		User units (<code>systemctl --user</code>) work without asking. <b>System units</b> go through polkit: starting or stopping
-		one may pop up a password prompt on this PC, or be refused if nobody answers it, so prefer user units. Status updates
-		live from D-Bus signals.
+		Your own services start and stop without asking. <b>System services</b> may ask for your password on this PC each
+		time.
 	</p>
 	<table>
 		<tbody>
@@ -264,7 +262,7 @@
 	</table>
 	{#if ov?.services.state.error}<p class="error small">{ov.services.state.error}</p>{/if}
 	<div class="row">
-		<select bind:value={unitScope} onchange={loadUnits}><option value="user">User units</option><option value="system">System units</option></select>
+		<select bind:value={unitScope} onchange={loadUnits}><option value="user">My services</option><option value="system">System services</option></select>
 		<input type="text" bind:value={filter} placeholder="filter" onfocus={() => unitList.length || loadUnits()} />
 		<button onclick={loadUnits}>List</button>
 	</div>
@@ -284,17 +282,16 @@
 </section>
 
 <section class="card">
-	<div class="row"><h2>GitHub CI</h2><span class="grow"></span>
+	<div class="row"><h2>GitHub checks</h2><span class="grow"></span>
 		<span class="badge" class:off={!ov?.github.on}>{ov?.github.on ? 'on' : 'off'}</span></div>
 	<p class="muted small">
-		Latest CI result on the default branch of these repos (plus PRs waiting for your review under Integrations → GitHub).
-		Uses your <code>gh</code> login. Checked every 3 minutes, only while a phone is connected
-		({ov?.phones ?? 0} now). The phone itself never goes online.
+		Whether the latest build of each repository passed. Uses your GitHub command-line login (<code>gh</code>) and checks
+		every 3 minutes while a phone is connected.
 	</p>
 	<textarea rows="4" bind:value={repoText} placeholder={'owner/repo\nowner/other-repo'}></textarea>
 	<div class="row">
 		<button class="primary" onclick={saveRepos}>Save repos</button>
-		<button onclick={loadMyRepos}>List my repos (gh)</button>
+		<button onclick={loadMyRepos}>List my repositories</button>
 	</div>
 	{#if myRepos.length}
 		<div class="chips">

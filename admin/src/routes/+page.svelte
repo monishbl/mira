@@ -11,7 +11,7 @@
 			[status, live] = await Promise.all([api.status(), api.state()]);
 			error = '';
 		} catch (e) {
-			error = `Can't reach mirad: ${(e as Error).message}`;
+			error = `Can't reach Mira on this PC: ${(e as Error).message}`;
 		}
 	}
 	onMount(() => {
@@ -73,51 +73,50 @@
 {#if status && live}
 	<div class="grid">
 		<section class="card">
-			<h2>This PC</h2>
-			<div class="kv"><span>Host</span><b>{status.host}</b></div>
-			<div class="kv"><span>OS</span><b>{status.os}</b></div>
-			<div class="kv"><span>Daemon</span><b>mirad {status.version}</b></div>
-			<div class="kv"><span>Uptime</span><b>{Math.floor(live.stats.uptime_s / 3600)} h</b></div>
-			<div class="row" style="margin-top:10px;flex-wrap:wrap">
-				{#each Object.entries(status.features) as [k, on] (k)}
-					<span class="badge" class:off={!on}>{k}</span>
-				{/each}
-			</div>
+			<h2>This computer</h2>
+			<div class="kv"><span>Name</span><b>{status.host}</b></div>
+			<div class="kv"><span>System</span><b>{({ linux: 'Linux', windows: 'Windows', macos: 'macOS' } as Record<string, string>)[status.os] ?? status.os}</b></div>
+			<div class="kv"><span>Mira</span><b>{status.version}</b></div>
+			<div class="kv"><span>On for</span><b>{Math.floor(live.stats.uptime_s / 3600)} h</b></div>
 		</section>
 
 		<section class="card">
 			<h2>Updates</h2>
 			{#if upd}
-				<div class="kv"><span>Installed</span><b>mirad {upd.version} · {upd.platform}</b></div>
+				<div class="kv"><span>Installed</span><b>Mira {upd.version}</b></div>
 				{#if upd.available}
 					<p><b>Version {upd.available.version} is available.</b> <span class="muted">{upd.available.notes}</span></p>
 					<div class="row">
-						<button class="primary" onclick={() => updCall('/api/update/apply')}>Update mirad</button>
-						<button onclick={() => updCall('/api/update/phones')}>Update phones (USB)</button>
+						<button class="primary" onclick={() => updCall('/api/update/apply')}>Update this PC</button>
+						<button onclick={() => updCall('/api/update/phones')}>Update phones</button>
 					</div>
 				{:else if upd.url}
 					<p class="muted">Up to date.</p>
 				{/if}
-				<div class="row" style="margin-top:8px">
-					<input class="txt" placeholder="https://…/latest.json or file:///…/latest.json" bind:value={updUrl} />
-					<button onclick={() => updCall('/api/update', 'PUT', { url: updUrl })}>{upd.url ? 'Check' : 'Set'}</button>
-				</div>
+				<details class="adv">
+					<summary>Where updates come from</summary>
+					<div class="row" style="margin-top:8px">
+						<input class="txt" placeholder="Link to the update file" bind:value={updUrl} />
+						<button onclick={() => updCall('/api/update', 'PUT', { url: updUrl })}>{upd.url ? 'Check' : 'Set'}</button>
+					</div>
+				</details>
+				{#if upd.url && !upd.available}<button style="margin-top:8px" onclick={() => updCall('/api/update', 'PUT', { url: upd!.url })}>Check now</button>{/if}
 				{#if updMsg}<p class="muted small">{updMsg}</p>{/if}
 			{/if}
 		</section>
 
 		<section class="card">
-			<h2>Devices</h2>
+			<h2>Phones</h2>
 			{#if status.sessions.length === 0}
-				<p class="muted">No phone connected. Plug one in over USB (accessory, USB debugging or USB tethering), or open Mira on a phone on this network.</p>
+				<p class="muted">No phone connected. Plug one in with a USB cable, or open Mira on a phone on the same Wi-Fi.</p>
 			{/if}
-			{#each status.sessions as s (s.id)}
+			{#each status.sessions as s, si (s.id)}
 				<div class="device">
-					<b>Session {s.id}</b>
+					<b>Phone{status.sessions.length > 1 ? ` ${si + 1}` : ''}</b>
 					<div class="row">
 						{#each s.paths as p (p.kind)}
 							<span class="badge" class:off={!p.active}>
-								{({ usb: 'USB', tether: 'USB TETHERING', lan: 'WI-FI / ETHERNET' } as Record<string, string>)[p.kind] ?? p.kind.toUpperCase()}{p.rtt_ms != null ? ` · ${p.rtt_ms.toFixed(1)} ms` : ''}
+								{({ usb: 'USB cable', tether: 'USB (tethering)', lan: 'Wi-Fi' } as Record<string, string>)[p.kind] ?? p.kind}{p.active ? '' : ' · standby'}
 							</span>
 						{/each}
 						{#if !s.active}<span class="badge off">reconnecting…</span>{/if}
@@ -138,11 +137,11 @@
 					<label class="inline"><input type="checkbox" bind:checked={batt.notify} /> Notify me on this PC about the phone battery</label>
 					<div class="battform">
 						<label>
-							<span class="muted small">Low, unplugged (%)</span>
+							<span class="muted small">Warn below (%)</span>
 							<input class="num-in" placeholder="20, 10" bind:value={battLow} disabled={!batt.notify} />
 						</label>
 						<label>
-							<span class="muted small">Unplug at (%, 0 = off)</span>
+							<span class="muted small">Say “unplug” at (%)</span>
 							<input class="num-in" type="number" min="0" max="100" bind:value={batt.full} disabled={!batt.notify} />
 						</label>
 						<button onclick={saveBatt}>Save</button>
@@ -186,8 +185,8 @@
 		</section>
 
 		<section class="card wide">
-			<h2>Mixer</h2>
-			{#each [['Outputs', live.audio.outputs], ['Inputs', live.audio.inputs], ['Apps', live.audio.apps]] as [title, list] (title)}
+			<h2>Volume</h2>
+			{#each [['Speakers & headphones', live.audio.outputs], ['Microphones', live.audio.inputs], ['Apps', live.audio.apps]] as [title, list] (title)}
 				{#if (list as Stream[]).length}
 					<div class="muted sub">{title}</div>
 					{#each list as Stream[] as s (s.id)}

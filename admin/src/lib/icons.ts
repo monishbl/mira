@@ -192,3 +192,13 @@ export const glyph = (name: string) => String.fromCodePoint(CODE[name] ?? CODE.c
 /** A tile's icon (a `.mi` character): its own name, else its kind's. */
 export const tileIcon = (kind: string, icon?: string | null) =>
 	glyph((icon && (BY_NAME[icon] ?? (icon in CODE ? icon : null))) || BY_KIND[kind] || 'circle');
+
+/** A tile kind's name for people. */
+export const kindLabel = (kind: string) =>
+	({
+		NowPlaying: 'Now playing', MusicView: 'Music', Weather: 'Weather', WeatherView: 'Weather', Clock: 'Clock', Button: 'Button',
+		Toggle: 'Switch', Slider: 'Slider', Mixer: 'Volume mixer', Touchpad: 'Touchpad', Display: 'Value', Notes: 'Checklist',
+		Notifications: 'Notifications', AiSessions: 'AI sessions', AiUsage: 'AI usage', Glance: 'Glance', Timer: 'Timer',
+		Pomodoro: 'Pomodoro', Stopwatch: 'Stopwatch', PhoneMic: 'Phone mic', PhoneCamera: 'Phone camera', PcAudioHere: 'PC sound on phone',
+		Plugin: 'Add-on', Stat: 'PC stat', Feed: 'List', Controls: 'Quick toggles', Stack: 'Smart stack', Panel: 'App panel'
+	})[kind] ?? kind;

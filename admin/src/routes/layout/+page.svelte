@@ -2,7 +2,7 @@
 	import ActionEditor from '#lib/ActionEditor.svelte';
 	import { ICONS, api, kindName, type Action, type CatalogItem, type Config, type LiveState, type Templates, type TileCfg } from '#lib/api.js';
 	import { placeTile, type Box } from '#lib/grid.js';
-	import { tileIcon } from '#lib/icons.js';
+	import { kindLabel, tileIcon } from '#lib/icons.js';
 	import { categories, categoryIcon, categoryLabel, isApp, isSingle } from '#lib/categories.js';
 	import { onMount } from 'svelte';
 
@@ -191,11 +191,11 @@
 </script>
 
 <div class="head">
-	<h1>Layout</h1>
+	<h1>Screens &amp; widgets</h1>
 	<div class="row">
 		<button onclick={exportConfig}>⤓ Export</button>
 		<label class="button">⤒ Import<input type="file" accept="application/json" onchange={importConfig} hidden /></label>
-		<button onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Hide' : 'Edit'} JSON</button>
+		<button onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Close the text editor' : 'Edit as text'}</button>
 	</div>
 </div>
 {#if err}<p class="error">{err}</p>{/if}
@@ -215,7 +215,7 @@
 			</button>
 		{/if}
 		<span class="grow"></span>
-		{#if live?.focus}<span class="muted">Focused on this PC: <b>{live.focus.app}</b></span>{/if}
+		{#if live?.focus}<span class="muted">App in front: <b>{live.focus.app}</b></span>{/if}
 	</div>
 
 	{#if templates}
@@ -260,13 +260,13 @@
 						role="button"
 						tabindex="0"
 					>
-						<div class="inner {look(k)}" title={`${t.label || k} · ${k}`}>
+						<div class="inner {look(k)}" title={`${t.label || kindLabel(k)} · ${kindLabel(k)}`}>
 							<span class="mi ticon">{tileIcon(k, t.icon)}</span>
 							{#if look(k) === 'clock' && !(b.w === 1 && b.h === 1)}
 								<span class="time">{hhmm}</span>
 							{/if}
-							<span class="tlabel" class:hide={look(k) === 'clock' && !(b.w === 1 && b.h === 1)}>{t.label || k}</span>
-							<span class="tkind" class:hide={look(k) === 'clock'}>{k}{t.parts?.length ? ` · ${t.parts.length} buttons` : ''}{t.on_press ? ' · ⚡' : ''}</span>
+							<span class="tlabel" class:hide={look(k) === 'clock' && !(b.w === 1 && b.h === 1)}>{t.label || kindLabel(k)}</span>
+							<span class="tkind" class:hide={look(k) === 'clock'}>{kindLabel(k)}{t.parts?.length ? ` · ${t.parts.length} buttons` : ''}</span>
 						</div>
 						<span
 							class="handle"
@@ -293,7 +293,7 @@
 						{#each ICONS as i (i)}<option value={i}>{i}</option>{/each}
 					</select>
 				</label>
-				<p class="muted">Kind: {kindName(draft.kind)}</p>
+				<p class="muted">Type: {kindLabel(kindName(draft.kind))}</p>
 				{#if draft.kind === 'Toggle' || draft.kind === 'Slider'}
 					<label>
 						{draft.kind === 'Slider' ? 'Controls' : 'Lights up when'}
@@ -380,10 +380,10 @@
 
 	{#if showRaw}
 		<div class="card" style="margin-top:16px">
-			<h2>config.json</h2>
+			<h2>All screens as text (for experts)</h2>
 			<textarea rows="28" bind:value={rawJson}></textarea>
 			<div class="row" style="margin-top:10px">
-				<button class="primary" onclick={() => { try { run(api.saveConfig(JSON.parse(rawJson)), 'Saved.'); } catch (e) { err = (e as Error).message; } }}>Validate &amp; save</button>
+				<button class="primary" onclick={() => { try { run(api.saveConfig(JSON.parse(rawJson)), 'Saved.'); } catch (e) { err = (e as Error).message; } }}>Check &amp; save</button>
 				<button onclick={load}>Revert</button>
 			</div>
 		</div>

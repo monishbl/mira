@@ -26,22 +26,22 @@
 		mute: 'Mute',
 		multi: 'Several steps',
 		delay: 'Wait',
-		http: 'HTTP request',
+		http: 'Call a web link (webhook)',
 		obs: 'OBS',
 		discord: 'Discord',
 		meeting: 'Meeting (Zoom / Teams / Meet)',
 		radio: 'Radio station',
-		show_page: 'Show screen on phones',
-		toast: 'Message on phones',
+		show_page: 'Show a screen on the phone',
+		toast: 'Show a message on the phone',
 		home_assistant: 'Home Assistant',
-		mqtt: 'MQTT publish',
+		mqtt: 'Send a smart-home message (MQTT)',
 		desktop: 'Desktop (windows, brightness, focus…)',
-		plugin: 'Plugin action',
+		plugin: 'Add-on action',
 		sound: 'Soundboard clip',
 		sound_stop: 'Stop soundboard',
 		panic_mute: 'Mute everything (emergency)',
 		sleep_timer: 'Sleep timer',
-		route_app: 'Move an app to an output',
+		route_app: 'Send an app’s sound to other speakers',
 		audio_device: 'Switch speakers / mic',
 		dev: 'Task / container / service'
 	};
@@ -148,7 +148,7 @@
 		<input type="text" placeholder="firefox · /path/to/file · https://… · spotify:…" bind:value={action.target} />
 		<input
 			type="text"
-			placeholder="arguments (optional, space-separated)"
+			placeholder="extra options (optional)"
 			value={((action.args as string[]) ?? []).join(' ')}
 			onchange={(e) => (action.args = (e.currentTarget as HTMLInputElement).value.split(' ').filter(Boolean))}
 		/>
@@ -289,7 +289,7 @@
 		<div class="row">
 			<input type="text" placeholder="topic, e.g. home/desk/light/set" bind:value={action.topic} />
 			<input type="text" placeholder="payload, e.g. ON" bind:value={action.payload} />
-			<label class="inline"><input type="checkbox" bind:checked={action.retain as boolean} /> retain</label>
+			<label class="inline"><input type="checkbox" bind:checked={action.retain as boolean} /> keep as the latest value</label>
 		</div>
 	{:else if action.type === 'dev'}
 		<div class="row">
@@ -302,15 +302,15 @@
 				{#if action.target && !(devTargets ?? []).some((t) => t.target === action.target)}<option value={action.target}>{action.target}</option>{/if}
 			</select>
 		</div>
-		{#if devTargets && devTargets.length === 0}<p class="muted">Set up tasks, containers or services under <a href="/dev">Dev</a> first.</p>{/if}
+		{#if devTargets && devTargets.length === 0}<p class="muted">Set up scripts, containers or services under <a href="/dev">Developer tools</a> first.</p>{/if}
 	{:else if action.type === 'plugin'}
 		{#if plugins.length === 0}
-			<p class="muted">No plugins loaded. See Integrations → Plugins.</p>
+			<p class="muted">No add-ons installed. See Apps &amp; services → Add-ons.</p>
 		{:else}
 			{@const chosen = plugins.find((p) => p.id === action.plugin)}
 			<div class="row">
 				<select bind:value={action.plugin}>
-					<option value="" disabled>Choose plugin…</option>
+					<option value="" disabled>Choose add-on…</option>
 					{#each plugins as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
 				</select>
 				{#if chosen}
@@ -375,9 +375,9 @@
 				{#each allTargets.filter((t) => /^(out|in):/.test(t.id) && !t.id.endsWith(':default') && !/^(out|in):mira_(?!phone_mic$)/.test(t.id)) as t (t.id)}<option value={t.id}>{t.id.startsWith('out:') ? 'Output' : 'Input'}: {t.label}</option>{/each}
 				{#if action.target && !String(action.target).endsWith(':next') && !allTargets.some((t) => t.id === action.target)}<option value={action.target}>{action.target}</option>{/if}
 			</select>
-			<input type="text" placeholder="or e.g. out:headset, in:yeti" bind:value={action.target} />
+			<input type="text" placeholder="or part of a name, e.g. headset" bind:value={action.target} />
 		</div>
-		<span class="muted">Also moves what plays (or records) on the old device. A part of a name works too, e.g. <code>out:headset</code>.</span>
+		<span class="muted">Also moves what's already playing (or recording). Part of a name works too, e.g. “headset”.</span>
 	{:else if action.type === 'multi'}
 		<div class="steps">
 			{#each action.actions as Action[] as _, i (i)}

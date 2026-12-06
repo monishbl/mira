@@ -41,13 +41,13 @@
 </script>
 
 <div class="head">
-	<h1>Notes</h1>
+	<h1>Checklists</h1>
 	<div class="row">
 		<button onclick={addNote}>+ New checklist</button>
 		<button class="primary" disabled={!dirty} onclick={save}>Save</button>
 	</div>
 </div>
-<p class="muted">Checklists live on this PC and sync to every phone. Add one to a screen from the gallery (Notes).</p>
+<p class="muted">Checklists live on this PC and sync to every phone. On the phone, add the Checklist widget to a screen.</p>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
 

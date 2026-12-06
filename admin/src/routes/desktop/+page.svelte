@@ -120,20 +120,20 @@
 </script>
 
 <div class="head">
-	<h1>Desktop</h1>
+	<h1>Windows &amp; displays</h1>
 	<button class="primary" disabled={!dirty} onclick={save}>Save</button>
 </div>
 <p class="muted">
-	Windows, desktops, brightness, power and focus profiles, snippets, the clipboard and a presentation remote, from the phone.
-	Add the tiles from the phone's gallery.
+	Control windows, desktops, screen brightness, power and more from the phone. Add the matching widgets on the phone
+	(Desktop, Power &amp; focus, Tools).
 </p>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
 
 {#if st}
 	<section class="card">
-		<h2>This PC</h2>
-		<p>Desktop: <b>{st.compositor}</b> <span class="muted small">(detected; the phone's gallery only offers what works here)</span></p>
+		<h2>What works here</h2>
+		<p>Desktop: <b>{st.compositor}</b> <span class="muted small">(the phone only offers widgets that work with it)</span></p>
 		{#if st.support?.length}
 			<table class="support">
 				<tbody>
@@ -141,7 +141,7 @@
 						<tr>
 							<td><span class="badge" class:off={!s.ok}>{s.ok ? 'Yes' : 'No'}</span></td>
 							<td>{s.feature}</td>
-							<td class="muted small">{s.note}</td>
+							<td class="muted small">{s.ok ? "" : s.note}</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -159,14 +159,14 @@
 			<span class="badge" class:off={!st.tools.power_profiles}>Power profiles</span>
 		</div>
 		{#if st.compositor === 'macOS'}
-			<p class="muted small">On macOS, give <b>mirad</b> Accessibility (moving, snapping and closing windows; hotkeys) and Screen Recording (window titles in the app dock, screenshots) in System Settings → Privacy &amp; Security. macOS has no API for Spaces, so there are no desktop switches.</p>
+			<p class="muted small">On a Mac, allow Mira under System Settings → Privacy &amp; Security: <b>Accessibility</b> (to move and close windows) and <b>Screen Recording</b> (for window names and screenshots). Switching desktops isn't possible on a Mac.</p>
 		{/if}
 		{#if st.gnome_extension}
-			<h3>GNOME window bridge</h3>
+			<h3>Window control on GNOME</h3>
 			<p class="muted small">
-				GNOME Shell doesn't share its windows and workspaces with other apps. Mira ships a small optional Shell extension
-				(<code>{st.gnome_extension.uuid}</code>) that does, over your own session bus. Without it the app dock, snapping, saved
-				layouts, workspaces and screens that follow the focused app aren't available. Nothing is installed unless you click below.
+				GNOME doesn't let other apps see or move its windows. Mira has a small, optional GNOME extension that does: without it,
+				the app dock, snapping, saved layouts, desktops and screens that follow the app in front don't work. Nothing is
+				installed unless you click below.
 			</p>
 			<div class="row wrap">
 				{#if st.gnome_extension.live}
@@ -183,9 +183,9 @@
 			</div>
 		{/if}
 		{#if st.compositor_id === 'kde' && !st.abilities.window_list}
-			<p class="muted small">KWin's scripting didn't answer, so window actions apply to the focused window only (through KWin's shortcuts).</p>
+			<p class="muted small">KDE didn't answer, so window buttons only act on the window in front.</p>
 		{/if}
-		{#if !st.tools.rsvg_convert}<p class="muted small">Some app icons are SVG only: install <code>librsvg</code> to show them in the app dock.</p>{/if}
+		{#if !st.tools.rsvg_convert}<p class="muted small">Some app icons are missing from the app dock: install <code>librsvg</code> to show them.</p>{/if}
 	</section>
 
 	<section class="card">
@@ -202,25 +202,24 @@
 		{/if}
 		{#if st.compositor === 'macOS'}
 			{#if !st.ddc.ddcutil}
-				<h3>External monitors (DDC/CI)</h3>
-				<p class="muted small">The built-in display works as is. For external monitors on Apple Silicon, install <code>m1ddc</code> (<code>brew install m1ddc</code>), turn on DDC/CI in the monitor's menu if it has the option, then press <b>Find displays</b>.</p>
+				<h3>Other monitors</h3>
+				<p class="muted small">The built-in display works as is. For other monitors, install <code>m1ddc</code> (<code>brew install m1ddc</code>), turn on “DDC/CI” in the monitor's own menu if it has it, then press <b>Find displays</b>.</p>
 			{/if}
 		{:else if !st.ddc.ddcutil || !st.ddc.i2c_dev || !st.ddc.i2c_access}
-			<h3>External monitors (DDC/CI)</h3>
-			<p class="muted small">Brightness of external monitors goes over DDC/CI with <code>ddcutil</code>. Set it up once:</p>
+			<h3>Other monitors</h3>
+			<p class="muted small">To change the brightness of plugged-in monitors, set this up once (copy each line into a terminal):</p>
 			<ol class="steps">
-				<li class:done={st.ddc.ddcutil}>Install ddcutil: <code>sudo pacman -S ddcutil</code> {#if st.ddc.ddcutil}✓{/if}</li>
+				<li class:done={st.ddc.ddcutil}>Install the monitor tool: <code>sudo pacman -S ddcutil</code> {#if st.ddc.ddcutil}✓{/if}</li>
 				<li class:done={st.ddc.i2c_dev}>
-					Load the I²C driver now and at every boot:
+					Turn on monitor control now and at every start:
 					<code>sudo modprobe i2c-dev</code> and <code>echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf</code>
 					{#if st.ddc.i2c_dev}✓{/if}
 				</li>
 				<li class:done={st.ddc.i2c_access}>
-					Let your user use it: <code>sudo groupadd -f i2c && sudo usermod -aG i2c $USER</code>, then log out and in
-					(ddcutil ships a udev rule giving the <code>i2c</code> group access).
-					{#if st.ddc.i2c_access}✓{:else if st.ddc.in_i2c_group}(you're in the group: log out and in){/if}
+					Allow your account to use it: <code>sudo groupadd -f i2c && sudo usermod -aG i2c $USER</code>, then log out and back in.
+					{#if st.ddc.i2c_access}✓{:else if st.ddc.in_i2c_group}(done: log out and back in){/if}
 				</li>
-				<li>Turn on DDC/CI in the monitor's own menu if it has the option, then press <b>Find displays</b>.</li>
+				<li>Turn on “DDC/CI” in the monitor's own menu if it has it, then press <b>Find displays</b>.</li>
 			</ol>
 		{/if}
 		<button onclick={detect} disabled={detecting}>{detecting ? 'Looking…' : 'Find displays'}</button>
@@ -228,7 +227,7 @@
 
 	<section class="card">
 		<div class="row"><h2 class="grow">Snippets</h2><button onclick={() => { snippets.push({ id: '', name: 'New snippet', text: '' }); touch(); }}>+ Snippet</button></div>
-		<p class="muted small">Tap one on the phone to copy it on the PC; long-press it to paste it (the paste key goes to the focused app).</p>
+		<p class="muted small">Saved bits of text. On the phone, tap one to copy it on the PC, or hold it to paste it into the app in front.</p>
 		{#each snippets as s, i (i)}
 			<div class="entry">
 				<div class="row">
@@ -270,7 +269,7 @@
 	{#if st.abilities.layouts}
 		<section class="card">
 			<div class="row"><h2 class="grow">Window layouts</h2><button onclick={() => { layouts.push({ id: '', name: 'Side by side', slots: [half('firefox', 0), half('code', 0.5)] }); touch(); }}>+ Layout</button></div>
-			<p class="muted small">Each row takes the first window of that app and floats it over that part of its screen (fractions, 0–1). <b>Capture</b> copies the windows of the workspace you're on.</p>
+			<p class="muted small">Puts each app's window in its place with one tap. Positions and sizes are shares of the screen (0 to 1). <b>Capture</b> copies how your windows are arranged right now.</p>
 			{#each layouts as l, i (i)}
 				<div class="entry">
 					<div class="row">
@@ -298,7 +297,7 @@
 	{#if st.abilities.display_setups}
 		<section class="card">
 			<div class="row"><h2 class="grow">Display setups</h2><button onclick={() => { const d = { id: '', name: 'Desk', outputs: [] }; displays.push(d); captureDisplays(displays[displays.length - 1]); }}>+ From current</button></div>
-			<p class="muted small">Resolution, position and scale of each display, applied from a tile (until the desktop reloads its own config).</p>
+			<p class="muted small">Remembers each screen's resolution, position and size, and puts them back with one tap (until you restart the desktop).</p>
 			{#each displays as d, i (i)}
 				<div class="entry">
 					<div class="row">
@@ -322,7 +321,7 @@
 
 	<section class="card">
 		<h2>Presentation remote</h2>
-		<p class="muted small">Keys sent to the focused app (PageDown/PageUp also work in most viewers).</p>
+		<p class="muted small">Next and previous slide for the app in front: works with PowerPoint, Google Slides, Keynote and PDF viewers.</p>
 		<div class="row wrap">
 			<label class="inline">Next <input class="txt xs" bind:value={presenter.next} oninput={touch} /></label>
 			<label class="inline">Previous <input class="txt xs" bind:value={presenter.prev} oninput={touch} /></label>
@@ -334,7 +333,7 @@
 
 	<section class="card">
 		<h2>Clipboard &amp; screenshots</h2>
-		<label class="inline"><input type="checkbox" bind:checked={clipboardOn} onchange={touch} /> Clipboard history on the phone (last 20 texts, kept in memory only; password managers' copies are skipped)</label>
+		<label class="inline"><input type="checkbox" bind:checked={clipboardOn} onchange={touch} /> Clipboard history on the phone (the last 20 things you copied; never saved, and passwords are skipped)</label>
 		<label>Screenshots folder <input class="txt" bind:value={shotDir} oninput={touch} placeholder="~/Pictures/Screenshots" /></label>
 	</section>
 {/if}

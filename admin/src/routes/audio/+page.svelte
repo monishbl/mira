@@ -221,7 +221,7 @@
 			return;
 		}
 		dirty = false;
-		msg = 'Saved. On the phone: gallery → Audio → Soundboard.';
+		msg = 'Saved. On the phone, add the Soundboard widget (Audio).';
 		await load();
 	}
 
@@ -282,10 +282,10 @@
 
 <svelte:window onkeydown={record} />
 
-<h1>Audio</h1>
+<h1>Sound</h1>
 
 {#if info?.missing_tools?.length}
-	<p class="err">Missing on this PC: {info.missing_tools.join(', ')} (PipeWire's pw-cat plays the clips; ffmpeg reads the files).</p>
+	<p class="err">The soundboard needs {info.missing_tools.join(' and ')} on this PC to play clips. Install {info.missing_tools.length > 1 ? 'them' : 'it'} with your system's package manager.</p>
 {/if}
 {#if err}<p class="err">{err}</p>{/if}
 {#if msg}<p class="ok">{msg}</p>{/if}
@@ -312,22 +312,20 @@
 	</div>
 	{#if info?.windows}
 		<p class="muted">
-			Clips play on your speakers and, so a call hears them, into a virtual audio cable together with your real
-			mic. In Discord (Settings → Voice &amp; Video → Input device), Zoom or OBS, pick
-			<b>{info.windows.mic ?? 'the cable’s output'}</b> as the microphone.
-			{#if info.windows.cables.length}Using {info.windows.cables[0].product} ({info.windows.cables[0].render}).{/if}
+			Clips play on your speakers, and also into your microphone so people on a call hear them. In Discord, Zoom or
+			OBS, choose <b>{info.windows.mic ?? 'the virtual cable'}</b> as your microphone.
+			{#if info.windows.cables.length}Using {info.windows.cables[0].product}.{/if}
 		</p>
 		{#if info.windows.help}<p class="err">{info.windows.help}.</p>{/if}
 	{:else}
 		<p class="muted">
-			Clips play on your speakers and, so a call hears them, into the microphone
-			<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b>: your real mic mixed with the clips. In Discord
-			(Settings → Voice &amp; Video → Input device), Zoom or OBS, pick that microphone. It's created the first
-			time a clip plays (or with the button) and removed when Mira stops.
+			Clips play on your speakers, and also into a microphone called
+			<b>{info?.mic_label ?? 'Mira Mic (soundboard)'}</b> (your real mic plus the clips) so people on a call hear them.
+			In Discord, Zoom or OBS, choose that microphone. It appears the first time a clip plays.
 		</p>
 	{/if}
 	<div class="row">
-		<span class="badge" class:off={!info?.state.mic_ready}>{info?.state.mic_ready ? 'mic ready' : 'mic not created yet'}</span>
+		<span class="badge" class:off={!info?.state.mic_ready}>{info?.state.mic_ready ? 'microphone ready' : 'microphone not set up yet'}</span>
 		{#if !info?.state.mic_ready}<button onclick={makeMic}>Create the mic now</button>{/if}
 		<label class="inline"><input type="checkbox" bind:checked={toMic} onchange={touch} /> also play clips into the mic</label>
 	</div>
@@ -443,7 +441,7 @@
 									<span class="muted small">Switch on “Add hotkeys to GNOME's shortcuts” below to bind it.</span>
 								{/if}
 							{:else}
-								<span class="muted small">This desktop has no way for Mira to bind hotkeys: bind <code>mirad sound {c.id}</code> in its keyboard settings.</span>
+								<span class="muted small">Mira can't add shortcuts on this desktop. Add one yourself in its keyboard settings that runs <code>mirad sound {c.id}</code>.</span>
 							{/if}
 						</div>
 						<div class="row">
@@ -480,11 +478,11 @@
 
 <section class="card">
 	<div class="row">
-		<h2>Ducking</h2>
+		<h2>Quieter music during calls</h2>
 		<span class="grow"></span>
-		<span class="badge" class:off={!info?.state.ducked}>{info?.state.ducked ? 'ducking now' : duckOn ? 'on' : 'off'}</span>
+		<span class="badge" class:off={!info?.state.ducked}>{info?.state.ducked ? 'lowered now' : duckOn ? 'on' : 'off'}</span>
 	</div>
-	<p class="muted">During calls, other apps (music, videos) drop to a share of their volume and come back after. The phone's “Ducking on/off” tile switches it.</p>
+	<p class="muted">While you're on a call, music and videos get quieter, then come back after. The phone's “Ducking on/off” tile switches this on and off.</p>
 	<label class="inline"><input type="checkbox" bind:checked={duckOn} onchange={touch} /> Lower other apps during calls</label>
 	{#if duckOn}
 		<div class="row wrap">
@@ -517,8 +515,8 @@
 		<p class="small">Muted: {info.state.panic_muted.join(', ')}</p>
 	{/if}
 	<p class="muted">
-		Mutes every microphone and output, stops the soundboard and deafens Discord (when connected). Again puts back
-		exactly what it changed. Phone: gallery → Audio → “Mute everything”.
+		Mutes every microphone and speaker, stops the soundboard and deafens Discord. Press it again to put everything back
+		as it was. On the phone, add the “Mute everything” widget (Audio).
 	</p>
 </section>
 
@@ -526,11 +524,11 @@
 	<div class="row"><h2>Sleep timer</h2><span class="grow"></span>
 		<span class="badge" class:off={sleepLeft === null}>{sleepLeft === null ? 'off' : `${sleepLeft} min left`}</span>
 	</div>
-	<p class="muted">Fades the music out, pauses it, puts the volumes back, and can suspend the PC. Phone: gallery → Audio → Sleep timer.</p>
+	<p class="muted">Fades the music out and pauses it, then can put the PC to sleep. On the phone, add the “Sleep timer” widget (Audio).</p>
 	<div class="row">
 		{#if sleepLeft === null}
 			<input class="txt xs" type="number" min="1" max="1440" bind:value={sleepMin} aria-label="Minutes" /> <span class="muted small">minutes</span>
-			<label class="inline"><input type="checkbox" bind:checked={sleepSuspend} /> then suspend</label>
+			<label class="inline"><input type="checkbox" bind:checked={sleepSuspend} /> then put the PC to sleep</label>
 			<button onclick={() => run({ type: 'sleep_timer', minutes: Number(sleepMin), suspend: sleepSuspend })}>Start</button>
 		{:else}
 			<button onclick={() => run({ type: 'sleep_timer', minutes: 0 })}>Cancel</button>
@@ -539,10 +537,10 @@
 </section>
 
 <section class="card">
-	<div class="row"><h2>App outputs</h2></div>
+	<div class="row"><h2>Sound for each app</h2></div>
 	<p class="muted">
-		Phone: gallery → Audio → “App audio outputs” lists the apps playing sound; tap one for its volume, mute and
-		output. For a button, use the action “Move an app to an output”.
+		The phone's “App audio outputs” widget (Audio) lists the apps playing sound: tap one to change its volume, mute it,
+		or send it to other speakers or headphones.
 	</p>
 </section>
 

@@ -288,11 +288,11 @@
 
 	const os = $derived(status?.os ?? '');
 	const builtin = $derived([
-		{ name: 'Audio & mixer', on: status?.features.audio, how: os === 'windows' ? 'WASAPI' : os === 'macos' ? 'Core Audio' : 'PipeWire / PulseAudio' },
-		{ name: 'Now playing', on: status?.features.media, how: os === 'windows' ? 'Windows media session' : os === 'macos' ? 'Apple Music and Spotify' : 'MPRIS (any player)' },
-		{ name: 'Hotkeys & typing', on: true, how: os === 'windows' ? 'SendInput' : os === 'macos' ? 'Quartz events' : 'uinput virtual keyboard' },
-		{ name: 'Launch apps & URLs', on: true, how: 'system handler' },
-		{ name: 'System stats', on: true, how: 'CPU, memory, disks, network, temps' }
+		{ name: 'Volume & mixer', on: status?.features.audio, how: 'Your speakers, microphones and each app’s volume' },
+		{ name: 'Now playing', on: status?.features.media, how: os === 'macos' ? 'Apple Music and Spotify' : 'Any music or video player' },
+		{ name: 'Shortcuts & typing', on: true, how: 'Presses keys and types into the app in front' },
+		{ name: 'Open apps & links', on: true, how: 'Opens apps, files and websites' },
+		{ name: 'System stats', on: true, how: 'Processor, memory, disks, network and temperatures' }
 	]);
 	const planned: string[][] = [];
 
@@ -397,103 +397,91 @@
 	}
 </script>
 
-<h1>Integrations</h1>
+<h1>Apps &amp; services</h1>
+<p class="muted">Connect Mira to the apps and services you use. Each one adds widgets you can put on the phone.</p>
+<nav class="jump">
+	<a href="#calls">Calls &amp; chat</a>
+	<a href="#music">Music &amp; streaming</a>
+	<a href="#home">Smart home &amp; devices</a>
+	<a href="#everyday">Everyday</a>
+	<a href="#ai">AI &amp; coding</a>
+	<a href="#games">Games</a>
+	<a href="#addons">Add-ons</a>
+</nav>
+<div class="grid">
+	<section class="card">
+		<h2>Always on</h2>
+		{#each builtin as b (b.name)}
+			<div class="item">
+				<div><b>{b.name}</b><div class="muted">{b.how}</div></div>
+				<span class="badge" class:off={!b.on}>{b.on ? 'on' : 'not available'}</span>
+			</div>
+		{/each}
+	</section>
+	<section class="card" class:hidden={planned.length === 0}>
+		<h2>Coming</h2>
+		{#each planned as [name, desc, when] (name)}
+			<div class="item">
+				<div><b>{name}</b><div class="muted">{desc}</div></div>
+				<span class="badge off">{when}</span>
+			</div>
+		{/each}
+	</section>
+</div>
+<h2 class="group" id="calls">Calls &amp; chat</h2>
 <section class="card plugins">
-	<div class="row"><h2>Truck telemetry (ETS2 / ATS)</h2><span class="grow"></span><span class="badge" class:off={fstat('ets2') !== 'Driving'}>{fstat('ets2') || 'add the widget'}</span></div>
-	<p class="muted">Speed, gear, fuel and the current job on the phone's “Truck telemetry” widget. Mira reads a local telemetry server once a second, only while the widget is on screen.</p>
-	<ol class="muted small">
-		<li>Install the <b>ets2-telemetry-server</b> (Funbit) and copy its plugin into the game's <code>bin/win_x64/plugins</code> folder (on Linux, the game must run through Proton/Wine for this plugin).</li>
-		<li>Start the server; it listens on <code>http://127.0.0.1:25555</code>. Running it on another PC on your network? Put its address below.</li>
-		<li>Start the game and add the “Truck telemetry” widget on the phone (Games).</li>
+	<div class="row"><h2>Discord</h2><span class="grow"></span>
+		<span class="badge" class:off={discord?.link !== 'connected'}>{discordBadge}</span>
+	</div>
+	<p class="muted">Mute, deafen, push to talk, leave call and a voice widget (channel, members, who's speaking) are on the phone under Discord. Set up a free Discord app below once so Mira can show whether you're muted and who's talking.</p>
+	<ol class="small steps">
+		<li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">discord.com/developers/applications</a> → <b>New Application</b>, name it “Mira”.</li>
+		<li><b>OAuth2</b> → <b>Redirects</b> → add <code>{dForm.redirect_uri || 'http://localhost'}</code> → Save Changes.</li>
+		<li><b>OAuth2</b>: copy the <b>Client ID</b>; <b>Reset Secret</b> and copy the <b>Client Secret</b>.</li>
+		<li><b>App Testers</b>: add your own Discord account and accept the invite. Discord only lets testers use voice control in apps it hasn't reviewed.</li>
+		<li>Paste both below and Save. With Discord open, it asks once to <b>Authorize</b> Mira. Click Authorize. After that Mira signs in silently.</li>
 	</ol>
+	{#if discord?.link === 'connected'}
+		<p class="small">Signed in as <b>{discord.user}</b> · {discord.mute ? 'muted' : 'mic on'}{discord.deaf ? ' · deafened' : ''} · {discord.channel ? `in ${discord.channel} (${discord.members})` : 'not in a voice channel'}</p>
+	{:else if discord?.link === 'failed' && discord.error}
+		<p class="small err">{discord.error}</p>
+	{:else if discord?.link === 'declined'}
+		<p class="small">Not authorized yet. Press Connect, then Authorize in Discord.</p>
+	{/if}
 	<div class="row">
-		<input class="txt" bind:value={games.ets2_url} placeholder="http://127.0.0.1:25555/api/ets2/telemetry" />
-		<button class="primary" onclick={saveGames}>Save</button>
+		<input class="txt sm" bind:value={dForm.client_id} placeholder="application (client) id" />
+		<input class="txt sm" type="password" bind:value={dForm.client_secret} placeholder={discord?.has_secret ? 'client secret (saved)' : 'client secret'} />
+		<input class="txt sm" bind:value={dForm.redirect_uri} placeholder="http://localhost" title="Redirect URI: the same one you added under OAuth2 → Redirects" />
+		<button class="primary" onclick={saveDiscord}>Save</button>
+		{#if discord?.configured && discord.link !== 'connected'}<button onclick={() => post('/api/integrations/discord/connect')}>Connect</button>{/if}
+		{#if discord?.signed_in}<button onclick={() => post('/api/integrations/discord/signout')}>Sign out</button>{/if}
+		{#if discord?.configured}<button onclick={() => post('/api/integrations/discord', undefined, 'DELETE')}>Remove</button>{/if}
 	</div>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>Minecraft server</h2><span class="grow"></span><span class="badge" class:off={!fstat('minecraft').startsWith('Online')}>{fstat('minecraft') || 'add the widget'}</span></div>
-	<p class="muted">Status, version and who's online, for a server on this PC or your network (asked every 10 s while the widget is on screen).</p>
+	<p class="muted">Without the app: <b>Vesktop</b> works with no setup ({discord?.vesktop ? 'found on this PC' : 'not running'}). Mute, deafen, push to talk and leave work, but the buttons can't show whether you're muted. Otherwise Mira presses Discord's own shortcuts (Discord → Settings → Keybinds):</p>
 	<div class="row">
-		<input class="txt" bind:value={games.minecraft} placeholder="127.0.0.1:25565" />
-		<button class="primary" onclick={saveGames}>Save</button>
+		<input class="txt xs" bind:value={dForm.keys.mute} placeholder="mute keys" title="e.g. ctrl+shift+m" />
+		<input class="txt xs" bind:value={dForm.keys.deafen} placeholder="deafen keys" title="e.g. ctrl+shift+d" />
+		<input class="txt xs" bind:value={dForm.keys.ptt} placeholder="push-to-talk key" title="held while the tile is held" />
+		<input class="txt xs" bind:value={dForm.keys.leave} placeholder="leave keys" />
+		<button onclick={saveDiscord}>Save keybinds</button>
 	</div>
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>Peripheral batteries</h2><span class="grow"></span><span class="badge" class:off={!fstat('peripherals')}>{fstat('peripherals') || (os === 'linux' ? 'add the widget' : 'Linux only')}</span></div>
-	<p class="muted">Mice, keyboards, headsets and controllers from UPower (Bluetooth, Logitech receivers — the same source Solaar uses) and OpenRazer when it's installed. Logitech G Hub and PowerToys are Windows-only and have no battery API, so they aren't read.</p>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
-		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
+	<div class="row"><h2>Meetings (Zoom, Teams, Google Meet)</h2><span class="grow"></span>
+		<span class="badge" class:off={!meeting?.app}>{meeting?.app ? `in ${meeting.app}` : 'no meeting'}</span>
 	</div>
-	<p class="muted">Plays on this PC with mpv. Stations appear in the control gallery (Radio). Search by radio-browser.info.</p>
-	{#each stations as s, i (s.name)}
-		<div class="row st">
-			<b class="grow">{s.name}</b>
-			<button onclick={() => playStation(s.name)}>{playing === s.name ? 'Stop' : 'Play'}</button>
-			<button onclick={() => saveStations(stations.filter((_, j) => j !== i))}>Remove</button>
-		</div>
-	{/each}
-	<div class="row">
-		<input class="txt" bind:value={rq} placeholder="Search stations, e.g. lofi, BBC, jazz" onkeydown={(e) => e.key === 'Enter' && searchRadio()} />
-		<button onclick={searchRadio} disabled={!rq.trim()}>Search</button>
-	</div>
-	{#each results as r (r.url)}
-		<div class="row st">
-			<span class="grow">{r.name} <span class="muted small">{r.country} · {r.bitrate || '?'} kbps</span></span>
-			<button disabled={stations.some((s) => s.url === r.url)} onclick={() => saveStations([...stations, { name: r.name, url: r.url }])}>Add</button>
-		</div>
-	{/each}
+	<p class="muted">The phone's Meetings widgets have Mute, Camera, Raise hand, Leave and an “In a meeting” light. Each tap briefly brings the meeting to the front and presses its own shortcut, so nothing needs setting up. Google Meet has no Leave shortcut.
+		Mira notices a meeting from its window and from which app uses the microphone. The apps don't tell Mira whether you're muted.</p>
+	{#if meeting && !meeting.windows_visible}
+		<p class="small">Mira can't list windows on this desktop (see the Desktop page for what it needs), so meeting buttons and the indicator won't work here.</p>
+	{:else if meeting}
+		<p class="small">{meeting.app ? `${meeting.app} meeting` : 'No meeting'}{meeting.mic_any == null ? '' : meeting.mic || meeting.mic_any ? ' · microphone in use' : ' · microphone idle'}</p>
+	{/if}
 </section>
-
-{#if os === 'windows'}
+<h2 class="group" id="music">Music &amp; streaming</h2>
 <section class="card plugins">
-	<div class="row"><h2>Phone mic on Windows</h2></div>
-	<p class="muted">Windows needs a virtual audio driver for the phone mic: install VirtualDrivers/Virtual-Audio-Driver (signed). Mira plays the phone mic into its speaker; apps pick its microphone. Leave empty to use the first device named “Virtual Audio…”.</p>
-	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
-		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
-</section>
-{:else if os === 'macos'}
-<section class="card plugins">
-	<div class="row"><h2>Phone mic and camera on macOS</h2></div>
-	<p class="muted">The phone mic needs a virtual audio cable: install BlackHole 2ch (<code>brew install blackhole-2ch</code>, or existential.audio/blackhole). Mira plays the phone mic into BlackHole's output; in Zoom, Discord, OBS… pick <b>BlackHole 2ch</b> as the microphone. Leave empty to use the first device named “BlackHole…”.</p>
-	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
-		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
-	<p class="muted small">The phone camera can't be a Mac webcam yet: that needs a signed CoreMediaIO camera extension, which Mira doesn't ship. Sending PC audio to the phone isn't available on macOS either.</p>
-</section>
-{/if}
-
-<section class="card plugins">
-	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
-	<p class="muted">Paste a private iCal link. Google: calendar settings → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish → ICS. iCloud: share calendar → Public calendar. Phones get a reminder 5 minutes before events.</p>
-	{#each ints.calendars ?? [] as c, i (c.url)}
-		<div class="row st"><b class="grow">{c.name}</b><span class="muted small">{c.url.slice(0, 48)}…</span>
-			<button onclick={() => saveInt('calendars', (ints.calendars as Int[]).filter((_, j) => j !== i))}>Remove</button></div>
-	{/each}
-	<div class="row">
-		<input class="txt sm" bind:value={calName} placeholder="Name, e.g. Work" />
-		<input class="txt" bind:value={calUrl} placeholder="https://… .ics or webcal://…" />
-		<button class="primary" disabled={!calUrl.trim()} onclick={() => { saveInt('calendars', [...(ints.calendars ?? []), { name: calName.trim() || 'Calendar', url: calUrl.trim() }]); calName = ''; calUrl = ''; }}>Add</button>
-	</div>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
-	<p class="muted">Pull requests waiting for your review and your open PRs with their checks; a toast when checks finish. Uses your <code>gh</code> login unless you paste a token (needs <code>repo</code> read). Checked every 3 minutes while a phone is connected. Pick repos for CI status under <a href="/dev">Dev</a>.</p>
-	<div class="row">
-		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
-		<button class="primary" onclick={() => saveInt('github', { repos: (ints.github as Int | undefined)?.repos ?? [], ...(ghToken.trim() ? { token: ghToken.trim() } : {}) })}>{ints.github ? 'Save' : 'Turn on'}</button>
-		{#if ints.github}<button onclick={() => saveInt('github', null)}>Turn off</button>{/if}
-	</div>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>Music services · play queue</h2><span class="grow"></span><span class="badge" class:off={!ints.music}>{ints.music ? fstat('queue') || 'on' : 'off'}</span></div>
-	<p class="muted">Shows “Up next” and lyrics for whatever is playing; tap a track to jump to it. Play/pause/skip already work for every player through the system media controls. Running players are found automatically.</p>
+	<div class="row"><h2>Music services</h2><span class="grow"></span><span class="badge" class:off={!ints.music}>{ints.music ? fstat('queue') || 'on' : 'off'}</span></div>
+	<p class="muted">Adds “Up next” and lyrics to the phone. Play, pause and skip already work with every player without this.</p>
 	{#each musicIds as id (id)}
 		{@const s = svc(id)}
 		<div class="svc">
@@ -532,43 +520,34 @@
 	<div class="row"><button class="primary" onclick={saveMusic}>Save</button>
 		{#if ints.music}<button onclick={() => saveInt('music', null)}>Turn off</button>{/if}</div>
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>Twitch</h2><span class="grow"></span><span class="badge" class:off={!ints.twitch}>{ints.twitch ? fstat('twitch') || 'on' : 'off'}</span></div>
-	<p class="muted">Chat needs no account. Live status and viewers need a free app from dev.twitch.tv/console (client id + secret). A toast when a channel goes live.</p>
-	<div class="row"><input class="txt" bind:value={tw.channels} placeholder="channels, comma separated" />
-		<input class="txt sm" bind:value={tw.chat} placeholder="chat channel (default: first)" /></div>
-	<div class="row"><input class="txt sm" bind:value={tw.client_id} placeholder="client id (optional)" />
-		<input class="txt sm" type="password" bind:value={tw.client_secret} placeholder="client secret" />
-		<button class="primary" disabled={!tw.channels.trim()} onclick={() => saveInt('twitch', { channels: lines(tw.channels), chat: tw.chat.trim(), client_id: tw.client_id.trim(), client_secret: tw.client_secret.trim() })}>Save</button>
-		{#if ints.twitch}<button onclick={() => saveInt('twitch', null)}>Turn off</button>{/if}</div>
+	<div class="row"><h2>Internet radio</h2><span class="grow"></span>
+		{#if playing}<span class="badge">▶ {playing}</span><button onclick={() => playStation(null)}>Stop</button>{/if}
+	</div>
+	<p class="muted">Plays on this PC (needs <code>mpv</code>). Search for stations below; each one becomes a button on the phone (Radio).</p>
+	{#each stations as s, i (s.name)}
+		<div class="row st">
+			<b class="grow">{s.name}</b>
+			<button onclick={() => playStation(s.name)}>{playing === s.name ? 'Stop' : 'Play'}</button>
+			<button onclick={() => saveStations(stations.filter((_, j) => j !== i))}>Remove</button>
+		</div>
+	{/each}
+	<div class="row">
+		<input class="txt" bind:value={rq} placeholder="Search stations, e.g. lofi, BBC, jazz" onkeydown={(e) => e.key === 'Enter' && searchRadio()} />
+		<button onclick={searchRadio} disabled={!rq.trim()}>Search</button>
+	</div>
+	{#each results as r (r.url)}
+		<div class="row st">
+			<span class="grow">{r.name} <span class="muted small">{r.country} · {r.bitrate || '?'} kbps</span></span>
+			<button disabled={stations.some((s) => s.url === r.url)} onclick={() => saveStations([...stations, { name: r.name, url: r.url }])}>Add</button>
+		</div>
+	{/each}
 </section>
-
-<section class="card plugins">
-	<div class="row"><h2>YouTube</h2><span class="grow"></span><span class="badge" class:off={!ints.youtube}>{ints.youtube ? fstat('youtube') || 'on' : 'off'}</span></div>
-	<p class="muted">Latest uploads from channels' public feeds (no key). Add a free YouTube Data API key for live status and viewer counts. Channel ids start with UC (channel page → Share → Copy channel ID).</p>
-	<div class="row"><textarea class="txt" rows="2" bind:value={yt.channels} placeholder="UC… one per line"></textarea>
-		<input class="txt sm" type="password" bind:value={yt.api_key} placeholder="API key (optional)" />
-		<button class="primary" disabled={!yt.channels.trim()} onclick={() => saveInt('youtube', { channels: lines(yt.channels), api_key: yt.api_key.trim() })}>Save</button>
-		{#if ints.youtube}<button onclick={() => saveInt('youtube', null)}>Turn off</button>{/if}</div>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>MQTT</h2><span class="grow"></span><span class="badge" class:off={!feedStatus?.mqtt_connected}>{ints.mqtt ? (feedStatus?.mqtt_connected ? 'connected' : 'not reachable') : 'off'}</span></div>
-	<p class="muted">Buttons and rules can publish (action “MQTT publish”); bind a tile to <code>mqtt:&lt;topic&gt;</code> to show its value (ON/OFF lights toggles, numbers fill sliders); rules can trigger on topics (<code>+</code>/<code>#</code> wildcards).</p>
-	<div class="row"><input class="txt sm" bind:value={mq.host} placeholder="broker host" />
-		<input class="txt xs" type="number" bind:value={mq.port} />
-		<input class="txt sm" bind:value={mq.username} placeholder="user (optional)" />
-		<input class="txt sm" type="password" bind:value={mq.password} placeholder="password" />
-		<button class="primary" disabled={!mq.host.trim()} onclick={() => saveInt('mqtt', { ...$state.snapshot(mq), host: mq.host.trim() })}>Save</button>
-		{#if ints.mqtt}<button onclick={() => saveInt('mqtt', null)}>Remove</button>{/if}</div>
-</section>
-
 <section class="card plugins">
 	<div class="row"><h2>OBS Studio</h2><span class="grow"></span>
 		<span class="badge" class:off={!obs?.connected}>{obs?.connected ? 'connected' : obs?.configured ? 'not reachable' : 'off'}</span>
 	</div>
-	<p class="muted">OBS → Tools → WebSocket Server Settings: enable it, copy the password. The control gallery (OBS) then offers a scene switcher, Record, Pause recording, Go live, Virtual camera, mutes for each audio input and show / hide for the current scene's sources, all with live state.</p>
+	<p class="muted">In OBS, open Tools → WebSocket Server Settings, turn it on and copy the password into the fields below. The phone then gets scene buttons, Record, Pause, Go live, Virtual camera and a mute for each audio source.</p>
 	{#if obs?.connected}
 		<p class="small">Scene <b>{obs.scene}</b> · {obs.scenes.length} scenes · {obs.recording ? (obs.paused ? '❚❚ recording paused' : '● recording') : 'not recording'} · {obs.streaming ? '● live' : 'offline'} · virtual camera {obs.virtualcam ? 'on' : 'off'}</p>
 	{/if}
@@ -580,63 +559,30 @@
 		{#if obs?.configured}<button onclick={() => post('/api/integrations/obs', undefined, 'DELETE')}>Remove</button>{/if}
 	</div>
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>Discord</h2><span class="grow"></span>
-		<span class="badge" class:off={discord?.link !== 'connected'}>{discordBadge}</span>
-	</div>
-	<p class="muted">Mute, deafen, push to talk, leave call and a voice widget (channel, members, who's speaking) are in the control gallery under Discord. With your own Discord application Mira talks to the Discord app on this PC directly and shows live state; the only internet call is the one-time sign-in.</p>
-	<ol class="small steps">
-		<li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">discord.com/developers/applications</a> → <b>New Application</b>, name it “Mira”.</li>
-		<li><b>OAuth2</b> → <b>Redirects</b> → add <code>{dForm.redirect_uri || 'http://localhost'}</code> → Save Changes.</li>
-		<li><b>OAuth2</b>: copy the <b>Client ID</b>; <b>Reset Secret</b> and copy the <b>Client Secret</b>.</li>
-		<li><b>App Testers</b>: add your own Discord account and accept the invite. Discord only lets testers use voice control in apps it hasn't reviewed.</li>
-		<li>Paste both below and Save. With Discord open, it asks once to <b>Authorize</b> Mira. Click Authorize. After that Mira signs in silently.</li>
-	</ol>
-	{#if discord?.link === 'connected'}
-		<p class="small">Signed in as <b>{discord.user}</b> · {discord.mute ? 'muted' : 'mic on'}{discord.deaf ? ' · deafened' : ''} · {discord.channel ? `in ${discord.channel} (${discord.members})` : 'not in a voice channel'}</p>
-	{:else if discord?.link === 'failed' && discord.error}
-		<p class="small err">{discord.error}</p>
-	{:else if discord?.link === 'declined'}
-		<p class="small">Not authorized yet. Press Connect, then Authorize in Discord.</p>
-	{/if}
-	<div class="row">
-		<input class="txt sm" bind:value={dForm.client_id} placeholder="application (client) id" />
-		<input class="txt sm" type="password" bind:value={dForm.client_secret} placeholder={discord?.has_secret ? 'client secret (saved)' : 'client secret'} />
-		<input class="txt sm" bind:value={dForm.redirect_uri} placeholder="http://localhost" title="Redirect URI: the same one you added under OAuth2 → Redirects" />
-		<button class="primary" onclick={saveDiscord}>Save</button>
-		{#if discord?.configured && discord.link !== 'connected'}<button onclick={() => post('/api/integrations/discord/connect')}>Connect</button>{/if}
-		{#if discord?.signed_in}<button onclick={() => post('/api/integrations/discord/signout')}>Sign out</button>{/if}
-		{#if discord?.configured}<button onclick={() => post('/api/integrations/discord', undefined, 'DELETE')}>Remove</button>{/if}
-	</div>
-	<p class="muted">Without the app: <b>Vesktop</b> works with no setup ({discord?.vesktop ? 'found on this PC' : 'not running'}). Mira uses its control socket to toggle mute and deafen, push to talk and leave. Vesktop can't report state, so those tiles don't light up. Otherwise Mira presses Discord's own keybinds (Discord → Settings → Keybinds; on Linux Discord only sees them while focused):</p>
-	<div class="row">
-		<input class="txt xs" bind:value={dForm.keys.mute} placeholder="mute keys" title="e.g. ctrl+shift+m" />
-		<input class="txt xs" bind:value={dForm.keys.deafen} placeholder="deafen keys" title="e.g. ctrl+shift+d" />
-		<input class="txt xs" bind:value={dForm.keys.ptt} placeholder="push-to-talk key" title="held while the tile is held" />
-		<input class="txt xs" bind:value={dForm.keys.leave} placeholder="leave keys" />
-		<button onclick={saveDiscord}>Save keybinds</button>
-	</div>
+	<div class="row"><h2>Twitch</h2><span class="grow"></span><span class="badge" class:off={!ints.twitch}>{ints.twitch ? fstat('twitch') || 'on' : 'off'}</span></div>
+	<p class="muted">Chat works without an account. To see who's live and how many are watching, create a free app at dev.twitch.tv/console and paste its two codes. The phone tells you when a channel goes live.</p>
+	<div class="row"><input class="txt" bind:value={tw.channels} placeholder="channels, comma separated" />
+		<input class="txt sm" bind:value={tw.chat} placeholder="chat channel (default: first)" /></div>
+	<div class="row"><input class="txt sm" bind:value={tw.client_id} placeholder="client id (optional)" />
+		<input class="txt sm" type="password" bind:value={tw.client_secret} placeholder="client secret" />
+		<button class="primary" disabled={!tw.channels.trim()} onclick={() => saveInt('twitch', { channels: lines(tw.channels), chat: tw.chat.trim(), client_id: tw.client_id.trim(), client_secret: tw.client_secret.trim() })}>Save</button>
+		{#if ints.twitch}<button onclick={() => saveInt('twitch', null)}>Turn off</button>{/if}</div>
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>Meetings (Zoom, Teams, Google Meet)</h2><span class="grow"></span>
-		<span class="badge" class:off={!meeting?.app}>{meeting?.app ? `in ${meeting.app}` : 'no meeting'}</span>
-	</div>
-	<p class="muted">The control gallery (Meetings) has Mute, Camera, Raise hand, Leave and an “In a meeting” indicator. A tap brings the meeting window to the front, presses the app's own shortcut (Zoom Alt+A / Alt+V / Alt+Y / Alt+Q, Teams Ctrl+Shift+M / O / K / H, Meet Ctrl+D / Ctrl+E / Ctrl+Alt+H) and gives focus back. Google Meet has no leave shortcut.
-		Mira spots a meeting from the window titles (“Zoom Meeting”, a Teams meeting or call window, a “Meet - …” tab that's showing) and, on Linux, which app records from the microphone. Teams' local API was retired in June 2026, so there's no live mute state from the apps.</p>
-	{#if meeting && !meeting.windows_visible}
-		<p class="small">Mira can't list windows on this desktop (see the Desktop page for what it needs), so meeting buttons and the indicator won't work here.</p>
-	{:else if meeting}
-		<p class="small">{meeting.app ? `${meeting.app} meeting` : 'No meeting'}{meeting.mic_any == null ? '' : meeting.mic || meeting.mic_any ? ' · microphone in use' : ' · microphone idle'}</p>
-	{/if}
+	<div class="row"><h2>YouTube</h2><span class="grow"></span><span class="badge" class:off={!ints.youtube}>{ints.youtube ? fstat('youtube') || 'on' : 'off'}</span></div>
+	<p class="muted">Shows the latest videos from channels you add. For live streams and viewer counts, add a free YouTube API key. To find a channel's ID: its page → Share → Copy channel ID (it starts with UC).</p>
+	<div class="row"><textarea class="txt" rows="2" bind:value={yt.channels} placeholder="UC… one per line"></textarea>
+		<input class="txt sm" type="password" bind:value={yt.api_key} placeholder="API key (optional)" />
+		<button class="primary" disabled={!yt.channels.trim()} onclick={() => saveInt('youtube', { channels: lines(yt.channels), api_key: yt.api_key.trim() })}>Save</button>
+		{#if ints.youtube}<button onclick={() => saveInt('youtube', null)}>Turn off</button>{/if}</div>
 </section>
-
+<h2 class="group" id="home">Smart home &amp; devices</h2>
 <section class="card plugins">
 	<div class="row"><h2>Home Assistant</h2><span class="grow"></span>
-		<span class="badge" class:off={!ha?.configured}>{ha?.configured ? `${ha.entities} entities` : 'off'}</span>
+		<span class="badge" class:off={!ha?.configured}>{ha?.configured ? `${ha.entities} devices` : 'off'}</span>
 	</div>
-	<p class="muted">Profile → Security → Long-lived access tokens. Lights, switches, scenes and scripts then appear in the control gallery and show their state.</p>
+	<p class="muted">In Home Assistant, open your profile → Security → Long-lived access tokens, create one and paste it below. Your lights, switches and scenes then show up on the phone with their on/off state.</p>
 	<div class="row">
 		<input class="txt" bind:value={haForm.url} placeholder="http://homeassistant.local:8123" />
 		<input class="txt sm" type="password" bind:value={haForm.token} placeholder="token" />
@@ -644,27 +590,89 @@
 		{#if ha?.configured}<button onclick={() => post('/api/integrations/home-assistant', undefined, 'DELETE')}>Remove</button>{/if}
 	</div>
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>AI sessions (Claude Code)</h2><span class="grow"></span><span class="badge">on</span></div>
+	<div class="row"><h2>MQTT (smart-home messages)</h2><span class="grow"></span><span class="badge" class:off={!feedStatus?.mqtt_connected}>{ints.mqtt ? (feedStatus?.mqtt_connected ? 'connected' : 'not reachable') : 'off'}</span></div>
+	<p class="muted">For smart-home gear that uses MQTT (Zigbee2MQTT, Tasmota and others). Buttons and automations can send messages, and switches and sliders on the phone can show a device's state.</p>
+	<div class="row"><input class="txt sm" bind:value={mq.host} placeholder="broker host" />
+		<input class="txt xs" type="number" bind:value={mq.port} />
+		<input class="txt sm" bind:value={mq.username} placeholder="user (optional)" />
+		<input class="txt sm" type="password" bind:value={mq.password} placeholder="password" />
+		<button class="primary" disabled={!mq.host.trim()} onclick={() => saveInt('mqtt', { ...$state.snapshot(mq), host: mq.host.trim() })}>Save</button>
+		{#if ints.mqtt}<button onclick={() => saveInt('mqtt', null)}>Remove</button>{/if}</div>
+</section>
+<section class="card plugins">
+	<div class="row"><h2>Mouse, keyboard &amp; headset batteries</h2><span class="grow"></span><span class="badge" class:off={!fstat('peripherals')}>{fstat('peripherals') || (os === 'linux' ? 'add the widget' : 'Linux only')}</span></div>
+	<p class="muted">Battery levels of Bluetooth and wireless mice, keyboards, headsets and controllers, shown on the phone. Nothing to set up.</p>
+</section>
+{#if os === 'windows'}
+<section class="card plugins">
+	<div class="row"><h2>Phone as a microphone</h2></div>
+	<p class="muted">To use the phone as a microphone, Windows needs a free virtual audio driver: install “Virtual Audio Driver” (by VirtualDrivers). Then pick it as the microphone in your apps. Leave the box empty unless you renamed it.</p>
+	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
+		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
+</section>
+{:else if os === 'macos'}
+<section class="card plugins">
+	<div class="row"><h2>Phone as a microphone</h2></div>
+	<p class="muted">To use the phone as a microphone on a Mac, install the free BlackHole 2ch (<code>brew install blackhole-2ch</code>), then pick <b>BlackHole 2ch</b> as the microphone in Zoom, Discord or OBS. Leave the box empty unless you renamed it.</p>
+	<div class="row"><input class="txt" bind:value={winMic} placeholder="output device name (optional)" />
+		<button class="primary" onclick={() => saveInt('windows_mic_device', winMic.trim() || null)}>Save</button></div>
+	<p class="muted small">Using the phone as a webcam, and playing the PC's sound on the phone, aren't available on a Mac yet.</p>
+</section>
+{/if}
+<h2 class="group" id="everyday">Everyday</h2>
+<section class="card plugins">
+	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
+	<p class="muted">Paste your calendar's private link. Google Calendar: Settings → your calendar → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish. iCloud: share the calendar → Public calendar. The phone reminds you 5 minutes before each event.</p>
+	{#each ints.calendars ?? [] as c, i (c.url)}
+		<div class="row st"><b class="grow">{c.name}</b><span class="muted small">{c.url.slice(0, 48)}…</span>
+			<button onclick={() => saveInt('calendars', (ints.calendars as Int[]).filter((_, j) => j !== i))}>Remove</button></div>
+	{/each}
+	<div class="row">
+		<input class="txt sm" bind:value={calName} placeholder="Name, e.g. Work" />
+		<input class="txt" bind:value={calUrl} placeholder="https://… .ics or webcal://…" />
+		<button class="primary" disabled={!calUrl.trim()} onclick={() => { saveInt('calendars', [...(ints.calendars ?? []), { name: calName.trim() || 'Calendar', url: calUrl.trim() }]); calName = ''; calUrl = ''; }}>Add</button>
+	</div>
+</section>
+<section class="card plugins">
+	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
+	<p class="muted">From Open-Meteo, free. Only the place you choose is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>
+	<div class="row">
+		<input class="txt" type="text" placeholder="City, e.g. Bengaluru" bind:value={weatherPlace} />
+		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
+		<button class="primary" onclick={setWeather} disabled={!weatherPlace.trim()}>Set</button>
+		{#if weatherNow}<button onclick={clearWeather}>Turn off</button>{/if}
+	</div>
+</section>
+<section class="card plugins">
+	<div class="row"><h2>World clock</h2><span class="grow"></span><span class="badge" class:off={!cities.length}>{cities.length || 'off'}</span></div>
+	<p class="muted">Extra cities on the phone's clock.</p>
+	{#each cities as z, i (z)}
+		<div class="row">
+			<span>{cityName(z)}</span><span class="muted">{z}</span><span class="grow"></span>
+			<button disabled={i === 0} onclick={() => saveCities([...cities.slice(0, i - 1), z, cities[i - 1], ...cities.slice(i + 1)])}>↑</button>
+			<button onclick={() => saveCities(cities.filter((x) => x !== z))}>Remove</button>
+		</div>
+	{/each}
+	<div class="row">
+		<input class="txt" type="text" list="tz-list" placeholder="Add a city, e.g. Tokyo" bind:value={cityPick} onkeydown={(e) => e.key === 'Enter' && addCity()} />
+		<datalist id="tz-list">{#each zones as z (z)}<option value={z}>{cityName(z)}</option>{/each}</datalist>
+		<button class="primary" onclick={addCity} disabled={!cityPick.trim()}>Add</button>
+	</div>
+</section>
+<section class="card plugins">
+	<div class="row"><h2>PC notifications on phones</h2><span class="grow"></span>
+		<label class="inline"><input type="checkbox" checked={notifyOn} onchange={(e) => setNotify((e.currentTarget as HTMLInputElement).checked)} /> Mirror</label>
+	</div>
+	<p class="muted">Notifications from this PC also pop up on the phone and in its Notifications widget.</p>
+</section>
+<h2 class="group" id="ai">AI &amp; coding</h2>
+<section class="card plugins">
+	<div class="row"><h2>Claude Code</h2><span class="grow"></span><span class="badge">on</span></div>
 	<p class="muted">
-		Reads Claude Code's local session logs: what each session is doing, whether it waits for you, tokens used.
-		Connect Claude Code to answer its permission prompts, questions and plans on the phone; it also makes
-		"needs your permission" instant and exact. While the phone shows an ask, the terminal can't: Claude Code
-		waits for Mira first. So a new ask shows on the phone for 10 s; touch the card and it stays, with 2 minutes per
-		step: a permission prompt or a plan, and each question of a multi-question ask (and its review) from when it comes
-		up. Untouched, the terminal asks after the 10 s. When a question's time runs out, the answers already given are
-		kept and Claude asks only the rest again, in the terminal (tap Open on PC to answer at the desk sooner). With no
-		phone connected, the terminal asks right away. Connecting also adds Mira's status line (what the phone has, and its
-		countdown) to each profile that has none of its own.
-	</p>
-	<p class="muted">
-		"Both" always uses Claude Code's own question box (AskUserQuestion), never a second tool. In a terminal Mira can
-		type into (below) the box and the phone card show at once; answer either. Anywhere else the phone has it for 10 s:
-		touch the card and it stays (2 minutes per question) and your answers go straight to Claude; untouched, the box
-		shows in the terminal and the card says it's being answered there until it is. Plans work the same way;
-		permission prompts stay phone first. Update also removes Mira's old MCP server (<code>mirad mcp</code>) and its
-		<code>mcp__mira__ask</code> allow rule where 1.15–1.16 added them.
+		See what each Claude Code session is doing, and answer its questions and permission requests from the phone.
+		Install Mira into Claude Code below. A new question shows on the phone for 10 seconds: touch it to answer there,
+		or leave it and it goes to the terminal as usual.
 	</p>
 	<label class="inline">
 		AI questions go to
@@ -675,12 +683,11 @@
 	<p class="muted small">{routeLine(routeOf())} Each profile below can have its own.</p>
 	<label class="inline quota">
 		<input type="checkbox" checked={!!ints.claude_quota} onchange={(e) => saveInt('claude_quota', (e.currentTarget as HTMLInputElement).checked || null)} />
-		Show live subscription limits (5-hour and weekly %)
+		Show my Claude usage limits (5-hour and weekly)
 	</label>
 	<p class="muted small">
-		Off by default. When on, Mira reads each Claude Code login's current access token (<code>~/.claude*/.credentials.json</code>)
-		every 5 minutes and sends it only to Anthropic's usage endpoint (api.anthropic.com), the same request Claude Code's
-		<code>/usage</code> makes. It never refreshes or stores the token. Without it, the AI screen shows estimates from local logs.
+		Checks your usage with Anthropic every 5 minutes, the same way Claude Code's <code>/usage</code> does. Off: the phone
+		shows an estimate instead.
 		{#if feedStatus && ints.claude_quota}<br />{/if}
 	</p>
 	{#if hookProfiles}
@@ -718,12 +725,10 @@
 		{/if}
 	{/if}
 	{#if terms}
-		<h3>Terminals for "Both"</h3>
+		<h3>Terminals that can show both</h3>
 		<p class="muted small">
-			In kitty (with remote control), tmux or WezTerm, "Both" leaves Claude Code's own question box up and types the
-			phone's answer into it, only into the window that asked and only while that box still waits; anywhere else the
-			phone has it for 10 s, then the box shows. The status line says which ("📱 Mira · both (kitty)" or
-			"📱 Mira · phone 10 s → terminal").
+			In kitty, tmux or WezTerm, the question shows in the terminal and on the phone at the same time, and an answer on
+			the phone is typed into the terminal for you. In other terminals the phone gets it first for 10 seconds.
 		</p>
 		<table class="hook-profiles">
 			<tbody>
@@ -753,68 +758,63 @@
 		{/if}
 	{/if}
 </section>
-
 <section class="card plugins">
-	<div class="row"><h2>PC notifications on phones</h2><span class="grow"></span>
-		<label class="inline"><input type="checkbox" checked={notifyOn} onchange={(e) => setNotify((e.currentTarget as HTMLInputElement).checked)} /> Mirror</label>
-	</div>
-	<p class="muted">Desktop notifications (Linux) show as a banner on connected phones and in the Notifications tile.</p>
-</section>
-
-<section class="card plugins">
-	<div class="row"><h2>Weather</h2><span class="grow"></span><span class="badge" class:off={!weatherNow}>{weatherNow ? 'on' : 'off'}</span></div>
-	<p class="muted">Open-Meteo, free and keyless. Only the place you set is sent to it.{weatherNow ? ` Now: ${weatherNow}.` : ''}</p>
+	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
+	<p class="muted">Pull requests waiting for your review and your own open ones, and a note on the phone when their checks finish. Uses your GitHub command-line login (<code>gh</code>), or paste a token. Pick repositories to watch under <a href="/dev">Developer tools</a>.</p>
 	<div class="row">
-		<input class="txt" type="text" placeholder="City, e.g. Bengaluru" bind:value={weatherPlace} />
-		<label class="inline"><input type="checkbox" bind:checked={weatherF} /> °F</label>
-		<button class="primary" onclick={setWeather} disabled={!weatherPlace.trim()}>Set</button>
-		{#if weatherNow}<button onclick={clearWeather}>Turn off</button>{/if}
+		<input class="txt" type="password" bind:value={ghToken} placeholder="token (optional)" />
+		<button class="primary" onclick={() => saveInt('github', { repos: (ints.github as Int | undefined)?.repos ?? [], ...(ghToken.trim() ? { token: ghToken.trim() } : {}) })}>{ints.github ? 'Save' : 'Turn on'}</button>
+		{#if ints.github}<button onclick={() => saveInt('github', null)}>Turn off</button>{/if}
 	</div>
 </section>
-
+<h2 class="group" id="games">Games</h2>
 <section class="card plugins">
-	<div class="row"><h2>World clock</h2><span class="grow"></span><span class="badge" class:off={!cities.length}>{cities.length || 'off'}</span></div>
-	<p class="muted">Cities on the phones' clock. Changes from a phone show up here too.</p>
-	{#each cities as z, i (z)}
-		<div class="row">
-			<span>{cityName(z)}</span><span class="muted">{z}</span><span class="grow"></span>
-			<button disabled={i === 0} onclick={() => saveCities([...cities.slice(0, i - 1), z, cities[i - 1], ...cities.slice(i + 1)])}>↑</button>
-			<button onclick={() => saveCities(cities.filter((x) => x !== z))}>Remove</button>
-		</div>
-	{/each}
+	<div class="row"><h2>Truck telemetry (ETS2 / ATS)</h2><span class="grow"></span><span class="badge" class:off={fstat('ets2') !== 'Driving'}>{fstat('ets2') || 'add the widget'}</span></div>
+	<p class="muted">Speed, gear, fuel and the current job on the phone's “Truck telemetry” widget. It needs a small free helper program running alongside the game:</p>
+	<ol class="muted small">
+		<li>Install the <b>ets2-telemetry-server</b> (Funbit) and copy its plugin into the game's <code>bin/win_x64/plugins</code> folder (on Linux, the game must run through Proton/Wine for this plugin).</li>
+		<li>Start the server; it listens on <code>http://127.0.0.1:25555</code>. Running it on another PC on your network? Put its address below.</li>
+		<li>Start the game and add the “Truck telemetry” widget on the phone (Games).</li>
+	</ol>
 	<div class="row">
-		<input class="txt" type="text" list="tz-list" placeholder="Add a city, e.g. Tokyo" bind:value={cityPick} onkeydown={(e) => e.key === 'Enter' && addCity()} />
-		<datalist id="tz-list">{#each zones as z (z)}<option value={z}>{cityName(z)}</option>{/each}</datalist>
-		<button class="primary" onclick={addCity} disabled={!cityPick.trim()}>Add</button>
+		<input class="txt" bind:value={games.ets2_url} placeholder="http://127.0.0.1:25555/api/ets2/telemetry" />
+		<button class="primary" onclick={saveGames}>Save</button>
 	</div>
 </section>
-
+<section class="card plugins">
+	<div class="row"><h2>Minecraft server</h2><span class="grow"></span><span class="badge" class:off={!fstat('minecraft').startsWith('Online')}>{fstat('minecraft') || 'add the widget'}</span></div>
+	<p class="muted">Whether your server is up and who's online, on the phone. Enter the server's address.</p>
+	<div class="row">
+		<input class="txt" bind:value={games.minecraft} placeholder="127.0.0.1:25565" />
+		<button class="primary" onclick={saveGames}>Save</button>
+	</div>
+</section>
+<h2 class="group" id="addons">Add-ons</h2>
 <section class="card plugins">
 	<div class="row">
-		<h2>Plugins</h2>
+		<h2>Add-ons</h2>
 		<span class="grow"></span>
-		<button onclick={reload}>↻ Reload plugins</button>
+		<button onclick={reload}>↻ Reload add-ons</button>
 	</div>
 	{#if msg}<p class="ok">{msg}</p>{/if}
 	<p class="muted">
-		Sandboxed WASM plugins (Extism). Drop a folder with <code>mira-plugin.json</code> + <code>plugin.wasm</code> into
-		<code>{pluginDir}</code> and reload. Their widgets and actions appear in the control gallery. Example:
-		<code>plugins/github-repo</code> in the repo.
+		Add-ons add new widgets and buttons. Put an add-on's folder into <code>{pluginDir}</code> and press Reload. Add-ons
+		run safely walled off from your files.
 	</p>
-	{#if plugins.length === 0}<p class="muted">No plugins installed.</p>{/if}
+	{#if plugins.length === 0}<p class="muted">No add-ons installed.</p>{/if}
 	{#each plugins as p (p.status.manifest.id)}
 		{@const m = p.status.manifest}
 		<div class="plugin">
 			<div class="row">
 				<b>{m.name}</b><span class="muted">{m.version}</span>
 				<span class="grow"></span>
-				<span class="badge" class:off={!!p.status.error}>{p.status.error ? 'failed' : 'loaded'}</span>
+				<span class="badge" class:off={!!p.status.error}>{p.status.error ? 'not working' : 'on'}</span>
 			</div>
 			{#if p.status.error}<p class="error">{p.status.error}</p>{/if}
 			{#if m.description}<p class="muted">{m.description}</p>{/if}
 			<p class="muted small">
-				Network: {m.hosts.length ? m.hosts.join(', ') : 'none'} ·
-				{m.widgets.length} widget(s) · {m.actions.length} action(s)
+				Internet: {m.hosts.length ? m.hosts.join(', ') : 'none'} ·
+				{m.widgets.length} widget{m.widgets.length === 1 ? '' : 's'} · {m.actions.length} button{m.actions.length === 1 ? '' : 's'}
 			</p>
 			{#if p.values && m.settings.length}
 				{#each m.settings as st (st.key)}
@@ -826,28 +826,11 @@
 	{/each}
 </section>
 
-<div class="grid">
-	<section class="card">
-		<h2>Built in</h2>
-		{#each builtin as b (b.name)}
-			<div class="item">
-				<div><b>{b.name}</b><div class="muted">{b.how}</div></div>
-				<span class="badge" class:off={!b.on}>{b.on ? 'active' : 'unavailable'}</span>
-			</div>
-		{/each}
-	</section>
-	<section class="card" class:hidden={planned.length === 0}>
-		<h2>Coming</h2>
-		{#each planned as [name, desc, when] (name)}
-			<div class="item">
-				<div><b>{name}</b><div class="muted">{desc}</div></div>
-				<span class="badge off">{when}</span>
-			</div>
-		{/each}
-	</section>
-</div>
-
 <style>
+	.jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 22px; position: sticky; top: 0; z-index: 5; padding: 10px 0; background: linear-gradient(var(--canvas) 70%, transparent); }
+	.jump a { padding: 8px 14px; border-radius: 99px; background: var(--control); color: var(--ink); font-weight: 600; font-size: 13px; text-decoration: none; }
+	.jump a:hover { background: var(--raised); }
+	h2.group { font: 700 22px/1.2 'Inter', sans-serif; letter-spacing: -0.01em; text-transform: none; color: var(--ink); margin: 34px 0 14px; scroll-margin-top: 70px; }
 	.plugins { margin-bottom: 16px; }
 	.hidden { display: none; }
 	.quota { margin: 8px 0 2px; color: var(--text); }

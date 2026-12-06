@@ -19,12 +19,12 @@
 
 	const GROUPS: [string, Record<string, string>][] = [
 		['PC', {
-			app_focused: 'An app is focused',
-			app_unfocused: 'An app loses focus',
+			app_focused: 'An app comes to the front',
+			app_unfocused: 'An app goes to the back',
 			app_launched: 'An app starts',
 			app_closed: 'An app quits',
 			time: 'At a time of day',
-			notification: 'A desktop notification arrives'
+			notification: 'A notification pops up on the PC'
 		}],
 		['Phone', {
 			phone_connected: 'A phone connects',
@@ -39,15 +39,15 @@
 			meeting_ended: 'A meeting ends',
 			discord_voice: 'Discord voice joined/left'
 		}],
-		['Dev', {
-			task: 'A dev task changes state',
-			container: 'A container starts/stops',
-			ci: 'CI finishes on a watched repo'
+		['Developer', {
+			task: 'A project script starts or stops',
+			container: 'A container starts or stops',
+			ci: 'A GitHub check finishes'
 		}],
 		['Other', {
-			webhook: 'A webhook is received',
-			mqtt: 'An MQTT message arrives',
-			signal: 'A named signal (from an integration)'
+			webhook: 'A web link is called (webhook)',
+			mqtt: 'A smart-home message arrives (MQTT)',
+			signal: 'Another app sends Mira a signal'
 		}]
 	];
 	const DEFAULT_T: Record<string, Trigger> = {
@@ -106,7 +106,7 @@
 		const d = await fetch('/api/rules', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(clean) }).then((r) => r.json());
 		if (d.error) err = d.error;
 		else {
-			msg = 'Saved. Rules are live.';
+			msg = 'Saved. Your automations are on.';
 			dirty = false;
 		}
 	}
@@ -143,20 +143,19 @@
 </script>
 
 <div class="head">
-	<h1>Rules</h1>
+	<h1>Automations</h1>
 	<div class="row">
-		<button onclick={add}>+ New rule</button>
+		<button onclick={add}>+ New automation</button>
 		<button class="primary" disabled={!dirty} onclick={save}>Save</button>
 	</div>
 </div>
 <p class="muted">
-	When something happens, do something: switch the phone's screen, mute the mic, start a dev task, call a webhook…
-	Text actions can use <code>{'{{payload}}'}</code> (webhook body, MQTT payload…), <code>{'{{trigger}}'}</code>,
-	<code>{'{{rule}}'}</code> and <code>{'{{time}}'}</code>.
+	When something happens, Mira does something for you: for example, show the music screen on the phone when Spotify
+	opens, or mute the mic when a meeting starts.
 </p>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p style="color:var(--ok)">{msg}</p>{/if}
-{#if rules.length === 0}<p class="muted">No rules yet.</p>{/if}
+{#if rules.length === 0}<p class="muted">No automations yet.</p>{/if}
 
 {#each rules as r, ri (r.id)}
 	{@const last = lastRun(r.id)}
@@ -193,7 +192,7 @@
 				<span class="muted small">(none = every day)</span>
 			{:else if r.trigger.type === 'webhook'}
 				<input type="text" placeholder="name" bind:value={r.trigger.name} />
-				<input type="text" placeholder="secret (needed from other machines)" value={(r.trigger.secret as string) ?? ''}
+				<input type="text" placeholder="password (needed from other devices)" value={(r.trigger.secret as string) ?? ''}
 					oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).value.trim(); r.trigger.secret = v || null; dirty = true; }} />
 				<button onclick={() => newSecret(r)}>Generate</button>
 			{:else if r.trigger.type === 'notification'}
@@ -201,7 +200,7 @@
 				<input type="text" placeholder="containing (optional)" bind:value={r.trigger.contains} />
 			{:else if r.trigger.type === 'mqtt'}
 				<input type="text" placeholder="topic (+ and # allowed)" bind:value={r.trigger.topic} />
-				<input type="text" placeholder="payload equals (optional)" value={(r.trigger.payload as string) ?? ''}
+				<input type="text" placeholder="only when the message is (optional)" value={(r.trigger.payload as string) ?? ''}
 					oninput={(e) => { const v = (e.currentTarget as HTMLInputElement).value; r.trigger.payload = v === '' ? null : v; dirty = true; }} />
 			{:else if r.trigger.type === 'obs_recording' || r.trigger.type === 'obs_streaming'}
 				<select bind:value={r.trigger.on}><option value={true}>starts</option><option value={false}>stops</option></select>
@@ -237,17 +236,18 @@
 		</div>
 		{#if r.trigger.type === 'webhook'}
 			<div class="hook small">
-				<div><span class="muted">From this PC:</span> <code>{curl(r, hookUrls.local)}</code></div>
+				<div class="muted">To run it, open this link from another program or script:</div>
+				<div><span class="muted">On this PC:</span> <code>{curl(r, hookUrls.local)}</code></div>
 				{#each hookUrls.lan as u (u)}
-					<div><span class="muted">From the LAN:</span> <code>{curl(r, u)}</code>{#if !r.trigger.secret}<span class="error"> needs a secret</span>{/if}</div>
+					<div><span class="muted">From other devices at home:</span> <code>{curl(r, u)}</code>{#if !r.trigger.secret}<span class="error"> set a password first</span>{/if}</div>
 				{/each}
 			</div>
 		{:else if ['meeting_started', 'meeting_ended', 'discord_voice', 'signal'].includes(r.trigger.type)}
-			<p class="muted small">Fires when the meeting / Discord integration reports it.</p>
+			<p class="muted small">Needs Meetings or Discord set up under Apps &amp; services.</p>
 		{:else if r.trigger.type === 'app_launched' || r.trigger.type === 'app_closed'}
-			<p class="muted small">Matches the process name (Linux). Mira looks every 3 s, only while a rule like this is on.</p>
+			<p class="muted small">Type the app's name as your system knows it, e.g. firefox. Mira checks every 3 seconds.</p>
 		{:else if r.trigger.type === 'ci'}
-			<p class="muted small">Repos are picked under <a href="/dev">Dev</a>; checked while a phone is connected.</p>
+			<p class="muted small">Pick the repositories under <a href="/dev">Developer tools</a>.</p>
 		{/if}
 		<b>Then</b>
 		<div class="actions">
@@ -256,10 +256,10 @@
 			{/each}
 			<div class="row">
 				<button onclick={() => { r.actions.push({ type: 'toast', text: '' }); dirty = true; }}>+ Add action</button>
-				<button onclick={() => { r.actions.push({ type: 'http', method: 'POST', url: '', headers: { 'Content-Type': 'application/json' }, body: '{"rule":"{{rule}}","trigger":"{{trigger}}"}' }); dirty = true; }}>+ Outgoing webhook</button>
+				<button onclick={() => { r.actions.push({ type: 'http', method: 'POST', url: '', headers: { 'Content-Type': 'application/json' }, body: '{"rule":"{{rule}}","trigger":"{{trigger}}"}' }); dirty = true; }}>+ Call a web link</button>
 				{#if catalog.length}
 					<select value="" onchange={(e) => { addFromCatalog(r, (e.currentTarget as HTMLSelectElement).value); (e.currentTarget as HTMLSelectElement).value = ''; }}>
-						<option value="">+ From the gallery…</option>
+						<option value="">+ Same as a phone button…</option>
 						{#each catalog as c (c.id)}<option value={c.id}>{c.category}: {c.name}</option>{/each}
 					</select>
 				{/if}

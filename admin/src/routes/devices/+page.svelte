@@ -85,13 +85,13 @@
 	};
 </script>
 
-<h1>Devices</h1>
+<h1>Phones &amp; pairing</h1>
 {#if err}<p class="error">{err}</p>{/if}
 
 {#if info}
 	<div class="grid">
 		<section class="card">
-			<h2>Paired devices</h2>
+			<h2>Paired phones</h2>
 			{#if info.devices.length === 0}
 				<p class="muted">None yet. Open Mira on the phone and plug it in over USB, or pick this PC from its list: the phone shows a code to type here.</p>
 			{/if}
@@ -99,10 +99,10 @@
 				<div class="dev">
 					<div class="grow">
 						<input class="name" value={d.name} onchange={(e) => act(call('PUT', `/api/devices/${d.key}`, { name: (e.currentTarget as HTMLInputElement).value }))} />
-						<div class="muted small">key {dfp(d.key)} · last seen {ago(d.last_seen)}</div>
+						<div class="muted small">Last seen {ago(d.last_seen)}</div>
 					</div>
 					<span class="badge" class:off={!d.connected} title="How it is connected now">{viaText(d)}</span>
-					<button onclick={() => confirm(`Revoke ${d.name}? It is disconnected now and must pair again with a code.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Revoke</button>
+					<button onclick={() => confirm(`Remove ${d.name}? It disconnects now and has to pair again with a code to come back.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Remove</button>
 				</div>
 			{/each}
 		</section>
@@ -110,13 +110,13 @@
 		<section class="card">
 			<h2>Pair a phone</h2>
 			<p>
-				On the phone, open Mira and plug it in over USB, or pick <b>{pair ? 'this PC' : 'your PC'}</b> under
-				<b>PCs on this network</b>. The phone shows a 6-digit code; a prompt opens here to type it (also
-				<code>mirad pair 123456</code>). Nothing pairs without the code.
+				Open Mira on the phone, then plug it in with a USB cable or pick <b>{pair ? 'this PC' : 'your PC'}</b> under
+				<b>PCs on this network</b>. The phone shows a 6-digit code: type it in the box that opens here.
+				Nothing connects without that code.
 			</p>
 			<p class="muted small">
-				USB and Wi-Fi are encrypted (Noise, X25519 + ChaCha20-Poly1305); only paired devices can connect.
-				This PC's key: <code>{pair ? fp(pair.fingerprint) : `${fp(info.pc_key)}…`}</code>
+				Everything between your phones and this PC is encrypted, and only paired phones can connect.
+				This PC's ID: <code>{pair ? fp(pair.fingerprint) : `${fp(info.pc_key)}…`}</code>
 			</p>
 			{#if pair}
 				<label class="toggle">
@@ -125,25 +125,25 @@
 						checked={pair.discovery}
 						onchange={(e) => act(call('POST', '/api/pair/discovery', { on: (e.currentTarget as HTMLInputElement).checked }))}
 					/>
-					Show this PC to phones on the network
+					Let phones on this Wi-Fi find this PC
 				</label>
 				<p class="muted small">
-					Announces the name, OS and key fingerprint on the local network (mDNS), never a secret. Being found grants nothing.
+					Phones see this PC's name in their list. Finding it isn't enough to connect: they still need the code.
 				</p>
 			{/if}
 
-			<button class="link" onclick={() => (showLegacy = !showLegacy)}>Pair an older Mira app (before 1.13)…</button>
+			<button class="link" onclick={() => (showLegacy = !showLegacy)}>Pair an old version of the app…</button>
 			{#if showLegacy}
 				{#if info.pairing}
-					<p>On the older app: <b>Settings → Pair with code</b>, enter this PC's address and:</p>
+					<p>On the old app: <b>Settings → Pair with code</b>, enter this PC's address and this code:</p>
 					<div class="code">{info.pairing.code.slice(0, 3)} {info.pairing.code.slice(3)}</div>
-					<p class="muted">Expires in {info.pairing.expires_in}s · works once · 3 tries</p>
+					<p class="muted">Works once, for {info.pairing.expires_in} more seconds · 3 tries</p>
 					<p class="muted small">PC address: {info.lan_urls.map((u) => u.replace('ws://', '').replace(':7701/link', '')).join(' or ')}</p>
 					<button onclick={() => act(call('DELETE', '/api/pairing'))}>Cancel</button>
 				{:else}
 					<p class="muted small">
-						Older apps can't show a code; this PC shows one for them instead. Prefer updating the app (Overview → Update phones):
-						this older method is weaker against someone on your network during the two minutes it is open.
+						Old versions of the app can't show a code, so this PC shows one instead. Updating the app
+						(Overview → Update phones) is safer.
 					</p>
 					<button onclick={() => act(call('POST', '/api/pairing'))}>Show a code for an older app</button>
 				{/if}
@@ -152,16 +152,16 @@
 
 		<section class="card">
 			<div class="row">
-				<h2>Sleep with the PC</h2>
+				<h2>Screen sleep</h2>
 				<span class="grow"></span>
 				{#if info.presence}<span class="badge" class:off={info.presence !== 'Active'}>{presenceText[info.presence] ?? info.presence}</span>{/if}
 			</div>
 			<p class="muted">
-				Phones with <b>Settings → Display → Sleep with the PC</b> on turn their screen off while this PC is locked, its displays are off,
-				it sleeps, or nobody has touched its keyboard or mouse for a while; and back on when you're back.
+				Phones with <b>Settings → Display → Sleep with the PC</b> turned on go dark when you lock or leave this PC,
+				and light up again when you're back.
 			</p>
 			<label class="idle">
-				No input for
+				Away after
 				<select value={info.phone_sleep_idle_min ?? 10} onchange={(e) => setIdle(Number((e.currentTarget as HTMLSelectElement).value))}>
 					{#each idleChoices as m (m)}
 						<option value={m}>{m === 0 ? 'never (idle doesn’t count)' : `${m} min`}</option>

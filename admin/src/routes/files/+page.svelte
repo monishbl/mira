@@ -191,7 +191,7 @@
 					{#if chosen && !chosen.connected}{chosen.name} isn't connected: files wait here and go when it's back.
 					{:else if chosen && !chosen.ready}{chosen.name} has an older Mira app: update it to receive files.
 					{:else}Photos and videos land in the phone's gallery (Pictures/Mira, Movies/Mira), other files in Download/Mira.{/if}
-					Also: the tray's <b>Send a file to phone…</b> and <code>mirad send &lt;file&gt;…</code>.
+					You can also use <b>Send a file to phone…</b> in Mira's tray menu.
 				</p>
 				<div class="row texts">
 					<input type="text" placeholder="A text or link for the phone" bind:value={text} onkeydown={(e) => e.key === 'Enter' && sendText()} />
@@ -264,8 +264,7 @@
 				</select>
 			</label>
 			<p class="muted small">
-				Files are checked (SHA-256) before they're saved, never overwrite anything (“photo (1).jpg”), and are never run: programs and scripts only
-				open in their folder. {#if msg}<span class="ok">{msg}</span>{/if}
+				Files are checked for damage before they're saved, never replace a file you have (you get “photo (1).jpg”), and are never run on their own. {#if msg}<span class="ok">{msg}</span>{/if}
 			</p>
 		</section>
 	</div>
