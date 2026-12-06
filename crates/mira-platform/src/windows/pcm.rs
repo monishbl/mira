@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const BUFFER_100NS: i64 = 1_000_000; // 100 ms
+/// The device buffer for realtime playback (the phone mic): 30 ms.
+const LIVE_BUFFER_100NS: i64 = 300_000;
 const WAVE_FORMAT_IEEE_FLOAT: u32 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u32 = 0xFFFE;
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: ::windows::core::GUID = ::windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
@@ -371,8 +373,9 @@ pub fn capture(
 
 // ---- playback -------------------------------------------------------------------
 
-/// `live`: realtime audio (the phone mic) — keep at most ~200 ms queued and
-/// drop older audio. Otherwise (clips) the sender is paced by
+/// `live`: realtime audio (the phone mic) — a small device buffer and at
+/// most ~60 ms queued, older audio dropped: every millisecond here is delay
+/// in the call. Otherwise (clips) the sender is paced by
 /// [`crate::pcm::Playback::send`] and nothing is dropped; when the sender
 /// goes, what's queued still plays out.
 pub fn play(hint: &str, rate: u32, channels: u16, live: bool) -> Result<crate::pcm::Playback> {
@@ -391,7 +394,7 @@ pub fn play(hint: &str, rate: u32, channels: u16, live: bool) -> Result<crate::p
                 client.Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                    BUFFER_100NS,
+                    if live { LIVE_BUFFER_100NS } else { BUFFER_100NS },
                     0,
                     &fmt,
                     None,
@@ -411,7 +414,9 @@ pub fn play(hint: &str, rate: u32, channels: u16, live: bool) -> Result<crate::p
         };
         let _ = ready_tx.send(Ok(n));
         let block = channels as usize * 2;
-        let max_queue = rate as usize / 5 * block; // 200 ms
+        // Live: ~60 ms (three phone packets) absorbs USB/Wi-Fi jitter;
+        // clips: 200 ms between refills.
+        let max_queue = if live { rate as usize * 60 / 1000 * block } else { rate as usize / 5 * block };
         let mut queue: VecDeque<u8> = VecDeque::new();
         let mut ended: Option<Instant> = None;
         loop {
