@@ -226,6 +226,12 @@
 			{:else}
 				<p class="muted">No temperature or fan sensors.</p>
 			{/if}
+			{#if r.machine.os === 'windows' && !r.sensors.temps.some((t) => t.id.startsWith('hwinfo:'))}
+				<p class="muted small">
+					For temperatures and fans on Windows, install the free <b>HWiNFO</b>, open its Settings, turn on
+					<b>Shared Memory Support</b> and leave it running (it can start minimized with Windows).
+				</p>
+			{/if}
 		</section>
 	</div>
 {:else if !err}

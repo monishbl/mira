@@ -21,7 +21,7 @@ export type PathInfo = { kind: string; up: boolean; active: boolean; rtt_ms: num
 export type Status = {
 	version: string; host: string; os: string; config_path: string;
 	features: Record<string, boolean>;
-	sessions: { id: string; active: string | null; paths: PathInfo[]; unacked: number }[];
+	sessions: { id: string; name?: string | null; active: string | null; paths: PathInfo[]; unacked: number }[];
 	phone_battery?: PhoneBattery[];
 };
 export type PhoneBattery = { device: string; level: number; charging: boolean; connected: boolean; at: number };

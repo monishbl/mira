@@ -17,9 +17,8 @@
 //! data (the same signal as PC stats: `WatchStats`). Otherwise they sleep
 //! on a wake-up: an idle daemon does nothing here.
 //!
-//! Windows-only sources (HWiNFO shared memory, Logitech G Hub, PowerToys)
-//! aren't read: they have no Linux counterpart, and G Hub / PowerToys have
-//! no public battery API.
+//! Logitech G Hub and PowerToys aren't read: they have no public battery
+//! API. (HWiNFO's sensors are: see `mira_platform::hwinfo`.)
 
 use crate::config::{Config, MeetingCmd};
 use crate::hub::Hub;

@@ -16,6 +16,7 @@ pub mod pcm;
 pub mod peripherals;
 pub mod power;
 pub mod presence;
+pub mod hwinfo;
 pub mod sensors;
 pub mod stats;
 pub mod vcam;

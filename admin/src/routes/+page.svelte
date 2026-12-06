@@ -112,7 +112,7 @@
 			{/if}
 			{#each status.sessions as s, si (s.id)}
 				<div class="device">
-					<b>Phone{status.sessions.length > 1 ? ` ${si + 1}` : ''}</b>
+					<b>{s.name || `Phone${status.sessions.length > 1 ? ` ${si + 1}` : ''}`}</b>
 					<div class="row">
 						{#each s.paths as p (p.kind)}
 							<span class="badge" class:off={!p.active}>

@@ -237,11 +237,22 @@ async fn index() -> Html<&'static str> {
 }
 
 async fn status(State(st): St) -> Json<serde_json::Value> {
+    // Each session's phone: the paired device it belongs to, by name.
+    let mut names = std::collections::HashMap::new();
+    for d in st.hub.security.devices() {
+        for s in st.hub.security.sessions_of(&d.key) {
+            if let Ok(Ok(stats)) = tokio::time::timeout(std::time::Duration::from_millis(50), s.stats()).await {
+                names.insert(stats.session_id.to_string(), d.name.clone());
+            }
+        }
+    }
     let mut sessions = Vec::new();
     for s in st.server.sessions() {
         if let Ok(stats) = s.stats().await {
+            let id = stats.session_id.to_string();
             sessions.push(json!({
-                "id": stats.session_id.to_string(),
+                "name": names.get(&id),
+                "id": id,
                 "active": stats.active.map(|k| k.to_string()),
                 "paths": stats.paths.iter().map(|p| json!({
                     "kind": p.kind.to_string(),

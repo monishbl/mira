@@ -157,6 +157,14 @@ impl Sampler {
         {
             self.last_power = crate::sensors::windows::power();
             s.battery = crate::sensors::combined_battery(&self.last_power, &[]);
+            // HWiNFO running with shared memory on: its temperatures and fans
+            // (Windows has no sensor API of its own).
+            if let Some((temps, fans)) = crate::hwinfo::read() {
+                if !temps.is_empty() {
+                    s.temps = temps;
+                }
+                s.fans = fans;
+            }
         }
         self.last_gpus = self.gpus.read();
         s.gpu = crate::gpu::primary(&self.last_gpus);

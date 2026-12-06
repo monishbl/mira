@@ -153,6 +153,28 @@
 	}
 	const NEW_ACTION: Action = { type: 'hotkey', keys: '' };
 
+	// ---- Smart Stack members -----------------------------------------------------------
+	// A stack holds widget kinds (not buttons), shown one at a time at the tile's size.
+	const NOT_IN_STACK = ['Button', 'Toggle', 'Slider', 'Stack', 'Panel', 'Touchpad'];
+	const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+	const stackable = $derived(
+		catalog.filter((c, i) => !NOT_IN_STACK.includes(kindName(c.tile.kind)) && catalog.findIndex((d) => same(d.tile.kind, c.tile.kind)) === i)
+	);
+	const memberName = (k: unknown) => catalog.find((c) => same(c.tile.kind, k))?.name ?? kindLabel(kindName(k as TileCfg['kind']));
+	const stackItems = () => ((draft?.kind as { Stack?: { items: unknown[] } }).Stack?.items ?? []);
+	function moveMember(i: number, by: number) {
+		const items = stackItems();
+		const j = i + by;
+		if (j < 0 || j >= items.length) return;
+		[items[i], items[j]] = [items[j], items[i]];
+	}
+	let addMember = $state('');
+	function addToStack() {
+		const c = catalog.find((c) => c.id === addMember);
+		if (c) stackItems().push(structuredClone($state.snapshot(c.tile.kind)));
+		addMember = '';
+	}
+
 	// ---- screens & import/export ---------------------------------------------------------
 	let appsText = $state('');
 	$effect(() => {
@@ -302,6 +324,26 @@
 						</select>
 					</label>
 				{/if}
+				{#if kindName(draft.kind) === 'Stack'}
+					<div class="act">
+						<b>Widgets in this stack</b>
+						<p class="muted small">Swipe up and down between them on the phone. With Auto-rotate on (phone Settings → Widgets), it turns by itself to what matters: an AI question, a meeting, a failing check or the music.</p>
+						{#each stackItems() as m, i (i)}
+							<div class="row member">
+								<span class="grow">{memberName(m)}</span>
+								<button aria-label="Move up" disabled={i === 0} onclick={() => moveMember(i, -1)}>↑</button>
+								<button aria-label="Move down" disabled={i === stackItems().length - 1} onclick={() => moveMember(i, 1)}>↓</button>
+								<button disabled={stackItems().length <= 1} onclick={() => stackItems().splice(i, 1)}>Remove</button>
+							</div>
+						{/each}
+						<div class="row">
+							<select bind:value={addMember} onchange={addToStack}>
+								<option value="">+ Add a widget…</option>
+								{#each stackable as c (c.id)}<option value={c.id}>{c.name} ({c.category})</option>{/each}
+							</select>
+						</div>
+					</div>
+				{/if}
 				{#if draft.kind === 'Button' || draft.kind === 'Toggle'}
 					{#each [['on_press', draft.kind === 'Toggle' && !draft.bind ? 'When turned on' : 'On press'], ['on_release', 'On release (hold actions, push-to-talk)'], ...(draft.kind === 'Toggle' && !draft.bind ? [['off_press', 'When turned off']] : [])] as [key, title] (key)}
 						{@const k = key as 'on_press' | 'on_release' | 'off_press'}
@@ -391,6 +433,7 @@
 {/if}
 
 <style>
+	.member { padding: 4px 0; border-bottom: 1px solid var(--hairline); }
 	.head { display: flex; align-items: center; justify-content: space-between; }
 	.head h1 { margin: 0; }
 	.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

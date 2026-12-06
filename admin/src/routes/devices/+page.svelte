@@ -23,6 +23,12 @@
 	type PairState = { fingerprint: string; discovery: boolean; device_fingerprints: Record<string, string> };
 
 	let info = $state<Info | null>(null);
+	// This PC's Tailscale address (100.64.0.0/10), if Mira found one at start.
+	const tailnet = $derived(
+		info?.lan_urls
+			.map((u) => u.replace(/^wss?:\/\//, '').replace(/:\d+\/link$/, ''))
+			.find((h) => { const o = h.split('.').map(Number); return o.length === 4 && o[0] === 100 && o[1] >= 64 && o[1] < 128; }) ?? null
+	);
 	let pair = $state<PairState | null>(null);
 	let err = $state('');
 	let showLegacy = $state(false);
@@ -170,10 +176,36 @@
 			</label>
 			{#if sleepMsg}<p class="muted small">{sleepMsg}</p>{/if}
 		</section>
+
+		<section class="card">
+			<div class="row">
+				<h2>Away from home</h2>
+				<span class="grow"></span>
+				<span class="badge" class:off={!tailnet}>{tailnet ? 'Tailscale ready' : 'not set up'}</span>
+			</div>
+			<p class="muted">
+				With <b>Tailscale</b> (free) on this PC and the phone, the phone can reach this PC from anywhere: only through
+				your own private Tailscale network, never the open internet.
+			</p>
+			{#if tailnet}
+				<p class="small">This PC's Tailscale address: <code>{tailnet}</code></p>
+				<ol class="muted small steps">
+					<li>On the phone: <b>Settings → Connection → Remote over Tailscale</b>.</li>
+					<li>Plug the phone in with USB once, so it learns this address.</li>
+				</ol>
+			{:else}
+				<ol class="muted small steps">
+					<li>Install Tailscale on this PC and on the phone, and sign both into the same account.</li>
+					<li>Restart Mira on this PC (tray menu → Quit Mira, then open it again) so it finds its Tailscale address.</li>
+				</ol>
+			{/if}
+		</section>
 	</div>
 {/if}
 
 <style>
+	.steps { margin: 8px 0 0; padding-left: 18px; }
+	.steps li { margin: 3px 0; }
 	.dev { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 	.dev:last-child { border-bottom: 0; }
 	.grow { flex: 1 1 180px; min-width: 0; }
