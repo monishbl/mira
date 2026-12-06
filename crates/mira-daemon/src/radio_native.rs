@@ -203,6 +203,21 @@ mod tests {
         assert!(got > 44_100, "under a second of audio");
     }
 
+    /// Plays a live station for a few seconds (needs a sound output and
+    /// the internet; Windows only).
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn plays_a_live_station() {
+        let http = crate::net::Net::new(reqwest::Client::builder()).unwrap();
+        let p = play(&http, "https://stream.live.vc.bbcmedia.co.uk/bbc_world_service").unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        assert_eq!(p.ended(), None, "stopped early: {:?}", p.done.lock().unwrap());
+        p.stop();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert_eq!(p.ended(), Some(true));
+    }
+
     #[test]
     fn playlists_name_their_stream() {
         assert_eq!(first_stream("[playlist]\nNumberOfEntries=1\nFile1=http://a.example/live\n").as_deref(), Some("http://a.example/live"));
