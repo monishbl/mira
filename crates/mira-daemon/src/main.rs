@@ -352,16 +352,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     feeds::streams::spawn(hub.clone());
     apps::spawn(hub.clone());
     templates::spawn(hub.clone());
-    {
-        // Check for updates now and every 6 hours.
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            loop {
-                hub.check_update().await;
-                tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
-            }
-        });
-    }
+    update::spawn_auto(hub.clone());
     {
         let radio = hub.radio.clone();
         tokio::spawn(async move {

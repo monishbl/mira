@@ -11,7 +11,14 @@
 //! ```
 //!
 //! Updating downloads the asset for this OS, checks its SHA-256, swaps the
-//! binary in place and restarts. Phones update over USB with `adb install`.
+//! binary in place and restarts. On Windows the asset is the Setup
+//! (`windows-x86_64-setup`), run as a silent upgrade: Mira lives in Program
+//! Files there, which it can't write itself. Phones are offered the new app
+//! (they ask before installing) or update over USB with `adb install`.
+//!
+//! Without an `update_url` the manifest is the latest GitHub release's
+//! ([DEFAULT_URL]); with `auto_update` on (the default) new releases are
+//! installed by themselves.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -37,6 +44,27 @@ pub struct Manifest {
 }
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Where releases come from unless Admin sets another manifest: the latest
+/// GitHub release's `latest.json`.
+pub const DEFAULT_URL: &str = "https://github.com/monishbl/mira/releases/latest/download/latest.json";
+
+/// How often to look for a new release.
+pub const EVERY: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
+
+/// This build's asset in a release: the Setup on Windows, the binary
+/// elsewhere.
+pub fn asset_key() -> String {
+    if cfg!(windows) { format!("{}-setup", platform()) } else { platform() }
+}
+
+/// What [apply_self] did.
+pub enum Applied {
+    /// The binary was replaced: restart into it.
+    Restart(PathBuf),
+    /// The Setup is running; it stops this Mira and starts the new one.
+    Installer,
+}
 
 /// This build's asset key, e.g. "linux-x86_64".
 pub fn platform() -> String {
@@ -138,14 +166,15 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Replaces the running binary with the verified download. Returns the
-/// path of the new binary.
-pub async fn apply_self(http: &crate::net::Net, m: &Manifest) -> Result<PathBuf> {
-    let a = m
-        .assets
-        .get(&platform())
-        .ok_or_else(|| anyhow!("no build for {} in this release", platform()))?;
+/// Installs the release: replaces the running binary with the verified
+/// download, or (Windows) runs the verified Setup.
+pub async fn apply_self(http: &crate::net::Net, m: &Manifest, dir: &Path) -> Result<Applied> {
+    let key = asset_key();
+    let a = m.assets.get(&key).ok_or_else(|| anyhow!("no build for {key} in this release"))?;
     let bytes = download_verified(http, a).await?;
+    if cfg!(windows) {
+        return run_setup(&bytes, &m.version, dir).map(|()| Applied::Installer);
+    }
     let exe = std::env::current_exe()?;
     let new = exe.with_extension("new");
     std::fs::write(&new, &bytes)?;
@@ -163,7 +192,89 @@ pub async fn apply_self(http: &crate::net::Net, m: &Manifest) -> Result<PathBuf>
         return Err(e.into());
     }
     info!(version = %m.version, "updated mirad; restarting");
-    Ok(exe)
+    Ok(Applied::Restart(exe))
+}
+
+/// Saves the Setup in Mira's folder and starts it as a silent upgrade
+/// (Windows asks for admin rights once; the Setup stops this Mira and
+/// starts the new one). Through PowerShell's Start-Process -Verb RunAs:
+/// a plain spawn can't raise a UAC prompt.
+fn run_setup(bytes: &[u8], version: &str, dir: &Path) -> Result<()> {
+    let exe = dir.join(format!("Mira-Setup-{version}.exe"));
+    std::fs::write(&exe, bytes)?;
+    let path = exe.display().to_string().replace('\'', "''");
+    let cmd = format!(
+        "Start-Process -FilePath '{path}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs"
+    );
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
+        .spawn()
+        .context("starting the Setup")?;
+    info!(version, "running the Mira Setup to update");
+    Ok(())
+}
+
+/// Offers the release's phone app to connected phones (and those that
+/// connect later); each phone asks its user before installing. Phones
+/// already on this version ignore it.
+pub async fn offer_phones(hub: &crate::hub::Hub, m: &Manifest) -> Result<()> {
+    let a = m.android.as_ref().ok_or_else(|| anyhow!("this release has no Android app"))?;
+    if hub.apk.borrow().as_ref().is_some_and(|x| x.sha256.eq_ignore_ascii_case(a.sha256.trim())) {
+        return Ok(());
+    }
+    let bytes = download_verified(&hub.http, a).await?;
+    hub.apk.send_replace(Some(std::sync::Arc::new(Apk {
+        version: m.version.clone(),
+        sha256: a.sha256.trim().to_ascii_lowercase(),
+        bytes,
+    })));
+    info!(version = %m.version, "phone app offered to phones");
+    Ok(())
+}
+
+/// Looks for a release now and every few hours. With auto-update on, a
+/// newer one is installed (the PC restarts into it); once the PC is on the
+/// release, its phone app is offered to the phones.
+pub fn spawn_auto(hub: std::sync::Arc<crate::hub::Hub>) {
+    tokio::spawn(async move {
+        // Let the network come up after sign-in.
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        loop {
+            if let Err(e) = auto_once(&hub).await {
+                tracing::debug!("update check: {e:#}");
+            }
+            tokio::time::sleep(EVERY).await;
+        }
+    });
+}
+
+async fn auto_once(hub: &std::sync::Arc<crate::hub::Hub>) -> Result<()> {
+    if let Some(e) = hub.check_update().await {
+        bail!(e);
+    }
+    let auto = hub.config.borrow().auto_update;
+    if !auto {
+        return Ok(());
+    }
+    let pending = hub.update.borrow().clone();
+    match pending {
+        Some(m) => {
+            let dir = hub.config_path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+            match apply_self(&hub.http, &m, &dir).await? {
+                Applied::Restart(exe) => restart(&exe),
+                Applied::Installer => {}
+            }
+        }
+        None => {
+            // Up to date: hand the phones this release's app.
+            let url = hub.update_url();
+            let m = check(&hub.http, &url).await?;
+            if m.version.trim_start_matches('v') == VERSION && m.android.is_some() {
+                offer_phones(hub, &m).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Restarts into the new binary. Under Mira's own systemd unit
@@ -270,6 +381,15 @@ mod tests {
         assert!(!plain_http_ok("http://127.0.0.1.evil.example/x"));
         assert!(!plain_http_ok("http://localhost@evil.example/x"));
         assert!(!plain_http_ok("https://example.com/x"));
+    }
+
+    #[test]
+    fn release_asset_and_source() {
+        let k = asset_key();
+        assert_eq!(k.ends_with("-setup"), cfg!(windows));
+        assert!(DEFAULT_URL.starts_with("https://github.com/") && DEFAULT_URL.ends_with("/latest.json"));
+        // A tagged release's assets keep their absolute links.
+        assert_eq!(resolve(DEFAULT_URL, "https://x.example/a"), "https://x.example/a");
     }
 
     #[test]

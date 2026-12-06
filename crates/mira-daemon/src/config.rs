@@ -20,6 +20,11 @@ pub struct Config {
     /// Where to look for updates (latest.json over https:// or file://).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_url: Option<String>,
+    /// Install new releases by itself (checked every few hours): the PC
+    /// updates and restarts, phones get the new app offered. On unless
+    /// turned off in Admin.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub auto_update: bool,
     /// Automations: when a trigger fires, run actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
@@ -724,6 +729,7 @@ impl Config {
                         notes: default_notes(),
                         rules: vec![],
                         update_url: None,
+                        auto_update: true,
                         discovery: true,
                         files: FilesCfg::default(),
                     };

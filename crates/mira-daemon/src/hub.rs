@@ -376,9 +376,14 @@ impl Hub {
         });
     }
 
-    /// Checks the update manifest (if configured). Returns an error message.
+    /// The release manifest: Admin's, or the latest GitHub release.
+    pub fn update_url(&self) -> String {
+        self.config.borrow().update_url.clone().unwrap_or_else(|| crate::update::DEFAULT_URL.to_string())
+    }
+
+    /// Checks the update manifest. Returns an error message.
     pub async fn check_update(&self) -> Option<String> {
-        let url = self.config.borrow().update_url.clone()?;
+        let url = self.update_url();
         match crate::update::check(&self.http, &url).await {
             Ok(m) => {
                 let newer = crate::update::newer(&m.version, crate::update::VERSION);

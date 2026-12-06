@@ -1840,6 +1840,8 @@ async fn update_status(State(st): St) -> Json<serde_json::Value> {
         "version": crate::update::VERSION,
         "platform": crate::update::platform(),
         "url": st.hub.config.borrow().update_url,
+        "default_url": crate::update::DEFAULT_URL,
+        "auto": st.hub.config.borrow().auto_update,
         "available": *st.hub.update.borrow(),
     }))
 }
@@ -1847,11 +1849,17 @@ async fn update_status(State(st): St) -> Json<serde_json::Value> {
 #[derive(serde::Deserialize)]
 struct UrlReq {
     url: Option<String>,
+    /// Install new releases by themselves; left as is when missing.
+    #[serde(default)]
+    auto: Option<bool>,
 }
 
 async fn set_update_url(State(st): St, Json(r): Json<UrlReq>) -> Response {
     let mut cfg = (**st.hub.config.borrow()).clone();
     cfg.update_url = r.url.filter(|u| !u.trim().is_empty());
+    if let Some(a) = r.auto {
+        cfg.auto_update = a;
+    }
     if let Err(e) = st.hub.replace_config(cfg) {
         return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
@@ -1870,8 +1878,9 @@ async fn update_apply(State(st): St) -> Response {
     let Some(m) = st.hub.update.borrow().clone() else {
         return err(StatusCode::BAD_REQUEST, "no update available");
     };
-    match crate::update::apply_self(&st.hub.http, &m).await {
-        Ok(exe) => {
+    let dir = st.hub.config_path.parent().map(std::path::Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    match crate::update::apply_self(&st.hub.http, &m, &dir).await {
+        Ok(crate::update::Applied::Restart(exe)) => {
             // Answer first, then restart.
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1879,16 +1888,16 @@ async fn update_apply(State(st): St) -> Response {
             });
             Json(json!({ "ok": true, "version": m.version })).into_response()
         }
+        Ok(crate::update::Applied::Installer) => {
+            Json(json!({ "ok": true, "version": m.version, "installer": true })).into_response()
+        }
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }
 
 /// Installs the release's Android app on phones connected over USB.
 async fn update_phones(State(st): St) -> Response {
-    let url = st.hub.config.borrow().update_url.clone();
-    let Some(url) = url else {
-        return err(StatusCode::BAD_REQUEST, "set an update URL first");
-    };
+    let url = st.hub.update_url();
     let m = match crate::update::check(&st.hub.http, &url).await {
         Ok(m) => m,
         Err(e) => return err(StatusCode::BAD_GATEWAY, format!("{e:#}")),

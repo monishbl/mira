@@ -25,7 +25,7 @@
 		v == null ? '–' : `${Math.floor(v / 60000)}:${String(Math.floor(v / 1000) % 60).padStart(2, '0')}`;
 
 	// Updates
-	type Upd = { version: string; platform: string; url: string | null; available: { version: string; notes: string } | null };
+	type Upd = { version: string; platform: string; url: string | null; default_url: string; auto: boolean; available: { version: string; notes: string } | null };
 	let upd = $state<Upd | null>(null);
 	let updUrl = $state('');
 	let updMsg = $state('');
@@ -90,17 +90,22 @@
 						<button class="primary" onclick={() => updCall('/api/update/apply')}>Update this PC</button>
 						<button onclick={() => updCall('/api/update/phones')}>Update phones</button>
 					</div>
-				{:else if upd.url}
+				{:else}
 					<p class="muted">Up to date.</p>
 				{/if}
+				<label class="row" style="margin-top:8px">
+					<input type="checkbox" checked={upd.auto} onchange={(e) => updCall('/api/update', 'PUT', { url: upd!.url, auto: e.currentTarget.checked })} />
+					<span>Update by itself <span class="muted small">(this PC restarts into the new version; phones get it offered)</span></span>
+				</label>
 				<details class="adv">
 					<summary>Where updates come from</summary>
+					<p class="muted small">{upd.url ? 'Your own update file.' : 'Mira\'s releases on GitHub.'}</p>
 					<div class="row" style="margin-top:8px">
-						<input class="txt" placeholder="Link to the update file" bind:value={updUrl} />
-						<button onclick={() => updCall('/api/update', 'PUT', { url: updUrl })}>{upd.url ? 'Check' : 'Set'}</button>
+						<input class="txt" placeholder="Link to an update file (empty: GitHub)" bind:value={updUrl} />
+						<button onclick={() => updCall('/api/update', 'PUT', { url: updUrl })}>Save</button>
 					</div>
 				</details>
-				{#if upd.url && !upd.available}<button style="margin-top:8px" onclick={() => updCall('/api/update', 'PUT', { url: upd!.url })}>Check now</button>{/if}
+				{#if !upd.available}<button style="margin-top:8px" onclick={() => updCall('/api/update/check')}>Check now</button>{/if}
 				{#if updMsg}<p class="muted small">{updMsg}</p>{/if}
 			{/if}
 		</section>
