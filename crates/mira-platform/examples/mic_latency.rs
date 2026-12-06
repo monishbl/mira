@@ -10,14 +10,19 @@ fn main() {
         .expect("no such microphone");
     println!("listening on {name}");
     let mut quiet = 0usize;
-    let (mut loudest, mut chunks) = (0u16, 0usize);
+    let (mut loudest, mut chunks, mut gaps) = (0u16, 0usize, 0usize);
     let _c = mira_platform::pcm::capture_input(Some(&id), 48000, 1, move |b| {
         let peak = b.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap_or(0);
         loudest = loudest.max(peak);
         chunks += 1;
+        // With a steady tone (`mic on`): quiet chunks are dropouts.
+        if peak < 2000 {
+            gaps += 1;
+        }
         if chunks % 50 == 0 {
-            println!("level {loudest} ({} bytes/chunk)", b.len());
+            println!("level {loudest} gaps {gaps}/50 ({} bytes/chunk)", b.len());
             loudest = 0;
+            gaps = 0;
         }
         if peak > 4000 {
             if quiet > 10 {
