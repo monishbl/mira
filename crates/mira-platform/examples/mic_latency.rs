@@ -30,5 +30,30 @@ fn main() {
         }
     })
     .expect("capture");
+    // SELF=1: play the clicks here too, straight into CABLE Input (the
+    // same player mirad uses), to time the PC side alone.
+    if std::env::var("SELF").is_ok() {
+        let play = mira_platform::pcm::play_to("CABLE Input", 48000, 1).expect("play");
+        println!("playing into {}", play.device);
+        let start = std::time::Instant::now();
+        for n in 1u64.. {
+            if start.elapsed().as_secs() > 20 {
+                break;
+            }
+            let loud = n % 50 == 0;
+            if loud {
+                let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+                println!("click sent {ms}");
+            }
+            let mut pkt = Vec::with_capacity(1920);
+            for i in 0..960 {
+                let v = if loud { ((i as f32 * 0.0577).sin() * 16000.0) as i16 } else { 0 };
+                pkt.extend_from_slice(&v.to_le_bytes());
+            }
+            play.push(pkt);
+            std::thread::sleep(std::time::Duration::from_millis(20).saturating_sub(std::time::Duration::from_micros(0)));
+        }
+        return;
+    }
     std::thread::sleep(std::time::Duration::from_secs(u64::from(std::env::var("SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30u32))));
 }
