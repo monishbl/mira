@@ -10,8 +10,15 @@ fn main() {
         .expect("no such microphone");
     println!("listening on {name}");
     let mut quiet = 0usize;
+    let (mut loudest, mut chunks) = (0u16, 0usize);
     let _c = mira_platform::pcm::capture_input(Some(&id), 48000, 1, move |b| {
         let peak = b.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap_or(0);
+        loudest = loudest.max(peak);
+        chunks += 1;
+        if chunks % 50 == 0 {
+            println!("level {loudest} ({} bytes/chunk)", b.len());
+            loudest = 0;
+        }
         if peak > 4000 {
             if quiet > 10 {
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
