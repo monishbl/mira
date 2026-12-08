@@ -198,7 +198,7 @@
 	// Discord: the app id is saved in the config, the secret goes to the
 	// PC's secrets file (the status never returns it).
 	type DiscordStatus = {
-		configured: boolean; client_id: string; redirect_uri: string; has_secret: boolean; signed_in: boolean;
+		configured: boolean; builtin?: boolean; client_id: string; redirect_uri: string; has_secret: boolean; signed_in: boolean;
 		keys: { mute: string; deafen: string; ptt: string; leave: string };
 		link: 'off' | 'not_running' | 'authorizing' | 'declined' | 'connected' | 'failed'; error: string | null;
 		user: string; mute: boolean; deaf: boolean; vesktop: boolean; channel: string | null; members: number;
@@ -434,6 +434,11 @@
 		<span class="badge" class:off={discord?.link !== 'connected'}>{discordBadge}</span>
 	</div>
 	<p class="muted">Mute, deafen, push to talk, leave call and a voice widget (channel, members, who's speaking) are on the phone under Discord. Set up a free Discord app below once so Mira can show whether you're muted and who's talking.</p>
+	{#if discord?.builtin && !discord?.client_id}
+		<p class="small">Mira has its own Discord app: with Discord open, press <b>Connect</b> and click <b>Authorize</b> in Discord. That's all.</p>
+	{/if}
+	<details class="small" open={!discord?.builtin}>
+	<summary>{discord?.builtin ? 'Use your own Discord app instead' : 'Set up a Discord app'}</summary>
 	<ol class="small steps">
 		<li>Open <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">discord.com/developers/applications</a> → <b>New Application</b>, name it “Mira”.</li>
 		<li><b>OAuth2</b> → <b>Redirects</b> → add <code>{dForm.redirect_uri || 'http://localhost'}</code> → Save Changes.</li>
@@ -441,6 +446,7 @@
 		<li><b>App Testers</b>: add your own Discord account and accept the invite. Discord only lets testers use voice control in apps it hasn't reviewed.</li>
 		<li>Paste both below and Save. With Discord open, it asks once to <b>Authorize</b> Mira. Click Authorize. After that Mira signs in silently.</li>
 	</ol>
+	</details>
 	{#if discord?.link === 'connected'}
 		<p class="small">Signed in as <b>{discord.user}</b> · {discord.mute ? 'muted' : 'mic on'}{discord.deaf ? ' · deafened' : ''} · {discord.channel ? `in ${discord.channel} (${discord.members})` : 'not in a voice channel'}</p>
 	{:else if discord?.link === 'failed' && discord.error}

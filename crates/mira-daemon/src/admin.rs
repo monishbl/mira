@@ -1696,7 +1696,9 @@ async fn discord_status(State(st): St) -> Json<serde_json::Value> {
         Link::Failed(e) => ("failed", Some(e.clone())),
     };
     Json(json!({
-        "configured": cfg.as_ref().is_some_and(|c| !c.client_id.is_empty()),
+        "configured": cfg.as_ref().is_some_and(|c| !c.client_id.is_empty()) || !crate::discord::MIRA_APP_ID.is_empty(),
+        // Mira's own app is built in: nothing to set up, just Connect.
+        "builtin": !crate::discord::MIRA_APP_ID.is_empty(),
         "client_id": cfg.as_ref().map(|c| c.client_id.clone()).unwrap_or_default(),
         "redirect_uri": cfg.as_ref().map(|c| c.redirect_uri.clone()).unwrap_or_else(crate::config::discord_redirect),
         "keys": cfg.map(|c| c.keys).unwrap_or_default(),

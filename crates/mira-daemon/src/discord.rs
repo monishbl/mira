@@ -28,6 +28,20 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info};
 
 pub const SCOPES: &[&str] = &["rpc", "rpc.voice.read", "rpc.voice.write", "identify"];
+
+/// Mira's own Discord application (a "Public Client": no secret needed),
+/// used when the admin panel names no app of its own. Empty: none yet.
+/// Until Discord approves it for voice control, only its owner and the
+/// testers listed on it can authorize it.
+pub const MIRA_APP_ID: &str = "";
+
+/// The app to use: the user's own (admin panel), else Mira's.
+fn app_id(cfg: &crate::config::DiscordCfg) -> &str {
+    match cfg.client_id.trim() {
+        "" => MIRA_APP_ID,
+        id => id,
+    }
+}
 const TOKEN_URL: &str = "https://discord.com/api/oauth2/token";
 /// Frames bigger than this aren't Discord (guild payloads stay far below).
 const MAX_FRAME: usize = 16 << 20;
@@ -390,7 +404,11 @@ struct HttpOAuth {
 impl OAuth for HttpOAuth {
     fn token(&self, grant: Grant) -> BoxFuture<'_, Result<Token>> {
         Box::pin(async move {
-            let mut form = vec![("client_id", self.client_id.as_str()), ("client_secret", self.secret.as_str())];
+            let mut form = vec![("client_id", self.client_id.as_str())];
+            // A public client (Mira's own app) has no secret to send.
+            if !self.secret.is_empty() {
+                form.push(("client_secret", self.secret.as_str()));
+            }
             let (code, refresh);
             match &grant {
                 Grant::Code(c) => {
@@ -873,7 +891,9 @@ impl Discord {
                 let cfg = cfg_rx.borrow_and_update().integrations.discord.clone().unwrap_or_default();
                 let vesktop = vesktop_present();
                 let secret = self.secrets.get().client_secret;
-                let link = if cfg.client_id.trim().is_empty() {
+                let id = app_id(&cfg).to_string();
+                let redirect = if cfg.redirect_uri.trim().is_empty() { crate::config::discord_redirect() } else { cfg.redirect_uri.clone() };
+                let link = if id.is_empty() {
                     Link::Off
                 } else {
                     match connect_ipc().await {
@@ -883,13 +903,13 @@ impl Discord {
                             *self.tx.lock().unwrap() = Some(tx);
                             let oauth = HttpOAuth {
                                 http: hub.http.clone(),
-                                client_id: cfg.client_id.trim().to_string(),
+                                client_id: id.clone(),
                                 secret,
-                                redirect: cfg.redirect_uri.clone(),
+                                redirect,
                             };
                             let prompt = self.may_prompt.load(Ordering::Relaxed);
                             let res = tokio::select! {
-                                r = session(io, cfg.client_id.trim(), &oauth, &self.secrets, prompt, &self.state, &mut rx) => r,
+                                r = session(io, &id, &oauth, &self.secrets, prompt, &self.state, &mut rx) => r,
                                 // New settings: reconnect with them.
                                 _ = async { while cfg_rx.changed().await.is_ok() {
                                     if cfg_rx.borrow().integrations.discord.clone().unwrap_or_default() != cfg { return; }
