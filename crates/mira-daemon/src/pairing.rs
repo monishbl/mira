@@ -54,7 +54,7 @@ pub async fn admit(
     peer: Peer,
 ) -> Option<Peer> {
     match peer {
-        Peer::Device(_) | Peer::Paired(_) => Some(peer),
+        Peer::Device(_) => Some(peer),
         Peer::Unverified { key, sas } => pair(sec, session, events, key, sas).await.then_some(Peer::Device(key)),
         Peer::Local => {
             legacy(sec, apk, session, events).await;
@@ -66,7 +66,14 @@ pub async fn admit(
 /// The pending-pairing phase of a session. True once the PC's user typed
 /// the right code (the device is trusted now).
 async fn pair(sec: &Security, session: &SessionHandle, events: &mut Events, key: [u8; 32], sas: u32) -> bool {
-    let (path, addr) = sec.source_of(&key);
+    // Unknown source (dropped from the list, or never noted): refuse
+    // rather than guess, so the PC's prompt never mislabels where it is.
+    let Some((path, addr)) = sec.source_of(&key) else {
+        warn!("pairing request with no known source refused");
+        send(session, ServerMsg::PairResult { ok: false, reason: "Couldn't tell where this phone connected from. Try again.".into() }).await;
+        close_soon(session).await;
+        return false;
+    };
     let (id, mut outcome) = match sec.request_pairing(key, sas, &path, &addr) {
         Ok(x) => x,
         Err(reason) => {
@@ -590,7 +597,11 @@ mod tests {
 
     #[tokio::test]
     async fn three_wrong_codes_end_the_session() {
-        let mut r = rig("wrong", |_| Peer::Unverified { key: PHONE, sas: 1 }).await;
+        let mut r = rig("wrong", |s| {
+            s.note_source(PHONE, "usb", "USB");
+            Peer::Unverified { key: PHONE, sas: 1 }
+        })
+        .await;
         assert!(matches!(heard(&mut r, 2000).await, Some(ServerMsg::PairPending { .. })));
         for _ in 0..3 {
             let _ = r.sec.confirm_pairing(None, "999999");
@@ -602,9 +613,23 @@ mod tests {
 
     #[tokio::test]
     async fn the_phone_can_cancel() {
-        let mut r = rig("cancel", |_| Peer::Unverified { key: PHONE, sas: 1 }).await;
+        let mut r = rig("cancel", |s| {
+            s.note_source(PHONE, "usb", "USB");
+            Peer::Unverified { key: PHONE, sas: 1 }
+        })
+        .await;
         assert!(matches!(heard(&mut r, 2000).await, Some(ServerMsg::PairPending { .. })));
         say(&r, ClientMsg::PairCancel).await;
+        assert!(matches!(heard(&mut r, 2000).await, Some(ServerMsg::PairResult { ok: false, .. })));
+        assert_eq!((&mut r.admitted).await.unwrap(), None);
+        assert!(r.sec.pair_requests().is_empty());
+    }
+
+    /// A pairing request whose source wasn't noted is refused, not
+    /// shown as "USB".
+    #[tokio::test]
+    async fn unknown_source_is_refused() {
+        let mut r = rig("nosource", |_| Peer::Unverified { key: PHONE, sas: 1 }).await;
         assert!(matches!(heard(&mut r, 2000).await, Some(ServerMsg::PairResult { ok: false, .. })));
         assert_eq!((&mut r.admitted).await.unwrap(), None);
         assert!(r.sec.pair_requests().is_empty());
@@ -646,6 +671,7 @@ mod tests {
     async fn a_phone_that_forgot_the_pc_pairs_again() {
         let mut r = rig("forgot", |s| {
             s.trust(&PHONE, "Pixel");
+            s.note_source(PHONE, "usb", "USB");
             Peer::Unverified { key: PHONE, sas: 5 }
         })
         .await;

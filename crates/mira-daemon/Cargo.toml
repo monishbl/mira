@@ -29,6 +29,9 @@ chrono-tz = "0.10"
 base64 = "0.22"
 tokio-tungstenite.workspace = true
 axum.workspace = true
+# The device port's accept loop (header timeout): same versions axum uses.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

@@ -2953,6 +2953,8 @@ dependencies = [
  "directories",
  "extism",
  "futures",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "ksni",
  "libc",

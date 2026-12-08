@@ -54,8 +54,9 @@ unlocked PC.
 - Session resume tokens are random 128-bit, compared in constant time, and
   only accepted inside an authenticated path.
 - `/hooks/{name}` on this port always counts as "from the LAN": only rules
-  whose webhook trigger has a secret fire, and the secret (header
-  `X-Mira-Secret` or `?secret=`) is compared in constant time.
+  whose webhook trigger has a secret of 16+ characters fire, the secret
+  (header `X-Mira-Secret` only, not the URL) is compared in constant time,
+  and 10 wrong guesses a minute from one address get 429.
 
 ### Admin API `127.0.0.1:7700`
 
@@ -209,7 +210,7 @@ Every path starts with `M1` + a mode byte + the first Noise message.
 |---|---|---|---|
 | Known (1) | `IK_25519_ChaChaPoly_BLAKE2s` | a phone that paired with this PC | `Peer::Device(key)` if the key is in `devices.json`; else the PC answers a plain `0xFF` ("unknown device", forging it only makes a phone offer to pair) and closes |
 | Sas (3) | `XX_25519_ChaChaPoly_BLAKE2s` + commit/reveal | anything unknown: a new phone, a phone that lost the PC's key, a PC whose key changed, USB to another PC | always `Peer::Unverified { key, sas }` |
-| Pair (2, legacy) | `XXpsk3`, psk = SHA-256 of a PC-shown code | apps before 1.13, only while the admin panel has "pair an older app" open | `Peer::Paired(key)` (trusted) |
+| Pair (2, legacy) | `XXpsk3`, psk = SHA-256 of a PC-shown code | refused (apps before 1.13 update over USB) | none |
 | Plain (0, legacy) | none, loopback only | apps before 1.13 over USB | `Peer::Local`: update-only (below) |
 
 **The code (SAS).** In Sas mode the phone (initiator) puts
@@ -301,8 +302,8 @@ two codes with probability 10^-6 per attempt.
   that no longer trusts anything. Such a session gets a Welcome, a toast
   asking to update, and the APK update if the PC offers one (so it can
   update over the cable), nothing else. Over Wi-Fi an old app that was
-  paired keeps working; one that wasn't can pair only with the legacy
-  PC-shown code (Admin → Devices → *Pair an older Mira app*), or update.
+  paired keeps working; one that wasn't has to update first (the legacy
+  PC-shown code is gone: see finding 16).
 - `RegisterDevice` is refused from every session.
 
 ### Tests
@@ -340,7 +341,7 @@ Accepted.
 | 12 | Low | `rules.rs` | Webhook secrets: already constant-time; no rate limit on `:7701/hooks`. | Accepted: use long random secrets. |
 | 14 | High | `mira-proto` | **Stack overflow from nested edits.** `LayoutEdit::Batch`/`Join` nest without limit and postcard has no recursion limit: one small message (~2 bytes per level) could crash `mirad`. | Fixed: depth limit 4 while decoding; pending sessions drop messages over 4 KiB; test. |
 | 15 | Medium | `main.rs` | **Handshake flood / huge messages on `:7701`.** Unlimited concurrent Noise handshakes and the WebSocket default 64 MiB message size. | Fixed: 64 handshakes at once (else 503), 128 KiB WebSocket messages. |
-| 16 | Medium | `secure.rs` (legacy) | **XXpsk3 with a 6-digit code is not a PAKE.** An active attacker posing as the PC to the phone can brute-force the code offline from message 3 and pair itself while the window is open. | Mitigated: new apps never use it; it opens only when the PC's user asks (labelled weaker), 2 min, 3 tries. Remove once old apps are gone. |
+| 16 | Medium | `secure.rs` (legacy) | **XXpsk3 with a 6-digit code is not a PAKE.** An active attacker posing as the PC to the phone can brute-force the code offline from message 3 and pair itself while the window is open. | Fixed: the PC refuses mode 2; old apps update over USB (plain loopback gets only the update). |
 | 17 | Low | `mira-link/server.rs` | Session resume checked only the token, not which device key the new path authenticated. | Fixed: same key required; test. |
 | 18 | Low | `main.rs` | `--admin` on a non-loopback address exposed the API to the LAN. | Fixed: refused at start. |
 | 13 | Info | platform | Shell-outs reviewed (Hyprland/Sway/X11/KDE/GNOME/macOS window and workspace ops, pactl, amixer, ddcutil, PowerShell constants, dev tasks): phone input is validated or passed as argv; config-defined commands are the user's. | No change. |

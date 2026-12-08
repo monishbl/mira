@@ -16,6 +16,7 @@ mod discovery;
 mod extras;
 mod files;
 mod dev;
+mod devport;
 mod feeds;
 mod hardware;
 mod hook;
@@ -51,7 +52,6 @@ use axum::Router;
 use axum::extract::{State, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::routing::get;
-use axum::serve::ListenerExt;
 use clap::Parser;
 use hub::Hub;
 use mira_link::{LinkConfig, Server};
@@ -446,10 +446,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         .with_state(state.clone());
     let device_listener = bind_retry(device_addr)
         .await
-        .with_context(|| format!("binding device port {device_addr}"))?
-        .tap_io(|tcp| {
-            let _ = tcp.set_nodelay(true);
-        });
+        .with_context(|| format!("binding device port {device_addr}"))?;
     info!(%device_addr, "device link listening");
 
     let admin_app = admin::router(state.clone(), args.admin);
@@ -460,14 +457,9 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
 
     let serve = async {
         tokio::try_join!(
-            async {
-                // Connect info tells loopback (USB/adb) from network peers.
-                axum::serve(
-                    device_listener,
-                    device_app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .await
-            },
+            // With a header timeout and connection caps; connect info tells
+            // loopback (USB/adb) from network peers.
+            devport::serve(device_listener, device_app),
             async { axum::serve(admin_listener, admin_app).await },
         )
     };
@@ -512,6 +504,7 @@ async fn stop_signal() {
 async fn link(
     ws: WebSocketUpgrade,
     axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<SocketAddr>,
+    axum::Extension(slot): axum::Extension<Arc<devport::Slot>>,
     headers: axum::http::HeaderMap,
     State(st): State<Arc<AppState>>,
 ) -> axum::response::Response {
@@ -528,45 +521,37 @@ async fn link(
     ws.max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
         .on_upgrade(move |socket| async move {
+        // The WebSocket counts against the port's connection caps.
+        let _slot = slot;
         let queue = LinkConfig::default().path_queue;
         let io = mira_link::ws_axum::path(socket, queue);
         let sec = st.hub.security.clone();
-        let sec2 = sec.clone();
         let policy = mira_link::secure::ServerPolicy {
             identity: sec.identity.clone(),
             local: remote.ip().is_loopback(),
             trusted: Arc::new(move |k| sec.is_trusted(k)),
-            pairing_code: Arc::new(move || sec2.pairing_attempt()),
         };
-        let secured = mira_link::secure::server(io, &policy, queue).await;
-        drop(permit); // the handshake is done (or failed)
-        let (path, peer) = match secured {
+        let (path, peer) = match mira_link::secure::server(io, &policy, queue).await {
             Ok(x) => x,
             Err(e) => {
                 warn!(%remote, %e, "connection refused");
                 return;
             }
         };
-        match peer {
-            // Legacy: the PC's user opened "pair an older app" and typed
-            // its code there.
-            mira_link::secure::Peer::Paired(k) => {
-                st.hub.security.trust(&k, "New device");
-                st.hub.security.paired();
-            }
-            // Unknown key: the session will wait for the code (see
-            // pairing::admit); note where it came from for the prompt.
-            mira_link::secure::Peer::Unverified { key, .. } => {
-                let (path, addr) = if remote.ip().is_loopback() {
-                    ("usb", "USB".to_string())
-                } else {
-                    ("wifi", remote.ip().to_string())
-                };
-                st.hub.security.note_source(key, path, &addr);
-            }
-            _ => {}
+        // Unknown key: the session will wait for the code (see
+        // pairing::admit); note where it came from for the prompt.
+        if let mira_link::secure::Peer::Unverified { key, .. } = peer {
+            let (path, addr) = if remote.ip().is_loopback() {
+                ("usb", "USB".to_string())
+            } else {
+                ("wifi", remote.ip().to_string())
+            };
+            st.hub.security.note_source(key, path, &addr);
         }
-        if let Err(e) = st.server.accept(path, peer).await {
+        // The permit covers the wait for Hello too.
+        let accepted = st.server.accept(path, peer).await;
+        drop(permit);
+        if let Err(e) = accepted {
             warn!(%e, "path handshake failed");
         }
     })

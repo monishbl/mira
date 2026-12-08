@@ -7,9 +7,9 @@
 //!   [pending request](Security::request_pairing) with no capabilities
 //!   until the PC's user types the code (admin panel, tray, `mirad pair`).
 //!   Three wrong codes reject it, it expires after two minutes, and each
-//!   source may open only a few requests a minute.
-//! * Legacy: apps before 1.13 pair with a code the admin panel shows
-//!   (Noise XXpsk3), only while the PC's user has that window open.
+//!   source may open only a few requests a minute and keep two waiting.
+//! * Apps before 1.13 (code shown by the PC, Noise XXpsk3) can't pair any
+//!   more; over USB they are offered the update (see `pairing::legacy`).
 
 use anyhow::{Context, Result};
 use mira_link::SessionHandle;
@@ -21,16 +21,18 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
-const PAIR_TTL: Duration = Duration::from_secs(120);
-const PAIR_ATTEMPTS: u32 = 3;
 /// A pending request (phone shows the code) lives this long.
 pub const REQUEST_TTL: Duration = Duration::from_secs(120);
 /// Wrong codes typed for one request before it is rejected.
 pub const REQUEST_TRIES: u32 = 3;
 /// New requests per source (an IP address, or USB) per minute.
 const REQUESTS_PER_MINUTE: usize = 3;
+/// Requests waiting at once from one source.
+const MAX_PENDING_PER_SOURCE: usize = 2;
 /// Requests waiting at once (all sources).
-const MAX_PENDING: usize = 4;
+const MAX_PENDING: usize = 8;
+/// Unverified keys whose source is remembered (oldest dropped first).
+const MAX_SOURCES: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Device {
@@ -69,12 +71,6 @@ fn drop_uncoded(dir: &Path, devices: Vec<Device>) -> Vec<Device> {
 struct IdentityFile {
     private: String,
     public: String,
-}
-
-struct Pairing {
-    code: String,
-    expires: Instant,
-    attempts: u32,
 }
 
 /// How a pending pairing ended.
@@ -156,7 +152,6 @@ pub struct Security {
     pub identity: Identity,
     dir: PathBuf,
     devices: Mutex<Vec<Device>>,
-    pairing: Mutex<Option<Pairing>>,
     pending: Mutex<Vec<Pending>>,
     /// When each source last opened requests (rate limit).
     recent: Mutex<HashMap<String, Vec<Instant>>>,
@@ -164,8 +159,8 @@ pub struct Security {
     /// Bumped when the pending list changes (admin panel, tray).
     pub pending_changed: tokio::sync::watch::Sender<u64>,
     /// Where each unverified key's path came from ("usb"/"wifi", address),
-    /// noted by the link handler for the pairing request.
-    sources: Mutex<HashMap<Key, (String, String)>>,
+    /// noted by the link handler for the pairing request, and when.
+    sources: Mutex<HashMap<Key, (String, String, Instant)>>,
     /// Live sessions per device key, so revoking cuts them off.
     sessions: Mutex<HashMap<Key, Vec<SessionHandle>>>,
 }
@@ -237,7 +232,6 @@ impl Security {
             identity,
             dir: dir.to_path_buf(),
             devices: Mutex::new(devices),
-            pairing: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
             recent: Mutex::new(HashMap::new()),
             next_id: std::sync::atomic::AtomicU64::new(1),
@@ -377,24 +371,30 @@ impl Security {
     /// Remembers where an unverified key connected from.
     pub fn note_source(&self, key: Key, path: &str, addr: &str) {
         let mut m = self.sources.lock().unwrap();
-        if m.len() > 64 {
-            m.clear();
+        if m.len() >= MAX_SOURCES && !m.contains_key(&key) {
+            // Full: forget the oldest, not everyone.
+            if let Some(old) = m.iter().min_by_key(|(_, v)| v.2).map(|(k, _)| *k) {
+                m.remove(&old);
+            }
         }
-        m.insert(key, (path.to_string(), addr.to_string()));
+        m.insert(key, (path.to_string(), addr.to_string(), Instant::now()));
     }
 
-    pub fn source_of(&self, key: &Key) -> (String, String) {
+    /// Where `key` connected from ("usb"/"wifi", address), once. None if it
+    /// wasn't noted (or was dropped): the caller refuses the request rather
+    /// than guess.
+    pub fn source_of(&self, key: &Key) -> Option<(String, String)> {
         self.sources
             .lock()
             .unwrap()
             .remove(key)
-            .unwrap_or_else(|| ("usb".into(), "USB".into()))
+            .map(|(path, addr, _)| (path, addr))
     }
 
     /// An unknown device (key `key`, code `sas` from its handshake) asks to
     /// pair. Returns the request id and a watch that ends with the outcome.
     /// Refused when its source opened too many requests in the last minute
-    /// or too many are waiting.
+    /// or has too many waiting, or too many are waiting in all.
     pub fn request_pairing(
         &self,
         key: Key,
@@ -425,6 +425,9 @@ impl Security {
             }
             !same
         });
+        if p.iter().filter(|x| x.addr == addr).count() >= MAX_PENDING_PER_SOURCE {
+            return Err("Too many pairing requests from here. Finish or cancel one first.".into());
+        }
         if p.len() >= MAX_PENDING {
             return Err("Too many phones are waiting to pair. Try again later.".into());
         }
@@ -542,58 +545,6 @@ impl Security {
         removed
     }
 
-    // ---- legacy pairing codes (shown by the PC, typed on an old app) -------------
-
-    /// Opens a pairing window and returns the code.
-    pub fn start_pairing(&self) -> (String, u64) {
-        let code = format!("{:06}", rand_u32() % 1_000_000);
-        *self.pairing.lock().unwrap() = Some(Pairing {
-            code: code.clone(),
-            expires: Instant::now() + PAIR_TTL,
-            attempts: 0,
-        });
-        (code, PAIR_TTL.as_secs())
-    }
-
-    pub fn stop_pairing(&self) {
-        *self.pairing.lock().unwrap() = None;
-    }
-
-    /// The code for one pairing attempt, if the window is open. Each call
-    /// counts as an attempt; the window closes after a few.
-    pub fn pairing_attempt(&self) -> Option<String> {
-        let mut p = self.pairing.lock().unwrap();
-        let open = p
-            .as_mut()
-            .filter(|x| Instant::now() < x.expires && x.attempts < PAIR_ATTEMPTS)?;
-        open.attempts += 1;
-        Some(open.code.clone())
-    }
-
-    /// Successful pairing: close the window.
-    pub fn paired(&self) {
-        self.stop_pairing();
-    }
-
-    pub fn pairing_status(&self) -> Option<(String, u64)> {
-        let p = self.pairing.lock().unwrap();
-        p.as_ref()
-            .filter(|x| Instant::now() < x.expires && x.attempts < PAIR_ATTEMPTS)
-            .map(|x| {
-                (
-                    x.code.clone(),
-                    x.expires
-                        .saturating_duration_since(Instant::now())
-                        .as_secs(),
-                )
-            })
-    }
-}
-
-fn rand_u32() -> u32 {
-    // OS randomness via a fresh key pair; avoids another dependency.
-    let id = Identity::generate();
-    u32::from_le_bytes(id.private[..4].try_into().unwrap())
 }
 
 #[cfg(test)]
@@ -679,16 +630,22 @@ mod tests {
         let dir = temp("req-rate");
         let s = Security::load(&dir).unwrap();
         let mut keep = vec![];
-        for _ in 0..REQUESTS_PER_MINUTE {
-            keep.push(s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.5").unwrap());
+        let one = |addr: &str| s.request_pairing(Identity::generate().public, 1, "wifi", addr);
+        // Two may wait per source.
+        for _ in 0..MAX_PENDING_PER_SOURCE {
+            keep.push(one("10.0.0.5").unwrap());
         }
-        assert!(
-            s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.5").is_err(),
-            "per source"
-        );
+        assert!(one("10.0.0.5").is_err(), "waiting per source");
+        // A third attempt that minute is refused even once one is done.
+        let (id, _) = keep.pop().unwrap();
+        s.reject_pairing(id, "test");
+        assert!(one("10.0.0.5").is_err(), "per minute");
         // Other sources still may, up to the cap on waiting requests.
-        keep.push(s.request_pairing(Identity::generate().public, 1, "wifi", "10.0.0.6").unwrap());
-        assert_eq!(s.pair_requests().len(), MAX_PENDING);
+        let mut i = 0;
+        while s.pair_requests().len() < MAX_PENDING {
+            keep.push(one(&format!("10.0.1.{}", i / 2)).unwrap());
+            i += 1;
+        }
         assert!(s.request_pairing(Identity::generate().public, 1, "usb", "USB").is_err(), "cap");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -710,22 +667,6 @@ mod tests {
         assert!(!ct_eq(b"12345", b"123456"));
     }
 
-    #[test]
-    fn pairing_code_limits_attempts() {
-        let dir = std::env::temp_dir().join(format!("mira-pair-{}", std::process::id()));
-        let s = Security::load(&dir).unwrap();
-        assert!(s.pairing_attempt().is_none());
-        let (code, _) = s.start_pairing();
-        assert_eq!(code.len(), 6);
-        for _ in 0..PAIR_ATTEMPTS {
-            assert_eq!(s.pairing_attempt().as_deref(), Some(code.as_str()));
-        }
-        assert!(
-            s.pairing_attempt().is_none(),
-            "window closes after too many attempts"
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
 
 #[cfg(test)]
