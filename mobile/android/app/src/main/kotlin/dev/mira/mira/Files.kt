@@ -33,7 +33,9 @@ import java.io.File
  *   Android 7–9: the app's own Download/Mira folder.
  * - publish {uri, name, mime, from}: verified, so visible now (gallery),
  *   and a notification with Open / Share. discard {uri}: drop it.
- * - open / share {uri, mime}: from the app's transfer list.
+ * - open / share {uri}: from the app's transfer list, with the type the
+ *   phone has for the file (MediaStore), never the PC's. App packages and
+ *   files without a type have no Open.
  */
 class Files(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mira/files")
@@ -62,8 +64,8 @@ class Files(private val activity: Activity, messenger: BinaryMessenger) {
                         discard(call.argument<String>("uri") ?: "")
                         result.success(null)
                     }
-                    "open" -> result.success(open(call.argument<String>("uri") ?: "", call.argument<String>("mime") ?: "", share = false))
-                    "share" -> result.success(open(call.argument<String>("uri") ?: "", call.argument<String>("mime") ?: "", share = true))
+                    "open" -> result.success(open(call.argument<String>("uri") ?: "", share = false))
+                    "share" -> result.success(open(call.argument<String>("uri") ?: "", share = true))
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -189,24 +191,52 @@ class Files(private val activity: Activity, messenger: BinaryMessenger) {
         }
     }
 
-    /** Opening an app package would offer to install it: never from here. */
-    private fun opens(mime: String, uri: Uri): Boolean =
-        mime != "application/vnd.android.package-archive" && !(uri.lastPathSegment ?: "").endsWith(".apk", ignoreCase = true)
+    /** The type the phone itself has for a received file (MediaStore), never the PC's say. */
+    private fun typeOf(uri: Uri): String = try {
+        activity.contentResolver.getType(uri)
+    } catch (_: Exception) {
+        null
+    } ?: ""
 
-    private fun viewIntent(uri: Uri, mime: String) =
-        Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime.ifEmpty { "*/*" }).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    /** The file's name as MediaStore keeps it. */
+    private fun nameOf(uri: Uri): String = try {
+        activity.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    } ?: ""
 
-    private fun shareIntent(uri: Uri, mime: String) = Intent.createChooser(
-        Intent(Intent.ACTION_SEND).setType(mime.ifEmpty { "*/*" }).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+    private val packageNames = listOf(".apk", ".apks", ".xapk", ".apkm", ".aab")
+
+    /**
+     * The type to open a received file with, or null: no Open at all. An app
+     * package would offer to install it, so never from here; a file without
+     * a definite type isn't opened either (a wildcard could reach anything).
+     */
+    private fun openType(uri: Uri): String? {
+        val type = typeOf(uri).lowercase()
+        if (type.isEmpty() || '*' in type || type == "application/vnd.android.package-archive") return null
+        val names = listOf(nameOf(uri), uri.lastPathSegment ?: "").map { it.lowercase() }
+        if (names.any { n -> packageNames.any { n.endsWith(it) } }) return null
+        return type
+    }
+
+    private fun viewIntent(uri: Uri, type: String) =
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    private fun shareIntent(uri: Uri) = Intent.createChooser(
+        Intent(Intent.ACTION_SEND).setType(typeOf(uri).ifEmpty { "application/octet-stream" }).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
         null,
     )
 
-    private fun open(uriText: String, mime: String, share: Boolean): Boolean {
+    /** The phone's own type decides; what the app passes as the type isn't used. */
+    private fun open(uriText: String, share: Boolean): Boolean {
         val uri = Uri.parse(uriText)
         if (uri.scheme != "content") return false // Android 7–9 files can't be handed to other apps
-        if (!share && !opens(mime, uri)) return false
+        val intent = if (share) shareIntent(uri) else viewIntent(uri, openType(uri) ?: return false)
         return try {
-            activity.startActivity(if (share) shareIntent(uri, mime) else viewIntent(uri, mime))
+            activity.startActivity(intent)
             true
         } catch (_: Exception) {
             false
@@ -218,9 +248,10 @@ class Files(private val activity: Activity, messenger: BinaryMessenger) {
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(NotificationChannel("files", "Files from the PC", NotificationManager.IMPORTANCE_DEFAULT))
         }
+        val type = if (uri.scheme == "content") typeOf(uri) else mime
         val what = when {
-            mime.startsWith("image/") -> "Photo"
-            mime.startsWith("video/") -> "Video"
+            type.startsWith("image/") -> "Photo"
+            type.startsWith("video/") -> "Video"
             else -> "File"
         }
         val id = (uri.toString().hashCode() and 0x7fffffff)
@@ -232,12 +263,12 @@ class Files(private val activity: Activity, messenger: BinaryMessenger) {
             .setContentText(name)
             .setAutoCancel(true)
         if (uri.scheme == "content") {
-            if (opens(mime, uri)) {
-                val view = PendingIntent.getActivity(activity, id, viewIntent(uri, mime), flags)
+            openType(uri)?.let { t ->
+                val view = PendingIntent.getActivity(activity, id, viewIntent(uri, t), flags)
                 b.setContentIntent(view)
                 b.addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Open", view).build())
             }
-            val share = PendingIntent.getActivity(activity, id + 1, shareIntent(uri, mime), flags)
+            val share = PendingIntent.getActivity(activity, id + 1, shareIntent(uri), flags)
             b.addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Share", share).build())
         }
         try {
