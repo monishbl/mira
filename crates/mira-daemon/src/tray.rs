@@ -61,26 +61,10 @@ impl TrayInfo {
     }
 }
 
-/// 32x32 rounded square with the Mira gradient, as RGBA.
+/// Mira's icon, 32×32 RGBA (made by scripts/make-icons.sh).
 #[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 fn icon_rgba() -> Vec<u8> {
-    const N: i32 = 32;
-    let (a, b) = ([0x5b, 0x5b, 0xd6], [0xc0, 0x84, 0xfc]);
-    let mut px = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let t = (x + y) as f32 / (2 * N - 2) as f32;
-            // Rounded corners, radius 8.
-            let (cx, cy) = (x.clamp(8, N - 9), y.clamp(8, N - 9));
-            let d = (((x - cx).pow(2) + (y - cy).pow(2)) as f32).sqrt();
-            let alpha = (8.5 - d).clamp(0.0, 1.0);
-            for i in 0..3 {
-                px.push((a[i] as f32 + (b[i] as f32 - a[i] as f32) * t) as u8);
-            }
-            px.push((alpha * 255.0) as u8);
-        }
-    }
-    px
+    include_bytes!("tray-32.rgba").to_vec()
 }
 
 pub fn spawn(info: TrayInfo) {

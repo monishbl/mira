@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mira: your phone, a control deck for your PC</title>
+<meta name="description" content="Mira turns your phone into a control deck for your PC: buttons, macros, audio, now playing, phone mic and camera, Claude Code answers. Free, open source, runs on your own network.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta property="og:title" content="Mira">
+<meta property="og:description" content="Your phone, a control deck for your PC. Free and open source.">
+<meta property="og:image" content="https://mira.monishbl.in/icon-512.png">
+<meta name="theme-color" content="#eef1f6">
+<style>
+  :root {
+    --bg: #f6f7fa; --card: #fff; --ink: #14161c; --muted: #5d6270; --line: #e4e7ee;
+    --blue: #3d63ff; --blue-ink: #1f3fd6; --pale: #eef1f6;
+    --r: 22px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased; }
+  a { color: var(--blue-ink); }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+
+  nav { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 20px; letter-spacing: -.01em; color: var(--ink); text-decoration: none; }
+  .brand img { width: 32px; height: 32px; }
+  nav .links { display: flex; gap: 26px; font-size: 15px; }
+  nav .links a { color: var(--muted); text-decoration: none; }
+  nav .links a:hover { color: var(--ink); }
+
+  .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 48px; align-items: center; padding: 56px 0 72px; }
+  h1 { font-size: 58px; line-height: 1.04; letter-spacing: -.035em; margin: 0 0 20px; }
+  .lede { font-size: 20px; color: var(--muted); margin: 0 0 30px; max-width: 34em; }
+  .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 14px; font-weight: 600; font-size: 16px; text-decoration: none; border: 0; cursor: pointer; }
+  .btn.primary { background: var(--blue); color: #fff; }
+  .btn.primary:hover { background: #2f55f0; }
+  .btn.ghost { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+  .small { font-size: 14px; color: var(--muted); }
+  .hero-art { display: grid; place-items: center; }
+  .hero-art img { width: min(340px, 80%); filter: drop-shadow(0 30px 50px rgba(61, 99, 255, .18)); }
+
+  section { padding: 64px 0; }
+  h2 { font-size: 36px; letter-spacing: -.025em; margin: 0 0 10px; }
+  .sub { color: var(--muted); margin: 0 0 34px; max-width: 40em; }
+
+  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .f { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 24px 24px 22px; }
+  .f h3 { margin: 12px 0 6px; font-size: 18px; letter-spacing: -.01em; }
+  .f p { margin: 0; color: var(--muted); font-size: 15.5px; }
+  .f svg { width: 28px; height: 28px; fill: var(--blue); }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; counter-reset: s; }
+  .step { padding: 0 6px; }
+  .step::before { counter-increment: s; content: counter(s); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: var(--pale); color: var(--blue-ink); font-weight: 700; margin-bottom: 14px; }
+  .step h3 { margin: 0 0 6px; font-size: 18px; }
+  .step p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+  .downloads { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .d { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 24px; display: flex; flex-direction: column; }
+  .d.here { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(61, 99, 255, .12); }
+  .d h3 { margin: 0 0 2px; font-size: 20px; display: flex; align-items: center; gap: 10px; }
+  .d h3 svg { width: 22px; height: 22px; fill: var(--ink); }
+  .d .req { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+  .d ul { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 8px; }
+  .d li a { display: flex; justify-content: space-between; gap: 10px; padding: 11px 14px; border-radius: 12px; background: var(--pale); color: var(--ink); text-decoration: none; font-size: 15px; font-weight: 550; }
+  .d li a:hover { background: #e3e8f3; }
+  .d li a.main { background: var(--blue); color: #fff; }
+  .d li a.main:hover { background: #2f55f0; }
+  .d li a span { font-weight: 400; opacity: .7; }
+  .d .note { margin-top: auto; color: var(--muted); font-size: 13.5px; }
+  .d.soon { background: transparent; border-style: dashed; }
+
+  .trust { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 40px; }
+  .trust div { padding: 4px 0; }
+  .trust b { display: block; margin-bottom: 2px; }
+  .trust p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+  details { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px 20px; margin-bottom: 10px; }
+  summary { font-weight: 600; cursor: pointer; }
+  details p { color: var(--muted); margin: 10px 0 2px; font-size: 15.5px; }
+  code { font: 14px ui-monospace, "JetBrains Mono", monospace; background: var(--pale); padding: 2px 6px; border-radius: 6px; }
+
+  footer { border-top: 1px solid var(--line); padding: 30px 0 50px; color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+  footer a { color: var(--muted); }
+
+  @media (max-width: 860px) {
+    .hero { grid-template-columns: 1fr; padding-top: 24px; }
+    .hero-art { order: -1; } .hero-art img { width: 180px; }
+    h1 { font-size: 42px; }
+    .features, .steps, .downloads, .trust { grid-template-columns: 1fr; }
+    nav .links { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="#"><img src="icon.svg" alt="">Mira</a>
+    <div class="links"><a href="#features">Features</a><a href="#how">How it works</a><a href="#download">Download</a><a href="https://github.com/monishbl/mira">GitHub</a></div>
+  </nav>
+
+  <div class="hero">
+    <div>
+      <h1>Your phone, a control deck for your PC.</h1>
+      <p class="lede">Buttons, macros, volume and per-app audio, now playing, your phone's mic and camera, and answers for Claude Code, all from the phone on your desk. Free, open source, and nothing leaves your own network.</p>
+      <div class="cta">
+        <a class="btn primary" id="cta" href="#download">Download Mira</a>
+        <a class="btn ghost" href="#how">How it works</a>
+      </div>
+      <p class="small" id="ver">&nbsp;</p>
+    </div>
+    <div class="hero-art"><img src="icon.svg" alt="Mira icon"></div>
+  </div>
+</div>
+
+<section id="features" style="background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap">
+    <h2>Everything on one screen</h2>
+    <p class="sub">Lay out your own screens of buttons, sliders and widgets in the admin panel on your PC; they appear on the phone at once.</p>
+    <div class="features">
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v5h-8zM3 13h5v8H3zm7 0h11v8H10z"/></svg><h3>Buttons and macros</h3><p>Shortcuts, typed text, launching apps and sites, window layouts and multi-step macros, one tap each.</p></div>
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg><h3>Sound</h3><p>Master and per-app volume, output switching, a soundboard that plays into calls, and one emergency mute.</p></div>
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 6-6.9h-2z"/></svg><h3>Phone mic and camera</h3><p>Use the phone as your PC's microphone or webcam in Discord, Zoom or OBS, and play the PC's sound on the phone.</p></div>
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 13.5v-9l6 4.5-6 4.5z"/></svg><h3>Now playing</h3><p>Cover art and controls for whatever is playing (Spotify, YouTube Music, Cider, any media player), plus internet radio.</p></div>
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM8 11H6V9h2v2zm5 0h-2V9h2v2zm5 0h-2V9h2v2z"/></svg><h3>Claude Code on the phone</h3><p>See what your AI agents are doing, and allow, deny or answer their questions from the phone.</p></div>
+      <div class="f"><svg viewBox="0 0 24 24"><path d="M10.6 3.6 12 2.2l9.8 9.8-1.4 1.4-1-1V20a2 2 0 0 1-2 2h-3v-6h-4v6H5.6a2 2 0 0 1-2-2v-7.6l-1 1-1.4-1.4 9.4-9.4zM12 5.4l-6.4 6.4V20h2.8v-6h7.2v6h2.8v-8.2L12 5.4z"/></svg><h3>Your apps and home</h3><p>Discord mute and deafen, OBS scenes, Home Assistant, Twitch and GitHub, webhooks, timers, weather and checklists.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>How it works</h2>
+    <p class="sub">Mira runs on your PC and talks to your phone directly, over the USB cable or your Wi-Fi. No account, no cloud.</p>
+    <div class="steps">
+      <div class="step"><h3>Install Mira on your PC</h3><p>Run the Windows Setup or the Linux build. Mira sits in the tray; its admin panel opens from there.</p></div>
+      <div class="step"><h3>Install the app on your phone</h3><p>Download the Android app below. After that, the PC keeps the phone app up to date with one tap.</p></div>
+      <div class="step"><h3>Plug in and pair</h3><p>Connect the phone by USB (no developer mode needed) and tap Pair, or pick your PC on the same Wi-Fi. Then design your screens.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="download" style="background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
+  <div class="wrap">
+    <h2>Download</h2>
+    <p class="sub" id="dlsub">The latest release, straight from GitHub. Mira updates itself after that.</p>
+    <div class="downloads">
+      <div class="d" data-os="windows">
+        <h3><svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zm8.5-1.1L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>Windows</h3>
+        <p class="req">Windows 10 or 11, 64-bit</p>
+        <ul>
+          <li><a class="main" data-asset="^Mira-Setup-.*-x64\.exe$" href="https://github.com/monishbl/mira/releases/latest">Setup <span>.exe · recommended</span></a></li>
+          <li><a data-asset="^Mira-.*-x64\.msi$" href="https://github.com/monishbl/mira/releases/latest">Installer for IT <span>.msi</span></a></li>
+          <li><a data-asset="^mira-windows-.*-x64\.zip$" href="https://github.com/monishbl/mira/releases/latest">Zip <span>.zip</span></a></li>
+        </ul>
+        <p class="note">Windows may say "Windows protected your PC" because the installer isn't code-signed yet: click <b>More info → Run anyway</b>. The phone camera needs Windows 11.</p>
+      </div>
+      <div class="d" data-os="linux">
+        <h3><svg viewBox="0 0 24 24"><path d="M12 2c-2.2 0-3.6 1.9-3.6 4.6 0 1.4.4 2.3.1 3.4-.4 1.4-2.5 3-3 5.4-.3 1.5.3 2.4 1.1 2.7-.3.9.1 2.4 1.9 2.4 1 0 1.8-.6 2.6-.6h1.8c.8 0 1.6.6 2.6.6 1.8 0 2.2-1.5 1.9-2.4.8-.3 1.4-1.2 1.1-2.7-.5-2.4-2.6-4-3-5.4-.3-1.1.1-2 .1-3.4C15.6 3.9 14.2 2 12 2z"/></svg>Linux</h3>
+        <p class="req">x86-64; GNOME, KDE, Hyprland, Sway, X11</p>
+        <ul>
+          <li><a class="main" data-asset="^mirad-linux-x86_64$" href="https://github.com/monishbl/mira/releases/latest">Mira for Linux <span>x86-64</span></a></li>
+        </ul>
+        <p class="note">Then: <code>chmod +x mirad-linux-x86_64 &amp;&amp; ./mirad-linux-x86_64</code>, and <code>mirad autostart on</code> to start it at login.</p>
+      </div>
+      <div class="d" data-os="android">
+        <h3><svg viewBox="0 0 24 24"><path d="M17.6 9.5 19.4 6.4a.5.5 0 0 0-.9-.5l-1.8 3.2A11 11 0 0 0 12 8c-1.7 0-3.3.4-4.7 1.1L5.5 5.9a.5.5 0 0 0-.9.5l1.8 3.1A9.6 9.6 0 0 0 2 17h20a9.6 9.6 0 0 0-4.4-7.5zM7 14.2a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>Android</h3>
+        <p class="req">Phones and tablets, Android 7 or newer</p>
+        <ul>
+          <li><a class="main" data-asset="^Mira-.*-arm64\.apk$" href="https://github.com/monishbl/mira/releases/latest">Mira app <span>most phones</span></a></li>
+          <li><a data-asset="^Mira-.*-armv7\.apk$" href="https://github.com/monishbl/mira/releases/latest">Older phones <span>32-bit</span></a></li>
+          <li><a data-asset="^Mira-.*-x86_64\.apk$" href="https://github.com/monishbl/mira/releases/latest">Emulators, Chromebooks <span>x86-64</span></a></li>
+        </ul>
+        <p class="note">Open the file on the phone and allow installing from your browser when Android asks. Later updates come from your PC.</p>
+      </div>
+    </div>
+    <p class="small" style="margin-top:22px">macOS is on the way. All files, checksums and release notes: <a href="https://github.com/monishbl/mira/releases/latest">github.com/monishbl/mira/releases</a>.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Private by design</h2>
+    <p class="sub">Mira is a remote control for your computer, so it's built to be hard to misuse.</p>
+    <div class="trust">
+      <div><b>Stays on your network</b><p>Phone and PC talk directly, over USB or your Wi-Fi. The phone app never goes online.</p></div>
+      <div><b>Encrypted and paired</b><p>Every connection is end-to-end encrypted, and only phones you've paired with a code can connect.</p></div>
+      <div><b>Signed updates</b><p>Mira only installs updates signed with its release key, whoever serves them.</p></div>
+      <div><b>Open source</b><p>GPL-3.0. Read every line on <a href="https://github.com/monishbl/mira">GitHub</a>.</p></div>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <h2>Questions</h2>
+    <p class="sub"></p>
+    <details><summary>Does it cost anything?</summary><p>No. Mira is free and open source, with no account, ads or tracking.</p></details>
+    <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>No. Plug the phone in and Mira connects over the cable as a normal accessory. Wi-Fi works too, and Mira switches between them without dropping anything.</p></details>
+    <details><summary>How does the phone mic work on Windows?</summary><p>Windows needs a virtual audio cable for it. Mira's Setup can install VB-CABLE (free, by VB-Audio) for you, or you can add it later in the admin panel under Devices. Then choose "CABLE Output" as your microphone in Discord or Zoom.</p></details>
+    <details><summary>Which phones work?</summary><p>Android phones and tablets running Android 7 or newer. An iPhone app isn't available yet.</p></details>
+    <details><summary>How do updates work?</summary><p>Your PC checks for a new Mira every few hours and installs it, then offers the new phone app to your phone, which updates in one tap.</p></details>
+  </div>
+</section>
+
+<div class="wrap">
+  <footer>
+    <span>Mira · free and open source (GPL-3.0)</span>
+    <span><a href="https://github.com/monishbl/mira">GitHub</a> · <a href="https://github.com/monishbl/mira/releases">Releases</a> · <a href="https://github.com/monishbl/mira/issues">Report a problem</a></span>
+  </footer>
+</div>
+
+<script>
+  // Highlight this visitor's platform and point the main button at it.
+  const ua = navigator.userAgent;
+  const os = /Android/i.test(ua) ? 'android' : /Windows/i.test(ua) ? 'windows' : /Linux|X11/i.test(ua) ? 'linux' : null;
+  const card = os && document.querySelector(`.d[data-os="${os}"]`);
+  if (card) {
+    card.classList.add('here');
+    const main = card.querySelector('a.main');
+    const cta = document.getElementById('cta');
+    cta.href = main.href;
+    cta.textContent = { windows: 'Download for Windows', linux: 'Download for Linux', android: 'Get the Android app' }[os];
+  }
+  // The version, from GitHub (no tracking; just the public release info).
+  fetch('https://api.github.com/repos/monishbl/mira/releases/latest')
+    .then((r) => r.ok ? r.json() : null)
+    .then((rel) => {
+      if (!rel) return;
+      const v = rel.tag_name.replace(/^v/, '');
+      const date = new Date(rel.published_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+      document.getElementById('ver').textContent = `Version ${v} · released ${date}`;
+      document.getElementById('dlsub').textContent = `Mira ${v}, straight from GitHub. Mira updates itself after that.`;
+      // File names carry the version, so match each link to its file.
+      document.querySelectorAll('a[data-asset]').forEach((a) => {
+        const re = new RegExp(a.dataset.asset);
+        const f = rel.assets.find((x) => re.test(x.name));
+        if (!f) return;
+        a.href = f.browser_download_url;
+        a.title = `${f.name} · ${(f.size / 1048576).toFixed(0)} MB`;
+      });
+      const main = document.querySelector('.d.here a.main');
+      if (main) document.getElementById('cta').href = main.href;
+    })
+    .catch(() => {});
+</script>
+</body>
+</html>

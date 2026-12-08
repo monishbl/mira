@@ -42,7 +42,7 @@
 <div class="shell">
 	<aside>
 		<div class="brand">
-			<span class="mark" aria-hidden="true"></span>
+			<img class="mark" src="/favicon.svg" alt="" aria-hidden="true" />
 			<span>Mira</span>
 		</div>
 		<nav>
@@ -78,7 +78,7 @@
 	aside { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 26px 14px; }
 	.brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 21px; letter-spacing: -0.02em; color: var(--ink); padding: 0 12px 26px; }
 	/* The app's glow: a white dot with a soft halo. */
-	.mark { width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 0 14px rgb(255 255 255 / 0.55), 0 0 2px #fff; }
+	.mark { width: 26px; height: 26px; }
 	nav { display: flex; flex-direction: column; gap: 2px; }
 	.group { margin: 18px 14px 6px; font: 500 10.5px/1 'JetBrains Mono', monospace; letter-spacing: .12em; text-transform: uppercase; color: var(--ink4); }
 	nav a {
