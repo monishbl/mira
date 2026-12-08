@@ -113,6 +113,10 @@ fn has(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(&needle.trim().to_lowercase())
 }
 
+/// Shortest secret that lets a webhook fire from the LAN. Shorter ones
+/// still work from this PC (admin port).
+pub const MIN_LAN_SECRET: usize = 16;
+
 /// Constant-time string comparison (webhook secrets).
 pub fn ct_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
@@ -150,6 +154,8 @@ pub fn matches(t: &Trigger, h: &Happening) -> bool {
         ) => {
             name == n
                 && match secret.as_deref().filter(|s| !s.is_empty()) {
+                    // A short secret is too easy to guess: this PC only.
+                    Some(want) if *lan && want.chars().count() < MIN_LAN_SECRET => false,
                     Some(want) => got.as_deref().is_some_and(|g| ct_eq(g, want)),
                     // No secret: only from this PC.
                     None => !lan,
@@ -542,18 +548,13 @@ fn spawn_app_watch(hub: Arc<Hub>) {
 /// "from the LAN", even over loopback. A web page in this PC's browser can
 /// POST here (this port has no Host check and takes any body type), so
 /// only rules with a secret fire; local programs without one use the admin
-/// port's /hooks/.
-fn device_port_hook(
-    name: String,
-    q: &std::collections::HashMap<String, String>,
-    headers: &axum::http::HeaderMap,
-    body: &[u8],
-) -> Happening {
+/// port's /hooks/. The secret comes only from the `X-Mira-Secret` header:
+/// URLs end up in logs and shell history.
+fn device_port_hook(name: String, headers: &axum::http::HeaderMap, body: &[u8]) -> Happening {
     let secret = headers
         .get("x-mira-secret")
         .and_then(|v| v.to_str().ok())
-        .map(String::from)
-        .or_else(|| q.get("secret").cloned());
+        .map(String::from);
     Happening::Webhook {
         name,
         secret,
@@ -562,20 +563,63 @@ fn device_port_hook(
     }
 }
 
+/// Wrong guesses one address may make per minute on the device port's
+/// /hooks/ before it gets 429.
+const HOOK_FAILS_PER_MINUTE: usize = 10;
+/// Addresses whose wrong guesses are remembered (oldest dropped first).
+const HOOK_FAIL_ADDRS: usize = 1024;
+
+/// Recent wrong webhook guesses per address.
+#[derive(Default)]
+struct HookFails(std::collections::HashMap<std::net::IpAddr, Vec<std::time::Instant>>);
+
+impl HookFails {
+    /// Too many wrong guesses from `ip` in the last minute?
+    fn blocked(&mut self, ip: std::net::IpAddr, now: std::time::Instant) -> bool {
+        self.0.retain(|_, v| {
+            v.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            !v.is_empty()
+        });
+        self.0.get(&ip).is_some_and(|v| v.len() >= HOOK_FAILS_PER_MINUTE)
+    }
+
+    fn failed(&mut self, ip: std::net::IpAddr, now: std::time::Instant) {
+        if self.0.len() >= HOOK_FAIL_ADDRS && !self.0.contains_key(&ip) {
+            let oldest = self.0.iter().min_by_key(|(_, v)| v.last().copied()).map(|(k, _)| *k);
+            if let Some(k) = oldest {
+                self.0.remove(&k);
+            }
+        }
+        self.0.entry(ip).or_default().push(now);
+    }
+}
+
+static HOOK_FAILS: std::sync::LazyLock<Mutex<HookFails>> = std::sync::LazyLock::new(Default::default);
+
 /// `POST /hooks/<name>` on the device port (LAN). Only fires rules whose
-/// webhook trigger has a secret that this request carries (header
-/// `X-Mira-Secret` or `?secret=`); anything else is refused.
+/// webhook trigger has a secret (16+ characters) that this request carries
+/// in the `X-Mira-Secret` header; anything else is refused, and an address
+/// that keeps guessing wrong gets 429 for a minute.
 pub async fn lan_hook(
     axum::extract::State(st): axum::extract::State<Arc<crate::AppState>>,
+    axum::extract::ConnectInfo(remote): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::extract::Path(name): axum::extract::Path<String>,
-    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let h = device_port_hook(name, &q, &headers, &body);
+    let now = std::time::Instant::now();
+    if HOOK_FAILS.lock().unwrap().blocked(remote.ip(), now) {
+        return (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too many wrong webhook secrets; wait a minute\n",
+        )
+            .into_response();
+    }
+    let h = device_port_hook(name, &headers, &body);
     let n = count_matching(&st.hub, &h);
     if n == 0 {
+        HOOK_FAILS.lock().unwrap().failed(remote.ip(), now);
         return (
             axum::http::StatusCode::FORBIDDEN,
             "no rule takes this webhook\n",
@@ -641,16 +685,40 @@ mod tests {
     #[test]
     fn device_port_hooks_need_a_secret_even_from_loopback() {
         let open = Trigger::Webhook { name: "deploy".into(), secret: None };
-        let locked = Trigger::Webhook { name: "deploy".into(), secret: Some("s3cret-value".into()) };
-        let none = std::collections::HashMap::new();
-        let h = device_port_hook("deploy".into(), &none, &axum::http::HeaderMap::new(), b"x");
+        let locked = Trigger::Webhook { name: "deploy".into(), secret: Some("s3cret-value-long-enough".into()) };
+        let h = device_port_hook("deploy".into(), &axum::http::HeaderMap::new(), b"x");
         assert!(!matches(&open, &h), "a browser page can POST to 127.0.0.1:7701");
         assert!(!matches(&locked, &h));
         let mut hdr = axum::http::HeaderMap::new();
-        hdr.insert("x-mira-secret", "s3cret-value".parse().unwrap());
-        assert!(matches(&locked, &device_port_hook("deploy".into(), &none, &hdr, b"")));
-        let q = std::collections::HashMap::from([("secret".to_string(), "s3cret-value".to_string())]);
-        assert!(matches(&locked, &device_port_hook("deploy".into(), &q, &axum::http::HeaderMap::new(), b"")));
+        hdr.insert("x-mira-secret", "s3cret-value-long-enough".parse().unwrap());
+        assert!(matches(&locked, &device_port_hook("deploy".into(), &hdr, b"")));
+    }
+
+    #[test]
+    fn short_secrets_are_this_pc_only() {
+        let hook = |lan: bool| Happening::Webhook {
+            name: "deploy".into(),
+            secret: Some("short-secret".into()),
+            lan,
+            body: String::new(),
+        };
+        let short = Trigger::Webhook { name: "deploy".into(), secret: Some("short-secret".into()) };
+        assert!(matches(&short, &hook(false)));
+        assert!(!matches(&short, &hook(true)), "under 16 characters: not from the LAN");
+    }
+
+    #[test]
+    fn wrong_hook_guesses_are_rate_limited() {
+        let mut f = HookFails::default();
+        let (a, b): (std::net::IpAddr, std::net::IpAddr) = ("192.168.1.9".parse().unwrap(), "192.168.1.10".parse().unwrap());
+        let t0 = std::time::Instant::now();
+        for _ in 0..HOOK_FAILS_PER_MINUTE {
+            assert!(!f.blocked(a, t0));
+            f.failed(a, t0);
+        }
+        assert!(f.blocked(a, t0));
+        assert!(!f.blocked(b, t0), "per address");
+        assert!(!f.blocked(a, t0 + Duration::from_secs(61)), "a minute later");
     }
 
     #[test]
@@ -669,10 +737,10 @@ mod tests {
         assert!(!matches(&open, &hook(None, true)), "no secret: LAN refused");
         let locked = Trigger::Webhook {
             name: "deploy".into(),
-            secret: Some("s3cret-value".into()),
+            secret: Some("s3cret-value-long-enough".into()),
         };
-        assert!(matches(&locked, &hook(Some("s3cret-value"), true)));
-        assert!(!matches(&locked, &hook(Some("wrong-value!"), true)));
+        assert!(matches(&locked, &hook(Some("s3cret-value-long-enough"), true)));
+        assert!(!matches(&locked, &hook(Some("wrong-value-long-enough!"), true)));
         assert!(
             !matches(&locked, &hook(None, false)),
             "a secret is needed locally too"

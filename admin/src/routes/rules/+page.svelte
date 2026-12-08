@@ -239,7 +239,7 @@
 				<div class="muted">To run it, open this link from another program or script:</div>
 				<div><span class="muted">On this PC:</span> <code>{curl(r, hookUrls.local)}</code></div>
 				{#each hookUrls.lan as u (u)}
-					<div><span class="muted">From other devices at home:</span> <code>{curl(r, u)}</code>{#if !r.trigger.secret}<span class="error"> set a password first</span>{/if}</div>
+					<div><span class="muted">From other devices at home:</span> <code>{curl(r, u)}</code>{#if !r.trigger.secret}<span class="error"> set a password first</span>{:else if String(r.trigger.secret).length < 16}<span class="error"> use a password of 16+ characters (Generate)</span>{/if}</div>
 				{/each}
 			</div>
 		{:else if ['meeting_started', 'meeting_ended', 'discord_voice', 'signal'].includes(r.trigger.type)}
