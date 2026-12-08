@@ -1541,7 +1541,7 @@ class DeckState extends ChangeNotifier {
     _endPairing();
   }
 
-  /// "Pair over USB": the PC on the cable (USB accessory, not adb) may
+  /// "Pair over USB": the PC on the cable (USB accessory or adb) may
   /// pair once and shows a code. The caller confirms first when a PC is
   /// already paired, since the phone then switches to the new one.
   Future<void> pairOverUsb() async {

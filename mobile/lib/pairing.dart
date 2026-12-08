@@ -3,8 +3,8 @@
 //
 // * A PC that doesn't know this phone (on the USB cable once the user taps
 //   "Pair over USB", or picked from the list) gets a Noise XX handshake.
-//   Nothing pairs by itself, and adb on loopback never pairs. Both ends derive the same 6-digit
-//   code; the phone shows it here and the PC's user types it on the PC.
+//   Nothing pairs by itself. Both ends derive the same 6-digit code; the
+//   phone shows it here and the PC's user types it on the PC.
 //   A man in the middle would get two different codes.
 // * Only once the PC confirms does the phone remember the PC's key.
 // * The network list is a hint: a found PC gets nothing until that
