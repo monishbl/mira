@@ -71,6 +71,29 @@ void main() {
       expect(s.pairedWith, 'desk');
       expect(s.pcs.single.key, deskKey);
       expect(s.pcs.single.name, 'desk');
+      expect(s.pairBlocked, isTrue, reason: 'one pairing per ask');
+    });
+
+    test('nothing pairs until the user asks', () {
+      expect(DeckState().pairBlocked, isTrue);
+    });
+
+    testWidgets('pairing over USB with a PC already paired asks first', (tester) async {
+      final s = DeckState()
+        ..pcs = [PcEntry(deskKey, 'desk', [])]
+        ..activePc = deskKey;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(builder: (c) => TextButton(onPressed: () => askPairOverUsb(c, s), child: const Text('go'))),
+        ),
+      ));
+      await tester.tap(find.text('go'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pair the PC on the USB cable?'), findsOneWidget);
+      expect(find.textContaining('paired with desk'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(s.pairBlocked, isTrue, reason: 'cancelled: still off');
     });
   });
 }

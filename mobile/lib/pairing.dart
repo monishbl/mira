@@ -1,8 +1,9 @@
 // Pairing, the phone side: the code to type on the PC, and the PCs found
 // on this network. The link (Rust) runs the handshake; this only shows it.
 //
-// * A PC that doesn't know this phone (plugged in over USB, or picked from
-//   the list) gets a Noise XX handshake. Both ends derive the same 6-digit
+// * A PC that doesn't know this phone (on the USB cable once the user taps
+//   "Pair over USB", or picked from the list) gets a Noise XX handshake.
+//   Nothing pairs by itself, and adb on loopback never pairs. Both ends derive the same 6-digit
 //   code; the phone shows it here and the PC's user types it on the PC.
 //   A man in the middle would get two different codes.
 // * Only once the PC confirms does the phone remember the PC's key.
@@ -158,6 +159,32 @@ class _PairingPanelState extends State<PairingPanel> {
       ),
     );
   }
+}
+
+/// "Pair over USB": the PC on the cable may pair once. With a PC already
+/// paired the user confirms first, since a new pairing switches to it.
+Future<bool> askPairOverUsb(BuildContext context, DeckState s) async {
+  if (s.pcKey != null || s.pcs.isNotEmpty) {
+    final name = s.pcs.where((p) => p.key == s.activePc).firstOrNull?.name ?? s.host ?? 'your PC';
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Pair the PC on the USB cable?'),
+        content: Text(
+          'This phone is paired with $name. If the PC on the cable is another one, '
+          'Mira shows a code to type on it and then switches to that PC. '
+          'Only go on if you are pairing a PC yourself.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Pair')),
+        ],
+      ),
+    );
+    if (go != true) return false;
+  }
+  await s.pairOverUsb();
+  return true;
 }
 
 /// "PCs on this network": tap a paired one to connect, a new one to pair.

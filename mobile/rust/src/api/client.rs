@@ -20,6 +20,13 @@
 //! trusted silently. Known PCs use Noise IK. Plain (unencrypted) links are
 //! gone.
 //!
+//! Pairing never starts by itself: only for the PC the user picked
+//! (`pair_url`), or over the USB accessory once the user asked for it
+//! ([`retry_pairing`]). adb reverse on loopback never pairs (any app on the
+//! phone can listen on 127.0.0.1), and a failed IK handshake with the
+//! paired PC is just a failure, never a reason to pair with whoever
+//! answered.
+//!
 //! The phone never goes online: every URL is checked with
 //! [`mira_link::local`] before it is dialled, so only this device (USB) and
 //! LAN IP addresses are ever reached, never a relay, a public address or a
@@ -71,8 +78,8 @@ pub enum LinkEvent {
         path: String,
         expires_in: u32,
     },
-    /// The pairing ended: paired (`ok`), or not (`reason`). After a failure
-    /// the phone doesn't pair again until [`retry_pairing`] or [`start`].
+    /// The pairing ended: paired (`ok`), or not (`reason`). After it the
+    /// phone doesn't pair again until [`retry_pairing`].
     PairResult { ok: bool, reason: String },
     /// File sharing: the transfer list changed (`mira_xfer::Snapshot` as
     /// JSON; progress at most 4 times a second).
@@ -251,7 +258,10 @@ pub fn unpair() {
     std::thread::sleep(Duration::from_millis(400));
 }
 
-/// "Try again" after a failed or cancelled pairing.
+/// The user asked to pair over USB ("Pair over USB", "Try again"): the
+/// accessory link may now pair with the PC on the cable, once. Pairing is
+/// off after every [`start`] (unless it has a `pair_url`) and after each
+/// pairing ends. Never applies to adb reverse on loopback.
 #[flutter_rust_bridge::frb(sync)]
 pub fn retry_pairing() {
     if let Some(r) = running().lock().unwrap().as_ref() {
@@ -301,7 +311,7 @@ struct Running {
     /// Current session, for datagrams (they skip the ordered queue).
     session: Option<SessionHandle>,
     lan: Arc<Mutex<Vec<String>>>,
-    /// No new pairing until the user asks (after a failure or cancel).
+    /// No pairing until the user asks for one (see [`retry_pairing`]).
     pairing_blocked: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -398,7 +408,7 @@ pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
     }
     let saved: Vec<String> = cfg.lan_urls.iter().filter(|u| check_dial(u, tailnet_ok(u)).is_ok()).cloned().collect();
     let lan = Arc::new(Mutex::new(saved));
-    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(blocked_at_start(&cfg)));
     let task = rt().spawn(run(cfg, sink, rx, lan.clone(), blocked.clone()));
     *running().lock().unwrap() = Some(Running {
         tx,
@@ -407,6 +417,18 @@ pub fn start(cfg: ClientConfig, sink: StreamSink<LinkEvent>) {
         pairing_blocked: blocked,
         task,
     });
+}
+
+/// Pairing is off when the link starts, unless the user just picked a PC
+/// to pair with: a phone never pairs with whatever answers by itself.
+fn blocked_at_start(cfg: &ClientConfig) -> bool {
+    cfg.pair_url.is_none()
+}
+
+/// adb reverse (or anything else) on loopback: any app on the phone can
+/// listen there, so it only ever gets Noise IK with the paired PC's key.
+fn is_loopback(url: &str) -> bool {
+    !url.starts_with("unix:") && mira_link::local::peer_of(url) == Some(mira_link::local::Peer::Device)
 }
 
 pub fn stop() {
@@ -729,8 +751,10 @@ impl Dialer {
     }
 
     /// Secures a fresh transport: Noise IK with the paired PC; else (or if
-    /// that PC doesn't know us, e.g. another PC on the cable) pairing.
+    /// that PC doesn't know us, e.g. another PC on the cable) pairing, but
+    /// only when `may_pair` (the user asked) and never on loopback.
     async fn secure(&self, url: &str, io: secure::MsgPath, may_pair: bool) -> Result<mira_link::PathHandle, String> {
+        let may_pair = may_pair && !is_loopback(url);
         let identity = self.identity.clone().ok_or("no device key")?;
         let pc = *self.pc_key.lock().unwrap();
         let io = match pc {
@@ -758,8 +782,9 @@ impl Dialer {
 
     /// USB: `urls` is "a|b", tried in order — the accessory bridge
     /// (`unix:@mira-usb`, no USB debugging needed), then adb reverse on
-    /// loopback. Encrypted like Wi-Fi, and plugging into a PC that doesn't
-    /// know this phone starts a pairing (code shown here, typed there).
+    /// loopback. Encrypted like Wi-Fi. A PC on the cable that doesn't know
+    /// this phone gets a pairing (code shown here, typed there) only once
+    /// the user asked for it, and only over the accessory.
     async fn usb(&self, urls: &str) -> Result<mira_link::PathHandle, String> {
         if self.pair_url.is_some() {
             return Err("pairing over Wi-Fi".into());
@@ -1082,14 +1107,18 @@ async fn run(
                             Ok(ServerMsg::ApkChunk { offset, total, bytes }) => {
                                 let _ = sink.add(LinkEvent::Art { key: format!("apk:{offset}:{total}"), bytes });
                             }
-                            Ok(ServerMsg::PairPending { host: h, os, fingerprint, path, expires_in }) => {
+                            Ok(ServerMsg::PairPending { host: h, os, fingerprint: _, path, expires_in }) => {
                                 pending = true;
-                                let code = dialer.seen.lock().unwrap().map(|(_, c)| secure::format_sas(c)).unwrap_or_default();
+                                // Code and fingerprint both come from the
+                                // handshake, never from what the PC says.
+                                let (code, fingerprint) = pairing_shown(*dialer.seen.lock().unwrap());
                                 let _ = sink.add(LinkEvent::Pairing { code, host: h, os, fingerprint, path, expires_in });
                             }
                             Ok(ServerMsg::File(m)) => files().peer(m),
                             Ok(ServerMsg::PairResult { ok, reason }) => {
                                 pending = false;
+                                // Asked for one pairing: the next needs the user again.
+                                dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
                                 if ok {
                                     // The PC's user typed our code: now (and
                                     // only now) this PC's key is remembered.
@@ -1099,13 +1128,14 @@ async fn run(
                                         let _ = sink.add(LinkEvent::PcKey { key: k.to_vec() });
                                     }
                                     let _ = session.send(encode(&hello)).await;
-                                } else {
-                                    dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }
                                 let _ = sink.add(LinkEvent::PairResult { ok, reason });
                             }
                             Ok(msg) => {
                                 if let ServerMsg::Welcome { host: h, lan_urls, .. } = &msg {
+                                    // Connected to the paired PC: a pairing
+                                    // the user allowed isn't needed any more.
+                                    dialer.pairing_blocked.store(true, std::sync::atomic::Ordering::Relaxed);
                                     // A trusted session (pairing ones get no
                                     // Welcome): files go through it.
                                     if !files_linked {
@@ -1180,6 +1210,12 @@ async fn run(
             }
         }
     }
+}
+
+/// The code and PC-key fingerprint to show for a pairing, from what the
+/// handshake saw (empty if it saw nothing).
+fn pairing_shown(seen: Option<(secure::Key, u32)>) -> (String, String) {
+    seen.map(|(k, c)| (secure::format_sas(c), secure::fingerprint(&k))).unwrap_or_default()
 }
 
 struct SessionGuard {
@@ -1322,6 +1358,110 @@ mod tests {
         assert_eq!(url_ipv4("ws://[fd00::1]:7701/link"), None);
         assert_eq!(url_ipv4("unix:@mira-usb"), None);
         assert_eq!(url_ipv4("ws://desk.local:7701/link"), None);
+    }
+
+    fn dialer(pc_key: Option<secure::Key>, blocked: bool) -> Dialer {
+        let (private, public) = generate_identity();
+        Dialer {
+            identity: identity_of(&private, &public),
+            pc_key: Arc::new(Mutex::new(pc_key)),
+            lan: Default::default(),
+            pair_url: None,
+            seen: Arc::new(Mutex::new(None)),
+            pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(blocked)),
+            lan_via: Default::default(),
+            tether: Default::default(),
+        }
+    }
+
+    /// Two ends of an in-memory transport.
+    fn pipe() -> (secure::MsgPath, secure::MsgPath) {
+        let (a_tx, b_rx) = mpsc::channel(64);
+        let (b_tx, a_rx) = mpsc::channel(64);
+        (secure::MsgPath { tx: a_tx, rx: a_rx }, secure::MsgPath { tx: b_tx, rx: b_rx })
+    }
+
+    /// Whatever answers on the other end: a "PC" (or an app pretending to
+    /// be one) that trusts nobody and takes any pairing.
+    fn fake_pc(io: secure::MsgPath) -> secure::Key {
+        let id = secure::Identity::generate();
+        let key = id.public;
+        let policy = secure::ServerPolicy {
+            identity: id,
+            local: false,
+            trusted: Arc::new(|_| false),
+            pairing_code: Arc::new(|| None),
+        };
+        tokio::spawn(async move {
+            let _ = secure::server(io, &policy, 64).await;
+        });
+        key
+    }
+
+    fn config(pair_url: Option<&str>) -> ClientConfig {
+        ClientConfig {
+            usb_url: "unix:@mira-usb|ws://127.0.0.1:7701/link".into(),
+            lan_urls: vec![],
+            device_name: "phone".into(),
+            platform: "android".into(),
+            app_version: "0".into(),
+            screen_w: 1,
+            screen_h: 1,
+            form: "phone".into(),
+            device_private: vec![],
+            device_public: vec![],
+            pc_key: Some(vec![7; 32]),
+            pair_url: pair_url.map(String::from),
+        }
+    }
+
+    /// Pairing is off when the link starts: only a PC the user picked to
+    /// pair with turns it on.
+    #[test]
+    fn pairing_waits_for_the_user() {
+        assert!(blocked_at_start(&config(None)));
+        assert!(!blocked_at_start(&config(Some("192.168.1.5"))));
+        assert!(is_loopback("ws://127.0.0.1:7701/link"));
+        assert!(is_loopback("ws://[::1]:7701/link"));
+        assert!(is_loopback("ws://localhost:7701/link"));
+        assert!(!is_loopback("unix:@mira-usb"));
+        assert!(!is_loopback("ws://192.168.1.5:7701/link"));
+    }
+
+    /// Paired with a PC: whoever else answers (another PC, or an app on
+    /// the phone) fails Noise IK, and the phone doesn't pair with it
+    /// instead unless the user asked.
+    #[tokio::test]
+    async fn a_paired_phone_never_pairs_by_itself() {
+        let d = dialer(Some(secure::Identity::generate().public), true);
+        let (io, pc) = pipe();
+        fake_pc(pc);
+        assert!(d.secure("unix:@mira-usb", io, d.may_pair()).await.is_err());
+        assert!(d.seen.lock().unwrap().is_none(), "no pairing handshake");
+    }
+
+    /// adb reverse on loopback never pairs, even with pairing allowed; the
+    /// accessory does once the user asked.
+    #[tokio::test]
+    async fn loopback_never_pairs() {
+        for pinned in [None, Some(secure::Identity::generate().public)] {
+            let d = dialer(pinned, false);
+            let (io, pc) = pipe();
+            fake_pc(pc);
+            assert!(d.secure("ws://127.0.0.1:7701/link", io, d.may_pair()).await.is_err());
+            assert!(d.seen.lock().unwrap().is_none(), "no pairing handshake");
+        }
+        let d = dialer(None, false);
+        let (io, pc) = pipe();
+        let key = fake_pc(pc);
+        assert!(d.secure("unix:@mira-usb", io, d.may_pair()).await.is_ok());
+        let seen = *d.seen.lock().unwrap();
+        assert_eq!(seen.map(|(k, _)| k), Some(key));
+        // What the phone shows comes from that handshake, not the PC's say.
+        let (code, fp) = pairing_shown(seen);
+        assert_eq!(code.len(), 7);
+        assert_eq!(fp, secure::fingerprint(&key));
+        assert_eq!(pairing_shown(None), (String::new(), String::new()));
     }
 
     /// Not paired: the tether dialler gives up at once (when not asked to

@@ -1455,7 +1455,7 @@ class _SettingsState extends State<_Settings> {
           ),
           WGroup(
             title: 'Add a PC',
-            footer: 'Pair by address, or plug in USB: either way the phone shows a code to type on the PC. USB and Wi‑Fi are encrypted; only paired phones get in.',
+            footer: 'Pair by address, or plug in USB and tap Pair over USB: either way the phone shows a code to type on the PC. USB and Wi‑Fi are encrypted; only paired phones get in.',
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
@@ -1481,6 +1481,15 @@ class _SettingsState extends State<_Settings> {
                     ),
                   ],
                 ),
+              ),
+              WRow(
+                icon: Icons.usb_rounded,
+                iconColor: W.blue,
+                title: 'Pair over USB',
+                sub: 'Plug in the cable: this phone shows a code to type on the PC',
+                onTap: () async {
+                  if (await askPairOverUsb(context, s) && context.mounted) Navigator.of(context).maybePop();
+                },
               ),
               WRow(icon: Icons.pin_rounded, iconColor: W.purple, title: 'Pair with a code from an older PC', sub: 'Mira before 1.13 shows the code on the PC', chevron: !showPair, onTap: () => setState(() => showPair = !showPair)),
               if (showPair)

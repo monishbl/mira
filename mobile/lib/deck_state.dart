@@ -619,9 +619,10 @@ class DeckState extends ChangeNotifier {
   /// "Paired with …", shown briefly after success.
   String? pairedWith;
 
-  /// No new pairing starts by itself (after a failure or cancel) until
-  /// [retryPairing].
-  bool pairBlocked = false;
+  /// No pairing starts by itself: over USB only once the user asks
+  /// ([pairOverUsb], [retryPairing]), over Wi‑Fi only with a PC they picked.
+  bool pairBlocked = true;
+  bool _usbPairAsked = false;
 
   /// Pairing over Wi-Fi with this PC (picked from the network list or typed).
   String? _pairUrl;
@@ -1478,6 +1479,8 @@ class DeckState extends ChangeNotifier {
     // below does. Awaiting it hung every restart (picking a PC to pair
     // with, forgetting one) while no PC was connected.
     unawaited(_sub?.cancel());
+    // A new link never pairs until asked (the PC picked below is asking).
+    pairBlocked = _pairUrl == null;
     _sub = link
         .start(
           cfg: link.ClientConfig(
@@ -1538,8 +1541,28 @@ class DeckState extends ChangeNotifier {
     _endPairing();
   }
 
+  /// "Pair over USB": the PC on the cable (USB accessory, not adb) may
+  /// pair once and shows a code. The caller confirms first when a PC is
+  /// already paired, since the phone then switches to the new one.
+  Future<void> pairOverUsb() async {
+    pairFailed = null;
+    pairing = null;
+    pairBlocked = false;
+    _pairDismissed = false;
+    notifyListeners();
+    if (_pairUrl != null) {
+      // Leave the Wi‑Fi pairing; the restarted link is told once it's up.
+      _pairUrl = null;
+      _usbPairAsked = true;
+      await start(screenW: _screenW, screenH: _screenH, form: form);
+      pairBlocked = false;
+    } else {
+      link.retryPairing();
+    }
+  }
+
   /// "Try again": over Wi-Fi redial the picked PC, over USB the link
-  /// starts a new pairing by itself once allowed.
+  /// starts a new pairing once allowed.
   Future<void> retryPairing() async {
     pairFailed = null;
     pairing = null;
@@ -1828,6 +1851,11 @@ class DeckState extends ChangeNotifier {
   }
 
   void _onEvent(link.LinkEvent ev) {
+    if (_usbPairAsked) {
+      // The new link is up: now it can be told (see [pairOverUsb]).
+      _usbPairAsked = false;
+      link.retryPairing();
+    }
     switch (ev) {
       case link.LinkEvent_Status(:final active, :final usb, :final lan, :final tether, lanVia: final via, host: final h):
         lanVia = via;
@@ -1888,6 +1916,7 @@ class DeckState extends ChangeNotifier {
         pairing = PairingInfo(code, h, os, fingerprint, p, DateTime.now().add(Duration(seconds: expiresIn)));
       case link.LinkEvent_PairResult(:final ok, :final reason):
         final was = pairing;
+        pairBlocked = true; // the link pairs once per ask
         if (ok) {
           pairedWith = was?.host ?? host;
           pairing = null;
@@ -1903,7 +1932,6 @@ class DeckState extends ChangeNotifier {
             notifyListeners();
           }));
         } else {
-          pairBlocked = true;
           if (_pairDismissed) {
             pairing = null;
           } else {
@@ -1957,6 +1985,7 @@ class DeckState extends ChangeNotifier {
     final body = m[type];
     switch (type) {
       case 'Welcome':
+        pairBlocked = true; // connected to the paired PC: the link stops pairing too
         pcSleep.welcomed();
         _evalSleep();
         if (_vitals != null) _syncStats(force: true);
