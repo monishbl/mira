@@ -1,0 +1,10 @@
+// mira.monishbl.in: the website, served as static files by a Cloudflare Worker.
+//   npx wrangler deploy --config site/wrangler.jsonc
+// Deployed from the maintainer's laptop (GitHub Actions are off).
+{
+  "name": "mira-site",
+  "account_id": "fc02bfeb77675c77175d0d20804ca5e2",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "." },
+  "routes": [{ "pattern": "mira.monishbl.in", "custom_domain": true }]
+}
