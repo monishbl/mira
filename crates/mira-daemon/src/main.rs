@@ -4,6 +4,7 @@ mod ai;
 #[cfg(not(windows))]
 mod aoa;
 mod apps;
+mod auth;
 mod asks;
 mod audiodev;
 mod autostart;
@@ -115,6 +116,8 @@ enum Cmd {
     /// and on the phone at once. Claude Code starts it; see the admin
     /// panel's Claude Code section.
     Mcp,
+    /// Open the admin panel in the browser, signed in.
+    Admin,
     /// Play a soundboard clip (by id) on the running daemon, or `stop` them
     /// all. The clips' PC hotkeys run this.
     Sound { clip: String },
@@ -181,6 +184,10 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let args = Args::parse();
+    if let Some(Cmd::Admin) = &args.cmd {
+        let token = auth::read().ok_or_else(|| anyhow::anyhow!("Mira hasn't run as this user yet: start it first"))?;
+        return Ok(open::that_detached(format!("http://{}/login?t={token}&to=/", args.admin))?);
+    }
     if let Some(Cmd::Sound { clip }) = &args.cmd {
         return sound::cli(args.admin, clip);
     }
@@ -413,6 +420,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     if !args.no_tray {
         tray::spawn(tray::TrayInfo {
             admin_url: format!("http://{}", args.admin),
+            token: auth::ensure(&state.hub.config_path)?,
             phones,
             files: state.hub.files.clone(),
             rt: tokio::runtime::Handle::current(),

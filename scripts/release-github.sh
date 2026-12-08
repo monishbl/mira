@@ -61,7 +61,8 @@ m = {
 }
 json.dump(m, open(os.path.join(out, "latest.json"), "w"), indent=2)
 PY
-(cd "$OUT" && sha256sum -- * | grep -v ' latest.json$' > SHA256SUMS)
+scripts/sign-manifest.sh "$OUT/latest.json"
+(cd "$OUT" && sha256sum -- * | grep -v ' latest.json\(.sig\)\?$' > SHA256SUMS)
 
 git push origin "HEAD:refs/heads/main"
 git tag -f "$TAG" && git push -f origin "refs/tags/$TAG"

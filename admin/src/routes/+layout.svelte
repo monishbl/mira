@@ -2,7 +2,14 @@
 	import '../app.css';
 	import { page } from '$app/state';
 	import PairPrompt from '#lib/PairPrompt.svelte';
+	import { onMount } from 'svelte';
 	let { children } = $props();
+	// Opened without the tray's link (a bookmark, typed address): the API
+	// needs the panel's sign-in cookie, which the tray / Start menu set.
+	let signedOut = $state(false);
+	onMount(() => {
+		fetch('/api/status').then((r) => (signedOut = r.status === 401)).catch(() => {});
+	});
 	// Material icon paths (24×24), drawn inline: the panel loads nothing from the internet.
 	// Grouped like the phone's settings: what's on the phone, what it controls, what it connects to.
 	const groups: { title: string | null; items: { href: string; label: string; icon: string }[] }[] = [
@@ -50,11 +57,23 @@
 			{/each}
 		</nav>
 	</aside>
-	<main>{@render children()}</main>
+	<main>
+		{#if signedOut}
+			<div class="signin">
+				<h1>Open Mira from your computer</h1>
+				<p>For safety, only Mira itself can open this panel. Click Mira's tray icon, use <b>Mira admin panel</b> in the Start menu, or run <code>mirad admin</code>.</p>
+			</div>
+		{:else}
+			{@render children()}
+		{/if}
+	</main>
 </div>
-<PairPrompt />
+{#if !signedOut}<PairPrompt />{/if}
 
 <style>
+	.signin { max-width: 520px; margin: 12vh auto; text-align: center; }
+	.signin h1 { font-size: 24px; margin-bottom: 12px; }
+	.signin p { color: var(--muted, #666); line-height: 1.5; }
 	.shell { display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; }
 	aside { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 26px 14px; }
 	.brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 21px; letter-spacing: -0.02em; color: var(--ink); padding: 0 12px 26px; }

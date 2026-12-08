@@ -42,16 +42,22 @@ async fn rig() -> Rig {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = crate::admin::protect(routes(files.clone()), addr).with_state(());
+    let app = crate::admin::protect(routes(files.clone()), addr, Arc::new(TOKEN.into())).with_state(());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     Rig { files, cfg, root, key, addr }
 }
 
+const TOKEN: &str = "test-token";
+
 /// A raw HTTP request (blocking, on its own thread): (status, JSON body).
+/// Signed in (the admin token) unless `headers` set Authorization or Cookie.
 async fn req(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, serde_json::Value) {
     let (method, path, body) = (method.to_string(), path.to_string(), body.to_vec());
     let mut extra = String::new();
     let mut host = addr.to_string();
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie")) {
+        extra.push_str(&format!("Authorization: Bearer {TOKEN}\r\n"));
+    }
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("host") {
             host = v.to_string();
@@ -307,4 +313,39 @@ fn links_and_mime_types() {
     assert_eq!(mime_of("noext"), "application/octet-stream");
     assert_eq!(percent_decode("/a%20b/%C3%A9.jpg"), "/a b/é.jpg");
     assert_eq!(file_uri(Path::new("/a b/é.jpg")), "file:///a%20b/%C3%A9.jpg");
+}
+
+/// The admin API needs the token (header or the panel's cookie); /login
+/// sets the cookie; signed-in answers prove they come from this mirad.
+#[tokio::test]
+async fn admin_api_needs_the_token() {
+    let r = rig().await;
+    let (st, _) = req(r.addr, "GET", "/api/files", &[("Authorization", "Bearer nope")], b"").await;
+    assert_eq!(st, 401);
+    let (st, _) = req(r.addr, "GET", "/api/files", &[("Cookie", "x=1")], b"").await;
+    assert_eq!(st, 401);
+    let (st, _) = req(r.addr, "GET", "/api/files", &[("Cookie", &format!("a=b; {}={TOKEN}", crate::auth::COOKIE))], b"").await;
+    assert_eq!(st, 200);
+    let (st, _) = req(r.addr, "GET", "/login?t=wrong", &[("Cookie", "x=1")], b"").await;
+    assert_eq!(st, 403);
+    // Raw: the cookie, the redirect (to a panel page only), the proof.
+    let raw = |path: String, extra: String| {
+        let addr = r.addr;
+        tokio::task::spawn_blocking(move || {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            write!(s, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra}Connection: close\r\n\r\n").unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            out
+        })
+    };
+    let out = raw(format!("/login?t={TOKEN}&to=/devices"), String::new()).await.unwrap();
+    assert!(out.contains("HttpOnly") && out.contains("SameSite=Strict"), "{out}");
+    assert!(out.to_ascii_lowercase().contains("location: /devices\r\n"), "{out}");
+    let out = raw(format!("/login?t={TOKEN}&to=//evil.example"), String::new()).await.unwrap();
+    assert!(out.to_ascii_lowercase().contains("location: /\r\n"), "{out}");
+    let n = crate::auth::nonce();
+    let out = raw("/api/files".into(), format!("Authorization: Bearer {TOKEN}\r\nX-Mira-Nonce: {n}\r\n")).await.unwrap();
+    let head = out.split("\r\n\r\n").next().unwrap();
+    assert!(crate::auth::proven(head, TOKEN, &n), "{head}");
 }

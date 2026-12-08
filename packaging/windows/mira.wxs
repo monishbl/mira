@@ -194,8 +194,9 @@
       <Shortcut Id="MiraShortcut" Name="Mira" Description="Start Mira (tray icon)"
                 Target="[System64Folder]conhost.exe" Arguments="--headless &quot;[#mirad.exe]&quot;"
                 WorkingDirectory="INSTALLFOLDER" Icon="mira.ico" />
-      <util:InternetShortcut Id="AdminShortcut" Name="Mira admin panel" Target="http://127.0.0.1:7700/"
-                             IconFile="[#mira.ico]" IconIndex="0" />
+      <Shortcut Id="AdminShortcut" Name="Mira admin panel" Description="Open Mira's admin panel in the browser"
+                Target="[System64Folder]conhost.exe" Arguments="--headless &quot;[#mirad.exe]&quot; admin"
+                WorkingDirectory="INSTALLFOLDER" Icon="mira.ico" />
       <Shortcut Id="UninstallShortcut" Name="Uninstall Mira" Description="Remove Mira"
                 Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]" Icon="mira.ico" />
       <RemoveFolder Id="RemoveMiraMenuFolder" On="uninstall" />

@@ -2014,25 +2014,15 @@ fn hypr_bind_requests(mods: &str, key: &str, exec: &str, name: &str, lua: bool) 
 
 /// `mirad sound <clip|stop>`: asks the running daemon (hotkeys call it).
 pub fn cli(admin: std::net::SocketAddr, clip: &str) -> Result<()> {
-    use std::io::{Read, Write};
     let body = if clip == "stop" {
         serde_json::json!({ "type": "sound_stop" })
     } else {
         serde_json::json!({ "type": "sound", "clip": clip })
     }
     .to_string();
-    let mut s = std::net::TcpStream::connect_timeout(&admin, Duration::from_secs(2)).context("is mirad running?")?;
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    write!(
-        s,
-        "POST /api/run HTTP/1.1\r\nHost: {admin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )?;
-    let mut reply = String::new();
-    let _ = s.read_to_string(&mut reply);
-    let status = reply.split_whitespace().nth(1).unwrap_or_default();
-    if status != "200" {
-        bail!("{}", reply.split("\r\n\r\n").nth(1).unwrap_or(&reply).trim());
+    let (status, v) = crate::pairing::http(admin, "POST", "/api/run", Some(&body))?;
+    if status != 200 {
+        bail!("{}", v["error"].as_str().unwrap_or("failed"));
     }
     Ok(())
 }

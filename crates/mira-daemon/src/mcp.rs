@@ -738,19 +738,22 @@ pub const KEEPALIVE: Duration = Duration::from_secs(5);
 
 impl Daemon for Http {
     fn open(&self, body: &Value, tx: Sender<Ev>) -> Option<Opened> {
+        let token = crate::auth::read()?;
+        let nonce = crate::auth::nonce();
         let mut s = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1)).ok()?;
         let _ = s.set_nodelay(true);
         s.set_write_timeout(Some(OPEN_WAIT)).ok()?;
         s.set_read_timeout(Some(OPEN_WAIT)).ok()?;
         let body = body.to_string();
         let head = format!(
-            "POST /api/claude-mcp-ask HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST /api/claude-mcp-ask HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.addr,
+            crate::auth::headers(&token, &nonce),
             body.len()
         );
         s.write_all(format!("{head}{body}").as_bytes()).ok()?;
         let closer = s.try_clone().ok()?;
-        let mut lines = Lines::new(BufReader::new(s))?;
+        let mut lines = Lines::new(BufReader::new(s), &crate::auth::proof(&token, &nonce))?;
         let first: Value = loop {
             let l = lines.next()?;
             if !l.trim().is_empty() {
@@ -800,8 +803,10 @@ struct Lines<R: BufRead> {
 }
 
 impl<R: BufRead> Lines<R> {
-    /// Reads the head: None unless it's a 2xx.
-    fn new(mut r: R) -> Option<Self> {
+    /// Reads the head: None unless it's a 2xx carrying `proof` (the
+    /// running mirad's answer to our nonce, see [`crate::auth`]).
+    fn new(mut r: R, proof: &str) -> Option<Self> {
+        let mut proven = false;
         let mut status = String::new();
         r.read_line(&mut status).ok()?;
         let code = status.split(' ').nth(1).and_then(|c| c.parse::<u16>().ok())?;
@@ -819,13 +824,18 @@ impl<R: BufRead> Lines<R> {
                 break;
             }
             if let Some((k, v)) = h.split_once(':')
+                && k.trim().eq_ignore_ascii_case(crate::auth::PROOF)
+            {
+                proven = crate::auth::same(v.trim(), proof);
+            }
+            if let Some((k, v)) = h.split_once(':')
                 && k.trim().eq_ignore_ascii_case("transfer-encoding")
                 && v.to_ascii_lowercase().contains("chunked")
             {
                 chunked = true;
             }
         }
-        Some(Self { r, chunked, buf: Vec::new(), done: false })
+        proven.then_some(Self { r, chunked, buf: Vec::new(), done: false })
     }
 
     /// The next whole line (without its end); None at the end or on an
@@ -1340,9 +1350,11 @@ mod tests {
         use crate::asks::{Asks, PhoneLink, Route};
         let asks = Arc::new(Asks::default());
         let _phone = PhoneLink::new(asks.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
         let app = {
             let asks = asks.clone();
-            axum::Router::new().route(
+            let r = axum::Router::new().route(
                 "/api/claude-mcp-ask",
                 axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
                     let asks = asks.clone();
@@ -1355,10 +1367,9 @@ mod tests {
                         axum::body::Body::from_stream(s)
                     }
                 }),
-            )
+            );
+            crate::admin::protect(r, addr, Arc::new(crate::auth::TEST_TOKEN.into()))
         };
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
         let body = json!({ "questions": theme_and_integrations()["questions"], "cwd": "/p" });
 

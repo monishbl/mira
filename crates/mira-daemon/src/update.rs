@@ -144,9 +144,50 @@ fn resolve(base: &str, rel: &str) -> String {
     }
 }
 
+/// Mira's release key (Ed25519): every manifest must carry a signature by
+/// it in `<manifest>.sig` (hex), whatever server or file it comes from. A
+/// stolen GitHub account or a swapped file can't push an update without it
+/// (scripts/sign-manifest.sh; the private key never leaves the release PC).
+#[cfg_attr(test, allow(dead_code))]
+const UPDATE_KEY: &str = "822948cffd6c28ce7f6b03d6c0f0196bac80c9bbb638b4bc4adacf55ee7c3599";
+
+/// Tests sign with a key of their own.
+#[cfg(test)]
+fn update_key() -> String {
+    hex(test_key().verifying_key().as_bytes())
+}
+#[cfg(not(test))]
+fn update_key() -> String {
+    UPDATE_KEY.to_string()
+}
+#[cfg(test)]
+fn test_key() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+}
+
+fn signed(manifest: &[u8], sig_hex: &str) -> bool {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let unhex = |s: &str| -> Option<Vec<u8>> {
+        let s = s.trim();
+        (s.len() % 2 == 0).then_some(())?;
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+    };
+    let (Some(k), Some(s)) = (unhex(&update_key()), unhex(sig_hex)) else { return false };
+    let (Ok(k), Ok(s)) = (<[u8; 32]>::try_from(k), <[u8; 64]>::try_from(s)) else { return false };
+    VerifyingKey::from_bytes(&k).is_ok_and(|k| k.verify(manifest, &Signature::from_bytes(&s)).is_ok())
+}
+
 pub async fn check(http: &crate::net::Net, manifest_url: &str) -> Result<Manifest> {
     let bytes = fetch(http, manifest_url).await?;
+    let sig = fetch(http, &format!("{manifest_url}.sig")).await.context("the release has no signature")?;
+    if !signed(&bytes, &String::from_utf8_lossy(&sig)) {
+        bail!("the release's signature doesn't match Mira's key: not installing it");
+    }
     let mut m: Manifest = serde_json::from_slice(&bytes).context("parsing latest.json")?;
+    // It names files and goes into the Setup's name: a plain version only.
+    if m.version.is_empty() || m.version.len() > 32 || !m.version.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b)) {
+        bail!("bad version in latest.json");
+    }
     for a in m.assets.values_mut().chain(m.android.iter_mut()) {
         a.url = resolve(manifest_url, &a.url);
     }
@@ -206,17 +247,63 @@ pub async fn apply_self(http: &crate::net::Net, m: &Manifest, dir: &Path) -> Res
 /// a plain spawn can't raise a UAC prompt.
 fn run_setup(bytes: &[u8], version: &str, dir: &Path) -> Result<()> {
     let exe = dir.join(format!("Mira-Setup-{version}.exe"));
+    let _ = std::fs::remove_file(&exe);
     std::fs::write(&exe, bytes)?;
-    let path = exe.display().to_string().replace('\'', "''");
-    let cmd = format!(
-        "Start-Process -FilePath '{path}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs"
-    );
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
-        .spawn()
-        .context("starting the Setup")?;
+    let want = sha256_hex(bytes);
+    // Off the runtime: Windows' prompt holds the call until it's answered.
+    std::thread::spawn(move || match run_elevated(&exe, &want, &["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], false) {
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Mira Setup: {e:#}"),
+    });
     info!(version, "running the Mira Setup to update");
     Ok(())
+}
+
+/// Runs `exe` with admin rights (Windows asks) once it's checked: the file
+/// is opened so nobody can change, replace or delete it (or rename its
+/// folder) until the new process has started, and its checksum is taken
+/// through that handle. Without that, another program running as this user
+/// could swap the file in between and get admin rights. `wait`: until it
+/// exits (its exit code); else until it started (0).
+pub fn run_elevated(exe: &Path, sha256: &str, args: &[&str], wait: bool) -> Result<i32> {
+    use std::io::Read;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(1); // FILE_SHARE_READ: no writes, deletes or renames
+    }
+    let mut f = o.open(exe).with_context(|| format!("opening {}", exe.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        match f.read(&mut buf)? {
+            0 => break,
+            n => h.update(&buf[..n]),
+        }
+    }
+    if !hex(&h.finalize()).eq_ignore_ascii_case(sha256.trim()) {
+        bail!("{} changed after it was checked: not running it", exe.display());
+    }
+    let q = |s: &str| format!("'{}'", s.replace(['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'], "''"));
+    let list = args.iter().map(|a| q(a)).collect::<Vec<_>>().join(",");
+    let list = if list.is_empty() { String::new() } else { format!(" -ArgumentList {list}") };
+    let cmd = if wait {
+        format!("$p = Start-Process -FilePath {}{list} -Verb RunAs -Wait -PassThru; exit $p.ExitCode", q(&exe.display().to_string()))
+    } else {
+        format!("Start-Process -FilePath {}{list} -Verb RunAs", q(&exe.display().to_string()))
+    };
+    let st = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
+        .status()
+        .context("starting it")?;
+    drop(f);
+    match st.code() {
+        Some(0) => Ok(0),
+        Some(c) if wait => Ok(c),
+        _ => bail!("it didn't start (the Windows prompt was declined?)"),
+    }
 }
 
 /// Offers the release's phone app to connected phones (and those that
@@ -425,6 +512,17 @@ mod tests {
         );
     }
 
+    /// The built-in key checks signatures made by scripts/sign-manifest.sh
+    /// (openssl, hex) with the release key.
+    #[test]
+    fn release_key_checks_openssl_signatures() {
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+        let k: [u8; 32] = (0..32).map(|i| u8::from_str_radix(&UPDATE_KEY[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
+        let sig = "91738df7f81a36a87a4a828a79584c0cfda4841d96b1f1d9e88c15e9806c223d461aa1813339bcde31e6055c107903c0f0feec984121811d88b61ca368e83701";
+        let s: [u8; 64] = (0..64).map(|i| u8::from_str_radix(&sig[i * 2..i * 2 + 2], 16).unwrap()).collect::<Vec<_>>().try_into().unwrap();
+        assert!(VerifyingKey::from_bytes(&k).unwrap().verify(b"mira-update-key-check", &Signature::from_bytes(&s)).is_ok());
+    }
+
     #[tokio::test]
     async fn verifies_checksums_from_file_manifests() {
         let dir = std::env::temp_dir().join(format!("mira-upd-{}", std::process::id()));
@@ -435,8 +533,17 @@ mod tests {
             r#"{{"version":"9.9.9","assets":{{"{}":{{"url":"payload","sha256":"{good}"}}}},"android":{{"url":"payload","sha256":"00"}}}}"#,
             platform()
         );
-        std::fs::write(dir.join("latest.json"), manifest).unwrap();
+        std::fs::write(dir.join("latest.json"), &manifest).unwrap();
         let http = crate::net::Net::new(reqwest::Client::builder()).unwrap();
+        let url = format!("file://{}", dir.join("latest.json").display());
+        // Unsigned, or signed by another key: refused.
+        assert!(check(&http, &url).await.is_err());
+        use ed25519_dalek::Signer;
+        let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]).sign(manifest.as_bytes());
+        std::fs::write(dir.join("latest.json.sig"), hex(&other.to_bytes())).unwrap();
+        assert!(check(&http, &url).await.is_err());
+        let sig = test_key().sign(manifest.as_bytes());
+        std::fs::write(dir.join("latest.json.sig"), hex(&sig.to_bytes())).unwrap();
         let m = check(
             &http,
             &format!("file://{}", dir.join("latest.json").display()),

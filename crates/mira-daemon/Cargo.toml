@@ -21,6 +21,7 @@ mira-xfer.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rrule = "0.14"
 rand.workspace = true

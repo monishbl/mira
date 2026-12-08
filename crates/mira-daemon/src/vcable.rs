@@ -10,6 +10,9 @@ use std::path::PathBuf;
 
 pub const URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
 pub const SHA256: &str = "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90";
+/// Its VBCABLE_Setup_x64.exe (the part that runs with admin rights). The
+/// drivers next to it are signed by VB-Audio, which Windows checks.
+pub const SETUP_SHA256: &str = "734c35dfa6d98f48782a451633ceb471166ec70d60482fd89a1123d0ee3c4f41";
 
 /// Virtual cables Mira can play the phone mic into (names of their playback side).
 pub fn installed() -> Vec<String> {
@@ -37,6 +40,7 @@ pub async fn install(http: &crate::net::Net, dir: &std::path::Path) -> Result<()
             }
             let zip = dir.join("vbcable.zip");
             let out = dir.join("vbcable");
+            let _ = std::fs::remove_dir_all(&out);
             std::fs::write(&zip, &bytes)?;
             let cmd = format!(
                 "Expand-Archive -Force -LiteralPath '{}' -DestinationPath '{}'",
@@ -54,16 +58,10 @@ pub async fn install(http: &crate::net::Net, dir: &std::path::Path) -> Result<()
             out.join("VBCABLE_Setup_x64.exe")
         }
     };
-    let cmd = format!(
-        "$p = Start-Process -FilePath '{}' -ArgumentList '-i','-h' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-        setup.display().to_string().replace('\'', "''")
-    );
-    let st = tokio::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
-        .status()
-        .await
-        .context("starting the VB-CABLE setup")?;
-    if !st.success() {
+    let code = tokio::task::spawn_blocking(move || crate::update::run_elevated(&setup, SETUP_SHA256, &["-i", "-h"], true))
+        .await?
+        .context("the VB-CABLE setup")?;
+    if code != 0 {
         bail!("VB-CABLE wasn't installed (the Windows prompt was declined?)");
     }
     Ok(())

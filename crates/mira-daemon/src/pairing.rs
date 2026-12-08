@@ -362,16 +362,23 @@ async fn set_discovery(State(st): St, Json(t): Json<Toggle>) -> Response {
 pub(crate) fn http(admin: std::net::SocketAddr, method: &str, path: &str, body: Option<&str>) -> anyhow::Result<(u16, serde_json::Value)> {
     use anyhow::Context;
     use std::io::{Read, Write};
+    let token = crate::auth::read().context("can't read Mira's admin token (start mirad once as this user)")?;
+    let nonce = crate::auth::nonce();
     let mut s = std::net::TcpStream::connect_timeout(&admin, Duration::from_secs(2)).context("is mirad running?")?;
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     let body = body.unwrap_or("");
     write!(
         s,
-        "{method} {path} HTTP/1.1\r\nHost: {admin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {admin}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        crate::auth::headers(&token, &nonce),
         body.len()
     )?;
     let mut reply = String::new();
     let _ = s.read_to_string(&mut reply);
+    let head = reply.split("\r\n\r\n").next().unwrap_or_default();
+    if !crate::auth::proven(head, &token, &nonce) {
+        anyhow::bail!("the program answering on {admin} isn't this user's mirad");
+    }
     let status = reply.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let text = reply.split("\r\n\r\n").nth(1).unwrap_or_default();
     // Chunked bodies: take the JSON between the size lines.

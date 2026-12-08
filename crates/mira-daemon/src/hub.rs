@@ -416,6 +416,12 @@ impl Hub {
     /// else goes to the handler registered for that feed.
     pub async fn feed_tap(self: &Arc<Self>, feed: &str, tap: &str) {
         if let Some(url) = tap.strip_prefix("open:") {
+            // Only links this feed shows (a phone can't open any page).
+            let shown = self.feeds.borrow().get(feed).is_some_and(|f| f.items.iter().any(|i| i.tap.as_deref() == Some(tap)));
+            if !shown {
+                warn!(feed, "open: a link the feed doesn't show; refused");
+                return;
+            }
             if (url.starts_with("https://") || url.starts_with("http://"))
                 && let Err(e) = mira_platform::launch::launch(url, &[])
             {

@@ -48,4 +48,5 @@ sum() { sha256sum "dist/$1" | cut -d' ' -f1; }
   echo "  \"android\": { \"url\": \"app-arm64-v8a-release.apk\", \"sha256\": \"$(sum app-arm64-v8a-release.apk)\" }"
   echo "}"
 } > dist/latest.json
+scripts/sign-manifest.sh dist/latest.json
 ls -la dist

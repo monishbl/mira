@@ -105,24 +105,63 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .merge(crate::dev::admin::routes())
         .merge(crate::files::routes(state.hub.files.clone()))
         .fallback(get(static_file));
-    protect(r, addr).with_state(state)
+    let token = crate::auth::ensure(&state.hub.config_path).expect("writing the admin token next to the config");
+    protect(r, addr, Arc::new(token)).with_state(state)
 }
 
+/// Set on each request by [`protect`]: it carried the admin token.
+#[derive(Clone, Copy)]
+pub(crate) struct Authed(pub bool);
+
 /// The admin API's guard (see [`guard`]) and security headers, on `r`.
-pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: SocketAddr) -> Router<S> {
+pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: SocketAddr, token: Arc<String>) -> Router<S> {
     let allowed: Arc<Vec<String>> = Arc::new(vec![
         addr.to_string(),
         format!("localhost:{}", addr.port()),
         format!("127.0.0.1:{}", addr.port()),
         format!("[::1]:{}", addr.port()),
     ]);
-    r.layer(middleware::from_fn(move |req: Request, next: Next| {
+    r.layer(middleware::from_fn(move |mut req: Request, next: Next| {
             let allowed = allowed.clone();
+            let token = token.clone();
             async move {
                 if let Err(why) = guard(&allowed, req.method(), req.headers()) {
                     return (StatusCode::FORBIDDEN, why).into_response();
                 }
+                let path = req.uri().path().to_string();
+                // The tray / `mirad admin` open /login?t=<token>: a cookie
+                // for the panel, then the panel itself.
+                if path == "/login" {
+                    let t = req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("t=")).unwrap_or("");
+                    if !crate::auth::same(t, &token) {
+                        return (StatusCode::FORBIDDEN, LOGIN_HELP).into_response();
+                    }
+                    // Where to: a page of the panel only (no other site).
+                    let to = req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("to=")).unwrap_or("/");
+                    let to = if to.starts_with('/') && !to.starts_with("//") && !to.contains(['\\', '%', ':']) { to } else { "/" };
+                    let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000", crate::auth::COOKIE, token);
+                    return ([(header::SET_COOKIE, cookie), (header::LOCATION, to.to_string()), (header::CACHE_CONTROL, "no-store".to_string())], StatusCode::SEE_OTHER).into_response();
+                }
+                let authed = presented(req.headers()).is_some_and(|t| crate::auth::same(&t, &token));
+                // The API needs the token. Open: the panel's own files (no
+                // data in them), webhooks (they check their rule's secret
+                // when unauthenticated) and Spotify's sign-in redirect (a
+                // top-level visit from spotify.com carries no Strict cookie;
+                // its PKCE verifier protects it).
+                let open = !path.starts_with("/api/") || path == "/api/spotify/callback";
+                if !authed && !open {
+                    return (StatusCode::UNAUTHORIZED, LOGIN_HELP).into_response();
+                }
+                req.extensions_mut().insert(Authed(authed));
+                let nonce = req.headers().get(crate::auth::NONCE).and_then(|v| v.to_str().ok()).map(String::from);
                 let mut res = next.run(req).await;
+                // Tools check they talk to the real mirad, not a program
+                // squatting the port while it's down.
+                if let (true, Some(n)) = (authed, nonce)
+                    && let Ok(v) = header::HeaderValue::from_str(&crate::auth::proof(&token, &n))
+                {
+                    res.headers_mut().insert(crate::auth::PROOF, v);
+                }
                 // Never framed (clickjacking), never type-sniffed.
                 let h = res.headers_mut();
                 h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
@@ -133,6 +172,19 @@ pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: Sock
                 res
             }
         }))
+}
+
+const LOGIN_HELP: &str = "Open Mira's admin panel from Mira's tray icon or Start menu, or run `mirad admin`.";
+
+/// The admin token a request carries: `Authorization: Bearer`, or the
+/// panel's cookie.
+fn presented(h: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(t) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")) {
+        return Some(t.trim().to_string());
+    }
+    h.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        kv.trim().strip_prefix(crate::auth::COOKIE).and_then(|r| r.strip_prefix('=')).map(String::from)
+    })
 }
 
 /// Who may use the admin API: this PC's own panel and local programs
@@ -541,8 +593,22 @@ async fn incoming_hook(
     axum::extract::Path(name): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     headers: axum::http::HeaderMap,
+    axum::Extension(Authed(authed)): axum::Extension<Authed>,
     Json(h): Json<Hook>,
 ) -> Response {
+    // Without the admin token it's any program on the PC: like a webhook
+    // from the network, only rules whose secret it carries fire, and it
+    // can't put cards or states on the phone.
+    if !authed {
+        let secret = headers.get("x-mira-secret").and_then(|v| v.to_str().ok()).map(String::from).or_else(|| q.get("secret").cloned());
+        crate::rules::happen(crate::rules::Happening::Webhook {
+            name: name.clone(),
+            secret,
+            lan: true,
+            body: h.text.clone().or(h.notify.clone()).unwrap_or_default(),
+        });
+        return Json(json!({ "ok": true })).into_response();
+    }
     // Rules see the hook with its secret (if any).
     let secret = headers
         .get("x-mira-secret")

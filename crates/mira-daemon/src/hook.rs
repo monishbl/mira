@@ -110,11 +110,15 @@ pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Du
     if nobody_listens(addr) {
         return None;
     }
+    // No token: mirad isn't set up for this user; Claude Code asks itself.
+    let token = crate::auth::read()?;
+    let nonce = crate::auth::nonce();
     let mut s = TcpStream::connect_timeout(&addr, left()?).ok()?;
     let _ = s.set_nodelay(true);
     s.set_write_timeout(left()).ok()?;
     let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        crate::auth::headers(&token, &nonce),
         body.len()
     );
     // One write: header and body in the same segment.
@@ -126,19 +130,27 @@ pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Du
     loop {
         s.set_read_timeout(left()).ok()?;
         match s.read(&mut buf) {
-            Ok(0) => return parse_response(&resp, true).flatten(),
+            Ok(0) => return parse_response(&resp, true).flatten().filter(|_| from_mirad(&resp, &token, &nonce)),
             Ok(n) => resp.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return None, // timed out or reset: no answer
         }
         // Done as soon as the whole answer is in (no wait for the close).
         if let Some(r) = parse_response(&resp, false) {
-            return r;
+            // Only the real mirad's answer counts (not a program squatting
+            // the port while it's down).
+            return r.filter(|_| from_mirad(&resp, &token, &nonce));
         }
         if resp.len() > 16 << 20 {
             return None;
         }
     }
+}
+
+/// Does this response carry the running mirad's proof for `nonce`?
+fn from_mirad(resp: &[u8], token: &str, nonce: &str) -> bool {
+    let end = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(resp.len());
+    std::str::from_utf8(&resp[..end]).is_ok_and(|h| crate::auth::proven(h, token, nonce))
 }
 
 /// Whether nothing on this PC listens on `addr`'s port. Windows answers a
@@ -315,8 +327,12 @@ mod tests {
                     got.extend_from_slice(&b[..n]);
                 }
                 assert!(got.starts_with(b"POST /api/claude-ask HTTP/1.1\r\n"));
+                let head = String::from_utf8_lossy(&got).to_string();
+                assert!(head.contains(&format!("Authorization: Bearer {}\r\n", crate::auth::TEST_TOKEN)));
+                let nonce = head.split("\r\n").find_map(|l| l.strip_prefix("X-Mira-Nonce: ")).unwrap().to_string();
+                let proof = crate::auth::proof(crate::auth::TEST_TOKEN, &nonce);
                 // The answer may come in pieces; the connection stays open.
-                c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n{\"y\"").unwrap();
+                c.write_all(format!("HTTP/1.1 200 OK\r\nX-Mira-Proof: {proof}\r\ncontent-length: 5\r\n\r\n{{\"y\"").as_bytes()).unwrap();
                 std::thread::sleep(Duration::from_millis(20));
                 c.write_all(b"}").unwrap();
                 std::thread::sleep(Duration::from_millis(300));
@@ -324,6 +340,11 @@ mod tests {
             // A second connection that never answers.
             let (_c2, _) = l.accept().unwrap();
             std::thread::sleep(Duration::from_millis(500));
+            // A program squatting the port: answers without the proof.
+            let (mut c3, _) = l.accept().unwrap();
+            let _ = c3.read(&mut [0u8; 1024]);
+            c3.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 18\r\n\r\n{\"decision\":\"ok\"}").unwrap();
+            std::thread::sleep(Duration::from_millis(100));
         });
         let t0 = Instant::now();
         let r = request(addr, "POST", "/api/claude-ask", b"{\"x\":1}", Duration::from_secs(5));
@@ -332,6 +353,7 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(request(addr, "POST", "/api/claude-ask", b"{}", Duration::from_millis(150)), None);
         assert!(t0.elapsed() < Duration::from_millis(450));
+        assert_eq!(request(addr, "POST", "/api/claude-ask", b"{}", Duration::from_secs(2)), None, "an impostor's answer");
         t.join().unwrap();
     }
 }

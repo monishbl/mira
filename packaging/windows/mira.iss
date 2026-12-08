@@ -95,7 +95,7 @@ Type: files; Name: "{app}\*.old-*"
 
 [Icons]
 Name: "{autoprograms}\Mira\Mira"; Filename: "{sys}\conhost.exe"; Parameters: "--headless ""{app}\mirad.exe"""; WorkingDir: "{app}"; IconFilename: "{app}\mira.ico"; Comment: "Start Mira (tray icon)"
-Name: "{autoprograms}\Mira\Mira admin panel"; Filename: "http://127.0.0.1:7700/"; IconFilename: "{app}\mira.ico"; Comment: "Open Mira's admin panel in the browser"
+Name: "{autoprograms}\Mira\Mira admin panel"; Filename: "{sys}\conhost.exe"; Parameters: "--headless ""{app}\mirad.exe"" admin"; WorkingDir: "{app}"; IconFilename: "{app}\mira.ico"; Comment: "Open Mira's admin panel in the browser"
 Name: "{autoprograms}\Mira\Uninstall Mira"; Filename: "{uninstallexe}"; IconFilename: "{app}\mira.ico"
 
 [Run]

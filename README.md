@@ -22,7 +22,7 @@ system stats and integrations. Runs locally, free and open source.
   controls for any player (MPRIS / Windows media session), system stats.
 - Config with pages, tiles and actions at `~/.config/mira/config.json`;
   phones get layout and live state (tile states, mixer, now playing, art, stats).
-- Admin panel at <http://127.0.0.1:7700>: overview (devices, stats, now
+- Admin panel at <http://127.0.0.1:7700> (open it from the tray or `mirad admin`: the API needs the token in `admin.token`): overview (devices, stats, now
   playing, mixer), layout (grid preview, per-tile JSON editor, test actions),
   integrations. Tray icon (open panel, start at login, quit);
   `mirad autostart on|off|status` (systemd user service / Windows Run key). API: `GET /api/status`, `GET /api/state`,
@@ -63,6 +63,7 @@ cargo run -p mira-sim -- --usb ws://127.0.0.1:7701/link --lan ws://127.0.0.1:770
 # then type: unplug usb | plug usb | hang usb | unhang usb | stats | quit
 cargo test                                      # test suite
 curl -XPOST -H 'content-type: application/json' 127.0.0.1:7700/api/run \
+     -H "Authorization: Bearer $(cat ~/.config/mira/admin.token)" \
      -d '{"type":"hotkey","keys":"ctrl+shift+t"}'  # try an action
 
 # Windows type-check from Linux (rustup toolchain in ~/.cargo/bin):

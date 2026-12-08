@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 pub struct TrayInfo {
     pub admin_url: String,
+    /// The admin token: the panel opens signed in.
+    pub token: String,
     /// Number of connected phones, kept fresh by the daemon.
     pub phones: Arc<AtomicUsize>,
     /// "Send a file to phone…".
@@ -37,12 +39,17 @@ impl TrayInfo {
 
     /// "Send a file to phone…": a file chooser, then off to the connected phone.
     fn send_files(&self) {
-        self.rt.spawn(crate::files::send_from_tray(self.files.clone(), self.admin_url.clone()));
+        self.rt.spawn(crate::files::send_from_tray(self.files.clone(), self.url("/files")));
     }
 
     /// Admin → Devices, where a waiting phone's code is typed.
     fn pair_url(&self) -> String {
-        format!("{}/devices", self.admin_url.trim_end_matches('/'))
+        self.url("/devices")
+    }
+
+    /// A panel page, through /login (sets the panel's cookie).
+    fn url(&self, to: &str) -> String {
+        format!("{}/login?t={}&to={to}", self.admin_url.trim_end_matches('/'), self.token)
     }
 
     /// Tooltip: "Mira — 1 phone connected · Phone 64% ⚡".
@@ -118,7 +125,7 @@ mod imp {
             }
         }
         fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = open::that_detached(&self.0.admin_url);
+            let _ = open::that_detached(self.0.url("/"));
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             let mut status: Vec<MenuItem<Self>> = vec![
@@ -158,7 +165,7 @@ mod imp {
                 StandardItem {
                     label: "Open admin panel".into(),
                     activate: Box::new(|t: &mut Self| {
-                        let _ = open::that_detached(&t.0.admin_url);
+                        let _ = open::that_detached(t.0.url("/"));
                     }),
                     ..Default::default()
                 }
@@ -275,7 +282,7 @@ mod imp {
             }
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
-                    let _ = open::that_detached(&info.admin_url);
+                    let _ = open::that_detached(info.url("/"));
                 } else if ev.id == *send.id() {
                     info.send_files();
                 } else if ev.id == *pair.id() {
@@ -387,7 +394,7 @@ mod imp {
             }
             while let Ok(ev) = MenuEvent::receiver().try_recv() {
                 if ev.id == *open.id() {
-                    let _ = open::that_detached(&info.admin_url);
+                    let _ = open::that_detached(info.url("/"));
                 } else if ev.id == *send.id() {
                     info.send_files();
                 } else if ev.id == *pair.id() {

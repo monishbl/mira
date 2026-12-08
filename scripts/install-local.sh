@@ -12,7 +12,7 @@ scripts/build-release.sh
 
 REL="$HOME/.local/share/mira/release"
 mkdir -p "$REL" "$HOME/.local/bin"
-cp dist/latest.json dist/mirad dist/app-*-release.apk dist/SHA256SUMS "$REL/"
+cp dist/latest.json dist/latest.json.sig dist/mirad dist/app-*-release.apk dist/SHA256SUMS "$REL/"
 
 # A hand-started mirad (from the repo) would hold the ports: stop it.
 for pid in $(pgrep -x mirad); do
@@ -30,11 +30,12 @@ sleep 2
 systemctl --user --no-pager --lines=0 status mirad.service | head -3
 
 # Update URL → the local release (the daemon applies config changes live).
-for _ in $(seq 20); do curl -sf localhost:7700/api/config >/dev/null && break; sleep 0.5; done
-curl -sf localhost:7700/api/config | python3 -c "
+auth="Authorization: Bearer $(cat ~/.config/mira/admin.token)"
+for _ in $(seq 20); do curl -sf -H "$auth" localhost:7700/api/config >/dev/null && break; sleep 0.5; done
+curl -sf -H "$auth" localhost:7700/api/config | python3 -c "
 import json, sys, os
 c = json.load(sys.stdin)
 c['update_url'] = 'file://' + os.path.expanduser('~/.local/share/mira/release/latest.json')
 json.dump(c, open('/dev/stdout', 'w'))" |
-  curl -sf -X PUT localhost:7700/api/config -H 'content-type: application/json' --data-binary @- >/dev/null
+  curl -sf -X PUT localhost:7700/api/config -H "$auth" -H 'content-type: application/json' --data-binary @- >/dev/null
 echo "Installed $(grep -m1 '^version' Cargo.toml | cut -d'"' -f2). Phones: Admin → Update phones."

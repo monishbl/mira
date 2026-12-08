@@ -793,13 +793,14 @@ async fn portal_choose() -> zbus::Result<Vec<PathBuf>> {
 }
 
 /// Tray: pick files and send them to the connected phone.
-pub async fn send_from_tray(files: Arc<Files>, admin_url: String) {
+/// `files_page`: Admin → Files (a signed-in link), when no file is chosen.
+pub async fn send_from_tray(files: Arc<Files>, files_page: String) {
     if let Err(e) = files.pick_device(None) {
         mira_platform::notify::send("Mira", &e).await;
         return;
     }
     let Some(paths) = choose_files().await else {
-        let _ = open::that_detached(format!("{}/files", admin_url.trim_end_matches('/')));
+        let _ = open::that_detached(files_page);
         return;
     };
     if paths.is_empty() {
