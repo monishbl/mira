@@ -330,7 +330,7 @@ void main() {
       }
       final b = tester.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
       await tester.runAsync(() async {
-        final img = await b.toImage(pixelRatio: 2.5);
+        final img = await b.toImage(pixelRatio: double.tryParse(Platform.environment['SHOT_SCALE'] ?? '') ?? 2.5);
         final png = await img.toByteData(format: ui.ImageByteFormat.png);
         File('$dir/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
       });

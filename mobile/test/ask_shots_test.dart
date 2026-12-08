@@ -190,7 +190,7 @@ Future<void> _keyboard(WidgetTester tester, _Device d) async {
 Future<void> _shot(WidgetTester tester, _Device d, String name) async {
   final b = tester.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
   await tester.runAsync(() async {
-    final img = await b.toImage(pixelRatio: 2);
+    final img = await b.toImage(pixelRatio: double.tryParse(Platform.environment['SHOT_SCALE'] ?? '') ?? 2);
     final png = await img.toByteData(format: ui.ImageByteFormat.png);
     File('$_dir/${d.$1}-$name.png').writeAsBytesSync(png!.buffer.asUint8List());
   });
