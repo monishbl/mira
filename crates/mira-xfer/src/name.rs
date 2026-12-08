@@ -92,7 +92,8 @@ pub fn numbered(name: &str, n: u32) -> String {
 
 /// Moves the finished `temp` file into `dir` as `name` (already
 /// [`sanitize`]d), or `name (1)`, `name (2)`… whichever doesn't exist yet:
-/// never replaces a file. Returns where it went.
+/// never replaces a file. Returns where it went, marked as from another
+/// device (see [`mark_from_elsewhere`]).
 ///
 /// A hard link refuses an existing target atomically, so two files with
 /// the same name arriving at once can't overwrite each other; on file
@@ -104,6 +105,7 @@ pub fn place(temp: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
         match std::fs::hard_link(temp, &target) {
             Ok(()) => {
                 let _ = std::fs::remove_file(temp);
+                mark_from_elsewhere(&target);
                 return Ok(target);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -112,11 +114,44 @@ pub fn place(temp: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
                     continue;
                 }
                 std::fs::rename(temp, &target)?;
+                mark_from_elsewhere(&target);
                 return Ok(target);
             }
         }
     }
     Err(io::Error::other("too many files with that name"))
+}
+
+/// Marks a received file as downloaded, so the OS treats it like one:
+/// on Windows a `Zone.Identifier` stream (zone 3, Internet) makes
+/// SmartScreen and Office's Protected View check it; on macOS the
+/// quarantine attribute makes Gatekeeper ask. Best effort, and nothing
+/// elsewhere.
+pub fn mark_from_elsewhere(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut ads = path.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        let _ = std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = std::process::Command::new("xattr")
+            .arg("-w")
+            .arg("com.apple.quarantine")
+            .arg(format!("0081;{secs:x};Mira;"))
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = path;
 }
 
 /// Would "opening" this file run it (or something it names)? Such files
@@ -129,12 +164,16 @@ pub fn risky(name: &str) -> bool {
         "exe" | "com" | "bat" | "cmd" | "msi" | "msp" | "msix" | "appx" | "appxbundle" | "ps1" | "psm1" | "vbs" | "vbe" | "js"
             | "jse" | "wsf" | "wsh" | "hta" | "scr" | "pif" | "cpl" | "msc" | "lnk" | "url" | "reg" | "inf" | "jar"
             | "application" | "gadget" | "scf" | "chm" | "library-ms" | "settingcontent-ms" | "diagcab" | "iso" | "img"
-            | "vhd" | "vhdx"
+            | "vhd" | "vhdx" | "appref-ms" | "xll" | "rdp" | "theme" | "themepack" | "msu" | "appinstaller" | "website"
+            | "psc1" | "jnlp" | "searchconnector-ms"
+            // Office documents with macros
+            | "docm" | "xlsm" | "pptm"
             // Linux / macOS
             | "desktop" | "sh" | "bash" | "zsh" | "fish" | "csh" | "run" | "bin" | "appimage" | "deb" | "rpm" | "flatpakref"
             | "command" | "tool" | "app" | "pkg" | "dmg" | "terminal" | "workflow" | "scpt" | "applescript"
+            | "fileloc" | "inetloc" | "mobileconfig"
             // interpreters
-            | "py" | "pyw" | "pl" | "rb" | "php" | "lua"
+            | "py" | "pyw" | "pyz" | "pyzw" | "pyc" | "pl" | "rb" | "php" | "lua"
     )
 }
 
@@ -226,10 +265,14 @@ mod tests {
 
     #[test]
     fn executables_are_risky() {
-        for n in ["setup.exe", "x.BAT", "a.desktop", "run.sh", "y.AppImage", "z.lnk", "s.ps1", "app.dmg"] {
+        for n in [
+            "setup.exe", "x.BAT", "a.desktop", "run.sh", "y.AppImage", "z.lnk", "s.ps1", "app.dmg", "a.appref-ms", "b.pyz",
+            "c.xll", "d.docm", "e.XLSM", "f.rdp", "g.settingcontent-ms", "h.mobileconfig", "i.inetloc", "j.jnlp",
+            "k.searchconnector-ms", "l.appinstaller", "m.website", "n.theme",
+        ] {
             assert!(risky(n), "{n}");
         }
-        for n in ["photo.jpg", "clip.mp4", "doc.pdf", "notes.txt", "README", "archive.zip"] {
+        for n in ["photo.jpg", "clip.mp4", "doc.pdf", "notes.txt", "README", "archive.zip", "report.docx", "sheet.xlsx"] {
             assert!(!risky(n), "{n}");
         }
     }
