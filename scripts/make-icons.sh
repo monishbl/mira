@@ -57,6 +57,7 @@ magick "$T/t.png" -depth 8 "RGBA:crates/mira-daemon/src/tray-32.rgba"
 cp $B/mira-icon.svg admin/static/favicon.svg
 mkdir -p site
 cp $B/mira-icon.svg site/icon.svg
+cp $B/mira-icon-dark.svg site/icon-dark.svg
 png $B/mira-icon.svg 180 site/apple-touch-icon.png
 png $B/mira-icon.svg 512 site/icon-512.png
 
