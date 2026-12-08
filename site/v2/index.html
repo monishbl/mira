@@ -134,31 +134,27 @@
   .pair { display: grid; gap: 22px; }
 
 
-  /* One row with every device */
-  .solo { padding: 40px 0 56px; }
-  .solo-copy { max-width: 560px; margin: 40px auto 0; text-align: center; }
-  .solo-copy h3 { font-size: 32px; line-height: 1.15; letter-spacing: -.025em; margin: 0 0 12px; font-weight: 700; }
-  .solo-copy p { color: var(--muted); font-size: 17.5px; margin: 0; }
-  .family { position: relative; aspect-ratio: 16 / 7.6; max-width: 1000px; margin: 0 auto; }
-  .family .phone { position: absolute; }
-  .family .tablet { left: 0; top: 0; width: 58%; }
-  .family .land { left: 31%; bottom: 0; width: 51%; z-index: 1; }
-  .family .portrait { right: 0; bottom: 0; width: 16.5%; z-index: 2; }
+  /* Every device, side by side on one baseline */
+  .lineup { display: flex; align-items: flex-end; justify-content: center; gap: 2.4%; padding: 24px 0 64px; }
+  .lineup .tablet { width: 47%; }
+  .lineup .land { width: 35%; }
+  .lineup .portrait { width: 11.5%; }
 
   /* Claude Code, the flagship */
   section.ai { --ink: #eef0f5; --muted: #a7acb9; --line: #262932; --card: #15171d; --ring: rgba(255, 255, 255, .13); background: radial-gradient(90% 60% at 50% 0%, rgba(217, 119, 43, .16), transparent 70%), #0b0c10; color: var(--ink); }
   .ai-tag { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: #f2a463; background: rgba(217, 119, 43, .14); border: 1px solid rgba(217, 119, 43, .3); padding: 5px 12px; border-radius: 999px; margin-bottom: 20px; }
   .ai-tag svg { width: 14px; height: 14px; fill: currentColor; }
-  section.ai h2 { font-size: 52px; max-width: 14em; }
-  .ai-hero { max-width: 980px; margin: 8px auto 0; }
-  .ai-two { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; margin: 64px 0 72px; }
-  .ai-two h3, .ai-card h3 { font-size: 21px; letter-spacing: -.015em; margin: 0 0 8px; }
-  .ai-two p, .ai-card p { color: var(--muted); margin: 0; font-size: 16.5px; }
+  section.ai h2 { font-size: 48px; }
+  .ai-big { display: grid; grid-template-columns: 1.6fr 1fr; gap: 40px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 28px; padding: 28px 40px 28px 28px; margin-bottom: 22px; }
+  .ai-copy h3 { font-size: 26px; }
+  .ai-note { color: var(--muted); font-size: 15px; margin: 26px 0 0; text-align: center; }
+  .ai-copy h3, .ai-card h3 { font-size: 21px; letter-spacing: -.015em; margin: 0 0 8px; }
+  .ai-copy p, .ai-card p { color: var(--muted); margin: 0; font-size: 16.5px; }
   .ai-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; }
   .ai-card { background: var(--card); border: 1px solid var(--line); border-radius: 24px; padding: 22px 22px 26px; }
   .ai-card .phone { margin-bottom: 22px; }
-  .ai-card.text { display: flex; flex-direction: column; justify-content: center; padding: 34px; background: linear-gradient(160deg, rgba(217, 119, 43, .12), transparent 60%), var(--card); }
-  .ai-card.text p + p { margin-top: 12px; }
+
+  h2 + .features, h2 + .trust, h2 + .faq { margin-top: 36px; }
 
   /* Features */
   .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
@@ -229,9 +225,7 @@
   @media (max-width: 900px) {
     section.ai h2 { font-size: 36px; }
     .ai-two, .ai-grid { grid-template-columns: 1fr; gap: 22px; }
-    .ai-two { margin: 40px 0; }
-    .solo-copy h3 { font-size: 26px; }
-    .hero { grid-template-columns: 1fr; padding: 28px 0 64px; gap: 24px; }
+      .hero { grid-template-columns: 1fr; padding: 28px 0 64px; gap: 24px; }
     .hero-art { order: -1; } .hero-art img { width: 170px; }
     h1 { font-size: 44px; }
     h2 { font-size: 34px; }
@@ -248,7 +242,7 @@
 </style>
 </head>
 <body>
-<div class="dev"><b>Mira is in early development.</b> It works and updates often, but expect rough edges while it grows.</div>
+<div class="dev"><b>Mira is in early development.</b> Features may change between releases.</div>
 <header class="navbar" id="navbar">
   <div class="wrap">
     <nav>
@@ -264,10 +258,10 @@
     <div>
       <span class="badge">In development · early access</span>
       <h1>Turn your phone into <span>a control deck for your PC</span></h1>
-      <p class="lede">Mira puts your music, volume, shortcuts, PC stats and Claude Code sessions on the phone sitting next to your keyboard. It's free and open source, and it talks to your PC over USB or your own Wi-Fi.</p>
+      <p class="lede">Control music, audio, shortcuts and Claude Code from the phone on your desk. Free and open source.</p>
       <div class="cta">
         <a class="btn primary" id="cta" href="#download"><svg viewBox="0 0 24 24"><path d="M12 3a1 1 0 0 1 1 1v9.6l3.3-3.3a1 1 0 1 1 1.4 1.4l-5 5a1 1 0 0 1-1.4 0l-5-5a1 1 0 1 1 1.4-1.4l3.3 3.3V4a1 1 0 0 1 1-1zM5 19h14a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2z"/></svg><span>Download Mira</span></a>
-        <a class="btn ghost" href="#tour">See the screens</a>
+        <a class="btn ghost" href="#tour">Learn more</a>
       </div>
       <p class="small ver" id="ver"></p>
     </div>
@@ -277,50 +271,44 @@
 
 <section id="tour" class="band">
   <div class="wrap">
-    <h2>Here's what it looks like</h2>
-    <p class="sub">These are real screens from the current build. Every widget can be moved, resized or swapped out, and you can add as many pages as you like.</p>
+    <h2>The app</h2>
+    <p class="sub">Screens from the current build, on phones in landscape or portrait and on tablets.</p>
 
-    <div class="solo rise">
-      <div class="family">
-        <div class="phone tablet"><div class="body"><div class="screen"><img src="../shots/tablet.webp" width="1600" height="1000" alt="Mira's home screen on a tablet"></div></div></div>
-        <div class="phone land"><div class="body"><div class="screen"><img src="../shots/home.webp" width="1600" height="720" alt="Mira on a phone in landscape: now playing with cover art, a clock with the next meeting, the weather, and mic and speaker switches"></div></div></div>
-        <div class="phone portrait"><div class="body"><div class="screen"><img src="../shots/portrait.webp" width="720" height="1600" loading="lazy" alt="The same home screen on a phone standing in portrait"></div></div></div>
-      </div>
-      <div class="solo-copy">
-        <h3>Works on whatever you have lying around</h3>
-        <p>Lay a phone flat in landscape, stand it up in portrait, or use a tablet. The layout adjusts to the screen, so that old phone in your drawer works just as well.</p>
-      </div>
+    <div class="lineup rise">
+      <div class="phone tablet"><div class="body"><div class="screen"><img src="../shots/tablet.webp" width="1600" height="1000" alt="Mira's home screen on a tablet"></div></div></div>
+      <div class="phone land"><div class="body"><div class="screen"><img src="../shots/home.webp" width="1600" height="720" alt="Mira's home screen on a phone in landscape"></div></div></div>
+      <div class="phone portrait"><div class="body"><div class="screen"><img src="../shots/portrait.webp" width="720" height="1600" loading="lazy" alt="Mira's home screen on a phone in portrait"></div></div></div>
     </div>
 
     <div class="show rise">
-      <div class="pic phone"><div class="body"><div class="screen"><img src="../shots/idle.webp" width="1600" height="720" loading="lazy" alt="The idle music player: album covers in a cover-flow, the playing track in front, earlier tracks to the left and the queue to the right"></div></div></div>
+      <div class="pic phone"><div class="body"><div class="screen"><img src="../shots/idle.webp" width="1600" height="720" loading="lazy" alt="The idle music player: a cover-flow of album covers"></div></div></div>
       <div>
-        <h3>When you're not touching it</h3>
-        <p>After a while the home screen fades into a full-screen player. The song that's on sits in the middle, with what you've already played on the left and your queue on the right.</p>
+        <h3>Idle player</h3>
+        <p>When the phone is idle, it switches to a full-screen view of your music.</p>
       </div>
     </div>
 
     <div class="show flip rise">
       <div class="pic phone"><div class="body"><div class="screen"><img src="../shots/stats.webp" width="1600" height="720" loading="lazy" alt="PC stats: memory, CPU cores, temperatures, fans, GPU and battery"></div></div></div>
       <div>
-        <h3>See how your PC is doing</h3>
-        <p>Per-core CPU, memory, GPU load, temperatures, fan speeds and battery, updating live, so you don't need a monitoring window open on your PC.</p>
+        <h3>System monitor</h3>
+        <p>CPU, memory, GPU, temperatures, fans and battery in real time.</p>
       </div>
     </div>
 
     <div class="show rise">
       <div class="pic phone"><div class="body"><div class="screen"><img src="../shots/feeds.webp" width="1600" height="720" loading="lazy" alt="Calendar, GitHub, Twitch chat and music queue widgets"></div></div></div>
       <div>
-        <h3>Your calendar, GitHub and chat</h3>
-        <p>Upcoming meetings, pull requests waiting on you, Twitch chat and your music queue can all share a page. Tap something and it opens on your PC.</p>
+        <h3>Feeds</h3>
+        <p>Calendar events, GitHub reviews, Twitch chat and your music queue.</p>
       </div>
     </div>
 
     <div class="show flip rise">
-      <div class="pic laptop"><div class="lid"><div class="panel"><img src="../shots/editor.webp" width="1600" height="939" loading="lazy" alt="Mira's screen editor on the PC, with templates and a live preview of the phone"></div></div><div class="base"></div></div>
+      <div class="pic laptop"><div class="lid"><div class="panel"><img src="../shots/editor.webp" width="1600" height="939" loading="lazy" alt="Mira's screen editor on the PC"></div></div><div class="base"></div></div>
       <div>
-        <h3>Set it up from your PC</h3>
-        <p>You build pages in Mira's panel on the PC. Start from a template for streaming, coding, music or gaming, drag widgets where you want them, and the phone updates while you work.</p>
+        <h3>Layout editor</h3>
+        <p>Design pages on your PC from a template or from scratch. Changes appear on the phone immediately.</p>
       </div>
     </div>
   </div>
@@ -329,82 +317,56 @@
 <section id="ai" class="ai">
   <div class="wrap">
     <span class="ai-tag"><svg viewBox="0 0 24 24"><path d="M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z"/></svg>Built for Claude Code</span>
-    <h2>Claude Code, on the phone next to you</h2>
-    <p class="sub">If you use Claude Code, this is the part you'll probably use most. Mira follows every session on your PC and shows you what each one is up to. When one needs an answer, it comes to your phone, so you don't have to keep checking a terminal.</p>
+    <h2>Claude Code integration</h2>
+    <p class="sub">Monitor your Claude Code sessions and respond to them from your phone.</p>
 
-    <div class="ai-hero rise">
-      <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai.webp" width="1600" height="720" loading="lazy" alt="The AI screen: four Claude Code sessions with their status, and usage limits with a seven-day chart"></div></div></div>
-    </div>
-
-    <div class="ai-two rise">
-      <div>
-        <h3>Every session at a glance</h3>
-        <p>Each session gets a card with its project, branch and model. You can tell whether it's working, waiting on you, finished with its turn or sitting idle, along with the last thing it did and how many sub-agents it has running. Tap a card for more: your prompts, recent tool calls, the files it touched, its to-do list and any worktrees.</p>
-      </div>
-      <div>
-        <h3>Usage and limits</h3>
-        <p>Tokens used in the last five hours and today, roughly what that costs, and a chart of the past week. Switch it on and Mira also shows your weekly and session limits from Anthropic, with when they reset. If you use more than one Claude Code profile, each gets its own numbers.</p>
+    <div class="ai-big rise">
+      <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai.webp" width="1600" height="720" loading="lazy" alt="The AI screen: Claude Code sessions with their status, and usage limits"></div></div></div>
+      <div class="ai-copy">
+        <h3>Session overview</h3>
+        <p>Status, recent activity and usage for every session, with an alert when one needs your input.</p>
       </div>
     </div>
 
     <div class="ai-grid">
       <div class="ai-card rise">
-        <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-alert.webp" width="1600" height="720" loading="lazy" alt="A banner at the top of the phone: Claude Code needs you"></div></div></div>
-        <h3>A heads-up when it needs you</h3>
-        <p>When a session stops to ask something, a small banner drops in from the top with a soft chime, even over the idle player. If a few are waiting, they stack up and you go through them in order.</p>
-      </div>
-      <div class="ai-card rise">
-        <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-always.webp" width="1600" height="720" loading="lazy" alt="A permission request with the Always allow menu open: this exact command, or any cargo build in the project"></div></div></div>
+        <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-always.webp" width="1600" height="720" loading="lazy" alt="A permission request with Allow once, Always allow and Deny"></div></div></div>
         <h3>Permission requests</h3>
-        <p>You get the exact command, a plain description of it, and a warning if it deletes files, rewrites git history or goes online. Allow it once, always allow it (only this command, or anything like it in the project), or say no.</p>
-      </div>
-      <div class="ai-card rise">
-        <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-deny.webp" width="1600" height="720" loading="lazy" alt="Denying a force push, with a box to tell Claude what to do instead"></div></div></div>
-        <h3>Say no, and say why</h3>
-        <p>When you deny something you can add a note telling Claude what to do instead, and it picks up from there.</p>
-      </div>
-      <div class="ai-card rise">
-        <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-question.webp" width="1600" height="720" loading="lazy" alt="A question from Claude with two options, part of a set of three questions"></div></div></div>
-        <h3>Answer its questions</h3>
-        <p>When Claude asks you something, the options show up as buttons, one question at a time. Pick one or several, or type your own answer, and look it all over on a review step before it's sent.</p>
+        <p>Review each command with a plain description and risk warnings, then allow it once, always allow it, or deny it with feedback.</p>
       </div>
       <div class="ai-card rise">
         <div class="phone"><div class="body"><div class="screen"><img src="../shots/ai-plan.webp" width="1600" height="720" loading="lazy" alt="A plan from Claude, with buttons to keep planning or approve it"></div></div></div>
-        <h3>Read and approve plans</h3>
-        <p>Plans arrive formatted, with their steps and code. Approve and let it edit on its own, approve but have it check with you before each edit, or send it back to keep planning.</p>
-      </div>
-      <div class="ai-card text rise">
-        <h3>You're still in charge</h3>
-        <p>It works through Claude Code's own hooks, which Mira's panel sets up for you. For each profile you pick where questions go: the phone, the terminal, or both.</p>
-        <p>If you don't touch a request within ten seconds, the terminal asks as usual. Open on PC brings the right terminal window to the front. Mira never approves anything by itself.</p>
+        <h3>Questions and plans</h3>
+        <p>Answer Claude's questions and review plans before approving them.</p>
       </div>
     </div>
+    <p class="ai-note">Requests you don't answer on the phone fall back to the terminal. Mira never approves anything automatically.</p>
   </div>
 </section>
 
 <section id="features" class="band">
   <div class="wrap">
-    <h2>What else it does</h2>
-    <p class="sub">Most of these are widgets you can drop onto any page.</p>
+    <h2>Features</h2>
+    
     <div class="features rise">
-      <div class="f" style="--c:#3d63ff"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v5h-8zM3 13h5v8H3zm7 0h11v8H10z"/></svg></div><h3>Buttons and macros</h3><p>Keyboard shortcuts, typed text, apps and websites, window layouts, and macros that run several steps in a row.</p></div>
-      <div class="f" style="--c:#1f9d55"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg></div><h3>Sound</h3><p>Volume for each app, switching speakers and headphones, a soundboard that plays into calls, and a button that mutes everything at once.</p></div>
-      <div class="f" style="--c:#e0457b"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 6-6.9h-2z"/></svg></div><h3>Phone mic and camera</h3><p>Use the phone as your PC's microphone or webcam in Discord, Zoom or OBS, or play your PC's sound through the phone.</p></div>
-      <div class="f" style="--c:#8a5cf6"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 13.5v-9l6 4.5-6 4.5z"/></svg></div><h3>Now playing</h3><p>Covers and controls for Spotify, YouTube Music, Cider or any other player, plus lyrics, your queue and internet radio.</p></div>
-      <div class="f" style="--c:#d9772b"><div class="ic"><svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM8 11H6V9h2v2zm5 0h-2V9h2v2zm5 0h-2V9h2v2z"/></svg></div><h3>Discord and OBS</h3><p>Mute, deafen and see who's talking in your voice channel. Switch OBS scenes and start or stop recording.</p></div>
-      <div class="f" style="--c:#0a84c6"><div class="ic"><svg viewBox="0 0 24 24"><path d="M10.6 3.6 12 2.2l9.8 9.8-1.4 1.4-1-1V20a2 2 0 0 1-2 2h-3v-6h-4v6H5.6a2 2 0 0 1-2-2v-7.6l-1 1-1.4-1.4 9.4-9.4zM12 5.4l-6.4 6.4V20h2.8v-6h7.2v6h2.8v-8.2L12 5.4z"/></svg></div><h3>Home and everyday stuff</h3><p>Home Assistant, webhooks, timers, weather, checklists, and sending files between your phone and PC.</p></div>
+      <div class="f" style="--c:#3d63ff"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v5h-8zM3 13h5v8H3zm7 0h11v8H10z"/></svg></div><h3>Buttons and macros</h3><p>Shortcuts, apps, websites and multi-step macros.</p></div>
+      <div class="f" style="--c:#1f9d55"><div class="ic"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg></div><h3>Sound</h3><p>Per-app volume, output switching and a soundboard.</p></div>
+      <div class="f" style="--c:#e0457b"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 6-6.9h-2z"/></svg></div><h3>Phone mic and camera</h3><p>Use the phone as your PC's mic or webcam.</p></div>
+      <div class="f" style="--c:#8a5cf6"><div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 13.5v-9l6 4.5-6 4.5z"/></svg></div><h3>Now playing</h3><p>Controls for any player, with lyrics and queue.</p></div>
+      <div class="f" style="--c:#d9772b"><div class="ic"><svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM8 11H6V9h2v2zm5 0h-2V9h2v2zm5 0h-2V9h2v2z"/></svg></div><h3>Discord and OBS</h3><p>Discord voice controls, OBS scenes and recording.</p></div>
+      <div class="f" style="--c:#0a84c6"><div class="ic"><svg viewBox="0 0 24 24"><path d="M10.6 3.6 12 2.2l9.8 9.8-1.4 1.4-1-1V20a2 2 0 0 1-2 2h-3v-6h-4v6H5.6a2 2 0 0 1-2-2v-7.6l-1 1-1.4-1.4 9.4-9.4zM12 5.4l-6.4 6.4V20h2.8v-6h7.2v6h2.8v-8.2L12 5.4z"/></svg></div><h3>Utilities</h3><p>Home Assistant, timers, weather and file transfer.</p></div>
     </div>
   </div>
 </section>
 
 <section id="how">
   <div class="wrap">
-    <h2>Getting set up</h2>
-    <p class="sub">Mira runs on your PC and talks to the phone directly, over USB or Wi-Fi. There's no account and nothing goes through the cloud.</p>
+    <h2>Setup</h2>
+    <p class="sub">No account or cloud service. The phone connects to your PC over USB or Wi-Fi.</p>
     <div class="steps rise">
-      <div class="step"><h3>Install it on your PC</h3><p>Run the Windows installer or the Linux build. Mira lives in the system tray, and its panel opens from there.</p></div>
-      <div class="step"><h3>Get the phone app</h3><p>Download the Android app below. After that, your PC offers you new versions and you update with one tap.</p></div>
-      <div class="step"><h3>Connect and pair</h3><p>Plug the phone in and tap Pair (you don't need developer mode), or pick your PC from the list on the same Wi-Fi.</p></div>
+      <div class="step"><h3>Install on your PC</h3><p>Available for Windows and Linux. Runs from the system tray.</p></div>
+      <div class="step"><h3>Install the Android app</h3><p>Android 7 or newer. Updates are delivered from your PC.</p></div>
+      <div class="step"><h3>Pair your phone</h3><p>Connect over USB, or select your PC on the same Wi-Fi network.</p></div>
     </div>
   </div>
 </section>
@@ -412,7 +374,7 @@
 <section id="download">
   <div class="wrap">
     <h2>Download</h2>
-    <p class="sub" id="dlsub">These come straight from the latest release on GitHub. It's early software, so if something breaks, please <a href="https://github.com/monishbl/mira/issues">open an issue</a>.</p>
+    <p class="sub" id="dlsub">Mira is in early development. Please report issues on <a href="https://github.com/monishbl/mira/issues">GitHub</a>.</p>
     <div class="downloads rise">
       <div class="d" data-os="windows">
         <h3><svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zm8.5-1.1L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>Windows<span class="yours">Your PC</span></h3>
@@ -450,12 +412,11 @@
 <section class="band">
   <div class="wrap">
     <h2>Privacy and security</h2>
-    <p class="sub">Anything that can control your computer needs to be hard to abuse, so this part got a lot of care.</p>
     <div class="trust rise">
-      <div><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/><path d="M4 4l16 16"/></svg><b>Stays on your network</b><p>The phone only ever talks to your PC. The app itself never goes online.</p></div>
-      <div><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><b>Encrypted and paired</b><p>Every connection is encrypted end to end, and only phones you've paired can connect.</p></div>
-      <div><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg><b>Signed updates</b><p>Mira won't install an update unless it's signed with the release key.</p></div>
-      <div><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><b>Open source</b><p>All the code is on <a href="https://github.com/monishbl/mira">GitHub</a> under the GPL.</p></div>
+      <div><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/><path d="M4 4l16 16"/></svg><b>Local only</b><p>The phone app never connects to the internet.</p></div>
+      <div><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><b>Encrypted</b><p>End-to-end encrypted. Only paired phones can connect.</p></div>
+      <div><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg><b>Signed updates</b><p>Updates are verified before they're installed.</p></div>
+      <div><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg><b>Open source</b><p>Licensed under GPL-3.0 on <a href="https://github.com/monishbl/mira">GitHub</a>.</p></div>
     </div>
   </div>
 </section>
@@ -464,12 +425,12 @@
   <div class="wrap">
     <h2>Questions</h2>
     <div class="faq rise" style="margin-top:34px">
-      <details><summary>Is Mira finished?</summary><p>Not yet. Everything on this page works today, but Mira is still being built, so you'll run into bugs and things will change between versions. Updates install on their own, and bug reports on GitHub help a lot.</p></details>
-      <details><summary>Does it cost anything?</summary><p>No. It's free and open source. There's no account, no ads and no tracking.</p></details>
-      <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>No. Plug it in and Mira connects over the cable like any accessory would. Wi-Fi works too, and if you unplug, it carries on over Wi-Fi without missing anything.</p></details>
-      <details><summary>How does the phone mic work on Windows?</summary><p>Windows needs a virtual audio cable for it. Mira's Setup can install VB-CABLE (free, by VB-Audio) for you, or you can add it later under Devices. Then choose "CABLE Output" as your microphone in Discord or Zoom.</p></details>
-      <details><summary>Which phones work?</summary><p>Android phones and tablets running Android 7 or newer. An iPhone app isn't available yet.</p></details>
-      <details><summary>How do updates work?</summary><p>Your PC checks for a new version every few hours and installs it. Then it offers the new app to your phone, and you update with one tap.</p></details>
+      <details><summary>Is Mira finished?</summary><p>Not yet. It's usable today, but expect bugs and changes between versions.</p></details>
+      <details><summary>Does it cost anything?</summary><p>No. There's no account, advertising or tracking.</p></details>
+      <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>No. Mira connects over USB as a standard accessory.</p></details>
+      <details><summary>How does the phone mic work on Windows?</summary><p>The installer can set up the free VB-CABLE driver. Then select "CABLE Output" as your microphone.</p></details>
+      <details><summary>Which phones work?</summary><p>Android 7 or newer. No iPhone app yet.</p></details>
+      <details><summary>How do updates work?</summary><p>The PC updates automatically and offers the new app to your phone.</p></details>
     </div>
   </div>
 </section>
@@ -477,8 +438,8 @@
 <section class="closing band">
   <div class="wrap rise">
     <picture><source srcset="../icon-dark.svg" media="(prefers-color-scheme: dark)"><img src="../icon.svg" alt=""></picture>
-    <h2>Give it a try</h2>
-    <p class="sub" style="margin:0 auto">It's free and takes a few minutes to set up.</p>
+    <h2>Get started with Mira</h2>
+    
     <div class="cta"><a class="btn primary" href="#download">Download Mira</a><a class="btn ghost" href="https://github.com/monishbl/mira">View on GitHub</a></div>
   </div>
 </section>
