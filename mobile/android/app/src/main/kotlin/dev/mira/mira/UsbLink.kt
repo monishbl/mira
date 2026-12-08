@@ -76,7 +76,10 @@ object UsbLink {
             override fun onReceive(c: Context, i: Intent) {
                 when (i.action) {
                     ACTION_PERMISSION -> checkAttached()
-                    UsbManager.ACTION_USB_ACCESSORY_DETACHED -> close("detached")
+                    // Before Android 13 any app can send this: only close
+                    // once the PC's accessory is really gone.
+                    UsbManager.ACTION_USB_ACCESSORY_DETACHED ->
+                        if (usb().accessoryList?.any(::ours) != true) close("detached")
                 }
             }
         }

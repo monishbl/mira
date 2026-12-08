@@ -2713,14 +2713,14 @@ class _WaitingState extends State<_Waiting> {
             const SizedBox(height: 6),
             Text(
               state.lanUrls.isEmpty
-                  ? 'Pick your PC below, or plug the phone in over USB:\nMira shows a code to type on the PC.'
+                  ? 'Pick your PC below, or plug the phone in over USB\nand tap Pair over USB: Mira shows a code to type on the PC.'
                   : 'Trying USB${state.tetherOn ? ', USB tethering' : ''} and ${state.lanUrls.length} network address${state.lanUrls.length == 1 ? '' : 'es'}.',
               textAlign: TextAlign.center,
               style: const TextStyle(color: kMuted),
             ),
             if (state.pairBlocked) ...[
               const SizedBox(height: 10),
-              TextButton(onPressed: state.retryPairing, child: const Text('Pair over USB again')),
+              TextButton(onPressed: () => askPairOverUsb(context, state), child: const Text('Pair over USB')),
             ],
             if (state.pairedWith != null) ...[
               const SizedBox(height: 10),

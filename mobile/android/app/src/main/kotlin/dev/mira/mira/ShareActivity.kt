@@ -1,6 +1,7 @@
 package dev.mira.mira
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.widget.Toast
+import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
 
@@ -19,6 +21,9 @@ import java.io.FileInputStream
  * (the descriptor outlives the grant) and hands it to the app, which sends
  * it over whatever link is up, or queues it ("waiting for PC").
  *
+ * Any app can share to Mira, so nothing goes until the user says Send
+ * ("Send 2 items to desk?"); Cancel drops it all.
+ *
  * Mira running: the user stays where they were (a toast says it's on its
  * way). Not running: Mira opens and takes the queue.
  *
@@ -27,6 +32,9 @@ import java.io.FileInputStream
  * make Mira send its own private files, like the link key).
  */
 class ShareActivity : Activity() {
+    /** Opened but not yet sent or dropped (closed if the user never answers). */
+    private var held: List<Map<String, Any?>> = emptyList()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val i = intent
@@ -34,16 +42,56 @@ class ShareActivity : Activity() {
         Thread {
             val items = try { Shared.fromIntent(this, i) } catch (_: Exception) { emptyList() }
             runOnUiThread {
-                if (items.isEmpty()) {
+                if (isFinishing || isDestroyed) {
+                    Shared.release(items)
+                } else if (items.isEmpty()) {
                     Toast.makeText(this, "Nothing Mira can send", Toast.LENGTH_SHORT).show()
-                } else if (ShareInbox.add(items)) {
-                    Toast.makeText(this, "Sending to your PC…", Toast.LENGTH_SHORT).show()
+                    finish()
                 } else {
-                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    confirm(items)
                 }
-                finish()
             }
         }.start()
+    }
+
+    /** Any app can share to Mira: the user says yes before anything goes to the PC. */
+    private fun confirm(items: List<Map<String, Any?>>) {
+        held = items
+        val n = items.size
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setMessage("Send $n item${if (n == 1) "" else "s"} to ${pcName()}?")
+            .setPositiveButton("Send") { _, _ -> send() }
+            .setNegativeButton("Cancel") { _, _ -> }
+            .setOnDismissListener { finish() }
+            .show()
+    }
+
+    private fun send() {
+        val items = held
+        held = emptyList()
+        if (ShareInbox.add(items)) {
+            Toast.makeText(this, "Sending to your PC…", Toast.LENGTH_SHORT).show()
+        } else {
+            startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    override fun onDestroy() {
+        Shared.release(held) // cancelled, or the dialog went away unanswered
+        held = emptyList()
+        super.onDestroy()
+    }
+
+    /** The PC the app is paired with, as the app saved it ("your PC" if none). */
+    private fun pcName(): String = try {
+        val p = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+        val active = p.getString("flutter.active_pc", null)
+        val pcs = JSONArray(p.getString("flutter.pcs", "[]"))
+        (0 until pcs.length()).map { pcs.getJSONObject(it) }
+            .firstOrNull { it.optString("key") == active }
+            ?.optString("name")?.takeIf { it.isNotBlank() } ?: "your PC"
+    } catch (_: Exception) {
+        "your PC"
     }
 }
 
@@ -103,6 +151,14 @@ object Shared {
     private fun streamsOf(i: Intent): List<Uri> =
         (if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
         else i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)) ?: emptyList()
+
+    /** Drops opened items that won't be sent: their descriptors and cache copies. */
+    fun release(items: List<Map<String, Any?>>) {
+        for (m in items) {
+            (m["fd"] as? Int)?.let { fd -> try { ParcelFileDescriptor.adoptFd(fd).close() } catch (_: Exception) {} }
+            (m["cleanup"] as? String)?.let { File(it).parentFile?.deleteRecursively() }
+        }
+    }
 
     /** Never Mira's own data: content:// only, and no provider of this app. */
     fun allowed(ctx: Context, uri: Uri): Boolean {

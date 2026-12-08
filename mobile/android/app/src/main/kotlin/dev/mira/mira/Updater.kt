@@ -178,9 +178,8 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
         }
         val a = sigs(mine)
         val b = sigs(theirs)
-        // Some Android versions don't read an archive's signers: then the
-        // installer's own same-signature rule is the check.
-        if (b.isEmpty()) return true
+        // Signers that can't be read are not a match: no update from it.
+        if (b.isEmpty()) return false
         // Key rotation: the new APK's lineage contains our current key.
         return a.isNotEmpty() && (a == b || b.containsAll(a) || a.containsAll(b))
     }
