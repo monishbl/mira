@@ -64,9 +64,21 @@ unlocked PC.
   `[::1]:<port>` (DNS rebinding).
 - A request with an `Origin` header must come from the panel itself
   (`http://<one of those hosts>`), and a POST/PUT/DELETE marked
-  `Sec-Fetch-Site: cross-site` or `same-site` is refused (CSRF). Local
-  programs (curl, `mirad hook`, `mirad pair`) send neither and are allowed.
+  `Sec-Fetch-Site: cross-site` or `same-site` is refused (CSRF).
   Debug builds also accept the `pnpm dev` origin (`localhost:5173`).
+- `/api/*` needs the admin token (`admin.token` next to the config, 32
+  random bytes, owner-only): `Authorization: Bearer` from Mira's tools, or
+  the panel's HttpOnly SameSite=Strict cookie, set by `/login?t=…` (the tray,
+  the Start menu entry and `mirad admin` open it). Open without it: the
+  panel's static files, `/api/spotify/callback` (PKCE) and `/hooks/*`, which
+  then act like LAN webhooks (only rules whose secret they carry).
+- Mira's tools send a random `X-Mira-Nonce` and accept an answer only with
+  `X-Mira-Proof: HMAC-SHA256(token, nonce)`: a program listening on the
+  port while mirad is down can't answer Claude Code's permission hook.
+- Updates: `latest.json` must carry `latest.json.sig`, an Ed25519 signature
+  by Mira's release key (built in), whatever URL it comes from. Installers
+  run with admin rights (Mira Setup, VB-CABLE) are opened deny-write and
+  re-hashed right before launch.
 - Responses carry `X-Frame-Options: DENY`, `frame-ancestors 'none'`,
   `nosniff` and `no-referrer`.
 - No CORS headers are ever sent; no WebSocket on this port.
@@ -347,17 +359,14 @@ Accepted.
 
 ## Residual risks
 
-- **Admin API has no login.** Any program running as any user on the PC
-  that can reach `127.0.0.1:7700` and sends no browser headers is trusted
-  (by design: curl, `mirad hook`, `mirad pair`). That includes other local
-  user accounts on a shared PC, and a plugin allowed a public host name
-  that resolves to 127.0.0.1 and sets its own `Host` header (Extism's HTTP
-  client lets a plugin set headers). A per-install token readable only by
-  the user would close this; it would break plain `curl` use, so it is not
-  done yet.
-- **A local program can pair a device**: it can connect over loopback and
-  confirm its own code through the admin API. It needs no pairing for
-  that: the same access already runs actions (no login, above).
+- **Programs running as the same user** can read `admin.token` (as they
+  can read the config and secrets): the token stops other user accounts,
+  plugins and websites, not malware already running as you.
+- **Plugins' HTTP** checks host names, not the addresses they resolve to: a
+  plugin allowed a public name that resolves to a LAN address can reach
+  that device (not the admin API, which needs the token).
+- **A paired phone can type**, and so can run anything the user could;
+  pairing is the trust boundary.
 - **The phone trusts the PC's "paired" answer.** The PC side is protected
   by the code; a MITM on the LAN that impersonates the PC to the phone can
   tell the phone "paired" without the real PC (which refuses the code).
