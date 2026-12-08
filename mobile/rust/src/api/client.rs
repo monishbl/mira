@@ -269,34 +269,16 @@ pub fn retry_pairing() {
     }
 }
 
-/// Legacy: pairs over Wi-Fi with a code shown in an older PC's admin panel
-/// (before 1.13). Returns the PC's public key to store.
+/// Legacy: paired over Wi-Fi with a code shown in an older PC's admin panel
+/// (before 1.13). That handshake let a fake PC guess the code, so it's gone:
+/// the PC needs updating.
 pub async fn pair(
-    url: String,
-    code: String,
-    device_private: Vec<u8>,
-    device_public: Vec<u8>,
+    _url: String,
+    _code: String,
+    _device_private: Vec<u8>,
+    _device_public: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    let identity = identity_of(&device_private, &device_public).ok_or("bad device key")?;
-    let url = link_url(url);
-    // Typed by the user for this PC, so a tailnet address is theirs (if
-    // they turned remote over Tailscale on).
-    check_dial(&url, tailscale_on())?;
-    allow_tailnet(&url);
-    rt().spawn(async move {
-        let io = tokio::time::timeout(DIAL_TIMEOUT, ws_client::dial(&url, 64))
-            .await
-            .map_err(|_| "PC not reachable".to_string())?
-            .map_err(|e| format!("PC not reachable: {e}"))?;
-        let got = secure::client(io, secure::ClientMode::Pair { identity, code }, 64)
-            .await
-            .map_err(|e| e.to_string())?;
-        got.server
-            .map(|k| k.to_vec())
-            .ok_or_else(|| "no key from PC".to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    Err("This PC runs an old Mira: update Mira on the PC, then pair again.".into())
 }
 
 fn identity_of(private: &[u8], public: &[u8]) -> Option<secure::Identity> {
@@ -1264,12 +1246,10 @@ mod tests {
 
     /// Pairing with an internet address fails at once, without dialling.
     #[tokio::test]
-    async fn pairing_refuses_the_internet() {
+    async fn legacy_code_pairing_is_gone() {
         let (private, public) = generate_identity();
-        let t = std::time::Instant::now();
-        let e = pair("8.8.8.8".into(), "123456".into(), private, public).await.unwrap_err();
-        assert!(e.contains("never goes online"), "{e}");
-        assert!(t.elapsed() < Duration::from_millis(200));
+        let e = pair("192.168.1.2".into(), "123456".into(), private, public).await.unwrap_err();
+        assert!(e.contains("old Mira"), "{e}");
     }
 
     /// The Wi-Fi dialler skips every address that isn't local: with only
@@ -1383,7 +1363,6 @@ mod tests {
             identity: id,
             local: false,
             trusted: Arc::new(|_| false),
-            pairing_code: Arc::new(|| None),
         };
         tokio::spawn(async move {
             let _ = secure::server(io, &policy, 64).await;

@@ -254,7 +254,5 @@
 	.name:hover, .name:focus { box-shadow: inset 0 0 0 1px var(--line); }
 	.small { font-size: 12px; }
 	.idle { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-	.code { font: 700 44px/1.1 'JetBrains Mono', ui-monospace, monospace; letter-spacing: 0.08em; margin: 12px 0; }
 	.toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-	.link { border: 0; background: transparent; color: var(--link); box-shadow: none; padding: 0; margin-top: 14px; }
 </style>
