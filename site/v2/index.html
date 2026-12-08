@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mira: your phone, your PC's controls</title>
+<meta name="description" content="Mira turns your phone into a control deck for your PC: music, sound, shortcuts, PC stats and your Claude Code sessions, on the phone on your desk. Free and open source. In development.">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<meta property="og:title" content="Mira">
+<meta property="og:description" content="Your phone. Your PC's controls. Free and open source.">
+<meta property="og:image" content="https://mira.monishbl.in/og.png">
+<meta name="theme-color" content="#FAFAFA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script>
+  // Before paint: a saved theme choice wins over the system's.
+  document.documentElement.classList.add('js');
+  try { const t = localStorage.getItem('mira-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+</script>
+<style>
+  :root {
+    --frame: #F4F4F5; --canvas: #FAFAFA; --surface: #FFFFFF; --muted: #F4F4F5; --pressed: #E4E4E7;
+    --border: #E4E4E7; --border-strong: #D4D4D8;
+    --text: #18181B; --body: #27272A; --secondary: #52525B; --tertiary: #6B6B74;
+    --accent: #0066CC; --accent-hover: #0055AA; --accent-pressed: #004488; --on-accent: #FFFFFF;
+    --link: #0066CC; --focus: #2997FF; --nav: rgba(250, 250, 250, 0.72);
+    --tag: #FFF4E0; --tag-text: #8A5300; --dot: #F0A020;
+    --bezel: #0B0B0D; --glow: rgba(61, 99, 255, .14);
+  }
+  :root[data-theme="dark"] {
+    --frame: #0A0A0B; --canvas: #111113; --surface: #1A1A1D; --muted: #2C2C31; --pressed: #333338;
+    --border: #26262A; --border-strong: #36363C;
+    --text: #EDEDEF; --body: #D4D4D8; --secondary: #A1A1AA; --tertiary: #94949D;
+    --accent: #2997FF; --accent-hover: #5CB0FF; --accent-pressed: #8CC7FF; --on-accent: #06182B;
+    --link: #5CB0FF; --nav: rgba(17, 17, 19, 0.72);
+    --tag: #2A1F0A; --tag-text: #F5C66B; --bezel: #000; --glow: rgba(80, 120, 255, .18);
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --frame: #0A0A0B; --canvas: #111113; --surface: #1A1A1D; --muted: #2C2C31; --pressed: #333338;
+    --border: #26262A; --border-strong: #36363C;
+    --text: #EDEDEF; --body: #D4D4D8; --secondary: #A1A1AA; --tertiary: #94949D;
+    --accent: #2997FF; --accent-hover: #5CB0FF; --accent-pressed: #8CC7FF; --on-accent: #06182B;
+    --link: #5CB0FF; --nav: rgba(17, 17, 19, 0.72);
+    --tag: #2A1F0A; --tag-text: #F5C66B; --bezel: #000; --glow: rgba(80, 120, 255, .18);
+  } }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 64px; }
+  body { margin: 0; background: var(--canvas); color: var(--body); font: 400 16px/24px Inter, system-ui, sans-serif; -webkit-font-smoothing: antialiased; transition: background-color 300ms ease-out, color 300ms ease-out; }
+  img { display: block; max-width: 100%; height: auto; }
+  a { color: var(--link); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  .nav { position: sticky; top: 0; z-index: 10; height: 52px; background: var(--nav); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); border-bottom: 1px solid var(--border); }
+  .nav .wrap { display: flex; align-items: center; height: 100%; gap: 24px; }
+  .brand { display: flex; align-items: center; gap: 8px; color: var(--text); font-weight: 600; font-size: 15px; margin-right: auto; }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 22px; height: 22px; }
+  .nav a.link { color: var(--secondary); font-size: 14px; }
+  .nav a.link:hover { color: var(--text); text-decoration: none; }
+  .theme { width: 36px; height: 36px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center; background: transparent; color: var(--secondary); transition: background-color 150ms ease-out, color 150ms ease-out; }
+  .theme:hover { background: var(--muted); color: var(--text); }
+  .theme svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 24px; border-radius: 999px; border: 0; cursor: pointer; white-space: nowrap; font: 500 16px/24px Inter, system-ui, sans-serif; background: var(--accent); color: var(--on-accent); transition: background-color 150ms ease-out, transform 100ms ease-out; }
+  .btn:hover { background: var(--accent-hover); color: var(--on-accent); text-decoration: none; }
+  .btn:active { background: var(--accent-pressed); transform: scale(0.97); }
+  .btn.sm { height: 28px; padding: 0 12px; font-size: 13px; line-height: 18px; }
+  .more { font-size: 17px; font-weight: 500; }
+  .more::after { content: " ›"; }
+
+  /* Type */
+  h1, h2, h3 { margin: 0; color: var(--text); font-weight: 600; }
+  h1 { font-size: 64px; line-height: 72px; letter-spacing: -0.035em; }
+  h2 { font-size: 42px; line-height: 48px; letter-spacing: -0.025em; }
+  .sub { margin: 16px auto 0; max-width: 46ch; font-size: 20px; line-height: 28px; color: var(--secondary); }
+  .eyebrow { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--tertiary); margin: 0 0 12px; }
+  .tag { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--tag-text); background: var(--tag); padding: 4px 12px; border-radius: 999px; margin-bottom: 20px; }
+  .tag::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--dot); }
+
+  /* Hero */
+  .hero { padding-top: 96px; padding-bottom: 48px; text-align: center; }
+  .hero .icon { width: 96px; height: 96px; margin: 0 auto 28px; filter: drop-shadow(0 10px 24px var(--glow)); }
+  .hero .actions { display: flex; gap: 24px; align-items: center; justify-content: center; margin-top: 32px; flex-wrap: wrap; }
+  .hero .ver { margin-top: 14px; font-size: 13px; color: var(--tertiary); min-height: 18px; }
+  .film { margin: 48px auto 0; max-width: 1180px; padding: 0 24px; }
+  .stage { position: relative; border-radius: 28px; background: radial-gradient(120% 90% at 50% 0%, var(--glow), transparent 60%), var(--frame); border: 1px solid var(--border); padding: 72px 64px; overflow: hidden; }
+  .device { background: var(--bezel); border-radius: 30px; padding: 11px; box-shadow: 0 0 0 1.5px #2a2b30 inset, 0 40px 80px -30px rgba(0, 0, 0, .45); }
+  .device img { border-radius: 20px; }
+  .device.sm { border-radius: 18px; padding: 6px; } .device.sm img { border-radius: 12px; }
+
+  /* Sections */
+  section { padding-top: 128px; }
+  .head { text-align: center; margin-bottom: 48px; }
+
+  .bento { display: grid; grid-template-columns: repeat(6, 1fr); gap: 24px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; overflow: hidden; display: flex; flex-direction: column; grid-column: span 3; }
+  .tile.w6 { grid-column: span 6; } .tile.w4 { grid-column: span 4; } .tile.w2 { grid-column: span 2; }
+  .tile .copy { padding: 32px 32px 24px; }
+  .tile h3 { font-size: 20px; line-height: 28px; letter-spacing: -0.01em; }
+  .tile p { margin: 8px 0 0; color: var(--secondary); max-width: 52ch; }
+  .tile .shot { margin-top: auto; background: var(--frame); border-top: 1px solid var(--border); padding: 32px; display: grid; place-items: center; }
+  .tile.w6 .shot { padding: 48px 64px; }
+  .tile .shot .device { width: 100%; }
+  .tile .shot.stack { gap: 16px; }
+  .tile .shot.win { padding: 32px 32px 0; }
+  .window { width: 100%; border-radius: 12px 12px 0 0; overflow: hidden; background: #000; box-shadow: 0 0 0 1px var(--border-strong), 0 20px 50px -20px rgba(0, 0, 0, .35); }
+  .window .bar { height: 28px; background: #1b1c20; display: flex; align-items: center; gap: 7px; padding: 0 12px; }
+  .window .bar i { width: 10px; height: 10px; border-radius: 50%; background: #3a3b40; }
+
+  .trio { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px; }
+  .trio .n { font-size: 48px; line-height: 56px; font-weight: 600; letter-spacing: -0.03em; color: var(--text); }
+  .trio h3 { font-size: 17px; line-height: 24px; margin-top: 12px; }
+  .trio p { margin: 6px 0 0; color: var(--secondary); font-size: 15px; line-height: 22px; }
+
+  .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: 20px; overflow: hidden; }
+  .feature { background: var(--surface); padding: 28px; }
+  .feature svg { width: 24px; height: 24px; fill: var(--accent); }
+  .feature h3 { font-size: 17px; line-height: 24px; margin-top: 14px; }
+  .feature p { margin: 6px 0 0; color: var(--secondary); font-size: 15px; line-height: 22px; }
+
+  /* Download */
+  .get { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .os { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 32px; display: flex; flex-direction: column; transition: border-color 200ms ease-out, box-shadow 200ms ease-out; }
+  .os.here { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .os svg { width: 28px; height: 28px; fill: var(--text); }
+  .os h3 { font-size: 24px; line-height: 32px; letter-spacing: -0.02em; margin-top: 16px; }
+  .os .req { color: var(--tertiary); font-size: 14px; margin: 2px 0 24px; }
+  .os .btn { width: 100%; }
+  .os .alt { margin-top: 14px; display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; }
+  .os .note { margin-top: auto; padding-top: 22px; color: var(--tertiary); font-size: 13px; line-height: 19px; }
+  code { font: 12.5px/1.6 ui-monospace, "JetBrains Mono", monospace; background: var(--muted); padding: 1px 6px; border-radius: 6px; color: var(--body); }
+  .fine { text-align: center; margin-top: 24px; font-size: 14px; color: var(--tertiary); }
+
+  /* FAQ */
+  .faq { max-width: 760px; margin: 0 auto; border-top: 1px solid var(--border); }
+  .faq details { border-bottom: 1px solid var(--border); }
+  .faq summary { list-style: none; cursor: pointer; padding: 22px 0; display: flex; justify-content: space-between; gap: 20px; font-size: 17px; font-weight: 500; color: var(--text); }
+  .faq summary::-webkit-details-marker { display: none; }
+  .faq summary::after { content: "+"; font-size: 22px; font-weight: 300; color: var(--tertiary); transition: transform 200ms ease-out; }
+  .faq details[open] summary::after { transform: rotate(45deg); }
+  .faq details p { margin: -6px 0 22px; color: var(--secondary); max-width: 62ch; }
+
+  .closing { text-align: center; }
+  .closing .actions { margin-top: 28px; display: flex; gap: 24px; justify-content: center; align-items: center; flex-wrap: wrap; }
+
+  footer { margin-top: 128px; padding: 32px 0 48px; border-top: 1px solid var(--border); font-size: 13px; line-height: 18px; color: var(--tertiary); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+  footer a { color: var(--secondary); }
+
+  /* Reveal on scroll */
+  .js .rise { opacity: 0; transform: translateY(24px); transition: opacity 700ms cubic-bezier(.2, .7, .2, 1), transform 700ms cubic-bezier(.2, .7, .2, 1); }
+  .js .rise.in { opacity: 1; transform: none; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .js .rise { opacity: 1; transform: none; transition: none; } }
+
+  @media (max-width: 860px) {
+    h1 { font-size: 40px; line-height: 46px; letter-spacing: -0.025em; }
+    h2 { font-size: 32px; line-height: 40px; letter-spacing: -0.02em; }
+    .sub { font-size: 18px; line-height: 26px; }
+    .hero { padding-top: 64px; padding-bottom: 32px; }
+    section { padding-top: 96px; }
+    .bento, .get, .trio, .features { grid-template-columns: 1fr; }
+    .tile, .tile.w6, .tile.w4, .tile.w2 { grid-column: auto; }
+    .tile .copy { padding: 24px 20px 20px; }
+    .tile .shot, .tile.w6 .shot { padding: 20px; }
+    .tile .shot.win { padding: 20px 20px 0; }
+    .stage { padding: 24px; border-radius: 18px; }
+    .device { border-radius: 18px; padding: 6px; } .device img { border-radius: 12px; }
+    .trio { gap: 32px; }
+  }
+  @media (max-width: 640px) {
+    .wrap, .film { padding: 0 16px; }
+    .nav a.link { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="../icon.svg" alt="">Mira</a>
+    <a class="link" href="#tour">Tour</a>
+    <a class="link" href="#features">Features</a>
+    <a class="link" href="#faq">FAQ</a>
+    <a class="link" href="https://github.com/monishbl/mira">GitHub</a>
+    <button class="theme" id="theme" aria-label="Switch light or dark"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button>
+    <a class="btn sm" href="#download">Download</a>
+  </div>
+</header>
+
+<main>
+  <div class="hero wrap">
+    <img class="icon" src="../icon.svg" alt="">
+    <span class="tag">In development · early access</span>
+    <h1>Your phone.<br>Your PC's controls.</h1>
+    <p class="sub">Music, sound, shortcuts, your PC's vitals and your AI agents, on the phone that's already on your desk.</p>
+    <div class="actions">
+      <a class="btn" id="cta" href="#download">Download Mira</a>
+      <a class="more" href="#tour">Take the tour</a>
+    </div>
+    <p class="ver" id="ver"></p>
+  </div>
+
+  <div class="film rise">
+    <div class="stage">
+      <div class="device"><img src="../shots/home.webp" width="1600" height="720" alt="Mira on a phone in landscape: now playing with cover art and controls, a clock with the next meeting, the weather, and mic and speaker switches"></div>
+    </div>
+  </div>
+
+  <section id="tour">
+    <div class="wrap">
+      <div class="head rise">
+        <p class="eyebrow">A look around</p>
+        <h2>One deck. Everything you reach for.</h2>
+        <p class="sub">Real screens from the current version. Arrange them however you like.</p>
+      </div>
+
+      <div class="bento">
+        <div class="tile w6 rise">
+          <div class="copy">
+            <h3>Your AI agents, at a glance.</h3>
+            <p>Every Claude Code session on your PC, on one screen: which one is working, which one is waiting for you, and how much of your limit is left.</p>
+          </div>
+          <div class="shot"><div class="device"><img src="../shots/ai.webp" width="1600" height="720" loading="lazy" alt="AI sessions: four Claude Code sessions with their status, and usage limits"></div></div>
+        </div>
+
+        <div class="tile rise">
+          <div class="copy">
+            <h3>Allow it. From the phone.</h3>
+            <p>When an agent wants to run a command, the phone shows what it does. Allow once, always, or deny with one tap.</p>
+          </div>
+          <div class="shot"><div class="device sm"><img src="../shots/ask.webp" width="1600" height="720" loading="lazy" alt="A Claude Code request to run a command, with Deny, Always allow and Allow once"></div></div>
+        </div>
+
+        <div class="tile rise">
+          <div class="copy">
+            <h3>Your PC's vitals.</h3>
+            <p>CPU per core, memory, GPU, temperatures, fans and battery, live, with nothing open on the PC.</p>
+          </div>
+          <div class="shot"><div class="device sm"><img src="../shots/stats.webp" width="1600" height="720" loading="lazy" alt="PC stats: memory, CPU cores, temperatures, fans, GPU and battery"></div></div>
+        </div>
+
+        <div class="tile rise">
+          <div class="copy">
+            <h3>Your day, in widgets.</h3>
+            <p>Calendar, GitHub reviews, Twitch chat and what's up next in your music, all a tap away.</p>
+          </div>
+          <div class="shot"><div class="device sm"><img src="../shots/feeds.webp" width="1600" height="720" loading="lazy" alt="Calendar, GitHub, Twitch chat and music queue widgets"></div></div>
+        </div>
+
+        <div class="tile rise">
+          <div class="copy">
+            <h3>Designed on your PC.</h3>
+            <p>Start from a template, drag widgets into place, and watch the phone update as you go.</p>
+          </div>
+          <div class="shot win"><div class="window"><div class="bar"><i></i><i></i><i></i></div><img src="../shots/editor.webp" width="1600" height="939" loading="lazy" alt="Mira's screen editor on the PC, with templates and a live preview"></div></div>
+        </div>
+
+        <div class="tile w6 rise">
+          <div class="copy">
+            <h3>Phones and tablets.</h3>
+            <p>The same screens fit a tablet too. That old phone in a drawer just became a desk panel.</p>
+          </div>
+          <div class="shot"><div class="device" style="max-width: 760px"><img src="../shots/tablet.webp" width="1600" height="1000" loading="lazy" alt="Mira on a tablet in landscape"></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="head rise">
+        <p class="eyebrow">How it connects</p>
+        <h2>Plug in. Or don't.</h2>
+        <p class="sub">Mira talks to your PC directly, over the cable or your Wi-Fi. No account, no cloud.</p>
+      </div>
+      <div class="trio rise">
+        <div><div class="n">USB</div><h3>No developer mode.</h3><p>Plug the phone in and it connects as a normal accessory. Nothing to switch on.</p></div>
+        <div><div class="n">0</div><h3>Messages dropped.</h3><p>Unplug and Mira moves to Wi-Fi mid-tap, then back again when you plug in.</p></div>
+        <div><div class="n">1 tap</div><h3>Updates.</h3><p>Your PC updates itself, then offers the new phone app. One tap and it's done.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <div class="head rise">
+        <p class="eyebrow">And a lot more</p>
+        <h2>Everything on one screen.</h2>
+      </div>
+      <div class="features rise">
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M3 3h8v8H3zm10 0h8v5h-8zM3 13h5v8H3zm7 0h11v8H10z"/></svg><h3>Buttons and macros</h3><p>Shortcuts, typed text, apps and sites, window layouts, multi-step macros.</p></div>
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg><h3>Sound</h3><p>Volume for each app, output switching, a soundboard for calls, one emergency mute.</p></div>
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 6-6.9h-2z"/></svg><h3>Phone mic and camera</h3><p>Use the phone as your PC's microphone or webcam in Discord, Zoom or OBS.</p></div>
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-2 13.5v-9l6 4.5-6 4.5z"/></svg><h3>Now playing</h3><p>Spotify, YouTube Music, Cider or any player, with lyrics, a queue and internet radio.</p></div>
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM8 11H6V9h2v2zm5 0h-2V9h2v2zm5 0h-2V9h2v2z"/></svg><h3>Discord and OBS</h3><p>Mute, deafen and voice channels; scenes and recording, without leaving your game.</p></div>
+        <div class="feature"><svg viewBox="0 0 24 24"><path d="M10.6 3.6 12 2.2l9.8 9.8-1.4 1.4-1-1V20a2 2 0 0 1-2 2h-3v-6h-4v6H5.6a2 2 0 0 1-2-2v-7.6l-1 1-1.4-1.4 9.4-9.4zM12 5.4l-6.4 6.4V20h2.8v-6h7.2v6h2.8v-8.2L12 5.4z"/></svg><h3>Home and everyday</h3><p>Home Assistant, webhooks, timers, weather, checklists and files between phone and PC.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="head rise">
+        <p class="eyebrow">Privacy</p>
+        <h2>Private. By design.</h2>
+        <p class="sub">A remote control for your computer should be hard to misuse. So Mira is.</p>
+      </div>
+      <div class="trio rise">
+        <div><h3>The phone never goes online.</h3><p>It only ever talks to your PC, over USB or your own Wi-Fi.</p></div>
+        <div><h3>Paired and encrypted.</h3><p>Every connection is end-to-end encrypted, and only phones you've paired can connect.</p></div>
+        <div><h3>Signed and open.</h3><p>Updates must carry Mira's signature, and every line is on <a href="https://github.com/monishbl/mira">GitHub</a> under the GPL.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <div class="head rise">
+        <p class="eyebrow">Free and open source</p>
+        <h2>Get Mira.</h2>
+        <p class="sub" id="dlsub">Install it on your PC, then the app on your phone. Mira keeps both up to date.</p>
+      </div>
+      <div class="get rise">
+        <div class="os" data-os="windows">
+          <svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zm8.5-1.1L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>
+          <h3>Windows</h3>
+          <p class="req">Windows 10 or 11, 64-bit</p>
+          <a class="btn main" data-asset="^Mira-Setup-.*-x64\.exe$" href="https://github.com/monishbl/mira/releases/latest">Download Setup</a>
+          <div class="alt"><a data-asset="^Mira-.*-x64\.msi$" href="https://github.com/monishbl/mira/releases/latest">.msi</a><a data-asset="^mira-windows-.*-x64\.zip$" href="https://github.com/monishbl/mira/releases/latest">.zip</a></div>
+          <p class="note">If Windows says it protected your PC, choose More info, then Run anyway: the installer isn't code-signed yet.</p>
+        </div>
+        <div class="os" data-os="linux">
+          <svg viewBox="0 0 24 24"><path d="M12 2c-2.2 0-3.6 1.9-3.6 4.6 0 1.4.4 2.3.1 3.4-.4 1.4-2.5 3-3 5.4-.3 1.5.3 2.4 1.1 2.7-.3.9.1 2.4 1.9 2.4 1 0 1.8-.6 2.6-.6h1.8c.8 0 1.6.6 2.6.6 1.8 0 2.2-1.5 1.9-2.4.8-.3 1.4-1.2 1.1-2.7-.5-2.4-2.6-4-3-5.4-.3-1.1.1-2 .1-3.4C15.6 3.9 14.2 2 12 2z"/></svg>
+          <h3>Linux</h3>
+          <p class="req">x86-64 · GNOME, KDE, Hyprland, Sway, X11</p>
+          <a class="btn main" data-asset="^mirad-linux-x86_64$" href="https://github.com/monishbl/mira/releases/latest">Download for Linux</a>
+          <p class="note">Then run <code>chmod +x mirad-linux-x86_64</code> and start it. <code>mirad autostart on</code> starts it at login.</p>
+        </div>
+        <div class="os" data-os="android">
+          <svg viewBox="0 0 24 24"><path d="M17.6 9.5 19.4 6.4a.5.5 0 0 0-.9-.5l-1.8 3.2A11 11 0 0 0 12 8c-1.7 0-3.3.4-4.7 1.1L5.5 5.9a.5.5 0 0 0-.9.5l1.8 3.1A9.6 9.6 0 0 0 2 17h20a9.6 9.6 0 0 0-4.4-7.5zM7 14.2a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>
+          <h3>Android</h3>
+          <p class="req">Phones and tablets, Android 7 or newer</p>
+          <a class="btn main" data-asset="^Mira-.*-arm64\.apk$" href="https://github.com/monishbl/mira/releases/latest">Download the app</a>
+          <div class="alt"><a data-asset="^Mira-.*-armv7\.apk$" href="https://github.com/monishbl/mira/releases/latest">Older phones (32-bit)</a><a data-asset="^Mira-.*-x86_64\.apk$" href="https://github.com/monishbl/mira/releases/latest">x86-64</a></div>
+          <p class="note">Open the file on the phone and allow installing from your browser. Later updates come from your PC.</p>
+        </div>
+      </div>
+      <p class="fine">macOS is on the way. Mira is in development, so please <a href="https://github.com/monishbl/mira/issues">report anything that breaks</a>. <a href="https://github.com/monishbl/mira/releases/latest">All files and release notes</a></p>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="head rise"><h2>Questions.</h2></div>
+      <div class="faq rise">
+        <details><summary>Is Mira finished?</summary><p>Not yet. Mira is in active development: everything on this page works today, but you may hit bugs, and screens and settings can change between versions. Updates arrive on their own.</p></details>
+        <details><summary>Does it cost anything?</summary><p>No. Mira is free and open source, with no account, ads or tracking.</p></details>
+        <details><summary>Do I need USB debugging on the phone?</summary><p>No. Plug the phone in and Mira connects over the cable as a normal accessory. Wi-Fi works too, and Mira switches between them without dropping anything.</p></details>
+        <details><summary>How does the phone mic work on Windows?</summary><p>Windows needs a virtual audio cable for it. Mira's Setup can install VB-CABLE (free, by VB-Audio), or you can add it later under Devices. Then pick "CABLE Output" as your microphone.</p></details>
+        <details><summary>Is there an iPhone app?</summary><p>Not yet. Mira runs on Android phones and tablets with Android 7 or newer.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <section class="closing">
+    <div class="wrap rise">
+      <img src="../icon.svg" alt="" width="72" height="72" style="margin: 0 auto 24px">
+      <h2>Put your phone to work.</h2>
+      <div class="actions"><a class="btn" href="#download">Download Mira</a><a class="more" href="https://github.com/monishbl/mira">View on GitHub</a></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Mira · in development · free and open source (GPL-3.0)</span>
+    <span><a href="https://github.com/monishbl/mira">GitHub</a> · <a href="https://github.com/monishbl/mira/releases">Releases</a> · <a href="https://github.com/monishbl/mira/issues">Report a problem</a></span>
+  </div>
+</footer>
+
+<script>
+  // Light / dark toggle (remembered).
+  document.getElementById('theme').addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('mira-theme', root.dataset.theme); } catch {}
+  });
+
+  // Reveal sections as they scroll in.
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -6% 0px' });
+  document.querySelectorAll('.rise').forEach((el) => io.observe(el));
+
+  // This visitor's platform: highlight it, and point the main button at it.
+  const ua = navigator.userAgent;
+  const os = /Android/i.test(ua) ? 'android' : /Windows/i.test(ua) ? 'windows' : /Linux|X11/i.test(ua) ? 'linux' : null;
+  const card = os && document.querySelector(`.os[data-os="${os}"]`);
+  const cta = document.getElementById('cta');
+  if (card) {
+    card.classList.add('here');
+    cta.textContent = { windows: 'Download for Windows', linux: 'Download for Linux', android: 'Get the Android app' }[os];
+  }
+
+  // Release files carry the version in their names: match each link to its file.
+  fetch('https://api.github.com/repos/monishbl/mira/releases/latest')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((rel) => {
+      if (!rel) return;
+      const v = rel.tag_name.replace(/^v/, '');
+      const date = new Date(rel.published_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+      document.getElementById('ver').textContent = `Version ${v} · ${date}`;
+      document.querySelectorAll('a[data-asset]').forEach((a) => {
+        const re = new RegExp(a.dataset.asset);
+        const f = rel.assets.find((x) => re.test(x.name));
+        if (!f) return;
+        a.href = f.browser_download_url;
+        a.title = `${f.name} · ${(f.size / 1048576).toFixed(0)} MB`;
+      });
+      if (card) cta.href = card.querySelector('a.main').href;
+    })
+    .catch(() => {});
+</script>
+</body>
+</html>
