@@ -3002,6 +3002,8 @@ dependencies = [
  "ed25519-dalek",
  "extism",
  "futures",
+ "hyper",
+ "hyper-util",
  "if-addrs",
  "ksni",
  "libc",

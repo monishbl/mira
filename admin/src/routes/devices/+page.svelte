@@ -13,7 +13,6 @@
 	};
 	type Info = {
 		devices: Device[];
-		pairing: { code: string; expires_in: number } | null;
 		pc_key: string;
 		lan_urls: string[];
 		presence?: string;
@@ -58,7 +57,6 @@
 		setTimeout(() => fetch('/api/network').then((r) => r.json()).then((r) => (publicNets = r.public ?? [])), 8000);
 	}
 	let err = $state('');
-	let showLegacy = $state(false);
 
 	async function call(method: string, path: string, body?: unknown) {
 		const r = await fetch(path, {
@@ -165,22 +163,9 @@
 				</p>
 			{/if}
 
-			<button class="link" onclick={() => (showLegacy = !showLegacy)}>Pair an old version of the app…</button>
-			{#if showLegacy}
-				{#if info.pairing}
-					<p>On the old app: <b>Settings → Pair with code</b>, enter this PC's address and this code:</p>
-					<div class="code">{info.pairing.code.slice(0, 3)} {info.pairing.code.slice(3)}</div>
-					<p class="muted">Works once, for {info.pairing.expires_in} more seconds · 3 tries</p>
-					<p class="muted small">PC address: {info.lan_urls.map((u) => u.replace('ws://', '').replace(':7701/link', '')).join(' or ')}</p>
-					<button onclick={() => act(call('DELETE', '/api/pairing'))}>Cancel</button>
-				{:else}
-					<p class="muted small">
-						Old versions of the app can't show a code, so this PC shows one instead. Updating the app
-						(Overview → Update phones) is safer.
-					</p>
-					<button onclick={() => act(call('POST', '/api/pairing'))}>Show a code for an older app</button>
-				{/if}
-			{/if}
+			<p class="muted small">
+				An older app (before 1.13) can't pair. Plug the phone in with a USB cable: this PC offers it the update.
+			</p>
 		</section>
 
 		<section class="card">

@@ -432,8 +432,9 @@ pub enum Trigger {
         days: Vec<u8>,
     },
     /// `POST /hooks/<name>`. With a `secret`, only requests carrying it
-    /// (header `X-Mira-Secret` or `?secret=`) fire; without one, only
-    /// requests from this PC do.
+    /// fire (header `X-Mira-Secret`; `?secret=` too on the admin port);
+    /// without one, or with one under 16 characters, only requests from
+    /// this PC do.
     Webhook {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -123,8 +123,8 @@ head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
   commit/reveal short code; the phone shows 6 digits, the PC's user types
   them (prompt in the admin panel, desktop notification, tray, `mirad pair`).
   Until then the session gets nothing. Nothing pairs silently; plain USB
-  from apps before 1.13 only gets an update. Old apps over Wi-Fi can still
-  pair with a PC-shown code (`XXpsk3`, opt-in, weaker).
+  from apps before 1.13 only gets an update. The old PC-shown code
+  (`XXpsk3`) is refused.
 - **Discovery**: mDNS `_mira._tcp` on LAN interfaces (name, OS, key
   fingerprint; toggle in Devices). It never grants anything.
 - Revoking a device (admin panel, `mirad devices revoke`) closes its
@@ -380,9 +380,11 @@ runs a rule's actions now.
 
 Incoming webhooks: `POST /hooks/<name>`, on the admin port (this PC only)
 and on the device port (`:7701`, reachable on the LAN). A rule with a
-secret fires only for requests carrying it (`X-Mira-Secret` header or
-`?secret=`). From other machines a secret is always required; the device
-port answers 403 when no rule takes the request. The secret travels in the
+secret fires only for requests carrying it (`X-Mira-Secret` header, or
+`?secret=` on the admin port). From other machines a secret of at least 16
+characters is always required, in the header only; the device port answers
+403 when no rule takes the request, and 429 for a minute after 10 wrong
+guesses from one address. The secret travels in the
 clear over plain HTTP on the LAN, so treat it like a LAN password.
 
 ### File sharing (`crates/mira-xfer`, `files.rs`, `mobile/lib/files.dart`)

@@ -4,10 +4,9 @@
 //!   `adb reverse` arrives on 127.0.0.1 and never leaves the machine).
 //! * **Known** (`Noise_IK_25519_ChaChaPoly_BLAKE2s`): the phone knows the
 //!   PC's static key; the PC only accepts phones whose key it trusts.
-//! * **Pair** (`Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`): both sides prove
-//!   they know a short one-time code shown by the PC and learn each other's
-//!   static key. Legacy (apps before 1.13); only while the admin panel has
-//!   "pair an older app" open.
+//! * **Pair** (mode 2, Noise XXpsk3 with a code the PC showed): apps before
+//!   1.13. Refused now: a fake PC could learn the 6-digit code from one
+//!   handshake by trying every value offline. Those apps update over USB.
 //! * **Sas** (`Noise_XX_25519_ChaChaPoly_BLAKE2s` + commit/reveal): an
 //!   unknown device. Both static keys are exchanged, and both sides derive
 //!   the same 6-digit short authentication string (SAS). The phone shows
@@ -38,7 +37,6 @@ use tokio::sync::mpsc;
 pub type Key = [u8; 32];
 
 const IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
-const XXPSK: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 const XX: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Plaintext per Noise message (65535 minus the 16-byte tag, rounded down).
@@ -46,6 +44,7 @@ const CHUNK: usize = 60_000;
 
 const MODE_PLAIN: u8 = 0;
 const MODE_KNOWN: u8 = 1;
+/// Legacy code pairing (apps before 1.13): refused.
 const MODE_PAIR: u8 = 2;
 const MODE_SAS: u8 = 3;
 /// Sent (plain) instead of the IK answer when the device key isn't trusted,
@@ -90,7 +89,6 @@ pub struct MsgPath {
 pub enum ClientMode {
     Plain,
     Known { identity: Identity, server: Key },
-    Pair { identity: Identity, code: String },
     /// Unknown to the PC (or the PC unknown to us): Noise XX + a short
     /// authentication string the users compare.
     Sas { identity: Identity },
@@ -112,8 +110,6 @@ pub enum Peer {
     Local,
     /// A trusted device, authenticated by its static key.
     Device(Key),
-    /// A device that just paired with the PC-shown code (legacy XXpsk3).
-    Paired(Key),
     /// A device whose key was exchanged (Noise XX) but isn't trusted yet.
     /// `sas` is the code its user must type on the PC. Give it nothing
     /// until then.
@@ -124,7 +120,7 @@ impl Peer {
     pub fn key(&self) -> Option<Key> {
         match self {
             Peer::Local => None,
-            Peer::Device(k) | Peer::Paired(k) | Peer::Unverified { key: k, .. } => Some(*k),
+            Peer::Device(k) | Peer::Unverified { key: k, .. } => Some(*k),
         }
     }
 }
@@ -175,19 +171,6 @@ pub struct ServerPolicy {
     pub local: bool,
     /// Is this device key trusted?
     pub trusted: Arc<dyn Fn(&Key) -> bool + Send + Sync>,
-    /// The current pairing code, if pairing is open. Called once per pairing
-    /// attempt (the callee counts attempts and expires the code).
-    pub pairing_code: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-}
-
-fn pair_psk(code: &str) -> Key {
-    // BLAKE2s through snow's hash is not exposed; a domain-separated SHA-256
-    // keeps this dependency-light.
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"mira-pair-v1\0");
-    h.update(code.trim().as_bytes());
-    h.finalize().into()
 }
 
 fn err(e: impl std::fmt::Display) -> LinkError {
@@ -209,7 +192,7 @@ async fn send(io: &MsgPath, b: Vec<u8>) -> Result<(), LinkError> {
 }
 
 /// Client handshake. Returns the frame path, the server's static key
-/// (Known/Pair/Sas) and, for Sas, the code to show.
+/// (Known/Sas) and, for Sas, the code to show.
 pub async fn client(mut io: MsgPath, mode: ClientMode, queue: usize) -> Result<Secured, LinkError> {
     let mut buf = vec![0u8; 65535];
     let done = |path, server: Option<Key>, sas| Secured { path, server, sas };
@@ -235,36 +218,6 @@ pub async fn client(mut io: MsgPath, mode: ClientMode, queue: usize) -> Result<S
             hs.read_message(&reply, &mut buf)
                 .map_err(|_| LinkError::Rejected("PC refused this device (not paired?)".into()))?;
             let t = hs.into_transport_mode().map_err(err)?;
-            Ok(done(spawn_codec(io, Some(t), queue), Some(server), None))
-        }
-        ClientMode::Pair { identity, code } => {
-            let psk = pair_psk(&code);
-            let mut hs = snow::Builder::new(XXPSK.parse().unwrap())
-                .local_private_key(&identity.private)
-                .and_then(|b| b.psk(3, &psk))
-                .and_then(|b| b.build_initiator())
-                .map_err(err)?;
-            let n = hs.write_message(&[], &mut buf).map_err(err)?; // -> e
-            let mut first = vec![b'M', b'1', MODE_PAIR];
-            first.extend_from_slice(&buf[..n]);
-            send(&io, first).await?;
-            let m2 = recv(&mut io).await?; // <- e, ee, s, es
-            hs.read_message(&m2, &mut buf).map_err(err)?;
-            let server: Key = hs
-                .get_remote_static()
-                .and_then(|k| k.try_into().ok())
-                .ok_or_else(|| err("no server key"))?;
-            let n = hs.write_message(&[], &mut buf).map_err(err)?; // -> s, se, psk
-            send(&io, buf[..n].to_vec()).await?;
-            // The server only answers if the code matched.
-            let ok = recv(&mut io)
-                .await
-                .map_err(|_| LinkError::Rejected("wrong or expired pairing code".into()))?;
-            let mut t = hs.into_transport_mode().map_err(err)?;
-            let mut out = [0u8; 64];
-            if ok.first() != Some(&0) || t.read_message(&ok[1..], &mut out).is_err() {
-                return Err(LinkError::Rejected("wrong or expired pairing code".into()));
-            }
             Ok(done(spawn_codec(io, Some(t), queue), Some(server), None))
         }
         ClientMode::Sas { identity } => {
@@ -339,33 +292,9 @@ pub async fn server(
             let t = hs.into_transport_mode().map_err(err)?;
             Ok((spawn_codec(io, Some(t), queue), Peer::Device(device)))
         }
-        MODE_PAIR => {
-            let code = (policy.pairing_code)()
-                .ok_or_else(|| LinkError::Rejected("pairing isn't open".into()))?;
-            let psk = pair_psk(&code);
-            let mut hs = snow::Builder::new(XXPSK.parse().unwrap())
-                .local_private_key(&policy.identity.private)
-                .and_then(|b| b.psk(3, &psk))
-                .and_then(|b| b.build_responder())
-                .map_err(err)?;
-            hs.read_message(&first[3..], &mut buf).map_err(err)?;
-            let n = hs.write_message(&[], &mut buf).map_err(err)?;
-            send(&io, buf[..n].to_vec()).await?;
-            let m3 = recv(&mut io).await?;
-            // Fails if the client used a different code.
-            hs.read_message(&m3, &mut buf)
-                .map_err(|_| LinkError::Rejected("wrong pairing code".into()))?;
-            let device: Key = hs
-                .get_remote_static()
-                .and_then(|k| k.try_into().ok())
-                .ok_or_else(|| err("no device key"))?;
-            let mut t = hs.into_transport_mode().map_err(err)?;
-            let n = t.write_message(b"ok", &mut buf).map_err(err)?;
-            let mut ok = vec![0u8];
-            ok.extend_from_slice(&buf[..n]);
-            send(&io, ok).await?;
-            Ok((spawn_codec(io, Some(t), queue), Peer::Paired(device)))
-        }
+        MODE_PAIR => Err(LinkError::Rejected(
+            "this app is too old to pair; update it over USB".into(),
+        )),
         MODE_SAS => {
             let mut hs = snow::Builder::new(XX.parse().unwrap())
                 .local_private_key(&policy.identity.private)
@@ -503,14 +432,11 @@ mod tests {
         server: &Identity,
         local: bool,
         trusted: Option<Key>,
-        code: Option<&str>,
     ) -> ServerPolicy {
-        let code = code.map(String::from);
         ServerPolicy {
             identity: server.clone(),
             local,
             trusted: Arc::new(move |k| Some(*k) == trusted),
-            pairing_code: Arc::new(move || code.clone()),
         }
     }
 
@@ -537,7 +463,7 @@ mod tests {
     async fn known_device_connects_and_chunks_large_frames() {
         let (server_id, phone) = (Identity::generate(), Identity::generate());
         let (c, s) = pipe();
-        let p = policy(&server_id, false, Some(phone.public), None);
+        let p = policy(&server_id, false, Some(phone.public));
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let Secured { path: cp, server: key, .. } = client(
             c,
@@ -559,7 +485,7 @@ mod tests {
     async fn unknown_device_is_refused() {
         let (server_id, phone) = (Identity::generate(), Identity::generate());
         let (c, s) = pipe();
-        let p = policy(&server_id, false, None, None);
+        let p = policy(&server_id, false, None);
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let _ = client(
             c,
@@ -578,7 +504,7 @@ mod tests {
         let server_id = Identity::generate();
         for local in [true, false] {
             let (c, s) = pipe();
-            let p = policy(&server_id, local, None, None);
+            let p = policy(&server_id, local, None);
             let srv = tokio::spawn(async move { server(s, &p, 64).await });
             let _ = client(c, ClientMode::Plain, 64).await.unwrap();
             assert_eq!(srv.await.unwrap().is_ok(), local);
@@ -586,50 +512,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pairing_with_right_code_exchanges_keys() {
-        let (server_id, phone) = (Identity::generate(), Identity::generate());
-        let (c, s) = pipe();
-        let p = policy(&server_id, false, None, Some("482916"));
-        let srv = tokio::spawn(async move { server(s, &p, 64).await });
-        let Secured { path: cp, server: key, .. } = client(
-            c,
-            ClientMode::Pair {
-                identity: phone.clone(),
-                code: "482916".into(),
-            },
-            64,
-        )
-        .await
-        .unwrap();
-        let (sp, peer) = srv.await.unwrap().unwrap();
-        assert_eq!(peer, Peer::Paired(phone.public));
-        assert_eq!(key, Some(server_id.public));
-        roundtrip(cp, sp).await;
-    }
-
-    #[tokio::test]
-    async fn pairing_with_wrong_code_fails_both_sides() {
-        let (server_id, phone) = (Identity::generate(), Identity::generate());
-        let (c, s) = pipe();
-        let p = policy(&server_id, false, None, Some("482916"));
-        let srv = tokio::spawn(async move { server(s, &p, 64).await });
-        let res = client(
-            c,
-            ClientMode::Pair {
-                identity: phone,
-                code: "000000".into(),
-            },
-            64,
-        )
-        .await;
-        assert!(res.is_err());
-        assert!(srv.await.unwrap().is_err());
+    async fn legacy_code_pairing_is_refused() {
+        let server_id = Identity::generate();
+        for local in [true, false] {
+            let (mut c, s) = pipe();
+            let p = policy(&server_id, local, None);
+            let srv = tokio::spawn(async move { server(s, &p, 64).await });
+            // An old app's first message: "M1", mode 2, a Noise `e`.
+            let mut first = vec![b'M', b'1', MODE_PAIR];
+            first.extend_from_slice(&[1u8; 32]);
+            c.tx.send(Bytes::from(first)).await.unwrap();
+            assert!(matches!(srv.await.unwrap(), Err(LinkError::Rejected(_))));
+            // Nothing was answered.
+            assert!(c.rx.try_recv().is_err());
+        }
     }
 
     /// Runs one SAS handshake; returns (phone's code, server's peer, phone's view of the PC key).
     async fn sas_once(server_id: &Identity, phone: &Identity, trusted: Option<Key>) -> (u32, Peer, Key, PathHandle, PathHandle) {
         let (c, s) = pipe();
-        let p = policy(server_id, false, trusted, None);
+        let p = policy(server_id, false, trusted);
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let got = client(c, ClientMode::Sas { identity: phone.clone() }, 64).await.unwrap();
         let (sp, peer) = srv.await.unwrap().unwrap();
@@ -689,7 +591,7 @@ mod tests {
     async fn sas_commitment_is_checked() {
         let (server_id, phone) = (Identity::generate(), Identity::generate());
         let (mut c, s) = pipe();
-        let p = policy(&server_id, false, None, None);
+        let p = policy(&server_id, false, None);
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let mut buf = vec![0u8; 65535];
         let mut hs = snow::Builder::new(XX.parse().unwrap())
@@ -714,7 +616,7 @@ mod tests {
     async fn unknown_device_learns_it_should_pair() {
         let (server_id, phone) = (Identity::generate(), Identity::generate());
         let (c, s) = pipe();
-        let p = policy(&server_id, false, None, None);
+        let p = policy(&server_id, false, None);
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let res = client(c, ClientMode::Known { identity: phone, server: server_id.public }, 64).await;
         assert!(matches!(res, Err(LinkError::Rejected(m)) if m == UNKNOWN_DEVICE_MSG));
@@ -730,7 +632,7 @@ mod tests {
         let (old_pc, new_pc, phone) = (Identity::generate(), Identity::generate(), Identity::generate());
         let (c, s) = pipe();
         // The new PC even trusts the phone: IK still fails (wrong PC key).
-        let p = policy(&new_pc, false, Some(phone.public), None);
+        let p = policy(&new_pc, false, Some(phone.public));
         let srv = tokio::spawn(async move { server(s, &p, 64).await });
         let res = client(c, ClientMode::Known { identity: phone, server: old_pc.public }, 64).await;
         assert!(res.is_err());
