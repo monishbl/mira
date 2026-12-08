@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "mira-daemon"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "mira-link"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "axum",
  "bytes",
@@ -3057,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "mira-platform"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "bytes",
  "core-foundation 0.10.1",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "mira-proto"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "bytes",
  "postcard",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "mira-sim"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "mira-vcam"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "mira-xfer"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "bytes",
  "futures",
@@ -4154,7 +4154,7 @@ dependencies = [
 
 [[package]]
 name = "rust_lib_mira"
-version = "1.27.0"
+version = "1.27.1"
 dependencies = [
  "flutter_rust_bridge",
  "mira-link",

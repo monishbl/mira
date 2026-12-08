@@ -33,7 +33,7 @@ pub const SCOPES: &[&str] = &["rpc", "rpc.voice.read", "rpc.voice.write", "ident
 /// used when the admin panel names no app of its own. Empty: none yet.
 /// Until Discord approves it for voice control, only its owner and the
 /// testers listed on it can authorize it.
-pub const MIRA_APP_ID: &str = "";
+pub const MIRA_APP_ID: &str = "1579860165010788364";
 
 /// The app to use: the user's own (admin panel), else Mira's.
 fn app_id(cfg: &crate::config::DiscordCfg) -> &str {
@@ -380,13 +380,24 @@ impl std::fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 pub enum Grant {
-    Code(String),
+    /// The code AUTHORIZE gave, and the PKCE verifier sent with it.
+    Code(String, String),
     Refresh(String),
 }
 
 /// Discord's token endpoint (a trait so tests can fake it).
 pub trait OAuth: Send + Sync {
     fn token(&self, grant: Grant) -> BoxFuture<'_, Result<Token>>;
+}
+
+/// A PKCE verifier and its S256 challenge (base64url, no padding).
+fn pkce() -> (String, String) {
+    use base64::Engine;
+    use sha2::Digest;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let verifier = b64.encode(rand::random::<[u8; 32]>());
+    let challenge = b64.encode(sha2::Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
 }
 
 pub trait Store: Send + Sync {
@@ -409,11 +420,17 @@ impl OAuth for HttpOAuth {
             if !self.secret.is_empty() {
                 form.push(("client_secret", self.secret.as_str()));
             }
-            let (code, refresh);
+            let (code, verifier, refresh);
             match &grant {
-                Grant::Code(c) => {
-                    code = c.clone();
-                    form.extend([("grant_type", "authorization_code"), ("code", code.as_str()), ("redirect_uri", self.redirect.as_str())]);
+                Grant::Code(c, v) => {
+                    (code, verifier) = (c.clone(), v.clone());
+                    // PKCE: what a public client proves the code with.
+                    form.extend([
+                        ("grant_type", "authorization_code"),
+                        ("code", code.as_str()),
+                        ("redirect_uri", self.redirect.as_str()),
+                        ("code_verifier", verifier.as_str()),
+                    ]);
                 }
                 Grant::Refresh(r) => {
                     refresh = r.clone();
@@ -651,7 +668,11 @@ where
                 return Err(Declined.into());
             }
             state.send_modify(|s| s.link = Link::Authorizing);
-            let reply = c.call(("AUTHORIZE", json!({ "client_id": client_id, "scopes": SCOPES }), None)).await?;
+            // PKCE (RFC 7636): Mira's own app is a public client with no
+            // secret; the verifier proves the code was asked for by us.
+            let (verifier, challenge) = pkce();
+            let args = json!({ "client_id": client_id, "scopes": SCOPES, "code_challenge": challenge, "code_challenge_method": "S256" });
+            let reply = c.call(("AUTHORIZE", args, None)).await?;
             let code = match reply {
                 Ok(d) => d["code"].as_str().context("Discord sent no code")?.to_string(),
                 Err((code, msg)) => {
@@ -659,7 +680,7 @@ where
                     return Err(Declined.into());
                 }
             };
-            let t = oauth.token(Grant::Code(code)).await?;
+            let t = oauth.token(Grant::Code(code, verifier)).await?;
             store.save(Some(&t));
             c.authenticate(&t.access_token)
                 .await?
@@ -1072,7 +1093,7 @@ mod tests {
                 let mut log = self.0.lock().unwrap();
                 let refresh = matches!(grant, Grant::Refresh(_));
                 log.push(match grant {
-                    Grant::Code(c) => format!("code:{c}"),
+                    Grant::Code(c, _) => format!("code:{c}"),
                     Grant::Refresh(r) => format!("refresh:{r}"),
                 });
                 match self.1 {
@@ -1177,6 +1198,16 @@ mod tests {
         server.abort();
         let log = oauth.0.lock().unwrap().clone();
         (res, log, store.load())
+    }
+
+    #[test]
+    fn pkce_challenge_is_s256_of_the_verifier() {
+        use base64::Engine;
+        use sha2::Digest;
+        let (v, c) = pkce();
+        assert_eq!(v.len(), 43);
+        assert_eq!(c, base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(v.as_bytes())));
+        assert_ne!(pkce().0, v);
     }
 
     #[tokio::test]
