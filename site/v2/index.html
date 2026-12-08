@@ -73,8 +73,6 @@
 
   /* Hero */
   .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 56px; align-items: center; padding: 72px 0 96px; }
-  .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: var(--warn-ink); background: var(--warn-bg); border: 1px solid var(--warn-line); padding: 5px 12px; border-radius: 999px; margin-bottom: 22px; }
-  .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--warn-dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn-dot) 25%, transparent); }
   h1 { font-size: 64px; line-height: 1.02; letter-spacing: -.04em; margin: 0 0 22px; font-weight: 700; }
   h1 span { color: var(--faint); }
   .lede { font-size: 20px; line-height: 1.5; color: var(--muted); margin: 0 0 32px; max-width: 32em; }
@@ -145,8 +143,6 @@
 
   /* Claude Code, the flagship */
   section.ai { --ink: #eef0f5; --muted: #a7acb9; --line: #262932; --card: #15171d; --ring: rgba(255, 255, 255, .13); background: radial-gradient(90% 60% at 50% 0%, rgba(217, 119, 43, .16), transparent 70%), #0b0c10; color: var(--ink); }
-  .ai-tag { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: #f2a463; background: rgba(217, 119, 43, .14); border: 1px solid rgba(217, 119, 43, .3); padding: 5px 12px; border-radius: 999px; margin-bottom: 20px; }
-  .ai-tag svg { width: 14px; height: 14px; fill: currentColor; }
   section.ai h2 { font-size: 48px; }
   .ai-big { display: grid; grid-template-columns: 1.6fr 1fr; gap: 40px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 28px; padding: 28px 40px 28px 28px; margin-bottom: 22px; }
   .ai-copy h3 { font-size: 26px; }
@@ -252,7 +248,6 @@
 <div class="wrap">
   <div class="hero">
     <div>
-      <span class="badge">In development · early access</span>
       <h1>Turn your phone into <span>a control deck for your PC</span></h1>
       <p class="lede">Control music, audio, shortcuts and Claude Code from the phone on your desk. Free and open source.</p>
       <div class="cta">
@@ -316,7 +311,6 @@
 
 <section id="ai" class="ai">
   <div class="wrap">
-    <span class="ai-tag"><svg viewBox="0 0 24 24"><path d="M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z"/></svg>Built for Claude Code</span>
     <h2>Claude Code integration</h2>
     <p class="sub">Monitor your Claude Code sessions and respond to them from your phone.</p>
 
