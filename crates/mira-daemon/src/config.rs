@@ -704,6 +704,8 @@ impl Config {
     pub fn load_or_init(path: &Path) -> anyhow::Result<Self> {
         if path.exists() {
             let text = std::fs::read_to_string(path)?;
+            // Windows editors (PowerShell 5, old Notepad) start UTF-8 with a BOM.
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             let any = serde_json::from_str::<AnyConfig>(&text).map_err(|e| {
                 // The untagged enum hides the real problem; report the v2 error.
                 match serde_json::from_str::<Config>(&text) {
@@ -1069,6 +1071,18 @@ mod tests {
         let c = Config::load_or_init(&path).unwrap();
         c.save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("\"offline\""));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A config saved by a Windows tool that writes a UTF-8 BOM still loads.
+    #[test]
+    fn loads_with_a_bom() {
+        let d = std::env::temp_dir().join(format!("mira-cfg-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("config.json");
+        let text = serde_json::to_string(&Config::starter()).unwrap();
+        std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        Config::load_or_init(&path).unwrap();
         let _ = std::fs::remove_dir_all(d);
     }
 
