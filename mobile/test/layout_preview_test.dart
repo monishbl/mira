@@ -1005,4 +1005,89 @@ void main() {
       await expectLater(find.byType(DeckScreen), matchesGoldenFile('goldens/$name.png'));
     });
   }
+
+  // Screenshots for the website (mira.monishbl.in). Only with
+  // SITE_SHOTS=<dir>: writes <dir>/<name>.png at 2.5x; otherwise skipped.
+  final siteDir = Platform.environment['SITE_SHOTS'];
+  const site = {
+    'home': (Size(915, 412), 0),
+    'stats': (Size(915, 412), 2),
+    'ai': (Size(915, 412), 3),
+    'feeds': (Size(915, 412), 4),
+    'tablet': (Size(1280, 800), 0),
+    'portrait': (Size(412, 915), 0),
+  };
+  for (final MapEntry(key: name, value: (size, page)) in site.entries) {
+    testWidgets('site shot $name', (tester) async {
+      if (siteDir == null) return;
+      tester.view.physicalSize = size * 2.5;
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      final s = _sample(page: page);
+      // Abstract cover art (made here, so no real album cover is shown).
+      final art = await tester.runAsync(() async {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        const r = Rect.fromLTWH(0, 0, 600, 600);
+        c.drawRect(r, Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(600, 600), [const Color(0xFF2B1B6E), const Color(0xFFE2557A)]));
+        c.drawCircle(const Offset(420, 190), 170, Paint()..color = const Color(0xFFFFB86B));
+        c.drawRect(const Rect.fromLTWH(0, 380, 600, 220), Paint()..color = const Color(0xFF16123A));
+        c.drawRect(const Rect.fromLTWH(0, 380, 600, 6), Paint()..color = const Color(0xFFFFD49A));
+        final img = await rec.endRecording().toImage(600, 600);
+        return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+      });
+      s.art['site'] = art!;
+      s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': "Hurry Up, We're Dreaming", 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': 'site'}});
+      for (final c in [22, 31, 27, 35, 41, 38, 33, 36]) {
+        s.applyMessage({'Stats': {
+          'cpu_pct': c, 'per_core_pct': [for (var k = 0; k < 16; k++) (c + (k * 13) % 30).toDouble()], 'mem_used': 12 << 30, 'mem_total': 32 << 30, 'swap_used': 0,
+          'swap_total': 0, 'cpu_temp_c': 52.0, 'net_rx_bps': 1200, 'net_tx_bps': 800, 'disks': [], 'uptime_s': 3600,
+        }});
+      }
+      final t0 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      Map<String, dynamic> sess(String id, String title, String project, String status, String detail, String prompt, int ago, int agents) => {
+        'tool': 'claude', 'id': id, 'title': title, 'project': project, 'branch': 'main', 'model': 'claude-opus-5-5', 'status': status,
+        'detail': detail, 'last_activity': t0 - ago, 'last_prompt': prompt, 'tokens_today': 420000, 'cost_today': 4.2, 'agents_running': agents, 'profile': 'claude'};
+      s.applyMessage({'Ai': {
+        'tokens_today': 1840000, 'tokens_5h': 610000,
+        'usage': {
+          'cost_today': 18.4, 'cost_week': 96.0, 'tokens_week': 12000000, 'models': [],
+          'days': [for (final (i, d) in ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'].indexed) {'day': d, 'tokens': 800000 * (i % 4 + 1), 'cost': 6.0 * (i % 4 + 1)}],
+          'profiles': [], 'shares': [{'profile': 'claude', 'name': 'Claude Code', 'percent_of_limit': 34.0}],
+          'quota': [{'profile': 'claude', 'label': 'Week', 'used_pct': 34.0, 'resets_at': t0 + 400000}, {'profile': 'claude', 'label': 'Session', 'used_pct': 58.0, 'resets_at': t0 + 7200}],
+        },
+        'sessions': [
+          sess('a', 'Fix flaky login test', 'webapp', 'waiting', 'Claude needs your permission to use Bash', '', 20, 0),
+          sess('b', 'Dark mode for settings', 'webapp', 'working', '', 'add a dark theme to the settings page', 2, 2),
+          sess('c', 'Write the release notes', 'docs', 'your-turn', '', 'draft notes for 2.0', 70, 0),
+          sess('d', 'Speed up the image cache', 'photos', 'idle', '', 'profile the thumbnail cache', 5400, 0),
+        ],
+      }});
+      for (final (i, v) in [41, 44, 47, 52, 49, 55, 58, 54, 51, 56, 60, 57].indexed) {
+        s.applyMessage({'Sensors': {
+          'temps': [{'id': 'cpu', 'label': 'CPU', 'group': 'cpu', 'value': 48 + i * 0.6}, {'id': 'gpu', 'label': 'GPU', 'group': 'gpu', 'value': 54.0}, {'id': 'nvme', 'label': 'NVMe', 'group': 'disk', 'value': 39.0}],
+          'fans': [{'id': 'cpu', 'label': 'CPU fan', 'group': 'cpu', 'value': 1180 + i * 10}, {'id': 'case', 'label': 'Case', 'group': 'other', 'value': 860}],
+          'gpu': {'name': 'GeForce RTX 4070', 'load_pct': v, 'temp_c': 54.0, 'vram_used': 5 << 30, 'vram_total': 12 << 30, 'power_w': 96.0, 'mhz': 2475.0},
+          'battery': {'pct': 86.0, 'charging': true, 'power_w': 18.0},
+          'cpu_mhz': 4200.0,
+        }});
+      }
+      await tester.pumpWidget(RepaintBoundary(child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(brightness: Brightness.dark, scaffoldBackgroundColor: kBg, fontFamily: 'Inter'),
+        home: DeckScreen(state: s, autoStart: false),
+      )));
+      for (var i = 0; i < 6; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final b = tester.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
+      await tester.runAsync(() async {
+        final img = await b.toImage(pixelRatio: 2.5);
+        final png = await img.toByteData(format: ui.ImageByteFormat.png);
+        File('$siteDir/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+      });
+      await tester.pump(const Duration(seconds: 2));
+    });
+  }
 }

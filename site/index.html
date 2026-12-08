@@ -9,7 +9,7 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta property="og:title" content="Mira">
 <meta property="og:description" content="Your phone, a control deck for your PC. Free and open source.">
-<meta property="og:image" content="https://mira.monishbl.in/icon-512.png">
+<meta property="og:image" content="https://mira.monishbl.in/og.png">
 <meta name="theme-color" content="#eef1f6">
 <style>
   :root {
@@ -86,7 +86,38 @@
   footer { border-top: 1px solid var(--line); padding: 30px 0 50px; color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
   footer a { color: var(--muted); }
 
+  .dev { background: #fff6e5; border-bottom: 1px solid #f1dfb8; color: #6b4a00; font-size: 14.5px; text-align: center; padding: 10px 20px; }
+  .dev b { color: #4a3300; }
+  .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; color: #8a5a00; background: #fff1d6; border: 1px solid #f3dca8; padding: 5px 12px; border-radius: 999px; margin-bottom: 18px; }
+  .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #f0a020; }
+
+  .phone { position: relative; background: #0b0b0d; border-radius: 34px; padding: 12px; box-shadow: 0 0 0 1.5px #2a2b30 inset, 0 40px 80px -20px rgba(20, 30, 80, .35), 0 12px 30px rgba(0, 0, 0, .12); }
+  .phone img { display: block; width: 100%; height: auto; border-radius: 24px; }
+  .phone.tab { border-radius: 30px; padding: 16px; }
+  .phone.tab img { border-radius: 16px; }
+  .window { background: #000; border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px #d9dce4, 0 30px 70px -20px rgba(20, 30, 80, .3); }
+  .window .bar { height: 30px; background: #1b1c20; display: flex; align-items: center; gap: 7px; padding: 0 12px; }
+  .window .bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3b40; }
+  .window img { display: block; width: 100%; height: auto; }
+
+  .hero.shot { grid-template-columns: 1fr; text-align: center; padding-bottom: 40px; }
+  .hero.shot .lede { margin-left: auto; margin-right: auto; }
+  .hero.shot .cta { justify-content: center; }
+  .hero-phone { max-width: 980px; margin: 8px auto 0; }
+
+  .show { display: grid; grid-template-columns: 1.35fr 1fr; gap: 52px; align-items: center; padding: 34px 0; }
+  .show.flip { grid-template-columns: 1fr 1.35fr; }
+  .show.flip .pic { order: 2; }
+  .show h3 { font-size: 28px; letter-spacing: -.02em; margin: 0 0 10px; }
+  .show p { color: var(--muted); margin: 0 0 10px; }
+  .show ul { color: var(--muted); padding-left: 20px; margin: 0; }
+  .show li { margin: 4px 0; }
+  .pair { display: grid; gap: 16px; }
+
   @media (max-width: 860px) {
+    .show, .show.flip { grid-template-columns: 1fr; gap: 22px; }
+    .show.flip .pic { order: 0; }
+    .phone { border-radius: 22px; padding: 7px; } .phone img { border-radius: 16px; }
     .hero { grid-template-columns: 1fr; padding-top: 24px; }
     .hero-art { order: -1; } .hero-art img { width: 180px; }
     h1 { font-size: 42px; }
@@ -96,25 +127,78 @@
 </style>
 </head>
 <body>
+<div class="dev"><b>Mira is in early development.</b> It works and gets updates often, but expect rough edges, and things may change between versions.</div>
 <div class="wrap">
   <nav>
     <a class="brand" href="#"><img src="icon.svg" alt="">Mira</a>
-    <div class="links"><a href="#features">Features</a><a href="#how">How it works</a><a href="#download">Download</a><a href="https://github.com/monishbl/mira">GitHub</a></div>
+    <div class="links"><a href="#tour">Tour</a><a href="#features">Features</a><a href="#how">How it works</a><a href="#download">Download</a><a href="https://github.com/monishbl/mira">GitHub</a></div>
   </nav>
 
-  <div class="hero">
+  <div class="hero shot">
     <div>
+      <span class="badge">In development · early access</span>
       <h1>Your phone, a control deck for your PC.</h1>
       <p class="lede">Buttons, macros, volume and per-app audio, now playing, your phone's mic and camera, and answers for Claude Code, all from the phone on your desk. Free, open source, and nothing leaves your own network.</p>
       <div class="cta">
         <a class="btn primary" id="cta" href="#download">Download Mira</a>
-        <a class="btn ghost" href="#how">How it works</a>
+        <a class="btn ghost" href="#tour">See it</a>
       </div>
       <p class="small" id="ver">&nbsp;</p>
     </div>
-    <div class="hero-art"><img src="icon.svg" alt="Mira icon"></div>
+    <div class="hero-phone phone"><img src="shots/home.webp" width="1600" height="720" alt="Mira on a phone in landscape: now playing with cover art and controls, a clock with the next meeting, the weather, and mic and speaker switches"></div>
   </div>
 </div>
+
+<section id="tour">
+  <div class="wrap">
+    <h2>A look around</h2>
+    <p class="sub">Real screens from the current version. Your phone sits on the desk in landscape (a tablet works too) and every screen is yours to arrange.</p>
+
+    <div class="show">
+      <div class="pic pair">
+        <div class="phone"><img src="shots/ai.webp" width="1600" height="720" loading="lazy" alt="AI sessions screen: four Claude Code sessions with their status, and usage limits"></div>
+        <div class="phone"><img src="shots/ask.webp" width="1600" height="720" loading="lazy" alt="A Claude Code permission request on the phone, with Deny, Always allow and Allow once"></div>
+      </div>
+      <div>
+        <h3>Your AI agents, on the desk</h3>
+        <p>See every Claude Code session at a glance: which one is working, which one is waiting for you, and how much of your limit is left.</p>
+        <ul><li>Allow or deny commands with one tap</li><li>Answer questions and review plans</li><li>The phone tells you what a command will do before you allow it</li></ul>
+      </div>
+    </div>
+
+    <div class="show flip">
+      <div class="pic phone"><img src="shots/stats.webp" width="1600" height="720" loading="lazy" alt="PC stats screen: memory, CPU cores, temperatures, fans, GPU and battery"></div>
+      <div>
+        <h3>Your PC's vitals</h3>
+        <p>CPU per core, memory, GPU, temperatures, fans and battery, live, without a single window open on the PC.</p>
+      </div>
+    </div>
+
+    <div class="show">
+      <div class="pic phone"><img src="shots/feeds.webp" width="1600" height="720" loading="lazy" alt="Feeds screen: calendar, GitHub reviews, Twitch chat and the music queue"></div>
+      <div>
+        <h3>Your day in one place</h3>
+        <p>Calendar, GitHub reviews, Twitch chat and what's up next in your music, as widgets you can tap.</p>
+      </div>
+    </div>
+
+    <div class="show flip">
+      <div class="pic window"><div class="bar"><i></i><i></i><i></i></div><img src="shots/editor.webp" width="1600" height="939" loading="lazy" alt="Mira's admin panel on the PC: the screen editor with templates and a live preview of the phone"></div>
+      <div>
+        <h3>Design it on your PC</h3>
+        <p>Mira's panel on the PC lays out your screens: start from a template (streaming, coding, music, gaming), drag widgets around, and the phone updates live.</p>
+      </div>
+    </div>
+
+    <div class="show">
+      <div class="pic phone tab"><img src="shots/tablet.webp" width="1600" height="1000" loading="lazy" alt="Mira on a tablet in landscape"></div>
+      <div>
+        <h3>Phones and tablets</h3>
+        <p>The same screens scale to a tablet, landscape or portrait. An old phone in a drawer makes a great desk panel.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="features" style="background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
   <div class="wrap">
@@ -147,6 +231,7 @@
   <div class="wrap">
     <h2>Download</h2>
     <p class="sub" id="dlsub">The latest release, straight from GitHub. Mira updates itself after that.</p>
+    <p class="small" style="margin:-22px 0 28px">Mira is in development: releases are early versions, so please <a href="https://github.com/monishbl/mira/issues">report anything that breaks</a>.</p>
     <div class="downloads">
       <div class="d" data-os="windows">
         <h3><svg viewBox="0 0 24 24"><path d="M3 5.5 10.5 4.5v7H3zm8.5-1.1L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>Windows</h3>
@@ -198,6 +283,7 @@
   <div class="wrap">
     <h2>Questions</h2>
     <p class="sub"></p>
+    <details><summary>Is Mira finished?</summary><p>Not yet. Mira is in active development: everything on this page works today, but you may hit bugs, and screens and settings can change between versions. Updates arrive on their own, and issues on GitHub are very welcome.</p></details>
     <details><summary>Does it cost anything?</summary><p>No. Mira is free and open source, with no account, ads or tracking.</p></details>
     <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>No. Plug the phone in and Mira connects over the cable as a normal accessory. Wi-Fi works too, and Mira switches between them without dropping anything.</p></details>
     <details><summary>How does the phone mic work on Windows?</summary><p>Windows needs a virtual audio cable for it. Mira's Setup can install VB-CABLE (free, by VB-Audio) for you, or you can add it later in the admin panel under Devices. Then choose "CABLE Output" as your microphone in Discord or Zoom.</p></details>
@@ -208,7 +294,7 @@
 
 <div class="wrap">
   <footer>
-    <span>Mira · free and open source (GPL-3.0)</span>
+    <span>Mira · in development · free and open source (GPL-3.0)</span>
     <span><a href="https://github.com/monishbl/mira">GitHub</a> · <a href="https://github.com/monishbl/mira/releases">Releases</a> · <a href="https://github.com/monishbl/mira/issues">Report a problem</a></span>
   </footer>
 </div>
