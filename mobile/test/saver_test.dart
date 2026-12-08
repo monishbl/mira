@@ -1,5 +1,11 @@
 // Settings → Screensaver: brightness, pixel shift, night mode.
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
@@ -248,6 +254,91 @@ void main() {
     expect(s.saverNight, 'off');
     expect(find.text('From'), findsNothing, reason: 'no hours when night mode is off');
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  // The idle music player (day screensaver) for the website. Only with
+  // SITE_SHOTS=<dir>: writes <dir>/idle-music.png.
+  testWidgets('site shot: idle music player', (tester) async {
+    final dir = Platform.environment['SITE_SHOTS'];
+    if (dir == null) return;
+    clockNow = () => DateTime(2026, 11, 27, 14, 0);
+    tester.view.physicalSize = const Size(915, 412) * 2.5;
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    final s = sampleDeck();
+    s.pressSink = (_) {};
+    // Made-up covers: each a palette and a shape, so no real artwork is shown.
+    const palettes = [
+      [0xFF2B1B6E, 0xFFE2557A, 0xFFFFB86B], [0xFF0E3B43, 0xFF1FA39A, 0xFFF2E3C6], [0xFF3A1030, 0xFFB33F62, 0xFFF9DBBD],
+      [0xFF101A3C, 0xFF3D63FF, 0xFF9FD3FF], [0xFF2E2A24, 0xFFD9A441, 0xFFF4EBD9], [0xFF1B2F1E, 0xFF6BAF5C, 0xFFE8F5C8],
+      [0xFF2A0F45, 0xFF8A5CF6, 0xFFF0C2FF], [0xFF3B1A0B, 0xFFE0673A, 0xFFFFD6A0], [0xFF0B2430, 0xFF2E86AB, 0xFFF6F5AE],
+    ];
+    final covers = await tester.runAsync(() async {
+      final out = <Uint8List>[];
+      for (final (i, p) in palettes.indexed) {
+        final rec = ui.PictureRecorder();
+        final c = Canvas(rec);
+        const r = Rect.fromLTWH(0, 0, 600, 600);
+        c.drawRect(r, Paint()..shader = ui.Gradient.linear(Offset.zero, const Offset(600, 600), [Color(p[0]), Color(p[1])]));
+        final hi = Paint()..color = Color(p[2]);
+        switch ((i + 1) % 4) {
+          case 0:
+            c.drawCircle(const Offset(400, 220), 150, hi);
+            c.drawRect(const Rect.fromLTWH(0, 390, 600, 210), Paint()..color = Color(p[0]));
+          case 1:
+            for (var k = 0; k < 6; k++) {
+              c.drawCircle(const Offset(300, 300), 250.0 - k * 40, Paint()..color = Color(p[2]).withValues(alpha: .12 + k * .12)..style = PaintingStyle.stroke..strokeWidth = 14);
+            }
+          case 2:
+            for (var k = 0; k < 7; k++) {
+              c.drawRect(Rect.fromLTWH(0, 80.0 + k * 66, 600, 26), Paint()..color = Color(p[2]).withValues(alpha: .2 + k * .1));
+            }
+          case 3:
+            final path = Path()..moveTo(300, 110)..lineTo(500, 470)..lineTo(100, 470)..close();
+            c.drawPath(path, hi);
+            c.drawCircle(const Offset(300, 350), 70, Paint()..color = Color(p[1]));
+        }
+        c.drawCircle(Offset(80 + 40 * math.sin(i.toDouble()), 90), 18, Paint()..color = Colors.white.withValues(alpha: .5));
+        final img = await rec.endRecording().toImage(600, 600);
+        out.add((await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List());
+      }
+      return out;
+    });
+    for (final (i, b) in covers!.indexed) {
+      s.art['cover$i'] = b;
+    }
+    const tracks = [
+      ('Glass Harbour', 'Lumen Fields'), ('Slow Orbit', 'Cassia Rowe'), ('Paper Lanterns', 'North of June'),
+      ('Midnight City', 'M83'), ('Low Tide', 'Arden Vale'), ('Copper Sky', 'The Quiet Hours'),
+      ('Afterglow', 'Lumen Fields'), ('Satellite Hearts', 'Mira Koenig'), ('Driftwood', 'Cassia Rowe'),
+    ];
+    s.applyMessage({'NowPlaying': {'player': 'spotify', 'title': 'Midnight City', 'artist': 'M83', 'album': '', 'playing': true, 'position_ms': 95000, 'length_ms': 243000, 'can_seek': true, 'art_key': 'cover3'}});
+    s.applyMessage({'Feed': {'id': 'queue', 'feed': {'title': 'Up next', 'status': '', 'items': [
+      for (final (i, (t, a)) in tracks.indexed)
+        {'title': t, 'sub': i == 3 ? 'Now playing · $a' : a, 'trailing': '', 'accent': i < 3 ? 'past' : i == 3 ? 'green' : '', 'tap': i == 3 ? null : 'q:$i', 'image': 'cover$i'},
+    ]}}});
+    await tester.pumpWidget(RepaintBoundary(child: MaterialApp(debugShowCheckedModeBanner: false, theme: ThemeData(brightness: Brightness.dark, fontFamily: 'Inter'), home: DeckScreen(state: s, autoStart: false))));
+    for (var i = 0; i < 6; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    Future<void> shot(String name) async {
+      for (var i = 0; i < 30; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final b = tester.renderObject<RenderRepaintBoundary>(find.byType(RepaintBoundary).first);
+      await tester.runAsync(() async {
+        final img = await b.toImage(pixelRatio: 2.5);
+        final png = await img.toByteData(format: ui.ImageByteFormat.png);
+        File('$dir/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+      });
+    }
+    await sleepNow(tester, s);
+    expect(saverOn, isTrue);
+    await shot('idle-music');
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 6));
   });
