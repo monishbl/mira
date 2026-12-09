@@ -68,9 +68,9 @@ class PhoneNotifications : NotificationListenerService() {
          * clash with a place in actions (those are kept below 100).
          */
         private val CALL_BUTTONS = listOf(
-            Triple(100, "android.answerIntent", "Answer"),
-            Triple(101, "android.declineIntent", "Decline"),
-            Triple(102, "android.hangUpIntent", "Hang up"),
+            Triple(100, Notification.EXTRA_ANSWER_INTENT, "Answer"),
+            Triple(101, Notification.EXTRA_DECLINE_INTENT, "Decline"),
+            Triple(102, Notification.EXTRA_HANG_UP_INTENT, "Hang up"),
         )
 
         /** Plain text: no styling, no control or bidi characters, capped. */
@@ -240,7 +240,9 @@ class PhoneNotifications : NotificationListenerService() {
             if (a == null || i >= 100) return@forEachIndexed
             val pi = a.actionIntent ?: return@forEachIndexed
             val title = plain(a.title)
-            if (title.isEmpty() || out.any { it.title.equals(title, ignoreCase = true) }) return@forEachIndexed
+            // A CallStyle's own buttons may be in actions too (localized):
+            // the same intent is the same button.
+            if (title.isEmpty() || out.any { it.intent == pi || it.title.equals(title, ignoreCase = true) }) return@forEachIndexed
             val inputs = a.remoteInputs?.filter { it.allowFreeFormInput }?.toTypedArray() ?: emptyArray()
             out.add(Button(i, title, pi, inputs))
         }

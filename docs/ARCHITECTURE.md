@@ -440,7 +440,8 @@ The phone's side of the desk, for the PC's desktop shell: its
 notifications (calls and texts arrive as notifications), its clipboard
 both ways, and "the paired phone is here" for a lock screen. The desktop
 reads it from the admin API's `/v1/` (state, SSE events, dismiss,
-clipboard, trust): [DESKTOP-API.md](DESKTOP-API.md).
+notification buttons, clipboard, trust, settings):
+[DESKTOP-API.md](DESKTOP-API.md).
 
 - **Phone → PC notifications**: an Android `NotificationListenerService`
   (opt-in: Android's Notification access plus Settings → Continuity,
@@ -449,7 +450,11 @@ clipboard, trust): [DESKTOP-API.md](DESKTOP-API.md).
   `Removed`), but only after the PC said `ServerMsg::Continuity` in that
   session (older PCs never do, so they get nothing to misread). mirad
   keeps them per phone while it's linked; `PhoneNotifDismiss { key }`
-  goes back when the desktop dismisses one.
+  goes back when the desktop dismisses one. Each carries up to 3 buttons
+  (`PhoneNotifAction`: index, title, takes text; a call's Answer /
+  Decline / Hang up as 100-102); a press from the desktop goes back as
+  `ServerMsg::PhoneNotifAction { key, index, title, text }`, which the
+  phone fires only if that notification still has that button.
 - **Clipboard**: phone → PC is file sharing's `FileMsg::Text` (to the
   PC's clipboard, a setting), now also an SSE event. PC → phone:
   `files.clipboard_to_phone` (off by default) runs the platform clipboard
