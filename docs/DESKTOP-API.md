@@ -73,9 +73,21 @@ added, never removed or renamed.
   "category": "msg",          // Android's category, lowercase; "" if none
   "clearable": true,          // the phone allows dismissing it
   "call": false,              // category == "call" (incoming or ongoing call)
-  "message": true             // category == "msg" (texts, chats)
+  "message": true,            // category == "msg" (texts, chats)
+  "actions": [                // its buttons, at most 3 (may be empty)
+    { "index": 2, "title": "Reply", "input": true },
+    { "index": 0, "title": "Mark as read", "input": false }
+  ]
 }
 ```
+
+**Action** (a button): `index` is the phone's own number for it (0–255;
+not its place in `actions`), what `/v1/notifications/{id}/action` takes.
+`title` is plain text, ≤ 40 characters. `input`: it takes typed text
+(Android's RemoteInput, e.g. "Reply"). A call (`call: true`) comes with
+its Answer and Decline (or Hang up once answered) as `100`, `101`, `102`,
+then the app's own buttons. An update (`notification_posted` with the same
+`id`) may change the buttons: use the latest.
 
 Strings are cleaned (no control or bidi-override characters) and capped
 by mirad, but they come from other apps on the phone: render them as
@@ -111,6 +123,56 @@ too" (off by default).
 - `200 {"ok": true, "sent": true}`: `sent` false when no phone was linked
   to tell (it's still removed on the PC).
 - `404` unknown id, `409` not clearable (an ongoing call).
+
+### `POST /v1/notifications/{id}/action`
+
+Presses one of its buttons on the phone (answer or decline a call, reply
+to a text, mark it read…). Body:
+
+```json
+{ "index": 2, "text": "On my way" }   // text: only for an "input" action, optional there
+```
+
+`text`: 1 to 1000 characters, not only whitespace. An `input` action sent
+without `text` is pressed as is (the app decides what that means).
+
+- `200 {"ok": true, "sent": true}`: sent to the phone, which fires the
+  button only if the notification is still showing, still forwarded, and
+  its button `index` still has that `title`; otherwise it does nothing.
+  The answer can't tell (watch for the `notification_posted` /
+  `notification_removed` that follows).
+- `400` bad body (not JSON, no `index`, wrong types), `text` on an action
+  that isn't `input`, `text` empty or too long.
+- `404` unknown id, or no action with that `index` on it.
+- `409` the phone isn't linked right now (no path up, or no longer
+  paired): nothing is queued.
+- `429` too many: per phone, a burst of 20, then 2 a second.
+
+Nothing changes on the PC: the notification stays listed until the phone
+updates or removes it.
+
+### `GET /v1/settings`
+
+The PC's switches a desktop may show:
+
+```json
+{
+  "clipboard_to_phone": false,   // Admin → Files → "Clipboard to phone" (off by default)
+  "clipboard_from_phone": true,  // Admin → Files → "Texts and links go to the clipboard"
+  "notifications": true          // the PC's own notifications are mirrored to phones
+}
+```
+
+(Whether the *phone's* notifications come to the PC is the phone's
+setting; the PC can't see or change it.)
+
+### `PUT /v1/settings`
+
+Body `{"clipboard_to_phone": true}` (or `false`; `{}` changes nothing).
+Only `clipboard_to_phone` can change: any other field, or a wrong type, is
+a `400`. Saved to Mira's config exactly as the admin panel's switch saves
+it (the panel shows the change). Answers `200` with the settings as
+`GET /v1/settings`; `500 {"error": …}` if the config couldn't be saved.
 
 ### `POST /v1/clipboard`
 
@@ -197,6 +259,10 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:7700/v1/state
 curl -sN -H "Authorization: Bearer $T" http://127.0.0.1:7700/v1/events
 curl -s -XPOST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
      -d '{"text":"hello"}' http://127.0.0.1:7700/v1/clipboard
+curl -s -XPOST -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+     -d '{"index":100}' http://127.0.0.1:7700/v1/notifications/9c41d07ab2e3f6a1/action   # answer
+curl -s -XPUT -H "Authorization: Bearer $T" -H 'content-type: application/json' \
+     -d '{"clipboard_to_phone":true}' http://127.0.0.1:7700/v1/settings
 N=$(head -c16 /dev/urandom | xxd -p)
 curl -si -H "Authorization: Bearer $T" -H "X-Mira-Nonce: $N" http://127.0.0.1:7700/v1/trust
 # check: printf %s "$N" | openssl dgst -sha256 -hmac "$T"  ==  X-Mira-Proof
@@ -212,7 +278,9 @@ curl -si -H "Authorization: Bearer $T" -H "X-Mira-Nonce: $N" http://127.0.0.1:77
   silent ones (importance below default), system/progress/media
   categories, empty ones, and apps switched off on that page (new apps:
   a switch, on by default). Calls are always forwarded (they're ongoing
-  and come as `category: "call"`). Texts come from the messaging app's
+  and come as `category: "call"`). Their buttons come along (at most 3,
+  titles only); a press from the PC is fired only after the phone checks
+  the notification is still there with that button. Texts come from the messaging app's
   notification: Mira needs no SMS or phone permission. Android 15 may
   redact one-time codes in other apps' notifications before Mira sees
   them.

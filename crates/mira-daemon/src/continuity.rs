@@ -6,7 +6,8 @@
 //! The desktop (Tessera, or any local program) reads it all from the admin
 //! API under `/v1/` with the admin token: `GET /v1/state`, `GET /v1/events`
 //! (Server-Sent Events), `GET /v1/notifications`, `POST
-//! /v1/notifications/{id}/dismiss`, `POST /v1/clipboard`, `GET /v1/trust`.
+//! /v1/notifications/{id}/dismiss`, `POST /v1/notifications/{id}/action`,
+//! `POST /v1/clipboard`, `GET /v1/trust`, `GET`/`PUT /v1/settings`.
 //! Shapes and the token's place: docs/DESKTOP-API.md.
 //!
 //! * Only trusted sessions (`Peer::Device`: Noise IK with a paired key)
@@ -18,9 +19,13 @@
 //!   the platform's clipboard watch (password managers' copies skipped),
 //!   only while the setting is on and a phone is linked; never the text
 //!   that just came from the phone; only to a live session, never queued.
+//! * Notification buttons (Answer / Decline, Reply…): only ones the phone
+//!   forwarded with that notification, rate-limited per phone; the phone
+//!   checks again that it's still showing with that button before firing.
 
 use crate::config::Config;
 use crate::security::{Security, hex};
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -29,7 +34,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use mira_link::secure::Key;
 use mira_link::{PathKind, SessionHandle, SessionId};
-use mira_proto::{ContinuityCaps, PhoneNotif, PhoneNotification, ServerMsg, encode};
+use mira_proto::{ContinuityCaps, PhoneNotif, PhoneNotifAction, PhoneNotification, ServerMsg, encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,6 +62,11 @@ const POST_PER_SEC: f64 = 2.0;
 pub const CLIP_AUTO_MAX: usize = 8 * 1024;
 /// `POST /v1/clipboard`: largest text.
 const CLIP_API_MAX: usize = 64 * 1024;
+/// Buttons kept per notification, and their labels' length.
+const MAX_ACTIONS: usize = 3;
+const ACTION_TITLE_MAX: usize = 40;
+/// `POST /v1/notifications/{id}/action`: longest typed answer (characters).
+pub const ACTION_TEXT_MAX: usize = 1000;
 
 /// What this PC takes from phones (said after each Welcome).
 pub const CAPS: ContinuityCaps = ContinuityCaps { notifications: true, dismiss: true, clipboard: true };
@@ -86,6 +96,20 @@ pub struct DeskNotification {
     pub call: bool,
     /// A text / chat message (`category == "msg"`).
     pub message: bool,
+    /// Its buttons (at most 3): `POST /v1/notifications/{id}/action`.
+    pub actions: Vec<DeskAction>,
+}
+
+/// One of a phone notification's buttons.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct DeskAction {
+    /// What `/v1/notifications/{id}/action` takes (the phone's number for
+    /// it, not its place in this list).
+    pub index: u8,
+    /// Its label, plain text (≤ 40 characters).
+    pub title: String,
+    /// It takes typed text ("Reply"): send `text` with it.
+    pub input: bool,
 }
 
 /// A linked phone (one live, trusted session).
@@ -185,6 +209,8 @@ struct Inner {
     links: HashMap<SessionId, Link>,
     notifs: HashMap<Key, Vec<DeskNotification>>,
     buckets: HashMap<Key, Bucket>,
+    /// Buttons pressed from the desktop, per phone.
+    act_buckets: HashMap<Key, Bucket>,
     /// The last text a phone sent (Mira may have put it on the PC's
     /// clipboard: the watch mustn't send it back).
     from_phone: Option<String>,
@@ -199,6 +225,8 @@ pub struct Continuity {
     events: broadcast::Sender<DeskEvent>,
     /// Phones linked right now (the clipboard watch runs only then).
     linked: watch::Sender<usize>,
+    /// Saves `clipboard_to_phone` the way Admin → Files does.
+    files: Arc<crate::files::Files>,
 }
 
 /// Removes the session from [`Continuity`] however it ends.
@@ -214,13 +242,14 @@ impl Drop for LinkGuard {
 }
 
 impl Continuity {
-    pub fn new(security: Arc<Security>, config: watch::Receiver<Arc<Config>>) -> Arc<Self> {
+    pub fn new(security: Arc<Security>, config: watch::Receiver<Arc<Config>>, files: Arc<crate::files::Files>) -> Arc<Self> {
         Arc::new(Self {
             security,
             config,
             inner: Mutex::default(),
             events: broadcast::channel(256).0,
             linked: watch::Sender::new(0),
+            files,
         })
     }
 
@@ -406,6 +435,52 @@ impl Continuity {
         };
         self.emit(DeskEvent::NotificationRemoved { id: held.id, device: held.device, reason: "dismissed" });
         Ok(sent)
+    }
+
+    /// The desktop pressed button `index` of notification `id` (with `text`
+    /// for an `input` one; the handler checked its size). Ok(true): sent
+    /// to the phone, which fires it if it's still showing with that button.
+    pub async fn act(&self, id: &str, index: u64, text: Option<String>) -> Result<bool, (StatusCode, &'static str)> {
+        self.act_at(id, index, text, Instant::now()).await
+    }
+
+    async fn act_at(&self, id: &str, index: u64, text: Option<String>, now: Instant) -> Result<bool, (StatusCode, &'static str)> {
+        let (msg, session) = {
+            let mut i = self.inner.lock().unwrap();
+            let Some((key, n)) = i.notifs.iter().find_map(|(k, v)| v.iter().find(|n| n.id == id).map(|n| (*k, n.clone()))) else {
+                return Err((StatusCode::NOT_FOUND, "no such notification"));
+            };
+            let Some(a) = n.actions.iter().find(|a| u64::from(a.index) == index) else {
+                return Err((StatusCode::NOT_FOUND, "no such action on this notification"));
+            };
+            if text.is_some() && !a.input {
+                return Err((StatusCode::BAD_REQUEST, "this action takes no text"));
+            }
+            if !self.security.is_trusted(&key) {
+                return Err((StatusCode::CONFLICT, "the phone isn't paired any more"));
+            }
+            let Some(session) = best(i.links.values().filter(|l| l.key == key && l.active.is_some())).map(|l| l.session.clone()) else {
+                return Err((StatusCode::CONFLICT, "the phone isn't linked"));
+            };
+            if !i.act_buckets.entry(key).or_insert_with(|| Bucket::new(now)).take(now) {
+                return Err((StatusCode::TOO_MANY_REQUESTS, "too many actions; try again in a moment"));
+            }
+            (ServerMsg::PhoneNotifAction { key: n.key.clone(), index: a.index, title: a.title.clone(), text }, session)
+        };
+        if session.send(encode(&msg)).await.is_err() {
+            return Err((StatusCode::CONFLICT, "the phone's link just ended"));
+        }
+        Ok(true)
+    }
+
+    /// `GET /v1/settings`: the switches a desktop may show.
+    pub fn settings(&self) -> Value {
+        let c = self.config.borrow();
+        json!({
+            "clipboard_to_phone": c.files.clipboard_to_phone,
+            "clipboard_from_phone": c.files.clipboard,
+            "notifications": c.integrations.notifications != Some(false),
+        })
     }
 
     /// Text that came from a phone (see `files.rs`): the desktop hears of
@@ -602,8 +677,26 @@ pub(crate) fn desk(device: &Key, device_name: &str, n: PhoneNotification) -> Opt
         message: category == "msg",
         category,
         clearable: n.clearable,
+        actions: desk_actions(n.actions),
         key,
     })
+}
+
+/// A notification's buttons as the desktop gets them: plain labels, no
+/// empty ones, no index twice, at most [`MAX_ACTIONS`].
+fn desk_actions(all: Vec<PhoneNotifAction>) -> Vec<DeskAction> {
+    let mut out: Vec<DeskAction> = Vec::new();
+    for a in all {
+        let title = clip_str(a.title.trim(), ACTION_TITLE_MAX);
+        if title.trim().is_empty() || out.iter().any(|o| o.index == a.index) {
+            continue;
+        }
+        out.push(DeskAction { index: a.index, title: title.trim().to_string(), input: a.input });
+        if out.len() == MAX_ACTIONS {
+            break;
+        }
+    }
+    out
 }
 
 /// Whether a PC copy goes to the phone: real text, not too long, not what
@@ -669,6 +762,8 @@ pub fn routes<S: Clone + Send + Sync + 'static>(c: Arc<Continuity>) -> Router<S>
         .route("/v1/events", get(events))
         .route("/v1/notifications", get(notifications))
         .route("/v1/notifications/{id}/dismiss", post(dismiss))
+        .route("/v1/notifications/{id}/action", post(action))
+        .route("/v1/settings", get(settings).put(put_settings))
         .route("/v1/clipboard", post(clipboard))
         .route("/v1/trust", get(trust))
         .with_state(c)
@@ -695,6 +790,54 @@ async fn dismiss(State(c): St, UrlPath(id): UrlPath<String>) -> Response {
         Ok(sent) => no_store(json!({ "ok": true, "sent": sent })),
         Err((code, e)) => err(code, e),
     }
+}
+
+#[derive(Deserialize)]
+struct ActionBody {
+    index: u64,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+async fn action(State(c): St, UrlPath(id): UrlPath<String>, b: Result<Json<ActionBody>, JsonRejection>) -> Response {
+    let Ok(Json(b)) = b else {
+        return err(StatusCode::BAD_REQUEST, "body must be JSON: {\"index\": <number>, \"text\": \"…\"}");
+    };
+    if let Some(t) = &b.text
+        && (t.trim().is_empty() || t.chars().count() > ACTION_TEXT_MAX)
+    {
+        return err(StatusCode::BAD_REQUEST, "text empty or too long (1000 characters at most)");
+    }
+    match c.act(&id, b.index, b.text).await {
+        Ok(sent) => no_store(json!({ "ok": true, "sent": sent })),
+        Err((code, e)) => err(code, e),
+    }
+}
+
+async fn settings(State(c): St) -> Response {
+    no_store(c.settings())
+}
+
+/// `PUT /v1/settings`: only `clipboard_to_phone` may change (anything else
+/// is refused, not ignored).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsBody {
+    clipboard_to_phone: Option<bool>,
+}
+
+async fn put_settings(State(c): St, b: Result<Json<SettingsBody>, JsonRejection>) -> Response {
+    let Ok(Json(b)) = b else {
+        return err(StatusCode::BAD_REQUEST, "body must be JSON: {\"clipboard_to_phone\": true|false} (the only setting that can change)");
+    };
+    let now = c.config.borrow().files.clipboard_to_phone;
+    if let Some(on) = b.clipboard_to_phone
+        && on != now
+        && let Err(e) = c.files.set_clipboard_to_phone(on)
+    {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, &format!("not saved: {e}"));
+    }
+    no_store(c.settings())
 }
 
 #[derive(Deserialize)]
@@ -757,6 +900,8 @@ mod tests {
     struct Rig {
         c: Arc<Continuity>,
         dir: std::path::PathBuf,
+        /// Where the Files saver writes the config (as the hub does).
+        config_path: std::path::PathBuf,
         pc: SessionHandle,
         _phone: SessionHandle,
         phone_ev: Events,
@@ -776,15 +921,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let sec = Arc::new(Security::load(&dir).unwrap());
         sec.trust(&PHONE, "Pixel");
-        let cfg = watch::Sender::new(Arc::new(Config::starter()));
-        let c = Continuity::new(sec, cfg.subscribe());
+        let cfg = Arc::new(watch::Sender::new(Arc::new(Config::starter())));
+        let config_path = dir.join("config.json");
+        let files = crate::files::Files::new(cfg.subscribe(), sec.clone(), dir.join("outbox"));
+        {
+            // The hub's saver (hub.rs), on a config file of the test's own.
+            let (cfg, path, lock) = (cfg.clone(), config_path.clone(), Arc::new(std::sync::Mutex::new(())));
+            files.set_saver(move |f| {
+                crate::hub::update_config_in(&lock, &cfg, &path, |c| {
+                    let changed = c.files != f;
+                    c.files = f;
+                    changed
+                })
+            });
+        }
+        let c = Continuity::new(sec, cfg.subscribe(), files);
         let lc = LinkConfig::fast();
         let (server, mut incoming) = Server::new(lc.clone());
         let (a, b, cut) = memory_pair(lc.path_queue);
         tokio::spawn(async move { server.accept(b, Peer::Device(PHONE)).await });
         let (phone, phone_ev, _) = connect(a, PathKind::Usb, lc).await.unwrap();
         let acc = incoming.recv().await.unwrap();
-        Rig { c, dir, pc: acc.session, _phone: phone, phone_ev, cut, _keep: acc.events }
+        Rig { c, dir, config_path, pc: acc.session, _phone: phone, phone_ev, cut, _keep: acc.events }
     }
 
     fn note(key: &str, cat: &str) -> PhoneNotification {
@@ -797,7 +955,28 @@ mod tests {
             time: 1_765_000_000_000,
             category: cat.into(),
             clearable: true,
+            actions: Vec::new(),
         }
+    }
+
+    fn button(index: u8, title: &str, input: bool) -> PhoneNotifAction {
+        PhoneNotifAction { index, title: title.into(), input }
+    }
+
+    /// A text with Reply (typed) and Mark as read, and a ringing call.
+    fn with_buttons(r: &Rig) -> (String, String) {
+        let mut m = note("0|com.whatsapp|7|null|1", "msg");
+        m.actions = vec![button(0, "Mark as read", false), button(2, "Reply", true)];
+        let mut call = note("0|com.android.dialer|1|null|2", "call");
+        call.clearable = false;
+        call.actions = vec![button(100, "Answer", false), button(101, "Decline", false)];
+        r.c.on_phone(PHONE, PhoneNotif::Posted(m));
+        r.c.on_phone(PHONE, PhoneNotif::Posted(call));
+        (id_of(&PHONE, "0|com.whatsapp|7|null|1"), id_of(&PHONE, "0|com.android.dialer|1|null|2"))
+    }
+
+    fn act_body(index: u64, text: Option<&str>) -> Result<Json<ActionBody>, JsonRejection> {
+        Ok(Json(ActionBody { index, text: text.map(String::from) }))
     }
 
     async fn heard(ev: &mut Events, ms: u64) -> Option<ServerMsg> {
@@ -1010,6 +1189,158 @@ mod tests {
         let t = r.c.trust(TRUST_FRESH).await;
         assert_eq!(t["trusted"], false, "{t}");
         drop(g);
+    }
+
+    #[test]
+    fn actions_are_capped_and_plain() {
+        let mut n = note("k", "msg");
+        n.actions = vec![
+            button(0, "  ", false),
+            button(1, "Re\u{202E}ply\u{7}", true),
+            button(1, "Again", false),
+            button(4, &"x".repeat(100), false),
+            button(5, "Archive", false),
+            button(6, "Fourth", false),
+        ];
+        let d = desk(&PHONE, "Pixel", n).unwrap();
+        let got: Vec<(u8, &str, bool)> = d.actions.iter().map(|a| (a.index, a.title.as_str(), a.input)).collect();
+        assert_eq!(got.len(), MAX_ACTIONS);
+        assert_eq!(got[0], (1, "Reply", true), "empty labels go, control and bidi characters too");
+        assert_eq!((got[1].0, got[1].1.chars().count()), (4, ACTION_TITLE_MAX), "an index once; labels capped");
+        assert_eq!(got[2], (5, "Archive", false));
+        // As the desktop gets it.
+        let j = serde_json::to_value(&d).unwrap();
+        assert_eq!(j["actions"][0], json!({ "index": 1, "title": "Reply", "input": true }));
+        assert_eq!(serde_json::to_value(desk(&PHONE, "Pixel", note("k", "")).unwrap()).unwrap()["actions"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn actions_reach_the_phone_and_are_checked() {
+        let mut r = rig("action").await;
+        let _g = r.c.link_up(PHONE, r.pc.clone());
+        let (msg, call) = with_buttons(&r);
+        // Linked, but between paths: nowhere to send it.
+        let a = action(State(r.c.clone()), UrlPath(call.clone()), act_body(100, None)).await;
+        assert_eq!(a.status(), StatusCode::CONFLICT);
+        r.c.set_path(r.pc.id(), Some(PathKind::Usb));
+        // Answer the call.
+        let a = action(State(r.c.clone()), UrlPath(call.clone()), act_body(100, None)).await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(a.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            heard(&mut r.phone_ev, 2000).await,
+            Some(ServerMsg::PhoneNotifAction { key: "0|com.android.dialer|1|null|2".into(), index: 100, title: "Answer".into(), text: None })
+        );
+        // Reply with text.
+        let a = action(State(r.c.clone()), UrlPath(msg.clone()), act_body(2, Some("on my way"))).await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(
+            heard(&mut r.phone_ev, 2000).await,
+            Some(ServerMsg::PhoneNotifAction { key: "0|com.whatsapp|7|null|1".into(), index: 2, title: "Reply".into(), text: Some("on my way".into()) })
+        );
+        // It stays listed until the phone says otherwise.
+        assert!(r.c.notifications().iter().any(|n| n.id == msg));
+        let st = |resp: Response| resp.status();
+        // Unknown id; an index the notification doesn't have (its place
+        // in the list isn't its index: 1 isn't one).
+        assert_eq!(st(action(State(r.c.clone()), UrlPath("0011223344556677".into()), act_body(0, None)).await), StatusCode::NOT_FOUND);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(1, None)).await), StatusCode::NOT_FOUND);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(256, None)).await), StatusCode::NOT_FOUND);
+        // Text only for a button that takes it, and not empty or too long.
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(0, Some("hi"))).await), StatusCode::BAD_REQUEST);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(call.clone()), act_body(101, Some("hi"))).await), StatusCode::BAD_REQUEST);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(2, Some(" \n"))).await), StatusCode::BAD_REQUEST);
+        let long = "é".repeat(ACTION_TEXT_MAX + 1);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(2, Some(&long))).await), StatusCode::BAD_REQUEST);
+        let most = "é".repeat(ACTION_TEXT_MAX);
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(2, Some(&most))).await), StatusCode::OK);
+        // An update that drops the button: pressing it is a 404 now.
+        let mut m = note("0|com.whatsapp|7|null|1", "msg");
+        m.actions = vec![button(0, "Mark as read", false)];
+        r.c.on_phone(PHONE, PhoneNotif::Posted(m));
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(msg.clone()), act_body(2, Some("x"))).await), StatusCode::NOT_FOUND);
+        // Revoked: nothing goes.
+        r.c.security.revoke(&hex(&PHONE)).await;
+        assert_eq!(st(action(State(r.c.clone()), UrlPath(call), act_body(100, None)).await), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn actions_are_rate_limited_per_phone() {
+        let r = rig("act-flood").await;
+        let _g = r.c.link_up(PHONE, r.pc.clone());
+        r.c.set_path(r.pc.id(), Some(PathKind::Lan));
+        let (msg, _) = with_buttons(&r);
+        let t0 = Instant::now();
+        let mut ok = 0;
+        for _ in 0..30 {
+            match r.c.act_at(&msg, 0, None, t0).await {
+                Ok(true) => ok += 1,
+                Err((code, _)) => assert_eq!(code, StatusCode::TOO_MANY_REQUESTS),
+                Ok(false) => panic!(),
+            }
+        }
+        assert_eq!(ok, POST_BURST as usize);
+        // Bad requests don't use it up, and half a second gives one more.
+        assert_eq!(r.c.act_at(&msg, 9, None, t0).await.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(r.c.act_at(&msg, 0, None, t0 + Duration::from_millis(500)).await.is_ok());
+        assert_eq!(r.c.act_at(&msg, 0, None, t0 + Duration::from_millis(500)).await.unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// Settings over HTTP (through admin::protect): the token, bad bodies,
+    /// and `clipboard_to_phone` saved to the config file like the panel's
+    /// switch.
+    #[tokio::test]
+    async fn settings_and_actions_over_http() {
+        let mut r = rig("http").await;
+        let _g = r.c.link_up(PHONE, r.pc.clone());
+        r.c.set_path(r.pc.id(), Some(PathKind::Usb));
+        let (msg, _) = with_buttons(&r);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let app = crate::admin::protect(routes::<()>(r.c.clone()), addr, Arc::new("tok".into()));
+        tokio::spawn(async move { axum::serve(l, app).await });
+        let http = reqwest::Client::new();
+        let set = format!("http://{addr}/v1/settings");
+        let act = format!("http://{addr}/v1/notifications/{msg}/action");
+        // No token: nothing.
+        assert_eq!(http.get(&set).send().await.unwrap().status(), 401);
+        assert_eq!(http.put(&set).json(&json!({ "clipboard_to_phone": true })).send().await.unwrap().status(), 401);
+        assert_eq!(http.post(&act).json(&json!({ "index": 0 })).send().await.unwrap().status(), 401);
+        assert!(!r.c.config.borrow().files.clipboard_to_phone);
+        // Read.
+        let v: Value = http.get(&set).bearer_auth("tok").send().await.unwrap().json().await.unwrap();
+        assert_eq!(v, json!({ "clipboard_to_phone": false, "clipboard_from_phone": true, "notifications": true }));
+        // Bad bodies: 400 with {"error"}, not axum's 415/422.
+        for (body, ct) in [("{}", "application/json"), ("{\"index\": \"0\"}", "application/json"), ("nope", "application/json"), ("{\"index\": 0}", "text/plain")] {
+            let resp = http.post(&act).bearer_auth("tok").header("content-type", ct).body(body).send().await.unwrap();
+            assert_eq!(resp.status(), 400, "{body} as {ct}");
+            assert!(resp.json::<Value>().await.unwrap()["error"].is_string());
+        }
+        let resp = http.post(&act).bearer_auth("tok").json(&json!({ "index": 0, "text": "x" })).send().await.unwrap();
+        assert_eq!(resp.status(), 400, "text on a button without input");
+        let resp = http.post(&act).bearer_auth("tok").json(&json!({ "index": 0 })).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.json::<Value>().await.unwrap(), json!({ "ok": true, "sent": true }));
+        assert!(matches!(heard(&mut r.phone_ev, 2000).await, Some(ServerMsg::PhoneNotifAction { index: 0, .. })));
+        // Only clipboard_to_phone may change.
+        for body in [json!({ "notifications": false }), json!({ "clipboard_to_phone": "yes" }), json!({ "clipboard_from_phone": false })] {
+            let resp = http.put(&set).bearer_auth("tok").json(&body).send().await.unwrap();
+            assert_eq!(resp.status(), 400, "{body}");
+        }
+        // Switch it on: answered, live, and saved to the config file.
+        let resp = http.put(&set).bearer_auth("tok").json(&json!({ "clipboard_to_phone": true })).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL.as_str()], "no-store");
+        assert_eq!(resp.json::<Value>().await.unwrap()["clipboard_to_phone"], true);
+        assert_eq!(http.get(&set).bearer_auth("tok").send().await.unwrap().json::<Value>().await.unwrap()["clipboard_to_phone"], true);
+        assert_eq!(r.c.state()["clipboard_to_phone"], true);
+        assert!(Config::load_or_init(&r.config_path).unwrap().files.clipboard_to_phone, "persisted");
+        // An empty body changes nothing; off again is saved too.
+        assert_eq!(http.put(&set).bearer_auth("tok").json(&json!({})).send().await.unwrap().status(), 200);
+        assert!(Config::load_or_init(&r.config_path).unwrap().files.clipboard_to_phone);
+        http.put(&set).bearer_auth("tok").json(&json!({ "clipboard_to_phone": false })).send().await.unwrap();
+        assert!(!Config::load_or_init(&r.config_path).unwrap().files.clipboard_to_phone);
+        assert_eq!(r.c.settings()["clipboard_to_phone"], false);
     }
 
     /// `/v1/*` needs the admin token like `/api/*` (through admin::protect),

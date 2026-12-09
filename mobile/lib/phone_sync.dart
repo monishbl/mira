@@ -30,6 +30,8 @@ class PhoneSyncBackend {
   Future<void> openAccess() => _ch.invokeMethod('openAccess');
   Future<List<Map>> active() async => ((await _ch.invokeMethod<List>('active')) ?? const []).cast<Map>();
   Future<void> dismiss(String key) => _ch.invokeMethod('dismiss', {'key': key});
+  Future<bool> action(String key, int index, String title, String? text) async =>
+      await _ch.invokeMethod<bool>('action', {'key': key, 'index': index, 'title': title, 'text': text}) ?? false;
   Future<bool> setClipboard(String text) async => await _ch.invokeMethod<bool>('setClipboard', {'text': text}) ?? false;
 
   /// posted {…} / removed key, from the listener service.
@@ -145,6 +147,17 @@ class PhoneSync extends ChangeNotifier {
     if (dismiss && key.isNotEmpty) unawaited(backend.dismiss(key).catchError((_) {}));
   }
 
+  /// The PC's user pressed one of a notification's buttons (Answer,
+  /// Decline, Reply…). The native side fires it only if that notification
+  /// is still showing, forwarded, with that button at that index.
+  void onAction(Map body) {
+    final key = '${body['key'] ?? ''}';
+    final index = body['index'];
+    if (!on || key.isEmpty || index is! int) return;
+    final text = body['text'];
+    unawaited(backend.action(key, index, '${body['title'] ?? ''}', text is String ? text : null).catchError((_) => false));
+  }
+
   /// Text copied on the PC.
   void onClipboard(String text) {
     if (clipboard && text.isNotEmpty) unawaited(backend.setClipboard(text).catchError((_) => false));
@@ -184,5 +197,10 @@ class PhoneSync extends ChangeNotifier {
     'time': (m['time'] as num?)?.toInt() ?? 0,
     'category': '${m['category'] ?? ''}',
     'clearable': m['clearable'] == true,
+    'actions': [
+      for (final a in (m['actions'] as List?) ?? const [])
+        if (a is Map && a['index'] is int)
+          {'index': a['index'] as int, 'title': '${a['title'] ?? ''}', 'input': a['input'] == true},
+    ],
   };
 }

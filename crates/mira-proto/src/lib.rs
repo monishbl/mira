@@ -239,6 +239,25 @@ pub struct PhoneNotification {
     pub category: String,
     /// The user may dismiss it (not ongoing): the PC offers "dismiss".
     pub clearable: bool,
+    /// Its buttons the PC may press (at most 3; calls: Answer / Decline or
+    /// Hang up), see [`ServerMsg::PhoneNotifAction`].
+    #[serde(default)]
+    pub actions: Vec<PhoneNotifAction>,
+}
+
+/// One of a phone notification's buttons ("Reply", "Mark as read",
+/// "Answer"…).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PhoneNotifAction {
+    /// The phone's own number for it (its place in Android's
+    /// `Notification.actions`, or 100+ for a call's system buttons): handed
+    /// back unchanged in [`ServerMsg::PhoneNotifAction`].
+    pub index: u8,
+    /// Its label, plain text.
+    pub title: String,
+    /// It takes typed text (a RemoteInput: "Reply").
+    #[serde(default)]
+    pub input: bool,
 }
 
 /// What the PC takes from this phone, said once per session (after
@@ -753,6 +772,11 @@ pub enum ServerMsg {
     /// Text copied on the PC (or sent from the desktop): the phone puts it
     /// on its clipboard. Only sent to a live session, never queued.
     Clipboard { text: String },
+    /// The PC's user pressed one of this phone notification's buttons
+    /// ([`PhoneNotifAction`]): the phone fires it if the notification is
+    /// still showing and its button `index` still has this `title`, with
+    /// `text` as the typed answer for an `input` one.
+    PhoneNotifAction { key: String, index: u8, title: String, text: Option<String> },
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1505,6 +1529,7 @@ mod wire_order {
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
                 "PairPending", "PairResult", "File", "Continuity", "PhoneNotifDismiss", "Clipboard",
+                "PhoneNotifAction",
             ]
         );
     }
@@ -1564,6 +1589,10 @@ mod wire_order {
             time: 1_765_000_000_000,
             category: "call".into(),
             clearable: false,
+            actions: vec![
+                PhoneNotifAction { index: 100, title: "Answer".into(), input: false },
+                PhoneNotifAction { index: 101, title: "Decline".into(), input: false },
+            ],
         };
         for m in [
             ClientMsg::PhoneNotif(PhoneNotif::Posted(n.clone())),
@@ -1587,6 +1616,34 @@ mod wire_order {
         let c = ServerMsg::Clipboard { text: "héllo".into() };
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"Clipboard":{"text":"héllo"}}"#);
         assert_eq!(decode::<ServerMsg>(&encode(&c)).unwrap(), c);
+    }
+
+    /// Buttons: from the phone with the notification (an app a version
+    /// older sends none in its JSON), and pressed from the PC.
+    #[test]
+    fn phone_notification_actions_round_trip() {
+        let reply = PhoneNotifAction { index: 1, title: "Reply".into(), input: true };
+        let n = PhoneNotification { key: "k".into(), category: "msg".into(), actions: vec![reply.clone()], ..Default::default() };
+        let m = ClientMsg::PhoneNotif(PhoneNotif::Active(vec![n.clone()]));
+        assert_eq!(decode::<ClientMsg>(&encode(&m)).unwrap(), m);
+        // What Dart sends.
+        let j = r#"{"PhoneNotif":{"Posted":{"key":"k","package":"p","app":"A","title":"t","text":"x","time":5,"category":"msg","clearable":true,"actions":[{"index":1,"title":"Reply","input":true},{"index":0,"title":"Mark as read"}]}}}"#;
+        let ClientMsg::PhoneNotif(PhoneNotif::Posted(p)) = serde_json::from_str::<ClientMsg>(j).unwrap() else { panic!() };
+        assert_eq!(p.actions, [reply, PhoneNotifAction { index: 0, title: "Mark as read".into(), input: false }]);
+        // No `actions` in the JSON: none.
+        let j = r#"{"PhoneNotif":{"Posted":{"key":"k","package":"p","app":"A","title":"t","text":"x","time":5,"category":"msg","clearable":true}}}"#;
+        let ClientMsg::PhoneNotif(PhoneNotif::Posted(p)) = serde_json::from_str::<ClientMsg>(j).unwrap() else { panic!() };
+        assert!(p.actions.is_empty());
+        // What Dart reads.
+        let a = ServerMsg::PhoneNotifAction { key: "0|a|1|null|2".into(), index: 1, title: "Reply".into(), text: Some("on my way".into()) };
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            r#"{"PhoneNotifAction":{"key":"0|a|1|null|2","index":1,"title":"Reply","text":"on my way"}}"#
+        );
+        assert_eq!(decode::<ServerMsg>(&encode(&a)).unwrap(), a);
+        let b = ServerMsg::PhoneNotifAction { key: "k".into(), index: 100, title: "Answer".into(), text: None };
+        assert_eq!(serde_json::to_string(&b).unwrap(), r#"{"PhoneNotifAction":{"key":"k","index":100,"title":"Answer","text":null}}"#);
+        assert_eq!(decode::<ServerMsg>(&encode(&b)).unwrap(), b);
     }
 
     #[test]

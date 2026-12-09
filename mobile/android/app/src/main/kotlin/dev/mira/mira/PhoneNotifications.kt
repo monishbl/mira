@@ -1,8 +1,11 @@
 package dev.mira.mira
 
 import android.app.Activity
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -11,6 +14,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -33,6 +37,11 @@ import io.flutter.plugin.common.MethodChannel
  * no title and no text, and apps switched off (Settings → Continuity).
  * Calls (CATEGORY_CALL) and texts (messaging apps) arrive this way: no SMS
  * or phone permission is involved.
+ *
+ * Each goes with up to 3 of its buttons (index, plain title, whether it
+ * takes typed text); the PC may press one ([act]): fired only if Mira
+ * forwarded that notification, it's still showing and still forwarded, and
+ * the button at that index still has the same title.
  */
 class PhoneNotifications : NotificationListenerService() {
     companion object {
@@ -45,6 +54,28 @@ class PhoneNotifications : NotificationListenerService() {
         var sink: ((String, Any?) -> Unit)? = null
 
         private const val SKIP_CATEGORIES = "sys service progress transport status"
+
+        /** Buttons forwarded per notification, and their titles' length. */
+        private const val MAX_BUTTONS = 3
+        private const val TITLE_MAX = 40
+
+        /** Longest typed answer from the PC. */
+        private const val TEXT_MAX = 1000
+
+        /**
+         * A call's system buttons: CallStyle (Android 12+) draws them from
+         * these extras, not from Notification.actions. Indices 100+ never
+         * clash with a place in actions (those are kept below 100).
+         */
+        private val CALL_BUTTONS = listOf(
+            Triple(100, "android.answerIntent", "Answer"),
+            Triple(101, "android.declineIntent", "Decline"),
+            Triple(102, "android.hangUpIntent", "Hang up"),
+        )
+
+        /** Plain text: no styling, no control or bidi characters, capped. */
+        fun plain(cs: CharSequence?): String =
+            (cs?.toString() ?: "").filter { !it.isISOControl() && it !in '\u202A'..'\u202E' && it !in '\u2066'..'\u2069' }.trim().take(TITLE_MAX).trim()
 
         fun prefs(c: Context): SharedPreferences = c.getSharedPreferences("mira-continuity", Context.MODE_PRIVATE)
 
@@ -63,6 +94,17 @@ class PhoneNotifications : NotificationListenerService() {
             val me = ComponentName(c, PhoneNotifications::class.java)
             return flat.split(':').any { ComponentName.unflattenFromString(it) == me }
         }
+    }
+
+    /** One of a notification's buttons the PC may press. */
+    private class Button(
+        val index: Int,
+        val title: String,
+        val intent: PendingIntent,
+        /** Free-form RemoteInputs (empty: it takes no text). */
+        val inputs: Array<RemoteInput>,
+    ) {
+        val input get() = inputs.isNotEmpty()
     }
 
     /** Keys forwarded (so only those are reported removed). */
@@ -141,6 +183,70 @@ class PhoneNotifications : NotificationListenerService() {
         }
     }
 
+    /**
+     * The PC pressed button [index] (titled [title]) of notification [key],
+     * with [text] typed for one that takes it. Re-checked here: Mira's
+     * switch, a key Mira forwarded that's still showing and still
+     * forwarded (app allowed), the same button at that index.
+     */
+    fun act(key: String, index: Int, title: String, text: String?): Boolean {
+        if (!enabled(this) || key !in sent) return false
+        val sbn = try {
+            activeNotifications?.firstOrNull { it.key == key }
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        if (!allowed(this, sbn.packageName) || describe(sbn) == null) return false
+        val b = buttons(sbn).firstOrNull { it.index == index && it.title == title } ?: return false
+        if (text != null && (!b.input || text.isBlank())) return false
+        return try {
+            val fill = Intent()
+            if (text != null) {
+                val results = Bundle()
+                for (ri in b.inputs) results.putCharSequence(ri.resultKey, text.take(TEXT_MAX))
+                RemoteInput.addResultsToIntent(b.inputs, fill, results)
+                if (Build.VERSION.SDK_INT >= 28) RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT)
+            }
+            val opts = if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                    .toBundle()
+            } else {
+                null
+            }
+            b.intent.send(this, 0, fill, null, null, null, opts)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** The buttons the PC gets (calls: Answer / Decline or Hang up first). */
+    private fun buttons(sbn: StatusBarNotification): List<Button> {
+        val n = sbn.notification ?: return emptyList()
+        val out = ArrayList<Button>()
+        if (n.category == Notification.CATEGORY_CALL) {
+            for ((i, extra, title) in CALL_BUTTONS) {
+                val pi = try {
+                    if (Build.VERSION.SDK_INT >= 33) n.extras.getParcelable(extra, PendingIntent::class.java)
+                    else @Suppress("DEPRECATION") n.extras.getParcelable<PendingIntent>(extra)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                out.add(Button(i, title, pi, emptyArray()))
+            }
+        }
+        n.actions?.forEachIndexed { i, a ->
+            if (a == null || i >= 100) return@forEachIndexed
+            val pi = a.actionIntent ?: return@forEachIndexed
+            val title = plain(a.title)
+            if (title.isEmpty() || out.any { it.title.equals(title, ignoreCase = true) }) return@forEachIndexed
+            val inputs = a.remoteInputs?.filter { it.allowFreeFormInput }?.toTypedArray() ?: emptyArray()
+            out.add(Button(i, title, pi, inputs))
+        }
+        return out.take(MAX_BUTTONS)
+    }
+
     /** What the PC gets, or null when it isn't for the PC. */
     private fun describe(sbn: StatusBarNotification): Map<String, Any?>? {
         val n = sbn.notification ?: return null
@@ -164,6 +270,7 @@ class PhoneNotifications : NotificationListenerService() {
             "time" to sbn.postTime,
             "category" to category,
             "clearable" to sbn.isClearable,
+            "actions" to buttons(sbn).map { mapOf("index" to it.index, "title" to it.title, "input" to it.input) },
         )
     }
 
@@ -212,6 +319,8 @@ class PhoneNotifications : NotificationListenerService() {
  * - openAccess: Android's "Notification access" page for Mira
  * - active: the notifications showing now (only with both switches on)
  * - dismiss {key}: the PC dismissed it (only if "dismiss" is on)
+ * - action {key, index, title, text?}: the PC pressed one of its buttons
+ *   (fired only after PhoneNotifications.act checks it again); true if fired
  * - setClipboard {text}: the PC's clipboard (only if "clipboard" is on).
  *   Android 10+ stops apps reading the clipboard in the background; writing
  *   it is allowed (Android 13+ shows its own "copied" notice).
@@ -251,6 +360,13 @@ class Continuity(private val activity: Activity, messenger: BinaryMessenger) {
                             PhoneNotifications.instance?.dismiss(key)
                         }
                         result.success(null)
+                    }
+                    "action" -> {
+                        val key = call.argument<String>("key") ?: ""
+                        val index = call.argument<Int>("index") ?: -1
+                        val title = call.argument<String>("title") ?: ""
+                        val text = call.argument<String>("text")
+                        result.success(key.isNotEmpty() && index >= 0 && (PhoneNotifications.instance?.act(key, index, title, text) ?: false))
                     }
                     "setClipboard" -> result.success(setClipboard(call.argument<String>("text") ?: ""))
                     else -> result.notImplemented()

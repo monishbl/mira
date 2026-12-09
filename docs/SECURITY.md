@@ -228,6 +228,28 @@ here" for a desktop on the PC (`continuity.rs`, `docs/DESKTOP-API.md`).
   shown to the desktop only: mirad doesn't log their text or write them
   to disk. Dismissing from the PC cancels on the phone only with the
   phone's own switch on (off by default).
+- **Notification buttons** (`POST /v1/notifications/{id}/action`): a
+  desktop program holding the admin token can press a forwarded
+  notification's buttons on the phone: answer or decline a call, send a
+  reply, mark a message read. That is the same trust as dismissing: the
+  token (`admin.token`, `0600`, owner-only ACL on Windows) is the whole
+  gate, and anything running as the user can read it. Unlike dismissing,
+  there is no extra switch on the phone: forwarding a notification to the
+  PC (Mira's switch plus the app's) allows its buttons too. Limits: only
+  buttons the phone forwarded with that notification (at most 3, plain
+  titles; the PC refuses any other index and text for a button that takes
+  none, ≤ 1000 characters), 20 then 2/s per phone, live sessions of paired
+  phones only (nothing is queued). The phone checks again before firing:
+  Mira's switch on, a key it forwarded, the notification still showing and
+  still forwarded, and the button at that index still titled the same (so
+  an update that reorders buttons can't turn "Mark as read" into
+  "Delete"). It fires the app's own PendingIntent, as tapping it would;
+  Android may still demand an unlock for some. Tested:
+  `continuity::tests::actions_reach_the_phone_and_are_checked`,
+  `actions_are_rate_limited_per_phone`, `settings_and_actions_over_http`.
+- **Settings** (`GET`/`PUT /v1/settings`): the token's holder can read the
+  PC's continuity switches and change only `clipboard_to_phone`, saved
+  like Admin → Files saves it.
 - **Clipboard to the phone** is off by default (Admin → Files). The PC's
   clipboard is watched only while it's on and a phone is linked; copies
   marked secret by password managers are skipped; text that came from

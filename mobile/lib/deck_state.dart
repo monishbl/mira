@@ -2050,6 +2050,9 @@ class DeckState extends ChangeNotifier {
       case 'PhoneNotifDismiss':
         phoneSync.onDismiss('${body['key']}');
         return false;
+      case 'PhoneNotifAction':
+        phoneSync.onAction(body as Map);
+        return false;
       case 'Clipboard':
         phoneSync.onClipboard('${body['text']}');
         return false;

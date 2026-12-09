@@ -10,6 +10,7 @@ class FakeBackend extends PhoneSyncBackend {
   Map<String, Object?> state = {'enabled': false, 'access': true, 'newApps': true, 'dismiss': false, 'clipboard': true, 'apps': []};
   List<Map> showing = [];
   final dismissed = <String>[];
+  final pressed = <List<Object?>>[];
   final clips = <String>[];
   void Function(String, Object?)? native;
 
@@ -30,6 +31,12 @@ class FakeBackend extends PhoneSyncBackend {
   @override
   Future<void> dismiss(String key) async => dismissed.add(key);
   @override
+  Future<bool> action(String key, int index, String title, String? text) async {
+    pressed.add([key, index, title, text]);
+    return true;
+  }
+
+  @override
   Future<bool> setClipboard(String text) async {
     clips.add(text);
     return true;
@@ -48,6 +55,10 @@ Map<String, Object?> call(String key) => {
   'time': 1765000000000,
   'category': 'call',
   'clearable': false,
+  'actions': [
+    {'index': 100, 'title': 'Answer', 'input': false},
+    {'index': 101, 'title': 'Decline', 'input': false},
+  ],
 };
 
 void main() {
@@ -114,6 +125,34 @@ void main() {
     await p.setClipboard(false);
     p.onClipboard('again');
     expect(b.clips, ['from the PC']);
+  });
+
+  test("the PC's button presses reach the native side only while on", () async {
+    final b = FakeBackend();
+    final sent = <Map<String, Object?>>[];
+    final p = PhoneSync(backend: b, send: sent.add);
+    await p.init();
+    p.onAction({'key': 'k1', 'index': 100, 'title': 'Answer', 'text': null});
+    expect(b.pressed, isEmpty, reason: 'off');
+    await p.setEnabled(true);
+    p.onAction({'key': 'k1', 'index': 100, 'title': 'Answer', 'text': null});
+    p.onAction({'key': 'k2', 'index': 2, 'title': 'Reply', 'text': 'on my way'});
+    p.onAction({'key': '', 'index': 0, 'title': 'x'});
+    p.onAction({'key': 'k3', 'index': '0', 'title': 'x'});
+    await pumpEventQueue();
+    expect(b.pressed, [
+      ['k1', 100, 'Answer', null],
+      ['k2', 2, 'Reply', 'on my way'],
+    ]);
+    // Buttons go to the PC as mira_proto::PhoneNotifAction (bad ones dropped).
+    p.onCaps({'notifications': true});
+    await pumpEventQueue();
+    sent.clear();
+    b.native!('posted', {...call('k4'), 'actions': [{'index': 0, 'title': 'Reply', 'input': true}, {'title': 'no index'}]});
+    final posted = (sent.single['PhoneNotif'] as Map)['Posted'] as Map;
+    expect(posted['actions'], [
+      {'index': 0, 'title': 'Reply', 'input': true},
+    ]);
   });
 
   test('no native side: stays off quietly', () async {

@@ -298,6 +298,14 @@ impl Files {
         })
     }
 
+    /// Admin → Files → "Clipboard to phone", from the desktop API
+    /// (`PUT /v1/settings`): saved the way the panel's switch saves it.
+    pub(crate) fn set_clipboard_to_phone(&self, on: bool) -> anyhow::Result<()> {
+        let mut c = self.cfg();
+        c.clipboard_to_phone = on;
+        self.save(c)
+    }
+
     fn save(&self, c: FilesCfg) -> anyhow::Result<()> {
         match self.saver.get() {
             Some(s) => s(c.clone()),
