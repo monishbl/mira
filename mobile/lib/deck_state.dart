@@ -18,6 +18,7 @@ import 'screen_timeout.dart';
 import 'debug_borders.dart';
 import 'feedback.dart';
 import 'files.dart';
+import 'phone_sync.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -661,6 +662,10 @@ class DeckState extends ChangeNotifier {
       filesSheetSeq++;
       notifyListeners();
     };
+
+  /// Phone notifications on the PC, the PC's clipboard here (see
+  /// phone_sync.dart).
+  late final phoneSync = PhoneSync(send: _sendMsg);
 
   /// Bumped when the Files sheet should open (an offer to answer, a share).
   int filesSheetSeq = 0;
@@ -1446,6 +1451,7 @@ class DeckState extends ChangeNotifier {
     phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
     if (pressSink == null) unawaited(files.init(_prefs!));
+    if (pressSink == null) unawaited(phoneSync.init());
     if (pressSink == null) {
       appVersion = await _native.invokeMethod<String>('version').catchError((_) => null) ?? appVersion;
     }
@@ -1890,6 +1896,7 @@ class DeckState extends ChangeNotifier {
       case link.LinkEvent_Art(:final key, :final bytes):
         art.put(key, bytes);
       case link.LinkEvent_Reset():
+        phoneSync.onReset();
         _artAsked.clear(); // a new session: the PC forgot what it sent
         pcSleep.newSession();
         tileStates.clear();
@@ -2037,6 +2044,15 @@ class DeckState extends ChangeNotifier {
       case 'Presence':
         pcSleep.presence('${body['state']}');
         _evalSleep();
+      case 'Continuity':
+        phoneSync.onCaps(body as Map);
+        return false;
+      case 'PhoneNotifDismiss':
+        phoneSync.onDismiss('${body['key']}');
+        return false;
+      case 'Clipboard':
+        phoneSync.onClipboard('${body['text']}');
+        return false;
       case 'Players':
         players = [for (final p in (body['list'] as List)) Map<String, dynamic>.from(p)];
         currentPlayer = body['current'] as String? ?? '';

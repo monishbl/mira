@@ -56,6 +56,15 @@ pub struct PathInfo {
     pub up: bool,
     pub active: bool,
     pub rtt: Option<Duration>,
+    /// How long ago this path last received a frame (data, ack or ping:
+    /// any frame that came through the path's transport, which on a
+    /// secured path means it decrypted under the peer's key). Monotonic,
+    /// so it doesn't count time the PC spent suspended: see `last_rx_at`.
+    pub last_rx_ago: Duration,
+    /// When that was, by the wall clock (counts suspend; may jump with the
+    /// clock). Callers that need "heard from the peer within N seconds"
+    /// should check both.
+    pub last_rx_at: std::time::SystemTime,
 }
 
 #[derive(Debug, Clone)]
@@ -256,6 +265,8 @@ struct PathState {
     created: Instant,
     up_since: Instant,
     last_rx: Instant,
+    /// [`Self::last_rx`] by the wall clock (see [`PathInfo::last_rx_at`]).
+    last_rx_wall: std::time::SystemTime,
     last_ping: Instant,
     ping: Option<(u64, Instant)>,
     rtt: Option<Duration>,
@@ -470,7 +481,9 @@ impl Actor {
                 up,
                 created: now,
                 up_since: now,
+                // The path's handshake just completed.
                 last_rx: now,
+                last_rx_wall: std::time::SystemTime::now(),
                 last_ping: now,
                 ping: None,
                 rtt: None,
@@ -510,6 +523,7 @@ impl Actor {
         }; // stale frame from a removed path
         let now = Instant::now();
         p.last_rx = now;
+        p.last_rx_wall = std::time::SystemTime::now();
         match frame {
             Frame::Welcome { last_rx, .. } if !p.up => self.on_path_up(pid, last_rx),
             Frame::Reject { reason } => {
@@ -827,6 +841,8 @@ impl Actor {
                     up: p.up,
                     active: self.active == Some(*id),
                     rtt: p.rtt,
+                    last_rx_ago: p.last_rx.elapsed(),
+                    last_rx_at: p.last_rx_wall,
                 })
                 .collect(),
             active: self.active.map(|a| self.paths[&a].kind),

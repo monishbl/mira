@@ -103,6 +103,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .merge(crate::sound::routes())
         .merge(crate::dev::admin::routes())
         .merge(crate::files::routes(state.hub.files.clone()))
+        .merge(crate::continuity::routes(state.hub.continuity.clone()))
         .fallback(get(static_file));
     let token = crate::auth::ensure(&state.hub.config_path).expect("writing the admin token next to the config");
     protect(r, addr, Arc::new(token)).with_state(state)
@@ -147,7 +148,8 @@ pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: Sock
                 // when unauthenticated) and Spotify's sign-in redirect (a
                 // top-level visit from spotify.com carries no Strict cookie;
                 // its PKCE verifier protects it).
-                let open = !path.starts_with("/api/") || path == "/api/spotify/callback";
+                // `/v1/` (the desktop's API, crate::continuity) too.
+                let open = !(path.starts_with("/api/") || path.starts_with("/v1/")) || path == "/api/spotify/callback";
                 if !authed && !open {
                     return (StatusCode::UNAUTHORIZED, LOGIN_HELP).into_response();
                 }

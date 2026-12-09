@@ -434,6 +434,34 @@ is up (USB accessory, adb, tethering, Wi-Fi): no USB mode switching.
   from the PC. Descriptors from Kotlin are handed to Rust (no copies), so
   the bytes never cross into Dart.
 
+### Phone Continuity (`continuity.rs`, `PhoneNotifications.kt`, `mobile/lib/phone_sync.dart`)
+
+The phone's side of the desk, for the PC's desktop shell: its
+notifications (calls and texts arrive as notifications), its clipboard
+both ways, and "the paired phone is here" for a lock screen. The desktop
+reads it from the admin API's `/v1/` (state, SSE events, dismiss,
+clipboard, trust): [DESKTOP-API.md](DESKTOP-API.md).
+
+- **Phone → PC notifications**: an Android `NotificationListenerService`
+  (opt-in: Android's Notification access plus Settings → Continuity,
+  apps one by one) hands what it may forward to Dart, which sends
+  `ClientMsg::PhoneNotif` (`Active` list after connect, `Posted`,
+  `Removed`), but only after the PC said `ServerMsg::Continuity` in that
+  session (older PCs never do, so they get nothing to misread). mirad
+  keeps them per phone while it's linked; `PhoneNotifDismiss { key }`
+  goes back when the desktop dismisses one.
+- **Clipboard**: phone → PC is file sharing's `FileMsg::Text` (to the
+  PC's clipboard, a setting), now also an SSE event. PC → phone:
+  `files.clipboard_to_phone` (off by default) runs the platform clipboard
+  watch (`wl-paste --watch` / clipnotify / the OS's own) while a phone is
+  linked and sends `ServerMsg::Clipboard` to live sessions only; the
+  phone writes it with `ClipboardManager` (writes are allowed in the
+  background, reads aren't, Android 10+).
+- **Trust**: `mira_link::PathInfo` says when each path last received a
+  frame (monotonic and wall clock); `/v1/trust` is true only for a live
+  `Peer::Device` session heard within 15 s. Threat model:
+  [SECURITY.md](SECURITY.md#trust-for-unlocking-get-v1trust).
+
 ## Wire format
 
 - Link frames: `serde` + `postcard`, one frame per WebSocket binary message.

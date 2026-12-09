@@ -17,6 +17,11 @@ app. Everything is in `github.com/monishbl/mira`.
   mixer, mic mute and push‑to‑talk, now playing with player switching, audio
   output switching, lock and display off, do‑not‑disturb (Tessera focus
   mode), and system stats.
+- **Phone Continuity (for the desktop):** the phone's notifications
+  (calls and texts included, opt-in per app), its clipboard both ways and
+  "the paired phone is here" for a lock screen, on mirad's `/v1/` API
+  (`docs/DESKTOP-API.md`). Android side type-checked, not yet tried on the
+  phone.
 - **Phone as PC device:** the phone works as the PC's mic and webcam, and can
   play the PC's audio.
 - **Integrations:**

@@ -366,3 +366,25 @@ async fn tether_preferred_over_lan_and_fails_over_silently() {
     collect(&mut r.server_ev, 300).await;
     assert_eq!(r.client.stats().await.unwrap().active, Some(PathKind::Lan));
 }
+
+/// `Stats` says when each path last heard from the peer: heartbeats keep
+/// it fresh on an idle session, and a path gone silent stops it (what the
+/// PC's "phone nearby" trust check reads).
+#[tokio::test]
+async fn last_receive_follows_heartbeats() {
+    let (r, lan) = rig(PathKind::Lan).await;
+    tokio::time::sleep(r.cfg.heartbeat * 3).await;
+    let st = r.server_sess.stats().await.unwrap();
+    let p = &st.paths[0];
+    assert!(p.up);
+    assert!(p.last_rx_ago <= r.cfg.heartbeat * 5, "idle but pinged: {:?}", p.last_rx_ago);
+    let wall = std::time::SystemTime::now().duration_since(p.last_rx_at).unwrap();
+    assert!(wall <= r.cfg.heartbeat * 5 + Duration::from_millis(50), "{wall:?}");
+    // Silent: nothing arrives any more, so the age only grows.
+    lan.blackhole(true);
+    let quiet = r.cfg.heartbeat * 3;
+    tokio::time::sleep(quiet).await;
+    if let Some(p) = r.server_sess.stats().await.unwrap().paths.first() {
+        assert!(p.last_rx_ago >= quiet - r.cfg.heartbeat, "{:?}", p.last_rx_ago);
+    }
+}

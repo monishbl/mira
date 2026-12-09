@@ -32,6 +32,15 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         hub.files.attach(k, &session);
     }
     let _files = FilesGuard { files: hub.files.clone(), key: files_key, session: id };
+    // The desktop API (notifications, clipboard, trust): trusted devices
+    // only (`admit` gave `Peer::Device`: Noise IK with a paired key).
+    let _continuity = files_key.map(|k| hub.continuity.link_up(k, session.clone()));
+    // Its path now (a pairing may have taken the first ActivePath event).
+    if _continuity.is_some()
+        && let Ok(Ok(st)) = tokio::time::timeout(std::time::Duration::from_millis(200), session.stats()).await
+    {
+        hub.continuity.set_path(id, st.active);
+    }
 
     let mut cfg_rx = hub.config.subscribe();
     let mut toggles_rx = hub.toggles.subscribe();
@@ -148,12 +157,18 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                                 hub.files.on_phone_msg(k, m);
                             }
                         }
+                        Ok(ClientMsg::PhoneNotif(n)) => {
+                            if let Some(k) = files_key {
+                                hub.continuity.on_phone(k, n);
+                            }
+                        }
                         Ok(msg) => {
                             let had_form = form.is_some();
                             if let ClientMsg::Hello { device_name: n, .. } = &msg {
                                 device_name = n.clone();
                                 if let Some(k) = files_key {
                                     hub.files.set_name(k, n);
+                                    hub.continuity.set_name(id, n);
                                 }
                             }
                             if let ClientMsg::Vitals { battery, charging, .. } = &msg {
@@ -181,6 +196,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     Event::ActivePath(k) => {
                         info!(session = %id, active = ?k, "active path");
                         link.set(k.is_some());
+                        hub.continuity.set_path(id, k);
                     }
                     Event::Datagram { stream, payload } => {
                         if let Some(sink) = media.sinks.get(&stream) {
@@ -498,6 +514,9 @@ async fn handle<F, Fut>(
             .await;
             if let Some(k) = peer.key() {
                 hub.security.trust(&k, &device_name); // keeps the name fresh
+                // What this PC takes (phone notifications…): older PCs
+                // never say it, so phones send them nothing.
+                send(ServerMsg::Continuity(crate::continuity::CAPS)).await;
             }
             // A (re-)Hello gets the whole view.
             sent.clear_view();
@@ -720,7 +739,7 @@ async fn handle<F, Fut>(
                 hub.security.revoke(&crate::security::hex(&k)).await;
             }
         }
-        ClientMsg::File(_) => {} // taken by the session loop
+        ClientMsg::File(_) | ClientMsg::PhoneNotif(_) => {} // taken by the session loop
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {

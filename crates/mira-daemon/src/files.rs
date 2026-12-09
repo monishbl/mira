@@ -46,6 +46,7 @@ const MAX_UPLOAD: u64 = 64 << 30;
 const DESKTOP: bool = !cfg!(test);
 
 type Saver = Box<dyn Fn(FilesCfg) -> anyhow::Result<()> + Send + Sync>;
+type TextHook = Box<dyn Fn(Key, &str) + Send + Sync>;
 
 pub struct Files {
     config: watch::Receiver<Arc<Config>>,
@@ -54,6 +55,8 @@ pub struct Files {
     outbox: PathBuf,
     peers: Mutex<HashMap<Key, Peer>>,
     saver: OnceLock<Saver>,
+    /// Told of every text from a phone (crate::continuity).
+    text_hook: OnceLock<TextHook>,
     me: Weak<Files>,
 }
 
@@ -74,6 +77,7 @@ impl Files {
             outbox,
             peers: Mutex::new(HashMap::new()),
             saver: OnceLock::new(),
+            text_hook: OnceLock::new(),
             me: me.clone(),
         })
     }
@@ -81,6 +85,11 @@ impl Files {
     /// How settings changes are saved (the hub's config).
     pub fn set_saver(&self, f: impl Fn(FilesCfg) -> anyhow::Result<()> + Send + Sync + 'static) {
         let _ = self.saver.set(Box::new(f));
+    }
+
+    /// Who hears of texts from phones (the desktop API).
+    pub fn set_text_hook(&self, f: impl Fn(Key, &str) + Send + Sync + 'static) {
+        let _ = self.text_hook.set(Box::new(f));
     }
 
     pub fn cfg(&self) -> FilesCfg {
@@ -118,7 +127,7 @@ impl Files {
             return p.engine.clone();
         }
         let name = self.device_name(&key);
-        let host = Arc::new(PcHost { name: Mutex::new(name.clone()), files: self.me.clone(), temps: Mutex::default() });
+        let host = Arc::new(PcHost { key, name: Mutex::new(name.clone()), files: self.me.clone(), temps: Mutex::default() });
         let engine = Engine::new(host.clone(), self.max_size(), &name);
         peers.insert(key, Peer { engine: engine.clone(), host, session: None });
         engine
@@ -344,6 +353,8 @@ pub fn default_folder() -> PathBuf {
 
 /// The PC's side of one phone's engine.
 struct PcHost {
+    /// The device this host's engine talks to.
+    key: Key,
     name: Mutex<String>,
     files: Weak<Files>,
     /// Incoming id -> its `.part` file.
@@ -451,6 +462,9 @@ impl Host for PcHost {
 
     fn text(&self, _id: u64, text: &str) {
         let Some(files) = self.files.upgrade() else { return };
+        if let Some(h) = files.text_hook.get() {
+            h(self.key, text);
+        }
         if !DESKTOP {
             return;
         }
@@ -845,6 +859,7 @@ struct SettingsBody {
     ask: Option<bool>,
     clipboard: Option<bool>,
     max_mb: Option<u64>,
+    clipboard_to_phone: Option<bool>,
 }
 
 async fn settings(State(f): St, Json(b): Json<SettingsBody>) -> Response {
@@ -868,6 +883,9 @@ async fn settings(State(f): St, Json(b): Json<SettingsBody>) -> Response {
     }
     if let Some(m) = b.max_mb {
         c.max_mb = m.clamp(1, 1 << 20);
+    }
+    if let Some(on) = b.clipboard_to_phone {
+        c.clipboard_to_phone = on;
     }
     match f.save(c) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),

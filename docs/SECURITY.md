@@ -158,8 +158,10 @@ unlocked PC.
 - Exported components: `MainActivity` (launcher, USB accessory attach; it
   only opens an accessory Android already granted), `ScreenAdmin` (guarded
   by `BIND_DEVICE_ADMIN`), `ShareActivity` (the share sheet, see *File
-  sharing*). `Updated` and the foreground service are not exported. No
-  content providers, no WebView, no FileProvider.
+  sharing*). `Updated`, the foreground service and `PhoneNotifications`
+  (the notification listener; only the system binds it, guarded by
+  `BIND_NOTIFICATION_LISTENER_SERVICE`) are not exported. No content
+  providers, no WebView, no FileProvider.
 - The USB accessory bridge listens on the abstract socket `@mira-usb` and
   accepts only connections from this app's own UID.
 - The install-status receiver (dynamically registered; reachable by other
@@ -204,6 +206,66 @@ unlocked PC.
   can use it (see *Residual risks*).
 - The phone still never reaches the internet: files only travel on the
   existing link.
+
+## Phone Continuity
+
+The phone's notifications, its clipboard both ways and "is the phone
+here" for a desktop on the PC (`continuity.rs`, `docs/DESKTOP-API.md`).
+
+- **Only trusted sessions.** A session is registered only after
+  `pairing::admit` gave `Peer::Device` (Noise IK with a key in
+  `devices.json`); plain (update-only) and pending sessions never are.
+- **The desktop API** is `/v1/` on the admin port, behind the same Host /
+  Origin / `Sec-Fetch-Site` guard and the admin token as `/api/`
+  (tested: `continuity::tests::v1_needs_the_token`). Answers are
+  `no-store`. A desktop checks `X-Mira-Proof` so a program squatting the
+  port while mirad is down can't answer for it.
+- **Notifications** are opt-in twice on the phone (Android's Notification
+  access, Mira's switch) and per app. The phone drops Mira's own, ongoing
+  (except calls), silent and system ones. The PC caps sizes, strips
+  control and bidi characters, keeps at most 100 per phone, rate-limits
+  (20, then 2/s), and forgets them when the phone's link ends. They are
+  shown to the desktop only: mirad doesn't log their text or write them
+  to disk. Dismissing from the PC cancels on the phone only with the
+  phone's own switch on (off by default).
+- **Clipboard to the phone** is off by default (Admin → Files). The PC's
+  clipboard is watched only while it's on and a phone is linked; copies
+  marked secret by password managers are skipped; text that came from
+  the phone isn't sent back; nothing queues for a phone that isn't linked.
+  The phone may refuse it.
+
+### Trust for unlocking (`GET /v1/trust`)
+
+`trusted: true` means: a session of a device in `devices.json`,
+authenticated with its static key (Noise IK, so the link is encrypted),
+has a path up now, and a frame that decrypted under that session arrived
+within 15 s (the link pings every second on the path in use). Its age is
+the larger of the monotonic and the wall-clock age, so a PC waking from
+suspend never counts a frame from before it as fresh, and a stamp from the
+future (the clock went back) counts as not heard. Revoking the phone makes
+it false at once. Discovery (mDNS) and a pending pairing never make it
+true. Tested: `continuity::tests::trust_needs_a_live_authenticated_paired_phone`,
+`trust_freshness_uses_both_clocks`, `mira-link`'s
+`last_receive_follows_heartbeats`.
+
+The desktop may use it **only to unlock its lock screen, opt-in, never to
+log in** (the session must already be unlocked once with the password),
+and must fail closed. What it does and doesn't prove:
+
+- It proves the paired phone's *app* is running with its key and reaches
+  this PC: over USB, USB tethering, the LAN or, if the user turned it on,
+  Tailscale. It does **not** prove the phone is in the room (Wi-Fi reaches
+  through walls; Tailscale reaches anywhere) or that its owner holds it:
+  Mira keeps its link while the phone is locked. A desktop wanting
+  proximity should require `wired: true` (a cable) or a link kind it
+  chooses.
+- Someone who has the phone (unlocked or not, Mira running) and is near
+  the PC can unlock it. Someone who copied the phone's key (root, a full
+  device image: see *Phone key not in the Android Keystore*) can too.
+  Revoke a lost phone in Admin → Devices.
+- Any program running as the user can read `admin.token` and call
+  `/v1/trust`, but such a program can already do everything the user
+  can; it gains nothing from a lock screen.
 
 ## Pairing and discovery
 
@@ -387,6 +449,14 @@ Accepted.
   the Keystore on most devices; the key is app-private and excluded from
   backups, but root or a full device image exposes it. Revoke the phone in
   the admin panel if it is lost.
+- **Phone notifications on the PC** (opt-in) are as readable on the PC's
+  desktop as the PC's own; anyone at the unlocked PC sees them. With
+  "Clipboard to phone" on, whatever you copy on the PC (bar password
+  managers that mark it) lands on the phone's clipboard, where other
+  apps in the foreground can read it.
+- **Unlocking with the phone** (`/v1/trust`, desktop opt-in) trades the
+  password for "the paired phone's link is live": see *Trust for
+  unlocking*.
 - **What the phone shows** (PC notifications, clipboard history, AI
   session text) is visible to anyone holding the unlocked phone; the app
   doesn't post them as Android notifications.

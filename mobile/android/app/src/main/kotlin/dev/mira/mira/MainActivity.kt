@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
     private var discovery: Discovery? = null
     private var netWatch: NetWatch? = null
     private var files: Files? = null
+    private var continuity: Continuity? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -193,6 +194,8 @@ class MainActivity : FlutterActivity() {
         netWatch?.stop()
         netWatch = NetWatch(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // USB tethering / Wi-Fi / Ethernet for the link
         files = Files(this, flutterEngine.dartExecutor.binaryMessenger) // send to / receive from the PC
+        continuity?.release()
+        continuity = Continuity(this, flutterEngine.dartExecutor.binaryMessenger) // phone notifications and clipboard for the PC
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -261,6 +264,7 @@ class MainActivity : FlutterActivity() {
         speech?.release()
         netWatch?.stop()
         files?.release()
+        continuity?.release()
         super.onDestroy()
     }
 }
