@@ -12,7 +12,8 @@ app. Everything is in `github.com/monishbl/mira`.
 - **USB without Developer mode:** the cable uses Android's accessory mode, and
   adb is only a fallback. Only Mira itself can use the cable link on the
   phone. On Linux this needs a one‑time udev rule
-  (`packaging/linux/51-mira-android.rules`), which is installed.
+  (`packaging/linux/51-mira-android.rules`). On Windows the cable still
+  needs USB debugging (adb); USB tethering and Wi‑Fi don't.
 - **PC control:** launching apps, hotkeys and macros, volume and a per‑app
   mixer, mic mute and push‑to‑talk, now playing with player switching, audio
   output switching, lock and display off, do‑not‑disturb (Tessera focus
@@ -55,14 +56,15 @@ app. Everything is in `github.com/monishbl/mira`.
 
 - `mirad` runs as a release build from `~/.local/bin` as a systemd user
   service: it starts with the desktop and restarts if it crashes.
-- The daemon and the app share one version number, currently **1.1.1**.
+- The daemon and the app share one version number, **1.27.1** at the
+  time of writing (24 December 2026); `Cargo.toml` has the current one.
 - **Phone updates without adb:** "Update phones" in the admin panel sends the
   app over the link. The phone checks the file's hash and Android asks you to
   confirm the install. Mira reopens afterwards, or leaves a notification if
   Android doesn't allow that.
 - `scripts/install-local.sh` builds, publishes the release locally and
-  installs the service. Releases are paused for now; builds are installed
-  directly while testing.
+  installs the service. `scripts/release-github.sh` publishes a release on
+  GitHub, which every Mira updates from (see RELEASING.md).
 
 ## Performance work
 
@@ -98,15 +100,19 @@ app. Everything is in `github.com/monishbl/mira`.
 
 ## Testing
 
-- 47 phone tests and 59 Rust tests, all passing.
-- A 10‑hour soak test (`scripts/soak.py`) is running. It tracks daemon memory,
-  CPU and restarts, the phone's battery and memory, and every disconnect,
-  reconnect and warning.
+- On 24 December 2026 (1.27.1): 475 Rust tests and 331 phone tests passing.
+  13 Rust tests are ignored (they need real devices or a live service) and 62
+  phone tests skipped (they only make screenshots).
+- `scripts/check.sh` runs them all, with the linters; the same checks are set
+  up for GitHub Actions (`.github/workflows/ci.yml`).
+- `scripts/soak.py` is a long soak test: daemon memory, CPU and restarts, the
+  phone's battery and memory, and every disconnect, reconnect and warning.
 
 ## Still open
 
 - **Windows:** mic/audio and player/output switching are written but untested
-  on a Windows PC; the virtual webcam isn't built yet.
+  on a Windows PC. The virtual webcam (Windows 11) works in a VM's Camera
+  app; Teams, Zoom, OBS and Chrome are untested.
 - **iOS:** needs a Mac to build.
 - **Untested on a real call:** the call and camera hand‑off.
 - **Your taps on the phone:** "Allow" on the battery prompt, and "Reopen Mira

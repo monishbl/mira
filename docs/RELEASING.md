@@ -1,7 +1,74 @@
 # Releasing
 
-`scripts/build-release.sh` builds `dist/`: `mirad`, Android APKs per ABI
-(`arm64-v8a` for almost every modern phone) and `SHA256SUMS`.
+1. Bump `version` in `Cargo.toml`, run `cargo update --workspace --offline`
+   (it puts the version in `Cargo.lock`; builds use `--locked` and stop without
+   it) and commit both.
+2. `scripts/build-release.sh` (or `scripts/install-local.sh`, which also
+   installs it here) builds `dist/`: `mirad`, Android APKs per ABI
+   (`arm64-v8a` for almost every modern phone) and `SHA256SUMS`.
+3. Build the Windows installers from the same commit into `dist/windows/`
+   (below).
+4. `scripts/release-github.sh [windows-dir] [notes]` checks everything, makes
+   the Linux packages, signs `latest.json`, tags, pushes `main` and publishes.
+
+Before it writes or pushes anything, step 4 stops if: there are uncommitted
+changes; the version's tag is on another commit (here or on GitHub); `main` on
+GitHub has commits you don't; `dist/` was built from another commit
+(`dist/BUILD_COMMIT`); `mirad` needs a glibc newer than 2.36; an APK is another
+version or isn't signed with the release key; `scripts/check.sh` fails. Tags
+are never moved: to fix a release, bump the version. The Windows files are
+only checked by the version in their names.
+
+`scripts/check.sh` runs the same checks as GitHub Actions
+(`.github/workflows/ci.yml`): clippy and tests, the admin panel, Flutter, and
+the scripts and packaging files.
+
+## Linux
+
+`mirad` is built in a Debian 12 container (`packaging/linux/build.Containerfile`,
+podman or docker), so it runs on glibc 2.36 and newer: Debian 12, Ubuntu 24.04,
+Fedora 37, Arch. A build made on a newer distro needs that distro's glibc.
+`scripts/check-glibc.sh <binary>` prints what a binary needs and fails above
+2.36. crates and the target folder are kept in the volumes
+`mira-cargo-registry` and `mira-target-deb12`; `podman volume rm` them to start
+clean. `--host` skips the container (such a build can't be released), `--mirad`
+builds only the daemon.
+
+2.36 is also the lowest possible for now: `crates/mira-daemon/build.rs` packs
+the binary's relocations (DT_RELR), which older glibcs can't load. Ubuntu 22.04
+(2.35) would need that switched off for the release build.
+
+`scripts/package-linux.sh` makes the rest from `dist/mirad`, in `dist/linux/`
+(`release-github.sh` runs it):
+
+| File | What |
+|---|---|
+| `mira-linux-files.tar.gz` | udev rules, systemd unit, menu entry, icon, v4l2loopback files. `install.sh` and the AUR package download it. |
+| `mira_<ver>-1_amd64.deb`, `mira-<ver>-1.x86_64.rpm` | from `packaging/linux/nfpm.yaml`, with [nfpm](https://nfpm.goreleaser.com) (`$NFPM`, on PATH, or its container) |
+| `aur/` | `PKGBUILD`, `.SRCINFO` and `mirad-bin.install` for the AUR, from `packaging/aur/` with this version's checksums |
+
+The AUR package downloads from the GitHub release, so push `dist/linux/aur/` to
+`ssh://aur@aur.archlinux.org/mirad-bin.git` after publishing.
+
+Packages install `/usr/bin/mirad`, a user unit (the same as `mirad autostart
+on` writes; `check.sh` compares them), both udev rules and the menu entry. They
+don't start anything: the unit is per user. v4l2loopback and ffmpeg are
+optional dependencies, and the v4l2loopback files are only examples in
+`/usr/share/doc/mira`, since loading a module that isn't installed is an error
+at every boot and its options would also change OBS's camera. A packaged mirad
+doesn't update itself.
+
+`install.sh` is published with each release, for people without a package:
+
+```sh
+curl -fsSL https://github.com/monishbl/mira/releases/latest/download/install.sh | sh
+```
+
+It installs to `~/.local`, checks the downloads against SHA256SUMS, asks before
+starting Mira at login and before running the udev commands as root (without a
+terminal it only prints them), can be run again to update, and `--uninstall`
+removes everything but the settings. The URL works from the first release made
+with `release-github.sh` after 1.27.1; add it to the website then.
 
 ## Android signing
 
@@ -17,6 +84,11 @@ refuses updates signed with a different key).
   keyAlias=mira
   storeFile=/home/<you>/.config/mira-signing/mira-release.jks
   ```
+
+Without that file a release build stops. To try one signed with the debug key
+on your own phone: `ORG_GRADLE_PROJECT_miraDebugSigning=true flutter build apk
+--release`. `release-github.sh` compares the APKs' certificate with the release
+key's and refuses anything else.
 
 **Back up `~/.config/mira-signing/`** somewhere safe (password manager,
 encrypted drive). Losing it means users must uninstall to update.

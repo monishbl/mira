@@ -69,8 +69,9 @@ unlocked PC.
   Debug builds also accept the `pnpm dev` origin (`localhost:5173`).
 - `/api/*` needs the admin token (`admin.token` next to the config, 32
   random bytes, owner-only): `Authorization: Bearer` from Mira's tools, or
-  the panel's HttpOnly SameSite=Strict cookie, set by `/login?t=…` (the tray,
-  the Start menu entry and `mirad admin` open it). Open without it: the
+  the panel's HttpOnly SameSite=Strict cookie, set by `/login?c=…` (the tray,
+  the Start menu entry and `mirad admin` open it; the code works once, for
+  two minutes, so the link in a process list or browser history is no use). Open without it: the
   panel's static files, `/api/spotify/callback` (PKCE) and `/hooks/*`, which
   then act like LAN webhooks (only rules whose secret they carry).
 - Mira's tools send a random `X-Mira-Nonce` and accept an answer only with
@@ -101,7 +102,9 @@ unlocked PC.
 ### Updates
 
 - PC self-update and the phone APK come from a manifest (`latest.json`)
-  with a SHA-256 per asset. Manifest and assets must be `https://` or
+  with a SHA-256 per asset, signed with Mira's Ed25519 release key
+  (`latest.json.sig`, checked against the key built into mirad whatever
+  URL it came from; `update.rs`). Manifest and assets must be `https://` or
   `file://`; plain `http://` only to this PC (loopback), since anyone on
   the path of an http download could swap both binary and checksum.
 - The phone checks the APK's SHA-256 against the offer, then that the file
@@ -350,9 +353,9 @@ Accepted.
 | 9 | Medium | `mira-link/session.rs` | **Unbounded reorder memory.** Out-of-order frames were capped only by count (4096 × up to 16 MiB). | Fixed: byte and distance caps. |
 | 10 | Low | `Updater.kt` | APK signer not checked before install (Android enforces it at install; no clear message). | Fixed: package + signer check up front. |
 | 11 | Low | `update.rs` | Phone APK written to a predictable name in the shared temp dir before `adb install` (another local user could race it). | Fixed: Mira's config folder, 0600. |
-| 12 | Low | `rules.rs` | Webhook secrets: already constant-time; no rate limit on `:7701/hooks`. | Accepted: use long random secrets. |
+| 12 | Low | `rules.rs` | Webhook secrets: already constant-time; no rate limit on `:7701/hooks`. | Fixed: secrets of 16+ characters only, and 429 after 10 wrong guesses a minute from one address; test. |
 | 14 | High | `mira-proto` | **Stack overflow from nested edits.** `LayoutEdit::Batch`/`Join` nest without limit and postcard has no recursion limit: one small message (~2 bytes per level) could crash `mirad`. | Fixed: depth limit 4 while decoding; pending sessions drop messages over 4 KiB; test. |
-| 15 | Medium | `main.rs` | **Handshake flood / huge messages on `:7701`.** Unlimited concurrent Noise handshakes and the WebSocket default 64 MiB message size. | Fixed: 64 handshakes at once (else 503), 128 KiB WebSocket messages. |
+| 15 | Medium | `main.rs` | **Handshake flood / huge messages on `:7701`.** Unlimited concurrent Noise handshakes and the WebSocket default 64 MiB message size. | Fixed: 64 handshakes at once (else 503), 128 KiB WebSocket messages, 256 connections in all and 16 per address, 5 s for request headers (`devport.rs`). |
 | 16 | Medium | `secure.rs` (legacy) | **XXpsk3 with a 6-digit code is not a PAKE.** An active attacker posing as the PC to the phone can brute-force the code offline from message 3 and pair itself while the window is open. | Fixed: the PC refuses mode 2; old apps update over USB (plain loopback gets only the update). |
 | 17 | Low | `mira-link/server.rs` | Session resume checked only the token, not which device key the new path authenticated. | Fixed: same key required; test. |
 | 18 | Low | `main.rs` | `--admin` on a non-loopback address exposed the API to the LAN. | Fixed: refused at start. |
@@ -378,8 +381,10 @@ Accepted.
   per try); per-source rate limits, the 4-request cap, 2-minute expiry and
   the phone not restarting a failed pairing by itself keep that far out of
   reach, but each attempt shows a prompt on the PC.
-- **Handshake slots**: 64 slow clients can hold all handshake slots for
-  their 5-second timeouts; new connections get "busy" meanwhile.
+- **Handshake slots**: one address can hold at most 16 of the 64 slots
+  (its connection cap), so filling them all takes four or more addresses on
+  the LAN sending each handshake message just inside its 5-second timeout.
+  New connections get "busy" meanwhile; sessions already up are unaffected.
 - **mDNS is unauthenticated**: anyone on the LAN can advertise any name and
   fingerprint. That only puts an entry in the phone's list; trust still
   needs the key (IK) or the code.
@@ -392,5 +397,9 @@ Accepted.
   doesn't post them as Android notifications.
 - **Webhooks over plain http** on the LAN: the secret travels in clear;
   anyone sniffing the Wi-Fi can replay it.
-- **Update manifests** are trusted as served over https; there is no
-  offline signature on releases.
+- **The release key** signs every update. Whoever gets hold of it (it stays
+  on the release PC, never in the repo or on GitHub) and of a place a PC
+  updates from could push code to it. The first download from GitHub isn't
+  checked against that key: `scripts/install.sh` compares it with the
+  release's own SHA256SUMS, which shows a broken download, not a stolen
+  GitHub account.

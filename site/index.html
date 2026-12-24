@@ -273,7 +273,7 @@
     <div class="steps">
       <div class="step"><h3>Install Mira on your PC</h3><p>Run the Windows Setup or the Linux build. Mira sits in the tray; its admin panel opens from there.</p></div>
       <div class="step"><h3>Install the app on your phone</h3><p>Download the Android app below. After that, the PC keeps the phone app up to date with one tap.</p></div>
-      <div class="step"><h3>Plug in and pair</h3><p>Connect the phone by USB (no developer mode needed) and tap Pair, or pick your PC on the same Wi-Fi. Then design your screens.</p></div>
+      <div class="step"><h3>Plug in and pair</h3><p>Connect the phone by USB and tap Pair, or pick your PC on the same Wi-Fi. No developer mode needed, except for USB on Windows. Then design your screens.</p></div>
     </div>
   </div>
 </section>
@@ -298,7 +298,7 @@
         <ul>
           <li><a class="main" data-asset="^mirad-linux-x86_64$" href="https://github.com/monishbl/mira/releases/latest">Mira for Linux <span>x86-64</span></a></li>
         </ul>
-        <p class="note">Then: <code>chmod +x mirad-linux-x86_64 &amp;&amp; ./mirad-linux-x86_64</code>, and <code>mirad autostart on</code> to start it at login.</p>
+        <p class="note">In your download folder: <code>install -Dm755 mirad-linux-x86_64 ~/.local/bin/mirad</code>. Then <code>~/.local/bin/mirad autostart on &amp;&amp; systemctl --user start mirad</code> starts it now and at every login. Phones over USB need <a href="https://github.com/monishbl/mira#phones-without-developer-mode">a one-time permission</a>. Version 1.27.1 needs a very recent distro (glibc 2.43).</p>
       </div>
       <div class="d" data-os="android">
         <h3><svg viewBox="0 0 24 24"><path d="M17.6 9.5 19.4 6.4a.5.5 0 0 0-.9-.5l-1.8 3.2A11 11 0 0 0 12 8c-1.7 0-3.3.4-4.7 1.1L5.5 5.9a.5.5 0 0 0-.9.5l1.8 3.1A9.6 9.6 0 0 0 2 17h20a9.6 9.6 0 0 0-4.4-7.5zM7 14.2a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>Android</h3>
@@ -332,7 +332,7 @@
     <div class="copy"><h2>Questions</h2></div>
     <div class="faq"><details><summary>Is Mira finished?</summary><p>Not yet. Mira is in active development: everything on this page works today, but you may hit bugs, and screens and settings can change between versions. Updates arrive on their own, and issues on GitHub are very welcome.</p></details>
     <details><summary>Does it cost anything?</summary><p>No. Mira is free and open source, with no account, ads or tracking.</p></details>
-    <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>No. Plug the phone in and Mira connects over the cable as a normal accessory. Wi-Fi works too, and Mira switches between them without dropping anything.</p></details>
+    <details><summary>Do I need USB debugging or developer mode on the phone?</summary><p>With a Linux PC, no: plug the phone in and Mira connects over the cable as a normal accessory. With a Windows PC, the cable needs USB debugging turned on in the phone's developer options; USB tethering and Wi-Fi don't. Mira switches between cable and Wi-Fi without dropping anything.</p></details>
     <details><summary>How does the phone mic work on Windows?</summary><p>Windows needs a virtual audio cable for it. Mira's Setup can install VB-CABLE (free, by VB-Audio) for you, or you can add it later in the admin panel under Devices. Then choose "CABLE Output" as your microphone in Discord or Zoom.</p></details>
     <details><summary>Which phones work?</summary><p>Android phones and tablets running Android 7 or newer. An iPhone app isn't available yet.</p></details>
     <details><summary>How do updates work?</summary><p>Your PC checks for a new Mira every few hours and installs it, then offers the new phone app to your phone, which updates in one tap.</p></details></div>

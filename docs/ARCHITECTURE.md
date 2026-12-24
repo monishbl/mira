@@ -12,7 +12,7 @@ Everything runs locally; no account, no cloud.
  │      one logical session over N physical paths           │
  └─────────┬─────────────────────────────┬──────────────────┘
            │ path: USB                   │ path: Wi-Fi / Tailscale
-           │ (adb reverse / usbmuxd)     │ (WebSocket; QUIC for media later)
+           │ (accessory / adb reverse)   │ (WebSocket)
  ┌─────────▼─────────────────────────────▼──────────────────┐
  │                  mira-daemon (Rust, native)              │
  │  session registry ─ action engine ─ rules engine         │
@@ -32,7 +32,8 @@ Everything runs locally; no account, no cloud.
 | `crates/mira-xfer` | File and text sharing engine (chunking, bulk lane, SHA-256, resume), shared by daemon, phone and sim. |
 | `crates/mira-sim` | CLI fake phone, used to test failover (and file sharing: `file`, `text`) without a real device. |
 | `crates/mira-platform` *(M2)* | OS traits (input, audio, media, launch, sysinfo) + per-OS impls. |
-| `crates/mira-plugin-api` *(M4)* | Extism/WASM plugin ABI. |
+| `crates/mira-vcam` | Windows 11 camera source (`mira_vcam.dll`) behind "Mira Phone Camera". |
+| `plugins/` | Example WASM plugins (their own workspace). The plugin host and its JSON interface are in the daemon (`plugins.rs`); see [PLUGINS.md](PLUGINS.md). |
 | `admin/` *(M2)* | SvelteKit admin panel, built to static files and embedded in the daemon. |
 | `mobile/` *(M3)* | Flutter app (Android, iOS, tablets). |
 
@@ -43,7 +44,7 @@ video and mic streaming.
 
 1. **Session ≠ connection.** The phone opens one *session* and attaches
    several *paths* to it (USB and Wi-Fi at the same time). Both stay connected;
-   the idle one carries only 250 ms heartbeats.
+   the idle one carries only a ping every 10 s.
 2. **Reliable channel** (control, layout, button presses): every message has a
    sequence number and is kept in a retransmit buffer until the peer acks it.
    When the active path dies, everything unacked is re-sent on the next path.
@@ -54,10 +55,11 @@ video and mic streaming.
    `ActivePathChanged`; the video sender forces a keyframe and the audio
    receiver's jitter buffer covers the gap (target: under 300 ms glitch).
 4. **Detection.** USB unplug closes the adb-forwarded socket at once, which is
-   the fast path. For silent Wi-Fi drops, a path that has been quiet for
-   600 ms loses its traffic to the next healthy path, and after 3 s it's
-   dropped. Media sessions will tighten this to about 100 ms heartbeats and a
-   300 ms suspect window.
+   the fast path. For silent drops the active path is pinged every second:
+   after 2.5 s without an answer its traffic moves to the next healthy path,
+   and after 8 s it's dropped. A standby path is dropped after 35 s of
+   silence. These are the defaults in `mira-link/src/config.rs`, slow enough
+   to let the phone's radio sleep; media uses the same ones.
 5. **Path choice.** The best healthy path wins (USB > USB tethering > LAN >
    remote; `PathKind::preference`, the wire tags stay in declaration
    order). Switching back up to a cable after re-plugging waits until the
@@ -110,8 +112,10 @@ firewalld/ufw users: allow 7701/tcp in the zone the adapter lands in.
 `PathKind::Tether` is new on the wire (tag 3): a PC older than this
 refuses that path (the phone keeps USB/Wi-Fi), so update the PC first.
 
-Media over Wi-Fi moves to QUIC datagrams (quinn) in M5 to avoid TCP
-head-of-line blocking. USB stays on TCP because it's lossless and low-latency.
+Media shares the WebSocket with everything else, on USB and Wi-Fi: frames
+marked as datagrams are never resent, and are dropped while 32 frames already
+wait on the path. There is no QUIC transport; it would only help with TCP head-of-line
+blocking on bad Wi-Fi, and isn't planned until the audio queues are bounded.
 
 ## Security
 
@@ -144,7 +148,7 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 
 | Feature | Linux (Hyprland first) | Windows 10/11 | macOS (best effort) |
 |---|---|---|---|
-| Hotkeys / macros / typing | ✅ uinput (no root via logind ACL) | ☑️ SendInput (Unicode typing) | ☑️ CGEvent (Accessibility) |
+| Hotkeys / macros / typing | ✅ uinput (no root: `60-mira-uinput.rules`) | ☑️ SendInput (Unicode typing) | ☑️ CGEvent (Accessibility) |
 | Touchpad | ✅ uinput | ☑️ SendInput | ☑️ CGEvent |
 | Launch apps / URLs | ✅ exec, `.desktop`, `open` | ☑️ detached process / ShellExecute | ☑️ `open` |
 | Screens follow focused app | ✅ Hyprland event socket | ☑️ foreground window (300 ms) | ☑️ CoreGraphics window list (750 ms) |
@@ -297,16 +301,18 @@ libpulse connection (pipewire-pulse), with `pactl` only as its fallback.
 Windows only loads Microsoft-signed audio drivers (unless test signing is
 turned on, which needs Secure Boot off and breaks some anti-cheat software).
 
-1. **Primary:** [VirtualDrivers/Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)
-   (MIT). It ships a production-signed release (25.7.14) with a virtual
-   speaker and a virtual mic. Mira renders phone audio into it through WASAPI.
-   M5 has to verify how its speaker feeds its mic.
-2. **Also detected:** VB-CABLE, if the user already has it installed.
+So Mira plays the phone's mic into a virtual cable the user has, through
+WASAPI (`mira-platform/src/windows/pcm.rs`).
+
+1. **Offered:** VB-CABLE (VB-Audio, donationware). Mira's Setup carries it and
+   installs it when ticked; the admin panel can install it later (`vcable.rs`,
+   pinned by checksum).
+2. **Also detected**, in this order after VB-CABLE: Hi-Fi Cable, Virtual Audio
+   Cable, [Virtual-Audio-Driver](https://github.com/VirtualDrivers/Virtual-Audio-Driver)
+   (MIT, signed; whether its speaker feeds its mic is untested), VoiceMeeter.
 3. **Reference only:** Microsoft's SYSVAD sample (`Windows-driver-samples/audio/sysvad`).
    Useful for a test-signed dev build, or if we ever pay for signing.
    It isn't something end users can install.
-
-The installer offers to install option 1 when the user enables phone-mic on Windows.
 
 ### Music services
 
