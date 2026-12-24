@@ -1,0 +1,17 @@
+# For packages (deb, rpm, AUR), in /usr/lib/systemd/user. The same unit
+# `mirad autostart on` writes for a mirad in ~/.local/bin
+# (crates/mira-daemon/src/autostart.rs): scripts/check.sh compares the two.
+[Unit]
+Description=Mira desktop daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/mirad
+Environment=MIRA_SUPERVISED=1
+Environment=MALLOC_ARENA_MAX=2
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

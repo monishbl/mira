@@ -1,0 +1,43 @@
+# Maintainer: monishbl <https://github.com/monishbl>
+# Template: scripts/package-linux.sh fills in @…@ and writes
+# dist/linux/aur/{PKGBUILD,.SRCINFO,mirad-bin.install}, which go to the AUR.
+pkgname=mirad-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Phone and tablet control deck for your PC (desktop daemon)"
+arch=('x86_64')
+url="https://mira.monishbl.in"
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'libpulse' 'libusb' 'ca-certificates')
+optdepends=(
+  'v4l2loopback-dkms: the phone as a webcam'
+  'ffmpeg: the phone as a webcam, soundboard'
+  'pipewire-audio: the phone as a mic, soundboard'
+  'xdg-utils: open the admin panel from the app menu'
+  'android-tools: phones over USB with USB debugging on'
+  'ddcutil: monitor brightness'
+  'wl-clipboard: clipboard history and snippets'
+  'grim: screenshots (Hyprland, Sway)'
+  'slurp: screenshots of an area'
+)
+provides=('mirad')
+conflicts=('mirad')
+install=mirad-bin.install
+options=('!strip' '!debug')
+_rel="https://github.com/monishbl/mira/releases/download/v$pkgver"
+source=("mirad-$pkgver::$_rel/mirad-linux-x86_64"
+        "mira-linux-files-$pkgver.tar.gz::$_rel/mira-linux-files.tar.gz")
+sha256sums=('@SHA_MIRAD@'
+            '@SHA_FILES@')
+
+package() {
+  install -Dm755 "mirad-$pkgver" "$pkgdir/usr/bin/mirad"
+  cd mira-linux-files
+  install -Dm644 mirad.service "$pkgdir/usr/lib/systemd/user/mirad.service"
+  install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" 51-mira-android.rules 60-mira-uinput.rules
+  install -Dm644 dev.mira.Mira.desktop "$pkgdir/usr/share/applications/dev.mira.Mira.desktop"
+  install -Dm644 dev.mira.Mira.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/dev.mira.Mira.svg"
+  install -Dm644 README.linux "$pkgdir/usr/share/doc/mira/README.linux"
+  install -Dm644 -t "$pkgdir/usr/share/doc/mira/v4l2loopback" v4l2loopback/*.conf
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

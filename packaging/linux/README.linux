@@ -1,0 +1,30 @@
+Mira for Linux
+==============
+
+mirad is the PC side of Mira: it runs as you, with your desktop session.
+Open "Mira" from the app menu, or:
+
+  systemctl --user enable --now mirad.service   start now and at every login
+  mirad admin                                   open the admin panel
+
+Settings are in ~/.config/mira and stay when Mira is removed.
+
+Phone as webcam (optional)
+--------------------------
+Install v4l2loopback and ffmpeg from your distro:
+
+  Arch            v4l2loopback-dkms ffmpeg
+  Debian, Ubuntu  v4l2loopback-dkms ffmpeg
+  Fedora          akmod-v4l2loopback ffmpeg (both from RPM Fusion)
+
+then copy the two files from the v4l2loopback folder next to this one:
+
+  sudo install -m 644 modprobe.conf /etc/modprobe.d/mira-v4l2loopback.conf
+  sudo install -m 644 modules-load.conf /etc/modules-load.d/mira.conf
+  sudo modprobe v4l2loopback
+
+If you use v4l2loopback already (OBS), read modprobe.conf first.
+
+Other optional tools: adb (USB with debugging on), ddcutil (monitor
+brightness), wl-clipboard or xclip (clipboard), grim and slurp
+(screenshots), ffmpeg (soundboard).

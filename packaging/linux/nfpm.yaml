@@ -1,0 +1,94 @@
+# The .deb and .rpm, built by scripts/package-linux.sh with nfpm
+# (https://nfpm.goreleaser.com). Paths are relative to the repo; VERSION and
+# MIRAD (the portable binary) come from the script.
+name: mira
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: "1"
+section: utils
+priority: optional
+maintainer: Mira <noreply@monishbl.in>
+description: |
+  Phone and tablet control deck for your PC (desktop daemon)
+  Mira turns a phone or tablet into a control deck and desk panel for the
+  PC: buttons, macros, per-app audio, now playing, the phone's camera and
+  mic as PC devices, system stats and integrations. This is the PC side, a
+  per-user service with an admin panel in the browser.
+homepage: https://mira.monishbl.in
+license: GPL-3.0-or-later
+
+contents:
+  - src: ${MIRAD}
+    dst: /usr/bin/mirad
+    expand: true
+    file_info: { mode: 0755 }
+  - src: packaging/linux/mirad.service
+    dst: /usr/lib/systemd/user/mirad.service
+  - src: packaging/linux/51-mira-android.rules
+    dst: /usr/lib/udev/rules.d/51-mira-android.rules
+  - src: packaging/linux/60-mira-uinput.rules
+    dst: /usr/lib/udev/rules.d/60-mira-uinput.rules
+  - src: packaging/linux/dev.mira.Mira.desktop
+    dst: /usr/share/applications/dev.mira.Mira.desktop
+  - src: assets/brand/mira-icon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/dev.mira.Mira.svg
+  - src: packaging/linux/README.linux
+    dst: /usr/share/doc/mira/README.linux
+  # Examples only: loading v4l2loopback without having it installed is an
+  # error at every boot, and its options also apply to OBS's device.
+  - src: packaging/linux/v4l2loopback/modprobe.conf
+    dst: /usr/share/doc/mira/v4l2loopback/modprobe.conf
+  - src: packaging/linux/v4l2loopback/modules-load.conf
+    dst: /usr/share/doc/mira/v4l2loopback/modules-load.conf
+  - src: LICENSE
+    dst: /usr/share/licenses/mira/LICENSE
+
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  postremove: packaging/linux/postremove.sh
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.36)
+      - libgcc-s1
+      - libpulse0
+      - libusb-1.0-0
+      # mirad doesn't start without them (rustls reads the system's).
+      - ca-certificates
+    recommends:
+      - pulseaudio-utils
+      - xdg-utils
+      - adb
+    suggests:
+      - ffmpeg
+      - v4l2loopback-dkms
+      - ddcutil
+      - wl-clipboard
+      - grim
+      - slurp
+  rpm:
+    # Library names, not package names: Fedora and openSUSE call them
+    # differently.
+    depends:
+      - libc.so.6(GLIBC_2.36)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libpulse.so.0()(64bit)
+      - libusb-1.0.so.0()(64bit)
+      - ca-certificates
+    recommends:
+      - pulseaudio-utils
+      - xdg-utils
+      - android-tools
+    suggests:
+      - ffmpeg
+      - v4l2loopback
+      - ddcutil
+      - wl-clipboard
+      - grim
+      - slurp
+
+rpm:
+  summary: Phone and tablet control deck for your PC (desktop daemon)
+  compression: zstd

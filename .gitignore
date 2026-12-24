@@ -7,3 +7,6 @@
 /dist
 mobile/test/failures/
 mobile/test/motion/
+__pycache__/
+/.claude/worktrees/
+/mobile/android/.kotlin/

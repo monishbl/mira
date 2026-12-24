@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mira
+GenericName=Phone control deck
+Comment=Open Mira's admin panel (starts Mira if it isn't running)
+Exec=sh -c "pgrep -x mirad >/dev/null || { systemctl --user start mirad.service || setsid -f mirad; sleep 2; }; exec mirad admin"
+Icon=dev.mira.Mira
+Terminal=false
+Categories=Utility;
+Keywords=phone;deck;macro;stream;android;
+StartupNotify=false

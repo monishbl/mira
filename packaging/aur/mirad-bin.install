@@ -1,0 +1,17 @@
+_udev() {
+  # pacman's own hooks reload the rules; /dev/uinput needs its module.
+  modprobe uinput 2>/dev/null || :
+  udevadm trigger --subsystem-match=usb --subsystem-match=misc 2>/dev/null || :
+}
+
+post_install() {
+  _udev
+  echo "Open Mira from the app menu, or start it at every login with"
+  echo "  systemctl --user enable --now mirad.service"
+  echo "Phone as webcam: see /usr/share/doc/mira/README.linux"
+}
+
+post_upgrade() {
+  _udev
+  echo "Mira was updated: systemctl --user restart mirad.service"
+}

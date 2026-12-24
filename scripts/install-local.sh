@@ -5,10 +5,11 @@
 #     new app to connected phones (they install it with one tap);
 #   - installs mirad to ~/.local/bin and runs it as a systemd user service
 #     (starts with the desktop, restarts if it crashes).
-# Run it again after changes: same steps, the service restarts.
+# Run it again after changes: same steps, the service restarts. Options go
+# to build-release.sh (--host: skip the container, faster the first time).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-scripts/build-release.sh
+scripts/build-release.sh "$@"
 
 REL="$HOME/.local/share/mira/release"
 mkdir -p "$REL" "$HOME/.local/bin"
