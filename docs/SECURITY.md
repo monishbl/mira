@@ -124,6 +124,24 @@ unlocked PC.
   type launch) come from the config, i.e. from the PC's user via the admin
   panel. A paired phone can add only catalog entries to the layout.
 
+### AI work from the phone (`steer.rs`)
+
+Off until the PC's user switches it on. Then every paired phone can give a
+Claude Code or OpenCode session on this PC work, which can end in commands
+being run: whoever holds a paired, unlocked phone has that power.
+
+- Phones name a session or a project by id. Folders come only from the
+  panel's list, and no phone message sets a folder, a flag or a permission mode.
+- New Claude Code tasks start in its "manual" mode. The user's own allow rules
+  still apply. OpenCode follows its own permission settings, which by default
+  let it act without asking. A message to an existing session runs under that
+  session's own mode, which may be one that accepts edits or everything.
+- Text is an argument or typed input, never a shell string. Text that starts
+  with `/` or `!` (Claude Code's commands and shell mode) is refused, as is
+  anything over 8000 characters. Prompts aren't logged.
+- Each request id counts once and the phone drops one that couldn't be sent
+  in time, so nothing runs twice or late.
+
 ### WASM plugins
 
 - Extism with: 64 MiB memory, 10 s per call, no files (no allowed paths),
@@ -134,6 +152,9 @@ unlocked PC.
   IPs and any glob that matches one of them (`*`, `1*`, `10.*`…);
   character-class globs are refused. Otherwise a plugin could call the
   admin API on 127.0.0.1 and leave its sandbox.
+- A plugin can save only settings it declared, never the address that decides
+  which hosts it reaches. Pictures it names are fetched by the PC under the
+  same host rules (no redirects, 2 MB, real picture formats only).
 - A plugin may ask the PC to open only `http(s)` URLs, and never one on
   this PC.
 

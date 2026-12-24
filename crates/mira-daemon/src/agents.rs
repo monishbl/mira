@@ -77,7 +77,7 @@ pub fn label(agent: &str) -> String {
 }
 
 /// The project's folder name.
-fn project(v: &Value) -> String {
+pub fn project(v: &Value) -> String {
     v["cwd"].as_str().and_then(|c| c.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).unwrap_or("").to_string()
 }
 
@@ -104,15 +104,15 @@ fn apply(all: &mut HashMap<String, Session>, agent: &str, v: &Value, now: u64) -
 }
 
 fn feed(all: &HashMap<String, Session>, now: u64) -> Feed {
-    let mut list: Vec<&Session> = all.values().filter(|s| now.saturating_sub(s.at) < FORGET).collect();
-    list.sort_by_key(|s| (s.state != State::Asks, s.state != State::Working, std::cmp::Reverse(s.at)));
-    let working = list.iter().filter(|s| s.state == State::Working).count();
+    let mut list: Vec<(&String, &Session)> = all.iter().filter(|(_, s)| now.saturating_sub(s.at) < FORGET).collect();
+    list.sort_by_key(|(_, s)| (s.state != State::Asks, s.state != State::Working, std::cmp::Reverse(s.at)));
+    let working = list.iter().filter(|(_, s)| s.state == State::Working).count();
     Feed {
         title: "Coding agents".into(),
         status: if list.is_empty() { "no sessions".into() } else { format!("{working} working") },
         items: list
             .iter()
-            .map(|s| {
+            .map(|(key, s)| {
                 let (sub, accent) = match s.state {
                     State::Working => ("working", "blue"),
                     State::Asks => ("waits for your answer", "orange"),
@@ -124,6 +124,8 @@ fn feed(all: &HashMap<String, Session>, now: u64) -> Feed {
                     sub: format!("{} · {sub}", label(&s.agent)),
                     trailing: if mins == 0 { "now".into() } else if mins < 60 { format!("{mins}m") } else { format!("{}h", mins / 60) },
                     accent: accent.into(),
+                    // Phones open the session itself (crate::steer).
+                    tap: key.strip_prefix("opencode:").map(|id| format!("ai:{id}")),
                     ..Default::default()
                 }
             })
@@ -207,6 +209,7 @@ pub fn normal(agent: &str, v: &Value) -> Value {
                 _ => return Value::Null,
             };
             e["session_id"] = json!(sess);
+            e["child"] = json!(v["child"] == true);
             e
         }
         _ => Value::Null,
@@ -424,11 +427,17 @@ pub fn card(agent: &str, n: &Value, now: u64) -> Option<AgentAskMore> {
 
 /// `POST /api/agent-event/<agent>`: what the hook prints (`{}`: nothing).
 pub async fn event(hub: &Arc<Hub>, agent: &str, v: &Value, pid: Option<u32>) -> Value {
+    if v["type"] == "mira.result" {
+        hub.steer.opencode_result(&v["properties"]);
+        return json!({});
+    }
     let n = normal(agent, v);
     if n.is_null() {
         return json!({});
     }
     let now = crate::unix_now();
+    // Codex and OpenCode's plugin send the last words along.
+    hub.steer.event(hub, agent, &n, pid, v["last_assistant_message"].as_str());
     let asks = &hub.asks;
     asks.on_event(&n);
     let mention = n["hook_event_name"] == "Mention";

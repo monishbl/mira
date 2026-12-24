@@ -46,7 +46,7 @@ use std::time::Duration;
 
 /// The environment variables that say which terminal a process runs in,
 /// as `mirad hook` forwards them (it inherits Claude Code's environment).
-pub const ENV_VARS: [&str; 7] = [
+pub const ENV_VARS: [&str; 8] = [
     "KITTY_WINDOW_ID",
     "KITTY_LISTEN_ON",
     "KITTY_PID",
@@ -54,6 +54,8 @@ pub const ENV_VARS: [&str; 7] = [
     "TMUX_PANE",
     "WEZTERM_PANE",
     "WEZTERM_UNIX_SOCKET",
+    // Claude Code sets it in a background session (no terminal at all).
+    "CLAUDE_JOB_DIR",
 ];
 
 /// Those of [`ENV_VARS`] that are set here, as a JSON object (small: the

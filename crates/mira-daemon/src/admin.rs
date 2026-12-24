@@ -36,6 +36,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/hooks/{name}", post(incoming_hook))
         .route("/api/claude-hook", post(claude_hook))
         .route("/api/agent-event/{agent}", post(agent_event))
+        .route("/api/agent-listen", post(agent_listen))
         .route("/api/plugins/{id}/hosts", axum::routing::put(plugin_hosts))
         .route("/api/claude-ask", post(claude_ask))
         // The PC's question page (panel → Questions).
@@ -591,6 +592,14 @@ async fn agent_event(State(st): St, axum::extract::Path(agent): axum::extract::P
     Json(crate::agents::event(&st.hub, &agent, &v["event"], pid).await).into_response()
 }
 
+/// OpenCode's plugin waits here for what phones ask (see crate::steer).
+async fn agent_listen(State(st): St, Json(v): Json<serde_json::Value>) -> Response {
+    let Some(pid) = v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+        return err(StatusCode::BAD_REQUEST, "no pid");
+    };
+    Json(st.hub.steer.listen(&st.hub, pid, v["dir"].as_str().unwrap_or_default()).await).into_response()
+}
+
 async fn devices(State(st): St) -> Json<serde_json::Value> {
     let sec = &st.hub.security;
     let mut list = Vec::new();
@@ -829,6 +838,7 @@ async fn claude_hook(State(st): St, Json(v): Json<serde_json::Value>) -> Json<se
     st.hub.ai.hook(&v);
     st.hub.asks.note_profile(&v);
     st.hub.asks.on_event(&v);
+    st.hub.steer.event(&st.hub, "claude", &v, None, v["last_assistant_message"].as_str());
     Json(json!({}))
 }
 
@@ -863,7 +873,9 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         _ => asks.profile(&ask.ask.session),
     };
     let route = st.hub.config.borrow().integrations.ai_questions.route_for(&profile);
-    let found = crate::termdrive::detect(&term, crate::termdrive::which);
+    // A background session has no terminal, whichever it was started from.
+    let background = term["CLAUDE_JOB_DIR"].is_string();
+    let found = if background { Default::default() } else { crate::termdrive::detect(&term, crate::termdrive::which) };
     asks.note_term(&ask.ask.session, found.clone(), v["cwd"].as_str().unwrap_or_default(), &profile);
     // The rest of a question ask the phone timed out on: Claude asks it
     // again as told, and the terminal shows it (the phone had its turn).
@@ -871,15 +883,24 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
         asks.notice(&ask, &profile, "Asked in the terminal");
         return Json(json!({}));
     }
-    let delivery = crate::asks::delivery(route, &ask.ask.kind);
+    let mut delivery = crate::asks::delivery(route, &ask.ask.kind);
+    // Nobody sees a background session's own box: the card is the only
+    // place to answer, so it waits as long as it may.
+    // Without a phone too, once phones may start such sessions.
+    let steer = st.hub.config.borrow().integrations.ai_steer.on;
+    if background && delivery != crate::asks::Delivery::Terminal {
+        delivery = crate::asks::Delivery::Phone(if steer { crate::asks::Window::Long } else { crate::asks::Window::Full });
+    }
     if delivery == crate::asks::Delivery::Terminal {
         if asks.has_phone() {
             asks.notice(&ask, &profile, "Claude is asking in the terminal");
         }
         return Json(json!({}));
     }
-    // No phone with a live link: `{}` at once, so the terminal asks now.
-    if !asks.has_phone() {
+    // No phone with a live link: `{}` at once, so the terminal asks now. (A
+    // background session has none: a phone may come back meanwhile, and the
+    // panel's Questions page shows it.)
+    if !(background && steer) && !asks.has_phone() {
         return Json(json!({}));
     }
     ask.session_title = st

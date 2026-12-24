@@ -1239,7 +1239,7 @@ class DeckState extends ChangeNotifier {
   /// (batteries, truck telemetry, Minecraft), also inside a Smart Stack.
   static bool showsLiveData(TileDef t) =>
       t.kind == 'Stat' ||
-      (t.kind == 'Feed' && const {'peripherals', 'ets2', 'minecraft'}.contains(t.metric)) ||
+      (t.kind == 'Feed' && const {'peripherals', 'ets2', 'minecraft', 'obs:stats'}.contains(t.metric)) ||
       t.stack.any(showsLiveData);
 
   // ---- Smart Stack, templates, remote over Tailscale ----------------------
@@ -1903,6 +1903,7 @@ class DeckState extends ChangeNotifier {
     musicServices = [];
     weather = forecast = ai = stats = sensors = hardware = banner = null;
     aiDetails = {};
+    steering = null;
     _aiSig = '';
     feeds = {};
     logs = {};
@@ -2433,6 +2434,11 @@ class DeckState extends ChangeNotifier {
       case 'AgentInTerminal':
         // Comes just before AgentQueue: those cards are read-only now.
         askInTerminal = {for (final id in body as List) '$id'};
+      case 'AiSteering':
+        steering = Map<String, dynamic>.from(body);
+      case 'AiSteered':
+        _steers.remove('${body['id']}')?.complete((body['ok'] == true, '${body['text']}'));
+        return false;
       case 'AskRoutes':
         askRoute = '${body['route']}';
         askRouteProfiles = [for (final p in body['profiles'] as List) ('${(p as List)[0]}', '${p[1]}')];
@@ -2647,6 +2653,34 @@ class DeckState extends ChangeNotifier {
   void requestAiDetail(String session) => pressSink != null
       ? pressSink!('ai:$session')
       : link.sendMessage(json: jsonEncode({'AiDetail': {'session': session}}));
+
+  /// What the PC lets this phone do with AI sessions (AiSteering); null: a
+  /// PC that doesn't know this.
+  Map<String, dynamic>? steering;
+  List<Map> get steerProjects => steering?['on'] == true ? ((steering?['projects'] as List?) ?? const []).cast<Map>() : const [];
+  Map? steerTarget(String session) =>
+      steering?['on'] == true ? ((steering?['sessions'] as List?) ?? const []).cast<Map>().where((s) => s['id'] == session).firstOrNull : null;
+
+  final Map<String, Completer<(bool, String)>> _steers = {};
+
+  /// How long the PC may take (starting Claude Code included).
+  static const steerWait = Duration(seconds: 45);
+
+  /// Asks the PC to `send` to / `stop` a session, or `start` a task in a
+  /// project. Whether it did, and what it said. Never sent again by itself.
+  Future<(bool, String)> aiSteer(String op, String target, String text) async {
+    if (refused()) return (false, 'Not connected to the PC.');
+    final id = '${DateTime.now().microsecondsSinceEpoch}-${math.Random().nextInt(1 << 32)}';
+    final done = _steers[id] = Completer();
+    _sendMsg({'AiSteer': {'id': id, 'op': op, 'target': target, 'text': text}});
+    try {
+      return await done.future.timeout(steerWait);
+    } on TimeoutException {
+      return (false, 'The PC didn’t answer. Check there before you send it again.');
+    } finally {
+      _steers.remove(id);
+    }
+  }
 
   void feedTap(String feed, String tap) {
     if (refused()) return;

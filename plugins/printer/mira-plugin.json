@@ -1,0 +1,19 @@
+{
+  "id": "printer",
+  "name": "3D printer",
+  "version": "0.1.0",
+  "description": "Progress, temperatures, camera and pause for a printer run by Klipper (Moonraker) or OctoPrint.",
+  "local_hosts": ["{address}"],
+  "settings": [
+    { "key": "address", "label": "Address, e.g. 192.168.1.50 or octopi.local", "default": "" },
+    { "key": "key", "label": "API key (OctoPrint needs one; Klipper usually not)", "default": "", "secret": true }
+  ],
+  "widgets": [
+    { "id": "status", "name": "3D printer", "w": 4, "h": 4, "refresh_s": 10, "kind": "list" },
+    { "id": "progress", "name": "Print progress", "w": 2, "h": 1, "refresh_s": 15 }
+  ],
+  "actions": [
+    { "id": "pause", "name": "Pause the print", "icon": "pause" },
+    { "id": "resume", "name": "Resume the print", "icon": "play" }
+  ]
+}

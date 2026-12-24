@@ -420,6 +420,41 @@ async fn fetch_all(hub: &Hub, cals: &[CalendarCfg]) -> (Vec<Event>, Vec<String>)
     (events, errors)
 }
 
+/// The moments automations wait for: (minutes before, its end?).
+fn moments(cfg: &crate::config::Config) -> std::collections::BTreeSet<(u32, bool)> {
+    cfg.rules
+        .iter()
+        .filter(|r| r.enabled)
+        .filter_map(|r| match r.trigger {
+            crate::config::Trigger::Calendar { before, ends, .. } => Some((before, ends)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn moment(e: &Event, before: u32, ends: bool) -> DateTime<Utc> {
+    (if ends { e.end } else { e.start }) - CDuration::minutes(before.into())
+}
+
+/// What was reached since `last`: each event's moment once, because time
+/// only moves on. One the PC slept through still counts while it's fresh,
+/// or as long as the start (end) it announces is ahead.
+fn reached(events: &[Event], moments: &std::collections::BTreeSet<(u32, bool)>, last: DateTime<Utc>, now: DateTime<Utc>) -> Vec<crate::rules::Happening> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for e in events.iter().filter(|e| !e.all_day) {
+        for &(before, ends) in moments {
+            let at = moment(e, before, ends);
+            let fresh = now - at <= CDuration::minutes(2) || moment(e, 0, ends) > now;
+            // The same meeting in two calendars is one meeting.
+            if last < at && at <= now && fresh && seen.insert((&e.title, e.start, before, ends)) {
+                out.push(crate::rules::Happening::Calendar { title: e.title.clone(), before, ends, call: e.join.is_some() });
+            }
+        }
+    }
+    out
+}
+
 /// Fetches every 10 minutes, re-renders every 30 s ("in 5m"), and toasts
 /// phones 5 minutes before an event starts.
 pub fn spawn(hub: Arc<Hub>) {
@@ -429,6 +464,7 @@ pub fn spawn(hub: Arc<Hub>) {
         let mut errors: Vec<String> = Vec::new();
         let mut fetched_at: Option<std::time::Instant> = None;
         let mut announced: std::collections::HashSet<(String, i64)> = Default::default();
+        let mut last = Utc::now();
         loop {
             let cals = hub.config.borrow().integrations.calendars.clone();
             if cals.is_empty() {
@@ -452,6 +488,11 @@ pub fn spawn(hub: Arc<Hub>) {
                     hub.toast(format!("{} in {} min{}", e.title, mins + 1, if e.join.is_some() { ". Join from the calendar" } else { "" }));
                 }
             }
+            let wanted = moments(&hub.config.borrow());
+            for h in reached(&events, &wanted, last, now) {
+                crate::rules::happen(h);
+            }
+            last = now;
             let status = if errors.is_empty() {
                 let today = events
                     .iter()
@@ -466,8 +507,16 @@ pub fn spawn(hub: Arc<Hub>) {
                 format!("can't load {}", errors.join(", "))
             };
             hub.set_feed("calendar", to_feed(&events, now, status));
+            // On time for the next automation, not up to 30 s late.
+            let next = events
+                .iter()
+                .flat_map(|e| wanted.iter().map(move |&(b, end)| moment(e, b, end)))
+                .filter(|at| *at > now)
+                .min()
+                .and_then(|at| (at - now).to_std().ok())
+                .map_or(Duration::from_secs(30), |d| (d + Duration::from_millis(50)).min(Duration::from_secs(30)));
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                _ = tokio::time::sleep(next) => {}
                 Ok(()) = cfg_rx.changed() => fetched_at = None,
             }
         }
@@ -533,6 +582,39 @@ mod tests {
             utc("2026-11-24T09:00:00Z"),
             "folded line + IANA zone"
         );
+    }
+
+    #[test]
+    fn automations_run_once_at_their_moment() {
+        use crate::rules::Happening;
+        let ev = |title: &str, start: &str, end: &str, join: bool| Event {
+            title: title.into(),
+            location: String::new(),
+            join: join.then(|| "https://meet.google.com/a".to_string()),
+            start: utc(start),
+            end: utc(end),
+            all_day: false,
+            calendar: "Work".into(),
+        };
+        let call = ev("Standup", "2026-11-24T10:00:00Z", "2026-11-24T10:15:00Z", true);
+        let events = [call.clone(), call, ev("Lunch", "2026-11-24T10:00:00Z", "2026-11-24T11:00:00Z", false)];
+        let want = [(2, false), (0, true)].into();
+        let at = |last: &str, now: &str| -> Vec<String> {
+            reached(&events, &want, utc(last), utc(now))
+                .into_iter()
+                .map(|h| match h {
+                    Happening::Calendar { title, before, ends, call } => format!("{title} {before} {ends} {call}"),
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        assert!(at("2026-11-24T09:57:00Z", "2026-11-24T09:57:59Z").is_empty());
+        assert_eq!(at("2026-11-24T09:57:59Z", "2026-11-24T09:58:00Z"), ["Standup 2 false true", "Lunch 2 false false"], "in two calendars: once");
+        assert!(at("2026-11-24T09:58:00Z", "2026-11-24T09:58:30Z").is_empty(), "not again");
+        assert_eq!(at("2026-11-24T10:14:40Z", "2026-11-24T10:15:10Z"), ["Standup 0 true true"]);
+        // Asleep meanwhile: fine while the start is ahead, not hours later.
+        assert_eq!(at("2026-11-24T08:00:00Z", "2026-11-24T09:59:30Z").len(), 2);
+        assert!(at("2026-11-24T08:00:00Z", "2026-11-24T13:00:00Z").is_empty());
     }
 
     #[test]

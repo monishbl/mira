@@ -58,6 +58,111 @@ pub struct ObsState {
     pub sources: Vec<(String, i64, bool)>,
 }
 
+/// How the stream and recording are doing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObsStats {
+    /// Bytes sent and milliseconds streamed at the last look.
+    at: Option<(f64, f64)>,
+    pub kbps: Option<f64>,
+    /// Frames the network lost: (dropped, all).
+    pub dropped: (u64, u64),
+    pub reconnecting: bool,
+    /// Milliseconds streamed / recorded.
+    pub live_ms: f64,
+    pub rec_ms: f64,
+    pub fps: f64,
+    pub cpu: f64,
+    /// MB left where recordings go.
+    pub disk_mb: f64,
+    /// Frames this PC was too slow for: drawing, encoding.
+    pub render: (u64, u64),
+    pub encode: (u64, u64),
+}
+
+/// Asked every [`STATS_EVERY`] while OBS is live or recording and a phone
+/// shows the numbers.
+const STATS: [&str; 3] = ["GetStats", "GetStreamStatus", "GetRecordStatus"];
+const STATS_EVERY: Duration = Duration::from_secs(2);
+
+impl ObsStats {
+    /// Takes the numbers out of an answer; false if it has none.
+    fn on_response(&mut self, kind: &str, d: &Value) -> bool {
+        let n = |k: &str| d[k].as_f64().unwrap_or(0.0);
+        let frames = |bad: &str, all: &str| (n(bad) as u64, n(all) as u64);
+        match kind {
+            "GetStats" => {
+                (self.fps, self.cpu, self.disk_mb) = (n("activeFps"), n("cpuUsage"), n("availableDiskSpace"));
+                self.render = frames("renderSkippedFrames", "renderTotalFrames");
+                self.encode = frames("outputSkippedFrames", "outputTotalFrames");
+            }
+            "GetStreamStatus" if d["outputActive"] == true => {
+                let (bytes, ms) = (n("outputBytes"), n("outputDuration"));
+                self.kbps = match self.at {
+                    Some((b, t)) if ms > t && bytes >= b => Some((bytes - b) * 8.0 / (ms - t)),
+                    Some((_, t)) if ms == t => self.kbps,
+                    _ => None,
+                };
+                self.at = Some((bytes, ms));
+                self.live_ms = ms;
+                self.reconnecting = d["outputReconnecting"] == true;
+                self.dropped = frames("outputSkippedFrames", "outputTotalFrames");
+            }
+            "GetStreamStatus" => (self.at, self.kbps, self.live_ms, self.reconnecting, self.dropped) = (None, None, 0.0, false, (0, 0)),
+            "GetRecordStatus" => self.rec_ms = n("outputDuration"),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn feed(&self, s: &ObsState) -> mira_proto::Feed {
+        let title = "Stream health".to_string();
+        if !s.connected {
+            return mira_proto::Feed { title, status: "OBS isn't connected".into(), items: Vec::new() };
+        }
+        if !s.streaming && !s.recording {
+            return mira_proto::Feed { title, status: "Not live, not recording".into(), items: Vec::new() };
+        }
+        let row = |title: &str, sub: &str, trailing: String, accent: &str| mira_proto::FeedItem {
+            title: title.into(),
+            sub: sub.into(),
+            trailing,
+            accent: accent.into(),
+            ..Default::default()
+        };
+        // Under 0.1% can't be seen; from 1% on, viewers notice.
+        let frames = |title: &str, sub: &str, (bad, all): (u64, u64)| {
+            let pct = if all == 0 { 0.0 } else { bad as f64 * 100.0 / all as f64 };
+            row(title, sub, format!("{bad} ({pct:.1}%)"), if pct >= 1.0 { "red" } else if pct >= 0.1 { "orange" } else { "green" })
+        };
+        let time = |ms: f64| {
+            let s = (ms / 1000.0) as u64;
+            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        };
+        let mut items = Vec::new();
+        if s.streaming {
+            items.push(match (self.reconnecting, self.kbps) {
+                (true, _) => row("Bitrate", "Connection lost", "reconnecting".into(), "red"),
+                (_, Some(k)) => row("Bitrate", "", format!("{k:.0} kbps"), if k < 1.0 { "red" } else { "green" }),
+                _ => row("Bitrate", "", "…".into(), ""),
+            });
+            items.push(frames("Dropped frames", "Internet too slow", self.dropped));
+        }
+        items.push(frames("Skipped frames", "Encoding too slow", self.encode));
+        items.push(frames("Missed frames", "Drawing too slow", self.render));
+        items.push(row("Frame rate", "", format!("{:.0} fps", self.fps), ""));
+        items.push(row("OBS processor use", "", format!("{:.0}%", self.cpu), if self.cpu >= 80.0 { "red" } else { "" }));
+        if self.disk_mb > 0.0 {
+            items.push(row("Disk space left", "", format!("{:.0} GB", self.disk_mb / 1024.0), if self.disk_mb < 5120.0 { "red" } else { "" }));
+        }
+        let status = match (s.streaming, s.recording) {
+            (true, true) => format!("● live {} · rec {}", time(self.live_ms), time(self.rec_ms)),
+            (true, false) => format!("● live {}", time(self.live_ms)),
+            _ => format!("● rec {}{}", time(self.rec_ms), if s.record_paused { " (paused)" } else { "" }),
+        };
+        mira_proto::Feed { title, status, items }
+    }
+}
+
 /// A request Mira sends on its own: (request type, data, input name for
 /// GetInputMute replies).
 pub type ObsFollowUp = (&'static str, Value, Option<String>);
@@ -360,6 +465,9 @@ type ObsReq = (String, Value, oneshot::Sender<Result<Value>>);
 
 pub struct Obs {
     pub state: watch::Sender<ObsState>,
+    /// Numbers of a running stream / recording (apart from `state`: they
+    /// change every 2 s and nothing else follows them).
+    pub stats: watch::Sender<ObsStats>,
     tx: Mutex<Option<mpsc::Sender<ObsReq>>>,
     /// Faders being moved: the newest value not sent yet (see ha.rs).
     sliding: Mutex<HashMap<String, Option<f32>>>,
@@ -385,6 +493,7 @@ impl Obs {
     pub fn new() -> Self {
         Self {
             state: watch::Sender::new(ObsState::default()),
+            stats: watch::Sender::new(ObsStats::default()),
             tx: Mutex::new(None),
             sliding: Default::default(),
         }
@@ -450,15 +559,19 @@ impl Obs {
         {
             let (obs, hub) = (self.clone(), hub.clone());
             tokio::spawn(async move {
-                let mut rx = obs.state.subscribe();
+                let (mut rx, mut stats) = (obs.state.subscribe(), obs.stats.subscribe());
                 loop {
                     if hub.config.borrow().integrations.obs.is_some() {
-                        for (id, f) in rx.borrow_and_update().feeds() {
+                        let s = rx.borrow_and_update().clone();
+                        for (id, f) in s.feeds() {
                             hub.set_feed(id, f);
                         }
+                        let f = stats.borrow_and_update().feed(&s);
+                        hub.set_feed("obs:stats", f);
                     }
-                    if rx.changed().await.is_err() {
-                        return;
+                    tokio::select! {
+                        r = rx.changed() => if r.is_err() { return },
+                        r = stats.changed() => if r.is_err() { return },
                     }
                 }
             });
@@ -489,11 +602,13 @@ impl Obs {
             loop {
                 let cfg = cfg_rx.borrow_and_update().integrations.obs.clone();
                 if let Some(c) = &cfg {
-                    if let Err(e) = self.session(c, &mut cfg_rx).await {
+                    let shown = || crate::apps::shown(&hub, "obs:stats");
+                    if let Err(e) = self.session(c, &mut cfg_rx, shown).await {
                         debug!("OBS: {e:#}");
                     }
                     *self.tx.lock().unwrap() = None;
                     self.state.send_replace(ObsState::default());
+                    self.stats.send_replace(ObsStats::default());
                 }
                 // Retry every 5 s, or right away when the settings change.
                 let _ = tokio::time::timeout(Duration::from_secs(5), async {
@@ -512,6 +627,7 @@ impl Obs {
         &self,
         cfg: &ObsCfg,
         cfg_rx: &mut watch::Receiver<Arc<crate::config::Config>>,
+        stats_shown: impl Fn() -> bool,
     ) -> Result<()> {
         let url = format!("ws://{}:{}", cfg.host, cfg.port);
         let (ws, _) = tokio_tungstenite::connect_async(&url)
@@ -547,8 +663,14 @@ impl Obs {
         };
         let mut queue = ObsState::initial_requests();
         self.state.send_modify(|s| s.connected = true);
+        let mut tick = tokio::time::interval(STATS_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
+            let busy = {
+                let s = self.state.borrow();
+                s.streaming || s.recording
+            };
             // Send whatever the last message made us want to know.
             for (kind, data, input) in queue.drain(..) {
                 let id = next_id();
@@ -575,7 +697,15 @@ impl Obs {
                             let data = d["responseData"].clone();
                             if let Some((kind, input)) = internal.remove(&id) {
                                 if ok {
-                                    self.state.send_modify(|s| queue = s.on_response(kind, input, &data));
+                                    if STATS.contains(&kind) {
+                                        self.stats.send_if_modified(|s| s.on_response(kind, &data));
+                                    }
+                                    // The regular looks change nothing here most of the time.
+                                    self.state.send_if_modified(|s| {
+                                        let was = s.clone();
+                                        queue = s.on_response(kind, input, &data);
+                                        *s != was
+                                    });
                                 }
                             } else if let Some(reply) = pending.remove(&id) {
                                 let _ = reply.send(if ok {
@@ -587,6 +717,11 @@ impl Obs {
                         }
                         Some(5) => self.state.send_modify(|s| queue = s.on_event(d)),
                         _ => {}
+                    }
+                }
+                _ = tick.tick(), if busy => {
+                    if stats_shown() {
+                        queue.extend(STATS.map(|k| (k, json!({}), None)));
                     }
                 }
                 r = cfg_rx.changed() => {
@@ -658,6 +793,7 @@ mod tests {
             ))
             .await
             .unwrap();
+            let mut recording = false;
             while let Some(Ok(Message::Text(t))) = ws.next().await {
                 let v: Value = serde_json::from_str(&t).unwrap();
                 let (kind, rid) = (
@@ -668,6 +804,9 @@ mod tests {
                     "GetSceneList" => {
                         json!({"currentProgramSceneName":"Desk","scenes":[{"sceneName":"Live"},{"sceneName":"Desk"}]})
                     }
+                    // Recording by the second look (the first is before it starts).
+                    "GetRecordStatus" if recording => json!({"outputActive": true, "outputDuration": 5000}),
+                    "GetStats" => json!({"activeFps": 60.0, "cpuUsage": 4.0, "availableDiskSpace": 20480.0}),
                     "GetRecordStatus" | "GetStreamStatus" | "GetVirtualCamStatus" => json!({"outputActive": false}),
                     "GetSceneItemList" => {
                         let scene = v["d"]["requestData"]["sceneName"].as_str().unwrap().to_string();
@@ -685,6 +824,7 @@ mod tests {
                 };
                 ws.send(Message::text(json!({"op":7,"d":{"requestType":kind,"requestId":rid,"requestStatus":{"result":true,"code":100},"responseData":data}}).to_string())).await.unwrap();
                 if kind == "GetInputMute" {
+                    recording = true;
                     ws.send(Message::text(json!({"op":5,"d":{"eventType":"CurrentProgramSceneChanged","eventData":{"sceneName":"Live"}}}).to_string())).await.unwrap();
                     ws.send(Message::text(json!({"op":5,"d":{"eventType":"RecordStateChanged","eventData":{"outputActive":true}}}).to_string())).await.unwrap();
                 }
@@ -704,7 +844,7 @@ mod tests {
         cfg.integrations.obs = Some(oc.clone());
         let (_tx, mut rx) = watch::channel(Arc::new(cfg));
         let o2 = obs.clone();
-        tokio::spawn(async move { o2.session(&oc, &mut rx).await });
+        tokio::spawn(async move { o2.session(&oc, &mut rx, || true).await });
 
         let mut st = obs.state.subscribe();
         let ok = tokio::time::timeout(Duration::from_secs(5), async {
@@ -734,9 +874,29 @@ mod tests {
         assert_eq!(obs.bound("scene:Live"), Some(true));
         assert_eq!(obs.bound("mute:Mic"), Some(true));
         assert_eq!(obs.bound("source:Live cam"), Some(true));
+        let mut stats = obs.stats.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), stats.wait_for(|s| s.fps == 60.0 && s.rec_ms == 5000.0)).await.expect("no stats").unwrap();
         let r = obs.request("ToggleRecord", Value::Null).await.unwrap();
         assert_eq!(r["outputActive"], json!(true));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn stream_health() {
+        let (mut s, mut t) = (ObsState { connected: true, ..Default::default() }, ObsStats::default());
+        assert_eq!(t.feed(&s).status, "Not live, not recording");
+        s.streaming = true;
+        let mut at = |ms: u64, bytes: u64, bad: u64| {
+            t.on_response("GetStreamStatus", &json!({"outputActive": true, "outputReconnecting": false, "outputDuration": ms, "outputBytes": bytes, "outputSkippedFrames": bad, "outputTotalFrames": 1000}));
+            let f = t.feed(&s);
+            (f.items[0].trailing.clone(), f.items[1].trailing.clone(), f.items[1].accent.clone(), f.status)
+        };
+        assert_eq!(at(1000, 0, 0), ("…".into(), "0 (0.0%)".into(), "green".into(), "● live 0:00:01".into()));
+        assert_eq!(at(3000, 1_500_000, 20), ("6000 kbps".into(), "20 (2.0%)".into(), "red".into(), "● live 0:00:03".into()));
+        // A new stream starts counting again.
+        assert_eq!(at(500, 10, 0).0, "…");
+        t.on_response("GetStreamStatus", &json!({"outputActive": false}));
+        assert_eq!((t.at, t.kbps), (None, None));
     }
 
     #[test]

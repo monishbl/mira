@@ -733,6 +733,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             feeds.push(("calendar", "Calendar", "Info", 4, 4));
             feeds.push(("calendar", "Calendar (wide)", "Info", 8, 2));
         }
+        feeds.push(("inbox", "Needs you", "Info", 4, 4));
         // Once an agent has reported here.
         if hub.feeds.borrow().get("agents").is_some_and(|f| !f.items.is_empty()) {
             feeds.push(("agents", "Coding agents", "AI", 4, 2));
@@ -820,6 +821,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             ("obs:scenes", "Scene switcher", 4, 3),
             ("obs:inputs", "OBS audio inputs", 4, 3),
             ("obs:sources", "OBS sources (show / hide)", 4, 3),
+            ("obs:stats", "Stream health", 4, 3),
         ] {
             v.push(Item {
                 id: format!("feed:{feed}:{w}x{h}"),

@@ -69,6 +69,13 @@ pub enum Happening {
         name: String,
         on: bool,
     },
+    /// A calendar event is `before` minutes from its start (or end).
+    Calendar {
+        title: String,
+        before: u32,
+        ends: bool,
+        call: bool,
+    },
     /// A phone reported its battery: `prev` the level before (None: first
     /// report), `level` now.
     PhoneBattery {
@@ -106,6 +113,9 @@ impl Happening {
             Self::Ci { repo, state } => format!("CI {repo}: {state}"),
             Self::HomeAssistant { name, to, .. } => format!("{name}: {to}"),
             Self::Mode { name, on, .. } => format!("mode {name} {}", if *on { "on" } else { "off" }),
+            Self::Calendar { title, before, ends, .. } => {
+                format!("{title} {} in {before} min", if *ends { "ends" } else { "starts" })
+            }
             Self::PhoneBattery { level, charging, .. } => {
                 format!("phone battery {level}%{}", if *charging { " (charging)" } else { "" })
             }
@@ -119,6 +129,7 @@ impl Happening {
             Self::Mqtt(_, p) => p.clone(),
             Self::HomeAssistant { to, .. } => to.clone(),
             Self::Notification(n) => format!("{}: {}", n.title, n.body),
+            Self::Calendar { title, .. } => title.clone(),
             other => other.describe(),
         }
     }
@@ -194,6 +205,10 @@ pub fn matches(t: &Trigger, h: &Happening) -> bool {
         (Trigger::AppClosed { app }, Happening::Closed(a)) => !app.trim().is_empty() && has(a, app),
         (Trigger::MeetingStarted, Happening::Signal(s)) => s == "meeting:started",
         (Trigger::MeetingEnded, Happening::Signal(s)) => s == "meeting:ended",
+        (
+            Trigger::Calendar { before, ends, contains, call },
+            Happening::Calendar { title, before: b, ends: e, call: c },
+        ) => before == b && ends == e && (*c || !call) && (contains.trim().is_empty() || has(title, contains.trim())),
         (Trigger::DiscordVoice { joined }, Happening::Signal(s)) => {
             s == if *joined {
                 "discord:voice_joined"

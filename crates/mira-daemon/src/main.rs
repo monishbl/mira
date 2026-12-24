@@ -26,6 +26,7 @@ mod ha;
 mod hardware;
 mod hook;
 mod hub;
+mod inbox;
 mod integrations;
 mod lyrics;
 mod mcp;
@@ -45,6 +46,7 @@ mod setup;
 mod wol;
 mod sound;
 mod statusline;
+mod steer;
 mod system;
 mod templates;
 mod termdrive;
@@ -128,6 +130,10 @@ enum Cmd {
     Agent {
         #[arg(value_parser = agents::NAMES)]
         name: String,
+        /// OpenCode's plugin: stay and print what phones ask that window
+        /// (open in this folder) to do.
+        #[arg(long)]
+        listen: Option<String>,
     },
     /// What this PC still needs (permissions, network, webcam), and how to
     /// fix it.
@@ -242,7 +248,8 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
         Some(Cmd::Statusline) => Some(hook::Mode::StatusLine),
         Some(Cmd::Mcp) => Some(hook::Mode::Mcp),
-        Some(Cmd::Agent { name }) => agents::NAMES.iter().find(|n| *n == name).map(|n| hook::Mode::Agent(n)),
+        Some(Cmd::Agent { name, listen: Some(dir) }) if name == "opencode" => Some(hook::Mode::Listen(dir.clone().leak())),
+        Some(Cmd::Agent { name, .. }) => agents::NAMES.iter().find(|n| *n == name).map(|n| hook::Mode::Agent(n)),
         _ => None,
     };
     if let Some(mode) = mode {
@@ -385,6 +392,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     rules::spawn(hub.clone());
     dev::spawn(hub.clone());
     agents::spawn(hub.clone());
+    steer::spawn(hub.clone());
+    inbox::spawn(hub.clone());
     feeds::calendar::spawn(hub.clone());
     feeds::github::spawn(hub.clone());
     feeds::music::spawn(hub.clone());

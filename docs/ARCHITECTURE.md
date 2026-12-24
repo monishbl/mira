@@ -371,6 +371,30 @@ questions** page (`/ask`). The first answer counts; the other side closes.
   after a `.mira-backup` copy, and Disconnect removes only Mira's part. A file
   that isn't plain JSON is left alone.
 
+### AI work from the phone (`steer.rs`, `mobile/lib/steer.dart`)
+
+`ClientMsg::AiSteer` sends to, stops or starts; `ServerMsg::AiSteering` says
+which sessions can take what, and why not; `AiSteered` answers one request.
+
+| | Send | Stop | Start |
+|---|---|---|---|
+| Claude Code, in the background | `claude --resume <id> --bg` | `claude stop` | `claude --bg --permission-mode manual` |
+| Claude Code, open in kitty, tmux or WezTerm | typed into its empty input line | Esc; a prompt this puts back makes room for the next message | |
+| OpenCode, open | through Mira's plugin (a long-lived `mirad agent opencode --listen`) | same | same; `opencode run` would refuse every permission request |
+
+- `claude` has no command to message a session open in another terminal, so
+  one Mira can't type into is shown as such.
+- Under systemd, tasks start in their own scope and outlive a Mira restart.
+- A background session's own box is seen by nobody, so once this is
+  switched on its questions wait up to 585 s, with or without a phone, and show
+  on the `/ask` page too.
+- A turn of 2 minutes or more, or one given from the phone, ends in a toast
+  and a "Needs you" row with the last words.
+
+**Needs you** (`inbox.rs`, feed `inbox`) collects waiting questions, finished
+AI turns and what other lists mark as needing attention. A tap is passed on
+only if the list it came from still shows that row.
+
 ### Dev tools (`crates/mira-daemon/src/dev/`)
 
 Set up on the admin panel's **Dev** page; phones get list feeds
@@ -405,7 +429,7 @@ on them; rules and buttons can target any `task:` / `docker:` /
 Rules are built only in the admin panel. Triggers: app focused / launched /
 closed, time of day, phone (dis)connected, notifications, OBS, meetings and
 Discord voice (named signals, see `rules::signal`), dev task / container /
-CI state, MQTT, and incoming webhooks. Actions: anything in the action
+CI state, a calendar event about to start or end, MQTT, and incoming webhooks. Actions: anything in the action
 builder or the gallery, including outgoing HTTP requests from the PC, with
 `{{payload}}`, `{{trigger}}`, `{{rule}}`, `{{time}}` filled into message
 bodies. The last 100 runs are kept in memory (Rules page), and **Test**

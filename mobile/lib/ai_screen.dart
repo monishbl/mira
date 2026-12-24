@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'deck_state.dart';
+import 'steer.dart';
 import 'theme.dart';
 import 'tiles.dart';
 import 'wsheets.dart' show showBigCard;
@@ -195,6 +196,12 @@ class _AiSessionScreenState extends State<AiSessionScreen> {
                             },
                           ),
                   ),
+                  if (widget.state.steerTarget(widget.id) != null)
+                    Padding(
+                      // The Scaffold makes room for the keyboard.
+                      padding: EdgeInsets.fromLTRB(_side, 6, _side, 10),
+                      child: SteerBar(state: widget.state, id: widget.id),
+                    ),
                 ],
               );
             },

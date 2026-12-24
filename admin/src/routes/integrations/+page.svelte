@@ -168,6 +168,26 @@
 		saveInt('ai_questions', Object.keys(next).length ? next : null);
 	}
 
+	// "Work with AI from the phone": config.integrations.ai_steer = { on, quiet, projects }.
+	type SteerProject = { id: string; name: string; dir: string; tool: string; profile?: string };
+	type Steer = { on: boolean; quiet: boolean; projects: SteerProject[] };
+	let steerNew = $state({ dir: '', tool: 'claude', profile: '' });
+	const steer = (): Steer => ({ on: false, quiet: false, projects: [], ...((ints.ai_steer ?? {}) as Partial<Steer>) });
+	const saveSteer = (change: Partial<Steer>) => saveInt('ai_steer', { ...steer(), ...change });
+	async function addSteerProject() {
+		const dir = steerNew.dir.trim().replace(/[\\/]+$/, '');
+		if (!dir) return;
+		const p: SteerProject = { id: `p-${Date.now().toString(36)}`, name: dir.split(/[\\/]/).pop() || dir, dir, tool: steerNew.tool };
+		if (steerNew.tool === 'claude' && steerNew.profile) p.profile = steerNew.profile;
+		await saveSteer({ projects: [...steer().projects, p] });
+		steerNew.dir = '';
+	}
+	// Mira names a profile after its folder: ~/.claude-work is "claude-work".
+	const profileId = (settings: string) => {
+		const id = (settings.split(/[\\/]/).at(-2) ?? '').replace(/^\.+/, '');
+		return id === 'claude' ? '' : id;
+	};
+
 	// OBS & Home Assistant
 	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; paused?: boolean; virtualcam?: boolean; host?: string; port?: number } | null>(null);
 	let obsForm = $state({ host: '127.0.0.1', port: 4455, password: '' });
@@ -796,6 +816,47 @@
 			</table>
 		{/if}
 	{/if}
+</section>
+<section class="card plugins" id="ai-steer">
+	<div class="row"><h2>Work with AI from the phone</h2><span class="grow"></span><span class="badge" class:off={!steer().on}>{steer().on ? 'on' : 'off'}</span></div>
+	<p class="muted">
+		Write the next message to a Claude Code or OpenCode session, stop it, or start a new task, all from your phone.
+	</p>
+	<label class="inline">
+		<input type="checkbox" checked={steer().on} onchange={(e) => saveSteer({ on: (e.currentTarget as HTMLInputElement).checked })} />
+		Let my paired phones do this
+	</label>
+	<p class="muted small">
+		Anyone holding a paired, unlocked phone can then give an AI work on this PC. New Claude Code tasks ask before they act,
+		except for what your own Claude Code rules allow. OpenCode follows its own settings, which let it act without asking unless you changed them.
+		A message to a session that's already there runs with whatever that session is set to.
+	</p>
+	{#if steer().on}
+		<h3>Projects where a phone may start a task</h3>
+		{#each steer().projects as p (p.id)}
+			<div class="row">
+				<b>{p.name}</b> <span class="muted small">{p.tool === 'opencode' ? 'OpenCode' : 'Claude Code'}{p.profile ? ` · ${p.profile}` : ''} · <code>{p.dir}</code></span>
+				<span class="grow"></span>
+				<button onclick={() => saveSteer({ projects: steer().projects.filter((x) => x.id !== p.id) })}>Remove</button>
+			</div>
+		{/each}
+		<div class="row">
+			<input type="text" placeholder="Folder, e.g. ~/Projects/app" bind:value={steerNew.dir} />
+			<select bind:value={steerNew.tool}><option value="claude">Claude Code</option><option value="opencode">OpenCode</option></select>
+			{#if steerNew.tool === 'claude' && (hookProfiles?.length ?? 0) > 1}
+				<select bind:value={steerNew.profile}>{#each hookProfiles ?? [] as h (h.path)}<option value={profileId(h.path)}>{h.name}</option>{/each}</select>
+			{/if}
+			<button onclick={addSteerProject}>Add</button>
+		</div>
+		<p class="muted small">
+			Claude Code must have been opened in the folder once (it asks whether you trust it). OpenCode has to be open in the
+			folder, and connected below. A Claude Code session that's open in a terminal takes messages in kitty, tmux and WezTerm.
+		</p>
+	{/if}
+	<label class="inline">
+		<input type="checkbox" checked={!steer().quiet} onchange={(e) => saveSteer({ quiet: !(e.currentTarget as HTMLInputElement).checked })} />
+		Tell my phones when a long AI task is done
+	</label>
 </section>
 <section class="card plugins">
 	<div class="row"><h2>Other AI apps</h2><span class="grow"></span><span class="badge" class:off={!aiApps.some((a) => a.state === 'connected')}>{aiApps.filter((a) => a.state === 'connected').length} connected</span></div>

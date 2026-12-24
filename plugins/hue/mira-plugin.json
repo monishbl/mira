@@ -1,0 +1,19 @@
+{
+  "id": "hue",
+  "name": "Philips Hue",
+  "version": "0.1.0",
+  "description": "Hue rooms and scenes straight from the bridge, without Home Assistant.",
+  "local_hosts": ["{address}"],
+  "settings": [
+    { "key": "address", "label": "Address of the bridge, e.g. 192.168.1.30", "default": "" },
+    { "key": "key", "label": "Key (filled in when you connect the bridge)", "default": "", "secret": true }
+  ],
+  "widgets": [
+    { "id": "rooms", "name": "Hue rooms", "w": 4, "h": 3, "refresh_s": 15, "kind": "list" },
+    { "id": "scenes", "name": "Hue scenes", "w": 4, "h": 4, "refresh_s": 300, "kind": "list" }
+  ],
+  "actions": [
+    { "id": "off", "name": "All Hue lights off", "icon": "bedtime" },
+    { "id": "pair", "name": "Connect the Hue bridge", "icon": "light" }
+  ]
+}

@@ -118,6 +118,8 @@ pub struct Hub {
     pub ai: Arc<crate::ai::Ai>,
     /// AI agents waiting for the user's answer.
     pub asks: Arc<crate::asks::Asks>,
+    /// Phones giving AI sessions work.
+    pub steer: crate::steer::Steer,
     pub obs: Arc<crate::integrations::Obs>,
     pub discord: Arc<crate::discord::Discord>,
     /// The Zoom / Teams / Meet call that's on, if any.
@@ -314,6 +316,7 @@ impl Hub {
             notify_tx: tokio::sync::broadcast::channel(32).0,
             ai: Arc::new(crate::ai::Ai::new()),
             asks: Default::default(),
+            steer: Default::default(),
             obs: Arc::new(crate::integrations::Obs::new()),
             discord: Arc::new(crate::discord::Discord::new(secrets)),
             meeting: watch::Sender::new(Default::default()),
@@ -965,6 +968,15 @@ impl Hub {
                     let res =
                         tokio::task::spawn_blocking(move || p.action(&action, &args, &settings))
                             .await??;
+                    if !res.settings.is_empty()
+                        && let Some(l) = hub.plugins().get(&plugin)
+                    {
+                        let new = crate::plugins::savable(&l.manifest, res.settings);
+                        hub.update_config(|cfg| {
+                            cfg.plugin_settings.entry(plugin.clone()).or_default().extend(new);
+                            true
+                        })?;
+                    }
                     if let Some(m) = res.message {
                         hub.toast(m);
                     }
@@ -1203,6 +1215,9 @@ impl Hub {
         if let Some(app) = key.strip_prefix("icon:") {
             let app = app.to_string();
             return tokio::task::spawn_blocking(move || mira_platform::desktop::app_icon(&app)).await.ok().flatten();
+        }
+        if key.starts_with(crate::plugins::IMAGE) {
+            return crate::plugins::image(&self.plugins(), key).await;
         }
         if let Some(b) = self.media.as_ref().and_then(|m| m.art(key)) {
             return Some(b);

@@ -31,6 +31,14 @@ final askShowing = ValueNotifier<bool>(false);
 /// A tap on an AI widget that has asks: open the card out of it.
 final _openFrom = ValueNotifier<Rect?>(null);
 
+/// Opens the waiting asks' card out of the widget [context] is in.
+void openAsks(BuildContext context) {
+  // In a scrolling list the row's own object isn't a box: the list's is.
+  final own = context.findRenderObject();
+  final box = own is RenderBox ? own : context.findAncestorRenderObjectOfType<RenderBox>();
+  if (box != null && box.hasSize) _openFrom.value = box.localToGlobal(Offset.zero) & box.size;
+}
+
 /// The AI widgets on screen that a card can grow out of.
 final _anchors = <_AskAttentionState>{};
 

@@ -70,7 +70,7 @@ void main() {
 
   testWidgets('a page swipe that starts on a tile fires nothing', (tester) async {
     final s = await deck(tester);
-    for (final id in ['b', 'pad', 'here']) {
+    for (final id in ['b', 't', 'pad', 'here']) {
       final g = await tester.startGesture(tester.getCenter(tile(id)));
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 16));
@@ -102,18 +102,28 @@ void main() {
     await done(tester);
   });
 
-  testWidgets('a toggle presses on touch-down and always releases', (tester) async {
+  testWidgets('a toggle: a tap flips it, a hold presses while held, a swipe does nothing', (tester) async {
     await deck(tester);
-    final g = await tester.startGesture(tester.getCenter(tile('t')));
-    expect(presses(), ['press:t']);
-    await g.moveBy(const Offset(-60, 0));
-    await tester.pump(const Duration(milliseconds: 50));
-    await g.up();
+    final tap = await tester.startGesture(tester.getCenter(tile('t')));
+    expect(presses(), isEmpty);
+    await tap.up();
     expect(presses(), ['press:t', 'release:t']);
     sent.clear();
+    final hold = await tester.startGesture(tester.getCenter(tile('t')));
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(presses(), ['press:t']);
+    await hold.moveBy(const Offset(-60, 0));
+    await tester.pump(const Duration(milliseconds: 500));
+    await hold.up();
+    expect(presses(), ['press:t', 'release:t']);
+    sent.clear();
+    final swipe = await tester.startGesture(tester.getCenter(tile('t')));
+    await swipe.moveBy(const Offset(-60, 0));
+    await tester.pump(const Duration(milliseconds: 500));
+    await swipe.up();
     final c = await tester.startGesture(tester.getCenter(tile('t')));
     await c.cancel();
-    expect(presses(), ['press:t', 'release:t']);
+    expect(presses(), isEmpty);
     await done(tester);
   });
 

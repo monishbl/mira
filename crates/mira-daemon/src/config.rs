@@ -158,6 +158,9 @@ pub struct Integrations {
     /// Where Claude Code's questions go: the phone, the terminal, or both.
     #[serde(default, skip_serializing_if = "AskRoutes::is_empty")]
     pub ai_questions: AskRoutes,
+    /// Phones may send, stop and start AI work (off unless turned on).
+    #[serde(default, skip_serializing_if = "SteerCfg::is_default")]
+    pub ai_steer: SteerCfg,
     /// Truck telemetry (ETS2/ATS) and Minecraft server addresses; the
     /// widgets work with the defaults when this is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,6 +461,37 @@ pub enum Check {
     HomeAssistant { entity: String, is: String },
 }
 
+/// Working with AI sessions from the phone (see crate::steer).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SteerCfg {
+    #[serde(default)]
+    pub on: bool,
+    /// No notice when a long turn ends.
+    #[serde(default)]
+    pub quiet: bool,
+    /// Where phones may start a task.
+    #[serde(default)]
+    pub projects: Vec<SteerProject>,
+}
+
+impl SteerCfg {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct SteerProject {
+    pub id: String,
+    pub name: String,
+    pub dir: String,
+    /// "claude" or "opencode".
+    pub tool: String,
+    /// Claude Code profile ("claude", "claude-work"; empty: the usual one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+}
+
 /// A set of actions to switch on and off as one ("Focus", "Streaming",
 /// "Movie"). One is on at a time.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -537,6 +571,19 @@ pub enum Trigger {
     /// A meeting starts / ends (signals `meeting:started` / `meeting:ended`).
     MeetingStarted,
     MeetingEnded,
+    /// A calendar event is `before` minutes from its start, or from its end
+    /// (`ends`). `contains`: words in its title; `call`: only events with a
+    /// video call link.
+    Calendar {
+        #[serde(default)]
+        before: u32,
+        #[serde(default)]
+        ends: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        contains: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        call: bool,
+    },
     /// Joined / left a Discord voice channel (signals
     /// `discord:voice_joined` / `discord:voice_left`).
     DiscordVoice {

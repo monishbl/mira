@@ -14,6 +14,7 @@ import 'glance.dart';
 import 'phone_media.dart' show PhoneMediaTile;
 import 'controls.dart' show ControlsGroup;
 import 'away.dart' show AwayTile;
+import 'steer.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -290,28 +291,25 @@ class _PressTileState extends State<PressTile> {
     _pointer = e.pointer;
     _swiped = false;
     _at = _still = e.position;
-    // Toggles go out at once, before any local work (feedback, rebuild).
-    if (widget.toggle && !_local) {
-      _press();
-    } else if (!_local) {
-      _restSoon();
-    }
+    if (!_local) _restSoon();
     setState(() => _down = true);
     if (!widget.state.linkLost) Fb.click();
-    // Mute toggles: holding flips them only while held (push to talk /
-    // push to mute); a firm tick says the hold took.
-    _hold?.cancel();
-    if (widget.toggle) {
-      _hold = Timer(const Duration(milliseconds: 350), () {
-        if (mounted && _down) Fb.bump();
-      });
-    }
   }
 
   void _restSoon() {
     _fire?.cancel();
     _fire = Timer(_rest, () {
-      if (mounted && _down && !_swiped) _press();
+      if (!mounted || !_down || _swiped) return;
+      _press();
+      // Mute toggles: holding flips them only while held (push to talk /
+      // push to mute); a firm tick says the hold took (the PC counts from
+      // the press too).
+      _hold?.cancel();
+      if (widget.toggle) {
+        _hold = Timer(const Duration(milliseconds: 350), () {
+          if (mounted && _down) Fb.bump();
+        });
+      }
     });
   }
 
@@ -801,6 +799,18 @@ class AiSessionsTile extends StatelessWidget {
             icon: Icons.auto_awesome_rounded,
             title: 'AI sessions',
             trailing: ai == null ? null : '${_tok(ai['tokens_5h'] as num)} in 5h · ${_tok(ai['tokens_today'] as num)} today',
+            action: state.steerProjects.isEmpty
+                ? null
+                : Semantics(
+                    label: 'New task',
+                    button: true,
+                    child: GestureDetector(
+                      key: const ValueKey('new-task'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => showNewTask(context, state),
+                      child: const Padding(padding: EdgeInsets.only(left: 12), child: Icon(Icons.add_circle_rounded, size: 24, color: W.ink)),
+                    ),
+                  ),
           ),
           const SizedBox(height: 10),
           // An agent waits for an answer: tap to answer it.
@@ -1102,6 +1112,8 @@ class CardTile extends StatelessWidget {
 // ---- feeds (calendar, GitHub, play queue, streams) ---------------------------
 
 IconData feedIcon(String id) => switch (id.split(':').first) {
+  'inbox' => Icons.inbox_rounded,
+  'agents' => Icons.auto_awesome_rounded,
   'calendar' => Icons.event_rounded,
   'github' => Icons.merge_type_rounded,
   'queue' => Icons.queue_music_rounded,
@@ -1176,13 +1188,20 @@ class FeedTile extends StatelessWidget {
                             final item = items[i];
                             // Dev rows open their controls + log (no accidental stops).
                             final dev = isDevFeed(id) ? devSource(item) : null;
+                            final pic = '${item['image'] ?? ''}';
                             return _FeedRow(
                               item: item,
+                              // An add-on's camera.
+                              picture: pic.startsWith('addon:') ? state.cover(pic) : null,
+                              pictured: pic.startsWith('addon:'),
                               onTap: dev != null
                                   ? () => showDevSheet(context, state, feed: id, source: dev, title: item['title'] as String? ?? dev)
                                   : item['tap'] == null
                                       ? null
-                                      : () => state.feedTap(id, item['tap']),
+                                      : () {
+                                          final tap = '${item['tap']}';
+                                          if (!openRow(context, state, tap)) state.feedTap(id, tap);
+                                        },
                             );
                           },
                         ),
@@ -1194,15 +1213,52 @@ class FeedTile extends StatelessWidget {
   }
 }
 
+class _KeepLast extends StatefulWidget {
+  const _KeepLast({required this.image, required this.label});
+  final ImageProvider? image;
+  final String label;
+  @override
+  State<_KeepLast> createState() => _KeepLastState();
+}
+
+class _KeepLastState extends State<_KeepLast> {
+  ImageProvider? _last;
+
+  @override
+  Widget build(BuildContext context) {
+    _last = widget.image ?? _last;
+    final p = _last;
+    return p == null
+        ? const Center(child: Icon(Icons.videocam_rounded, color: kMuted))
+        : Image(image: p, fit: BoxFit.cover, gaplessPlayback: true, semanticLabel: widget.label, errorBuilder: (_, _, _) => const Center(child: Icon(Icons.videocam_off_rounded, color: kMuted)));
+  }
+}
+
 class _FeedRow extends StatelessWidget {
-  const _FeedRow({required this.item, this.onTap});
+  const _FeedRow({required this.item, this.onTap, this.picture, this.pictured = false});
   final Map item;
+  final ImageProvider? picture;
+  final bool pictured;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final sub = item['sub'] as String? ?? '';
     final trailing = item['trailing'] as String? ?? '';
+    if (pictured) {
+      final p = picture;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: ColoredBox(
+            color: rowFill,
+            // The last picture stays until the next one is there.
+            child: _KeepLast(image: p, label: item['title'] as String? ?? 'Camera'),
+          ),
+        ),
+      );
+    }
     return Material(
       color: rowFill,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

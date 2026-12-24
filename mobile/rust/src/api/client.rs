@@ -1297,7 +1297,7 @@ const INPUT_TTL: Duration = Duration::from_millis(1500);
 /// a key up) and settings (a volume, a mute, an edit) always go through.
 fn pointless_late(msg: &ClientMsg) -> bool {
     match msg {
-        ClientMsg::Press { .. } | ClientMsg::System { .. } | ClientMsg::FeedTap { .. } => true,
+        ClientMsg::Press { .. } | ClientMsg::System { .. } | ClientMsg::FeedTap { .. } | ClientMsg::AiSteer(_) => true,
         ClientMsg::Media(cmd) => !matches!(cmd, MediaCmd::Like(_)),
         ClientMsg::Input(i) => !matches!(i, InputMsg::Key { down: false, .. } | InputMsg::Button { down: false, .. }),
         _ => false,

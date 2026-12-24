@@ -70,6 +70,11 @@ fn watched(hub: &Hub) -> bool {
     hub.stats_watchers.load(Relaxed) > 0 || hub.stats_admin.load(Relaxed) + 10 > crate::unix_now()
 }
 
+/// `feed`'s widget is placed and someone watches.
+pub fn shown(hub: &Hub, feed: &str) -> bool {
+    watched(hub) && placed(&hub.config.borrow(), feed)
+}
+
 /// Sleeps until `feed`'s widget is placed and someone watches.
 async fn wait_for(hub: &Arc<Hub>, feed: &str) {
     let mut cfg = hub.config.subscribe();
@@ -77,7 +82,7 @@ async fn wait_for(hub: &Arc<Hub>, feed: &str) {
         let woken = hub.watch_wake.notify.notified();
         tokio::pin!(woken);
         woken.as_mut().enable(); // a wake between the check and the wait counts
-        if watched(hub) && placed(&hub.config.borrow(), feed) {
+        if shown(hub, feed) {
             return;
         }
         tokio::select! {

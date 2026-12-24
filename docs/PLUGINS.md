@@ -82,17 +82,25 @@ A list widget returns rows; `value` is its status line:
 Only `title` is needed per row. `accent` is `red`, `orange`, `green` or
 `blue`. With `action`, tapping the row runs that action with `args`.
 
+A row with `"image": "http://…"` shows that picture (a camera) instead of
+text. The PC fetches it, only from hosts your plugin may reach, without
+following redirects, up to 2 MB.
+
 ### `action`
 
 Input: `{"action": "open", "args": <any>, "settings": {…}}`
 Output (all optional):
 
 ```json
-{ "message": "Shown as a toast on the phone", "open": "https://… (opened on the PC)" }
+{ "message": "Shown as a toast on the phone", "open": "https://… (opened on the PC)",
+  "settings": { "key": "saved as your own setting" } }
 ```
 
-`open` only accepts `http(s)://` URLs. That and toasts are the only things a
-plugin can ask the host to do.
+`open` only accepts `http(s)://` URLs. `settings` saves values for settings
+your manifest declares, e.g. the key a device hands out when it is paired
+(see `plugins/hue`); a setting that decides which host you reach, like
+`address`, stays the user's to type. These three are the only things a plugin
+can ask the host to do.
 
 ## Example
 

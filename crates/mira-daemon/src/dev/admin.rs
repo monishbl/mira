@@ -77,7 +77,7 @@ struct AddProject {
     name: String,
 }
 
-fn expand(p: &str) -> std::path::PathBuf {
+pub fn expand(p: &str) -> std::path::PathBuf {
     let p = p.trim();
     match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),

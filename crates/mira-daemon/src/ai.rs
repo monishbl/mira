@@ -1291,6 +1291,11 @@ impl Ai {
     /// Everything about one session: activity, agents, worktrees, tasks.
     /// The lock is held only to copy state out: meta files and git run
     /// without it.
+    /// The folder session `id` works in.
+    pub fn cwd(&self, id: &str) -> Option<String> {
+        self.files.lock().unwrap().values().find(|f| !f.sub && f.session_id == id).map(|f| f.cwd.clone()).filter(|c| !c.is_empty())
+    }
+
     pub fn detail(&self, id: &str) -> Option<AiSessionDetail> {
         let t = now();
         let (path, mut d) = {

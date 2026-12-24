@@ -133,6 +133,8 @@ pub enum Window {
     Glance,
     /// [`STEP`] right away.
     Full,
+    /// [`WAIT`] from the start: nobody sees the asking session's own box.
+    Long,
 }
 
 /// What happens to an ask.
@@ -609,6 +611,7 @@ impl Asks {
         ask.ask.id = id.clone();
         let now = tokio::time::Instant::now();
         let (window, step_for, wait_for) = match hold {
+            Hold::Window(Window::Long) => (Window::Long, self.wait_for, self.wait_for),
             Hold::Window(w) => (w, self.step_for, self.wait_for),
             // Capped by `wait_for` at every step, so the phone's ring
             // always shows what is left of the cap.
@@ -616,7 +619,7 @@ impl Asks {
         };
         let first = match window {
             Window::Glance => self.glance_for,
-            Window::Full => step_for,
+            Window::Full | Window::Long => step_for,
         };
         let deadline = step_deadline(now, now, first, wait_for);
         // Phones count down from this (until - since).
@@ -640,7 +643,7 @@ impl Asks {
                 tx: Some(tx),
                 step,
                 started: now,
-                armed: window == Window::Full,
+                armed: window != Window::Glance,
                 deadline,
                 moved: Arc::new(Notify::new()),
                 end: None,
@@ -650,7 +653,8 @@ impl Asks {
                 tool_use_id: String::new(),
                 drive: String::new(),
                 in_terminal: false,
-                desk: None,
+                // The PC's question page shows one no other screen does.
+                desk: (window == Window::Long).then_some(Desk::AndPhones),
             },
         );
         self.publish();
@@ -1990,6 +1994,21 @@ mod tests {
         asks.accept_plan("s");
         assert!(asks.take_plan_accept("s"));
         assert!(!asks.take_plan_accept("s"), "only the next prompt");
+    }
+
+    /// A background session's ask: nobody sees its own box, so it waits for
+    /// a phone to come back, and past the usual step.
+    #[tokio::test]
+    async fn a_background_ask_waits_without_a_phone() {
+        let asks = Arc::new(Asks::with_times(Duration::from_millis(40), Duration::from_secs(5)));
+        let a = asks.clone();
+        let t = tokio::spawn(async move { a.wait(ask_of(&bash(), 1).unwrap(), json!({}), None, Window::Long).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!t.is_finished());
+        let id = asks.list.borrow().asks[0].ask.id.clone();
+        assert_eq!(asks.desk().len(), 1, "on the PC's question page too");
+        assert!(asks.answer(&id, AgentAnswer::Allow));
+        assert!(matches!(t.await.unwrap(), Waited::Answer(AgentAnswer::Allow)));
     }
 
     #[tokio::test]

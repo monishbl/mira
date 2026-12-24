@@ -16,10 +16,10 @@ phone, Home Assistant, OBS, Spotify, Codex, an MQTT broker, Windows or macOS**:
   never run.
 - Phase 3: all of it. .deb, .rpm and AUR files are built by
   `scripts/package-linux.sh`; nothing is published.
-- Phase 4: all of it except OBS stats and a calendar event trigger.
+- Phase 4: all of it.
 - Phase 5: modes, lock-screen music, Quick Settings tile, timers that ring
   in the background, cached deck, Wake-on-LAN, Home Assistant discovery,
-  Codex sessions, WLED and Jellyfin add-ons.
+  Codex sessions, WLED, Jellyfin, Hue and 3D printer add-ons.
 
 - AI questions on both devices for every AI app, not only Claude Code
   (ARCHITECTURE.md, "Questions from AI apps"). Run against the real Codex
@@ -27,17 +27,20 @@ phone, Home Assistant, OBS, Spotify, Codex, an MQTT broker, Windows or macOS**:
   2.1.358 with a scripted model and a simulated phone. Built from docs only:
   Claude desktop, Cursor, VS Code, Windsurf, LM Studio, and Codex inside
   VS Code.
+- AI work from the phone, "Needs you", calendar triggers, OBS stream health.
+  Sending, stopping and starting ran against the real Claude Code 2.1.358 and
+  OpenCode 1.19.6 with a scripted model and a simulated phone; typing into a
+  terminal ran through a stand-in tmux, not a real one. OBS, Hue and both
+  printer systems were only tried against stand-ins.
 
 Left out, and why:
 - Websites and phone apps (claude.ai, chatgpt.com, Gemini): they can't reach
   a program on the PC without a public server, which Mira doesn't have.
 - Allowing Gemini's and Copilot's permission prompts from the phone: their
   hooks run for every call, so an "allow" would skip the user's own rules.
-- Hue: covered through Home Assistant; an add-on can't yet do the bridge's
-  press-the-button pairing. Printers: not started.
+- Hue Bridge Pro: reportedly HTTPS only, with its own certificate, which
+  add-ons can't check. Printers have no cancel button, on purpose.
 - Per-device layouts: only worth it with several phones.
-- A swipe that starts on a toggle still flips it (toggles act on touch-down;
-  needs a "cancel press" message).
 - Flutter material_ui migration, visualizer levels as datagrams.
 
 ## Baseline

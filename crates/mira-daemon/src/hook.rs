@@ -30,6 +30,8 @@ pub enum Mode {
     /// `mirad agent <name>`: another coding agent's hook (see
     /// [`crate::agents`]). Prints only an answer the user gave.
     Agent(&'static str),
+    /// `mirad agent opencode --listen <folder>` (see [`crate::steer`]).
+    Listen(&'static str),
 }
 
 /// The `hook`, `statusline` and `mcp` subcommands, found without clap:
@@ -55,6 +57,8 @@ pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
                 it.next();
                 (hook, mode) = (true, Mode::Agent(name));
             }
+            // The folder is the last argument; kept for the life of the process.
+            "--listen" if matches!(mode, Mode::Agent("opencode")) => mode = Mode::Listen(it.next()?.clone().leak()),
             "mcp" if !hook => (hook, mode) = (true, Mode::Mcp),
             _ => return None,
         }
@@ -66,6 +70,9 @@ pub fn run(admin: SocketAddr, mode: Mode) {
     if mode == Mode::Mcp {
         return crate::mcp::run(admin);
     }
+    if let Mode::Listen(dir) = mode {
+        return crate::steer::listen_cli(admin, dir);
+    }
     let mut input = Vec::new();
     if std::io::stdin().read_to_end(&mut input).is_err() {
         return;
@@ -74,7 +81,7 @@ pub fn run(admin: SocketAddr, mode: Mode) {
         // Sent as is, like curl did: the daemon parses it.
         Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
         Mode::StatusLine => return crate::statusline::run(admin, &input),
-        Mode::Mcp => return,
+        Mode::Mcp | Mode::Listen(_) => return,
         Mode::Agent(name) => {
             let Ok(event) = serde_json::from_slice::<serde_json::Value>(&input) else { return };
             let body = serde_json::json!({ "event": event, "pid": mira_platform::focus::parent_pid() });

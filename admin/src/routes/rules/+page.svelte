@@ -39,6 +39,7 @@
 			obs_streaming: 'OBS stream starts/stops',
 			meeting_started: 'A meeting starts',
 			meeting_ended: 'A meeting ends',
+			calendar: 'A calendar event is about to start or end',
 			discord_voice: 'Discord voice joined/left'
 		}],
 		['Developer', {
@@ -70,6 +71,7 @@
 		obs_streaming: { type: 'obs_streaming', on: true },
 		meeting_started: { type: 'meeting_started' },
 		meeting_ended: { type: 'meeting_ended' },
+		calendar: { type: 'calendar', before: 2, ends: false, contains: '', call: false },
 		discord_voice: { type: 'discord_voice', joined: true },
 		mqtt: { type: 'mqtt', topic: '', payload: null },
 		task: { type: 'task', task: '', state: 'failed' },
@@ -269,6 +271,12 @@
 				</select>
 				<input type="number" min="1" max="100" value={(r.trigger.below ?? r.trigger.above ?? 20) as number}
 					oninput={(e) => { const v = Math.max(1, Math.min(100, Number((e.currentTarget as HTMLInputElement).value) || 0)); if (r.trigger.above != null) r.trigger.above = v; else r.trigger.below = v; dirty = true; }} /> %
+			{:else if r.trigger.type === 'calendar'}
+				<input class="secs" type="number" min="0" max="1440" value={(r.trigger.before ?? 0) as number}
+					oninput={(e) => { r.trigger.before = Math.max(0, Math.min(1440, Math.floor(Number((e.currentTarget as HTMLInputElement).value) || 0))); dirty = true; }} /> minutes before it
+				<select bind:value={r.trigger.ends}><option value={false}>starts</option><option value={true}>ends</option></select>
+				<input type="text" placeholder="title contains (optional)" bind:value={r.trigger.contains} />
+				<label class="inline"><input type="checkbox" bind:checked={r.trigger.call as boolean} /> only with a call link</label>
 			{:else if r.trigger.type === 'phone_charging'}
 				<select bind:value={r.trigger.on}><option value={true}>plugged in</option><option value={false}>unplugged</option></select>
 			{:else if r.trigger.type === 'discord_voice'}
@@ -314,6 +322,8 @@
 			</div>
 		{:else if ['meeting_started', 'meeting_ended', 'discord_voice', 'signal'].includes(r.trigger.type)}
 			<p class="muted small">Needs Meetings or Discord set up under Apps &amp; services.</p>
+		{:else if r.trigger.type === 'calendar'}
+			<p class="muted small">Uses the calendars under Apps &amp; services. All-day events don't count. In a message, {'{{payload}}'} is the event's title.</p>
 		{:else if r.trigger.type === 'app_launched' || r.trigger.type === 'app_closed'}
 			<p class="muted small">Type the app's name as your system knows it, e.g. firefox. Mira checks every 3 seconds.</p>
 		{:else if r.trigger.type === 'ci'}

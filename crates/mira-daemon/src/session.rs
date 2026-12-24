@@ -56,6 +56,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut notify_rx = hub.notify_tx.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut asks_rx = hub.asks.list.subscribe();
+    let mut steer_rx = hub.steer.info.subscribe();
+    steer_rx.borrow_and_update(); // sent after Hello
     let mut obs_rx = hub.obs.state.subscribe();
     let mut discord_rx = hub.discord.state.subscribe();
     let mut meeting_rx = hub.meeting.subscribe();
@@ -175,6 +177,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                                 // Open on the screen linked to the app in use right now.
                                 let info = focus_rx.borrow().clone();
                                 send(ServerMsg::Focus(info.clone())).await;
+                                let steering = hub.steer.info.borrow().clone();
+                                send(ServerMsg::AiSteering(steering)).await;
                                 if let Some(page) = info.and_then(|i| page_for(&hub, form_of(&form), &i)) {
                                     send(ServerMsg::ShowPage { page: page.clone() }).await;
                                     shown_for = Some(page);
@@ -316,6 +320,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send(ServerMsg::Forecast(f)).await;
                 }
                 send(ServerMsg::Weather(w)).await;
+            }
+            Ok(()) = steer_rx.changed() => {
+                let info = steer_rx.borrow_and_update().clone();
+                send(ServerMsg::AiSteering(info)).await;
             }
             Ok(()) = asks_rx.changed() => {
                 let asks = asks_rx.borrow_and_update().clone();
@@ -801,6 +809,10 @@ async fn handle<F, Fut>(
             tokio::spawn(async move { hub.feed_tap(&feed, &tap).await });
         }
         ClientMsg::AiDetail { session: id } => {
+            {
+                let (hub, id) = (hub.clone(), id.clone());
+                tokio::spawn(async move { hub.steer.look(&hub, &id).await });
+            }
             let ai = hub.ai.clone();
             if let Ok(Some(d)) = tokio::task::spawn_blocking(move || ai.detail(&id)).await {
                 send(ServerMsg::AiDetail(d)).await;
@@ -812,6 +824,18 @@ async fn handle<F, Fut>(
         ClientMsg::RegisterDevice { .. } => warn!("device registration refused (pair with the code instead)"),
         // Already paired: nothing to cancel.
         ClientMsg::PairCancel => {}
+        ClientMsg::AiSteer(m) => {
+            // Beside the session: starting Claude Code takes a moment.
+            let (hub, session) = (hub.clone(), media.session.clone());
+            tokio::spawn(async move {
+                let id = m.id.clone();
+                let (ok, text) = match hub.steer.run(&hub, m).await {
+                    Ok(t) => (true, t),
+                    Err(e) => (false, format!("{e:#}")),
+                };
+                let _ = session.send(encode(&ServerMsg::AiSteered { id, ok, text })).await;
+            });
+        }
         ClientMsg::Unpair => {
             if let Some(k) = peer.key() {
                 info!("the phone forgot this PC: removing it here too");

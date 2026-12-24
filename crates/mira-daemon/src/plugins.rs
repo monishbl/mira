@@ -100,6 +100,18 @@ pub struct ActionResult {
     /// Opened on the PC with the default handler (http/https only).
     #[serde(default)]
     pub open: Option<String>,
+    /// Its own settings to save, e.g. the key a device gave it when paired
+    /// (see [`savable`]).
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+}
+
+/// Which of `new` a plugin may save: settings it declared, except an address
+/// that decides which hosts it reaches (that stays the user's to type).
+pub fn savable(m: &Manifest, new: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    new.into_iter()
+        .filter(|(k, v)| v.len() <= 4096 && m.settings.iter().any(|s| s.key == *k) && !m.local_hosts.iter().any(|h| *h == format!("{{{k}}}")))
+        .collect()
 }
 
 /// What `widget` returns.
@@ -132,6 +144,10 @@ pub struct Row {
     pub action: Option<String>,
     #[serde(default)]
     pub args: serde_json::Value,
+    /// A picture to show in the row (a camera's snapshot): a link on one of
+    /// the hosts the plugin may reach. Mira fetches it when a phone shows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image: String,
 }
 
 /// The feed id a "list" widget shows as.
@@ -144,7 +160,7 @@ impl Card {
     pub fn feed(&self, plugin: &str, name: &str) -> mira_proto::Feed {
         mira_proto::Feed {
             title: if self.title.is_empty() { name.to_string() } else { self.title.clone() },
-            status: self.sub.clone(),
+            status: if self.sub.is_empty() { self.value.clone() } else { self.sub.clone() },
             items: self
                 .items
                 .iter()
@@ -155,16 +171,49 @@ impl Card {
                     trailing: r.trailing.clone(),
                     accent: r.accent.clone(),
                     tap: r.action.as_ref().filter(|a| !a.contains('/')).map(|a| format!("{plugin}/{a}/{}", r.args)),
-                    image: None,
+                    // A new name each time, so phones ask for a fresh one.
+                    image: (!r.image.is_empty()).then(|| format!("{IMAGE}{plugin}:{}:{}", crate::unix_now(), r.image)),
                 })
                 .collect(),
         }
     }
 }
 
+/// How a row's picture is named in its feed: `addon:<plugin>:<time>:<link>`.
+pub const IMAGE: &str = "addon:";
+const MAX_IMAGE: usize = 2 << 20;
+
+fn is_picture(b: &[u8]) -> bool {
+    b.starts_with(&[0xff, 0xd8, 0xff]) || b.starts_with(b"\x89PNG") || b.starts_with(b"GIF8") || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
+}
+
+/// Fetches a row's picture, only from hosts its plugin may reach itself.
+pub async fn image(host: &PluginHost, key: &str) -> Option<Vec<u8>> {
+    let mut it = key.strip_prefix(IMAGE)?.splitn(3, ':');
+    let (plugin, _, link) = (it.next()?, it.next()?, it.next()?);
+    let url = reqwest::Url::parse(link).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let name = url.host_str()?.to_string();
+    if !host.get(plugin)?.hosts.iter().any(|h| glob_match(h.as_bytes(), name.as_bytes())) {
+        return None;
+    }
+    // No redirects: one could lead to a host that isn't allowed.
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(5)).build().ok()?;
+    let mut res = http.get(url).send().await.ok().filter(|r| r.status().is_success())?;
+    let mut out = Vec::new();
+    while let Some(c) = res.chunk().await.ok()? {
+        if out.len() + c.len() > MAX_IMAGE {
+            return None;
+        }
+        out.extend_from_slice(&c);
+    }
+    is_picture(&out).then_some(out)
+}
+
 pub struct Loaded {
     pub manifest: Manifest,
     pub dir: PathBuf,
+    /// Hosts it may reach (globs, as given to Extism).
+    pub hosts: Vec<String>,
     #[cfg(feature = "plugins")]
     plugin: Mutex<extism::Plugin>,
 }
@@ -318,7 +367,7 @@ fn load_one(dir: &Path, allowed: &BTreeMap<String, Vec<String>>, settings: &BTre
         let mut hosts = public_hosts(&manifest.id, &manifest.hosts);
         hosts.extend(local_hosts(&wanted_hosts(&manifest, settings.get(&manifest.id)), allowed.get(&manifest.id).map_or(&[], Vec::as_slice)));
         let mut m = extism::Manifest::new([extism::Wasm::file(wasm)])
-            .with_allowed_hosts(hosts.into_iter())
+            .with_allowed_hosts(hosts.iter().cloned())
             .with_memory_max(1024) // 64 KiB pages -> 64 MiB
             .with_timeout(std::time::Duration::from_secs(10));
         // An HTTP answer is read into host memory before the plugin sees it.
@@ -328,6 +377,7 @@ fn load_one(dir: &Path, allowed: &BTreeMap<String, Vec<String>>, settings: &BTre
         Ok(Loaded {
             manifest,
             dir: dir.to_path_buf(),
+            hosts,
             plugin: Mutex::new(plugin),
         })
     }
@@ -627,5 +677,156 @@ mod tests {
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.starts_with("POST /Sessions/ab12/Playing/PlayPause") && last.contains("k3y"), "{last}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Loads one shipped add-on against a fake device; `answer`: method,
+    /// path and body to (status, body).
+    fn with_device(id: &str, answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> (PluginHost, BTreeMap<String, String>, PathBuf) {
+        use std::io::{Read, Write};
+        let wasm = PathBuf::from(std::env::var("MIRA_WASM_DIR").expect("MIRA_WASM_DIR"));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(100)));
+                let (mut req, mut buf) = (Vec::new(), [0u8; 4096]);
+                while let Ok(n @ 1..) = c.read(&mut buf) {
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let mut it = req.split(' ');
+                let (m, p) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
+                let (s, b) = answer(m, p, req.split_once("\r\n\r\n").map_or("", |x| x.1));
+                let _ = write!(c, "HTTP/1.1 {s} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("mira-plugin-{id}-{}", addr.rsplit(':').next().unwrap()));
+        std::fs::create_dir_all(dir.join(id)).unwrap();
+        std::fs::copy(wasm.join(format!("mira_plugin_{id}.wasm")), dir.join(id).join("plugin.wasm")).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(id).join("mira-plugin.json"), dir.join(id).join("mira-plugin.json")).unwrap();
+        let set = BTreeMap::from([("address".to_string(), addr), ("key".to_string(), String::new())]);
+        let host = PluginHost::load(&dir, &BTreeMap::from([(id.to_string(), vec!["127.0.0.1".to_string()])]), &BTreeMap::from([(id.to_string(), set.clone())]), watch::Sender::new(HashMap::new()));
+        (host, set, dir)
+    }
+
+    #[test]
+    #[ignore = "needs the built plugins"]
+    fn shipped_hue_pairs_and_switches_rooms() {
+        let pressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (p2, log) = (pressed.clone(), seen.clone());
+        let (h, mut set, dir) = with_device("hue", move |m, p, b| {
+            log.lock().unwrap().push(format!("{m} {p} {b}"));
+            (200, match (m, p) {
+                ("POST", "/api") if p2.load(std::sync::atomic::Ordering::Relaxed) => r#"[{"success":{"username":"k-1"}}]"#,
+                ("POST", "/api") => r#"[{"error":{"type":101,"address":"","description":"link button not pressed"}}]"#,
+                ("GET", "/api/k-1/groups") => r#"{"1":{"name":"Office","type":"Room","state":{"all_on":false,"any_on":true},"action":{"bri":127}},"2":{"name":"Bedroom","type":"Room","state":{"all_on":false,"any_on":false},"action":{"bri":1}},"3":{"name":"Sync","type":"Entertainment"}}"#,
+                ("GET", "/api/k-1/scenes") => r#"{"abc-1":{"name":"Relax","group":"1","type":"GroupScene"},"x":{"name":"Old"}}"#,
+                ("PUT", _) => r#"[{"success":{}}]"#,
+                _ => r#"[{"error":{"type":1,"description":"unauthorized user"}}]"#,
+            }.to_string())
+        });
+        let hue = h.get("hue").unwrap();
+        let w = hue.widget("rooms", &set).unwrap();
+        assert_eq!(w.items[0].action.as_deref(), Some("pair"));
+        let r = hue.action("pair", &serde_json::Value::Null, &set).unwrap();
+        assert!(r.message.unwrap().contains("Press the round button") && r.settings.is_empty());
+        pressed.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = hue.action("pair", &serde_json::Value::Null, &set).unwrap();
+        set.extend(savable(&hue.manifest, r.settings));
+        assert_eq!(set["key"], "k-1");
+        let w = hue.widget("rooms", &set).unwrap();
+        let rows: Vec<_> = w.items.iter().map(|r| (r.title.as_str(), r.trailing.as_str(), r.sub.as_str())).collect();
+        assert_eq!(rows, [("Bedroom", "off", ""), ("Office", "50%", "some lights on")]);
+        hue.action("room", &w.items[0].args, &set).unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), r#"PUT /api/k-1/groups/2/action {"on":true}"#);
+        let s = hue.widget("scenes", &set).unwrap();
+        assert_eq!((s.items.len(), s.items[0].sub.as_str()), (1, "Office"));
+        hue.action("scene", &s.items[0].args, &set).unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), r#"PUT /api/k-1/groups/1/action {"scene":"abc-1"}"#);
+        // An id can't lead elsewhere on the bridge.
+        let n = seen.lock().unwrap().len();
+        assert!(hue.action("room", &serde_json::json!({"id": "../config"}), &set).unwrap().message.is_some());
+        assert_eq!(seen.lock().unwrap().len(), n);
+        set.insert("key".into(), "gone".into());
+        assert_eq!(hue.widget("rooms", &set).unwrap().items[0].action.as_deref(), Some("pair"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs the built plugins"]
+    fn shipped_printer_reads_klipper_and_octoprint() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let (h, set, dir) = with_device("printer", move |m, p, b| {
+            if m == "POST" {
+                log.lock().unwrap().push(format!("{p} {b}"));
+            }
+            (200, match p {
+                "/server/info" => r#"{"result":{"klippy_state":"ready"}}"#,
+                "/server/webcams/list" => r#"{"result":{"webcams":[{"enabled":true,"snapshot_url":"/webcam/?action=snapshot"}]}}"#,
+                p if p.starts_with("/printer/objects") => r#"{"result":{"status":{"print_stats":{"state":"printing","filename":"boat.gcode","print_duration":1800.0},"virtual_sdcard":{"progress":0.25},"display_status":{"progress":0.25},"extruder":{"temperature":214.6,"target":215},"heater_bed":{"temperature":60,"target":60}}}}"#,
+                _ => r#"{"result":"ok"}"#,
+            }.to_string())
+        });
+        let p = h.get("printer").unwrap();
+        let w = p.widget("status", &set).unwrap();
+        assert_eq!(w.sub, "Printing");
+        assert_eq!(w.items[0].image, format!("http://{}/webcam/?action=snapshot", set["address"]));
+        assert_eq!((w.items[1].trailing.as_str(), w.items[1].sub.as_str()), ("25%", "1 h 30 min left"));
+        assert_eq!((w.items[2].title.as_str(), w.items[3].trailing.as_str()), ("Pause", "215 / 215 °C"));
+        p.action("pause", &serde_json::Value::Null, &set).unwrap();
+        assert!(seen.lock().unwrap()[0].starts_with("/printer/print/pause"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let log = seen.clone();
+        let (h, set, dir) = with_device("printer", move |m, p, b| {
+            if m == "POST" {
+                log.lock().unwrap().push(format!("{p} {b}"));
+                return (409, String::new());
+            }
+            match p {
+                "/api/job" => (200, r#"{"state":"Paused","job":{"file":{"name":"cup.gcode"}},"progress":{"completion":42.4,"printTimeLeft":60}}"#.into()),
+                p if p.starts_with("/api/printer") => (409, String::new()),
+                "/api/settings" => (200, r#"{"webcam":{"snapshotUrl":"http://127.0.0.1:8080/?action=snapshot"}}"#.into()),
+                _ => (404, String::new()),
+            }
+        });
+        let p = h.get("printer").unwrap();
+        assert_eq!(p.widget("progress", &set).unwrap().value, "42%");
+        let w = p.widget("status", &set).unwrap();
+        assert_eq!((w.items[0].title.as_str(), w.items[1].sub.as_str(), w.items[2].title.as_str()), ("Camera", "1 min left", "Resume"));
+        assert_eq!(p.action("resume", &serde_json::Value::Null, &set).unwrap().message.as_deref(), Some("Nothing is printing"));
+        assert_eq!(seen.lock().unwrap().last().unwrap(), r#"/api/job {"action":"resume","command":"pause"}"#);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A row's picture comes only from where its plugin may go, and only if
+    /// it is one.
+    #[tokio::test]
+    #[ignore = "needs the built plugins"]
+    async fn pictures_stay_inside_the_plugins_hosts() {
+        let (h, set, dir) = with_device("printer", |_, p, _| match p {
+            "/cam" => (200, "GIF89a...".into()),
+            _ => (200, "<html>".into()),
+        });
+        let a = &set["address"];
+        assert_eq!(image(&h, &format!("addon:printer:1:http://{a}/cam")).await.as_deref(), Some(&b"GIF89a..."[..]));
+        assert_eq!(image(&h, &format!("addon:printer:1:http://{a}/page")).await, None);
+        assert_eq!(image(&h, &format!("addon:printer:1:http://localhost:{}/cam", a.rsplit(':').next().unwrap())).await, None);
+        assert_eq!(image(&h, &format!("addon:nobody:1:http://{a}/cam")).await, None);
+        assert_eq!(image(&h, "addon:printer:1:file:///etc/passwd").await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_saves_only_its_own_settings() {
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "id": "x", "name": "X", "local_hosts": ["{address}"],
+            "settings": [{ "key": "address", "label": "" }, { "key": "key", "label": "", "secret": true }]
+        }))
+        .unwrap();
+        let new = |l: &[(&str, &str)]| l.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(savable(&m, new(&[("key", "k"), ("address", "10.0.0.1"), ("other", "x")])), new(&[("key", "k")]));
     }
 }

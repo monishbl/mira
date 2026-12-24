@@ -197,6 +197,53 @@ pub enum ClientMsg {
     /// The phone's user forgot this PC: the PC removes the phone too (it
     /// has to pair again with a code), then the session closes.
     Unpair,
+    /// Gives an AI session on the PC work, answered with
+    /// [`ServerMsg::AiSteered`]. The PC refuses it unless its user switched
+    /// this on.
+    AiSteer(AiSteer),
+}
+
+/// See [`ClientMsg::AiSteer`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiSteer {
+    /// New for each request: the PC does one id once.
+    pub id: String,
+    /// "send" (the next message), "stop", or "start" (a new session).
+    pub op: String,
+    /// The session (`send`, `stop`) or the [`AiProject`] (`start`).
+    pub target: String,
+    pub text: String,
+}
+
+/// What phones may do with AI sessions now.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiSteering {
+    /// Switched on in the PC's panel.
+    pub on: bool,
+    /// Where a task can start.
+    pub projects: Vec<AiProject>,
+    /// The sessions the PC can tell about: open OpenCode ones, and those
+    /// the phone asked about with [`ClientMsg::AiDetail`].
+    pub sessions: Vec<AiTarget>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiProject {
+    pub id: String,
+    pub name: String,
+    /// "claude" or "opencode".
+    pub tool: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AiTarget {
+    pub id: String,
+    pub tool: String,
+    pub title: String,
+    pub send: bool,
+    pub stop: bool,
+    /// Why not, in words for the user.
+    pub why: String,
 }
 
 /// File and text sharing, either way (phone -> PC in [`ClientMsg::File`],
@@ -693,6 +740,15 @@ pub enum ServerMsg {
     /// (Wake-on-LAN). Older phones ignore it.
     Wake {
         macs: Vec<String>,
+    },
+    /// What this phone may do with AI sessions (after the Hello, and when
+    /// it changes).
+    AiSteering(AiSteering),
+    /// How the [`ClientMsg::AiSteer`] with this id went.
+    AiSteered {
+        id: String,
+        ok: bool,
+        text: String,
     },
 }
 
@@ -1429,7 +1485,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair",
+                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair", "AiSteer",
             ]
         );
     }
@@ -1445,7 +1501,7 @@ mod wire_order {
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
-                "PairPending", "PairResult", "File", "Wake",
+                "PairPending", "PairResult", "File", "Wake", "AiSteering", "AiSteered",
             ]
         );
     }
