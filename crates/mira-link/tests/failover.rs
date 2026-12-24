@@ -62,17 +62,22 @@ async fn next_matching(ev: &mut Events, mut f: impl FnMut(&Event) -> bool) -> Ev
 /// Collects `n` messages, ignoring other events; asserts strict order.
 async fn collect(ev: &mut Events, n: u64) {
     let mut expect = 0u64;
+    let mut news = Vec::new();
     timeout(Duration::from_secs(10), async {
         while expect < n {
-            if let Some(Event::Message(b)) = ev.recv().await {
-                let got = u64::from_le_bytes(b[..8].try_into().unwrap());
-                assert_eq!(got, expect, "out of order / duplicate / gap");
-                expect += 1;
+            match ev.recv().await {
+                Some(Event::Message(b)) => {
+                    let got = u64::from_le_bytes(b[..8].try_into().unwrap());
+                    assert_eq!(got, expect, "out of order / duplicate / gap");
+                    expect += 1;
+                }
+                Some(e) => news.push((expect, e)),
+                None => panic!("the session ended after {expect}/{n} messages: {news:?}"),
             }
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("only received {expect}/{n} messages"));
+    .unwrap_or_else(|_| panic!("only received {expect}/{n} messages: {news:?}"));
 }
 
 fn msg(i: u64) -> Bytes {
@@ -365,4 +370,90 @@ async fn tether_preferred_over_lan_and_fails_over_silently() {
     });
     collect(&mut r.server_ev, 300).await;
     assert_eq!(r.client.stats().await.unwrap().active, Some(PathKind::Lan));
+}
+
+/// A tap made while the link silently dies must not happen when it comes
+/// back; what was sent normally around it still arrives, in order.
+#[tokio::test]
+async fn late_input_is_given_up_and_the_rest_arrives() {
+    let (mut r, lan) = rig(PathKind::Lan).await;
+    r.client.send(msg(0)).await.unwrap();
+    collect(&mut r.server_ev, 1).await;
+
+    lan.blackhole(true);
+    let ttl = Duration::from_millis(60);
+    r.client.send_expiring(Bytes::from_static(b"late tap"), ttl).await.unwrap();
+    r.client.send(msg(1)).await.unwrap();
+    next_matching(&mut r.client_ev, |e| *e == Event::ActivePath(None)).await;
+    // No path at all: not kept either.
+    r.client.send_expiring(Bytes::from_static(b"offline tap"), ttl).await.unwrap();
+    let _back = r.add_path(PathKind::Lan).await;
+    next_matching(&mut r.client_ev, |e| matches!(e, Event::ActivePath(Some(_)))).await;
+    r.client.send_expiring(Bytes::from_static(b"fresh tap"), Duration::from_secs(5)).await.unwrap();
+
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        if let Event::Message(b) = next_matching(&mut r.server_ev, |e| matches!(e, Event::Message(_))).await {
+            got.push(b);
+        }
+    }
+    assert_eq!(got, [msg(1), Bytes::from_static(b"fresh tap")]);
+}
+
+/// Moving to another path quickly keeps a fresh tap.
+#[tokio::test]
+async fn fresh_input_survives_a_failover() {
+    let (mut r, usb) = rig(PathKind::Usb).await;
+    let _lan = r.add_path(PathKind::Lan).await;
+    next_matching(&mut r.client_ev, |e| *e == Event::PathUp(PathKind::Lan)).await;
+    usb.blackhole(true);
+    r.client.send_expiring(Bytes::from_static(b"tap"), Duration::from_secs(5)).await.unwrap();
+    let ev = next_matching(&mut r.server_ev, |e| matches!(e, Event::Message(_))).await;
+    assert_eq!(ev, Event::Message(Bytes::from_static(b"tap")));
+}
+
+/// Steady incoming traffic must not keep putting the ack off.
+#[tokio::test]
+async fn acks_are_not_postponed_by_traffic() {
+    let (r, _cut) = rig(PathKind::Lan).await;
+    let phone = r.client.clone();
+    let media = tokio::spawn(async move {
+        loop {
+            phone.send_datagram(1, Bytes::from_static(b"sound"));
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    r.client.send(msg(0)).await.unwrap();
+    // Well before a ping (20 ms) could carry it by chance many times over.
+    let start = std::time::Instant::now();
+    while r.client.stats().await.unwrap().unacked_frames > 0 {
+        assert!(start.elapsed() < Duration::from_millis(200), "no ack");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    media.abort();
+}
+
+/// A pulled cable, at many points of a full-speed stream: the receiver has
+/// to keep acking and answering pings however fast messages come in, and
+/// repeat an ack that went down with the cable. Else the sender's window
+/// stays full, or it gives up on the path that works.
+#[tokio::test]
+async fn unplugging_under_full_load_never_stalls() {
+    for round in 0..40u64 {
+        let (mut r, usb) = rig(PathKind::Usb).await;
+        let _lan = r.add_path(PathKind::Lan).await;
+        next_matching(&mut r.server_ev, |e| *e == Event::PathUp(PathKind::Lan)).await;
+        let n = 3 * r.cfg.max_unacked_frames as u64;
+        let sender = r.server_sess.clone();
+        let tx = tokio::spawn(async move {
+            for i in 0..n {
+                sender.send(msg(i)).await.unwrap();
+                if i == round * 150 {
+                    usb.close();
+                }
+            }
+        });
+        collect(&mut r.client_ev, n).await;
+        tx.await.unwrap();
+    }
 }

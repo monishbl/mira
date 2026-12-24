@@ -107,9 +107,12 @@ pub(crate) enum Cmd {
 pub struct SessionHandle {
     id: SessionId,
     cmd: mpsc::Sender<Cmd>,
-    data: mpsc::Sender<Bytes>,
+    data: mpsc::Sender<Outgoing>,
     bulk: mpsc::Sender<Bytes>,
 }
+
+/// A reliable message and, for one that is pointless late, its deadline.
+type Outgoing = (Bytes, Option<Instant>);
 
 impl SessionHandle {
     pub fn id(&self) -> SessionId {
@@ -119,7 +122,19 @@ impl SessionHandle {
     /// Reliable send. Waits while too much data is unacked (back-pressure).
     pub async fn send(&self, payload: impl Into<Bytes>) -> Result<(), LinkError> {
         self.data
-            .send(payload.into())
+            .send((payload.into(), None))
+            .await
+            .map_err(|_| LinkError::Closed)
+    }
+
+    /// Reliable send of something that must not happen late (a button
+    /// press, a key): delivered in order like [`Self::send`], but not sent
+    /// at all while no path answers, and not repeated on another path once
+    /// it is older than `ttl`. The peer's application never hears of one
+    /// that was given up.
+    pub async fn send_expiring(&self, payload: impl Into<Bytes>, ttl: Duration) -> Result<(), LinkError> {
+        self.data
+            .send((payload.into(), Some(Instant::now() + ttl)))
             .await
             .map_err(|_| LinkError::Closed)
     }
@@ -216,7 +231,8 @@ pub(crate) fn spawn(
         rx_seq: 0,
         reorder: BTreeMap::new(),
         reorder_bytes: 0,
-        ack_dirty: false,
+        ack_due: None,
+        last_tick: Instant::now(),
         paths: HashMap::new(),
         next_path_id: 0,
         active: None,
@@ -245,6 +261,9 @@ pub(crate) fn spawn(
 }
 
 type PathId = u64;
+
+/// The timer's work is done at most this often.
+const MIN_SLEEP: Duration = Duration::from_millis(1);
 
 /// Why a path went down when its transport ended (vs. a heartbeat timeout).
 const CLOSED: &str = "transport closed";
@@ -275,7 +294,8 @@ struct Actor {
     token: Token,
 
     next_seq: u64,
-    unacked: VecDeque<(u64, Bytes)>,
+    /// (seq, payload, deadline): see [`SessionHandle::send_expiring`].
+    unacked: VecDeque<(u64, Bytes, Option<Instant>)>,
     /// When each unacked message was first sent (seq, time): the bulk lane
     /// waits while the oldest is too old (see `LinkConfig::bulk_max_delay`).
     sent_at: VecDeque<(u64, Instant)>,
@@ -287,7 +307,10 @@ struct Actor {
     /// Bytes held in `reorder` (capped: a peer can't make us buffer more
     /// than its own send window allows).
     reorder_bytes: usize,
-    ack_dirty: bool,
+    /// An ack is owed by then (unless a message carries it first).
+    ack_due: Option<Instant>,
+    /// When [`Actor::on_tick`] last ran.
+    last_tick: Instant,
 
     paths: HashMap<PathId, PathState>,
     next_path_id: PathId,
@@ -297,7 +320,7 @@ struct Actor {
     inbound_tx: mpsc::Sender<(PathId, Option<Frame>)>,
     inbound_rx: mpsc::Receiver<(PathId, Option<Frame>)>,
     cmd_rx: mpsc::Receiver<Cmd>,
-    data_rx: mpsc::Receiver<Bytes>,
+    data_rx: mpsc::Receiver<Outgoing>,
     data_open: bool,
     bulk_rx: mpsc::Receiver<Bytes>,
     bulk_open: bool,
@@ -318,13 +341,25 @@ impl Actor {
             }
             // Sleep until something is due (a ping, a deadline, an ack),
             // not on a fixed beat.
-            let wake = self.next_wake(Instant::now());
+            let mut now = Instant::now();
+            let mut due = self.next_due(now);
+            // Messages come before the timer below, so a flood of them would
+            // keep it from ever firing: no acks, no pings, and the peer
+            // gives up on a path that works. What's overdue is done here.
+            if now >= due && now - self.last_tick >= MIN_SLEEP {
+                self.on_tick();
+                if self.closed.is_some() {
+                    break;
+                }
+                now = Instant::now();
+                due = self.next_due(now);
+            }
+            let wake = due.max(now + MIN_SLEEP);
             let can_send = self.data_open
                 && self.unacked_bytes < self.cfg.max_unacked_bytes
                 && self.unacked.len() < self.cfg.max_unacked_frames;
             // Bulk only on a live path, with little in flight, and only
             // when no reliable message waits (`biased`: data comes first).
-            let now = Instant::now();
             let can_bulk = self.bulk_open
                 && self.active.is_some()
                 && self.unacked_bytes < self.cfg.max_bulk_unacked_bytes
@@ -338,11 +373,11 @@ impl Actor {
                 },
                 Some((pid, frame)) = self.inbound_rx.recv() => self.on_frame(pid, frame),
                 data = self.data_rx.recv(), if can_send => match data {
-                    Some(payload) => self.send_reliable(payload),
+                    Some((payload, expires)) => self.send_reliable(payload, expires),
                     None => self.data_open = false,
                 },
                 bulk = self.bulk_rx.recv(), if can_bulk => match bulk {
-                    Some(payload) => self.send_reliable(payload),
+                    Some(payload) => self.send_reliable(payload, None),
                     None => self.bulk_open = false,
                 },
                 _ = tokio::time::sleep_until(wake) => self.on_tick(),
@@ -395,8 +430,9 @@ impl Actor {
             } => self.attach(path, kind, mode, watch),
             Cmd::Datagram { stream, payload } => {
                 if let Some(p) = self.active.and_then(|a| self.paths.get(&a)) {
-                    // Leave headroom for reliable traffic.
-                    if p.tx.capacity() > self.cfg.path_queue / 2 {
+                    // A path that isn't draining: live media queued on it would
+                    // only arrive late (and hold up reliable traffic).
+                    if p.tx.max_capacity() - p.tx.capacity() < self.cfg.max_queued_datagrams {
                         let _ = p.tx.try_send(Frame::Datagram { stream, payload });
                     }
                 }
@@ -545,18 +581,27 @@ impl Actor {
         }
     }
 
+    /// Empty = input the sender gave up on (see `switch_to`).
+    fn deliver(&self, payload: Bytes) {
+        if !payload.is_empty() {
+            self.emit(Event::Message(payload));
+        }
+    }
+
     fn on_data(&mut self, seq: u64, payload: Bytes) {
-        self.ack_dirty = true;
+        // From the first unacked message on: later traffic must not keep
+        // pushing the ack back.
+        self.ack_due.get_or_insert_with(|| Instant::now() + self.cfg.tick);
         if seq <= self.rx_seq {
             return; // duplicate from a retransmit
         }
         if seq == self.rx_seq + 1 {
             self.rx_seq = seq;
-            self.emit(Event::Message(payload));
+            self.deliver(payload);
             while let Some(next) = self.reorder.remove(&(self.rx_seq + 1)) {
                 self.rx_seq += 1;
                 self.reorder_bytes -= next.len();
-                self.emit(Event::Message(next));
+                self.deliver(next);
             }
         } else if self.reorder.len() < self.cfg.max_unacked_frames * 2
             // An honest peer is never further ahead than its window: keep
@@ -579,7 +624,7 @@ impl Actor {
         while self.sent_at.front().is_some_and(|(seq, _)| *seq <= ack) {
             self.sent_at.pop_front();
         }
-        while let Some((seq, b)) = self.unacked.front() {
+        while let Some((seq, b, _)) = self.unacked.front() {
             if *seq > ack {
                 break;
             }
@@ -596,14 +641,24 @@ impl Actor {
             .is_some_and(|p| p.tx.try_send(frame).is_ok())
     }
 
-    fn send_reliable(&mut self, payload: Bytes) {
+    fn send_reliable(&mut self, payload: Bytes, expires: Option<Instant>) {
+        // Input goes out only on a path that still answers: otherwise it
+        // would sit in a dead connection and happen whenever that recovers.
+        if let Some(deadline) = expires {
+            let now = Instant::now();
+            let answering = self.active.and_then(|a| self.paths.get(&a)).is_some_and(|p| self.healthy(p, now));
+            if !answering || now >= deadline {
+                debug!(session = %self.id, "no answering path: input dropped");
+                return;
+            }
+        }
         let seq = self.next_seq;
         self.next_seq += 1;
         self.unacked_bytes += payload.len();
-        self.unacked.push_back((seq, payload.clone()));
+        self.unacked.push_back((seq, payload.clone(), expires));
         self.sent_at.push_back((seq, Instant::now()));
         if let Some(a) = self.active {
-            self.ack_dirty = false;
+            self.ack_due = None;
             if !self.send_frame(
                 a,
                 Frame::Data {
@@ -668,7 +723,7 @@ impl Actor {
     }
 
     /// When the next thing is due.
-    fn next_wake(&self, now: Instant) -> Instant {
+    fn next_due(&self, now: Instant) -> Instant {
         let mut t = now + Duration::from_secs(60);
         for p in self.paths.values() {
             if !p.up {
@@ -683,13 +738,15 @@ impl Actor {
                 t = t.min(p.up_since + self.cfg.upgrade_stable); // maybe switch to it
             }
         }
-        if self.ack_dirty {
-            t = t.min(now + self.cfg.tick);
+        if let Some(due) = self.ack_due
+            && self.active.is_some()
+        {
+            t = t.min(due);
         }
         if let Some(d) = self.linger_deadline {
             t = t.min(d);
         }
-        t.max(now + Duration::from_millis(1))
+        t
     }
 
     fn rank(p: &PathState) -> (PathKind, Duration) {
@@ -739,10 +796,26 @@ impl Actor {
             info!(session = %self.id, active = ?kind, unacked = self.unacked.len(), "active path changed");
             self.emit(Event::ActivePath(kind));
             let Some(pid) = target else { return };
+            // The last ack may have gone down with the old path, after the
+            // peer already repeated its messages here: say it again, or a
+            // peer with a full window (or a file transfer) waits forever.
+            if self.rx_seq > 0 {
+                self.ack_due = Some(Instant::now());
+            }
 
             // Resend everything the peer hasn't acked. It drops duplicates.
+            // Input that got too old keeps its place in the sequence but
+            // goes out empty, which the peer skips.
+            let now = Instant::now();
+            for (_, payload, expires) in self.unacked.iter_mut() {
+                if expires.is_some_and(|t| now >= t) {
+                    self.unacked_bytes -= payload.len();
+                    *payload = Bytes::new();
+                    *expires = None;
+                }
+            }
             let rx_seq = self.rx_seq;
-            let ok = self.unacked.iter().all(|(seq, payload)| {
+            let ok = self.unacked.iter().all(|(seq, payload, _)| {
                 self.send_frame(
                     pid,
                     Frame::Data {
@@ -769,6 +842,7 @@ impl Actor {
 
     fn on_tick(&mut self) {
         let now = Instant::now();
+        self.last_tick = now;
         let mut dead = Vec::new();
         // The active path went quiet: check the others right away (they're
         // only pinged now and then), so traffic can move without waiting.
@@ -801,11 +875,11 @@ impl Actor {
         }
         self.reselect();
 
-        if self.ack_dirty
+        if self.ack_due.is_some_and(|due| now >= due)
             && let Some(a) = self.active
             && self.send_frame(a, Frame::Ack { ack: self.rx_seq })
         {
-            self.ack_dirty = false;
+            self.ack_due = None;
         }
 
         if self.paths.is_empty()

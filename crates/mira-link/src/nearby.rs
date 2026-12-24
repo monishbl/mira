@@ -147,6 +147,11 @@ impl Iface {
         }
     }
 
+    /// The link's broadcast address.
+    pub fn broadcast(&self) -> Ipv4Addr {
+        Ipv4Addr::from(u32::from(self.addr) | !self.mask())
+    }
+
     /// Is `ip` on this interface's link (same subnet)?
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         let m = self.mask();

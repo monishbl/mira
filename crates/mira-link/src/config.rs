@@ -45,6 +45,9 @@ pub struct LinkConfig {
     /// Per-path outbound queue. A path that can't absorb this many frames
     /// counts as broken.
     pub path_queue: usize,
+    /// Datagrams are dropped while this many frames wait on the path: late
+    /// audio and video are worse than a gap.
+    pub max_queued_datagrams: usize,
 }
 
 impl Default for LinkConfig {
@@ -68,6 +71,7 @@ impl Default for LinkConfig {
             max_bulk_unacked_bytes: 1024 * 1024,
             bulk_max_delay: Duration::from_millis(60),
             path_queue: 8192,
+            max_queued_datagrams: 32,
         }
     }
 }

@@ -74,7 +74,11 @@ async fn relay(
                 }
             }
             frame = from.recv() => {
-                let Some(frame) = frame else { return };
+                let Some(frame) = frame else {
+                    // A dead radio doesn't carry the goodbye either.
+                    let _ = state.wait_for(|s| *s != CutState::Blackhole).await;
+                    return;
+                };
                 match *state.borrow() {
                     CutState::Open => {}
                     CutState::Blackhole => continue,
