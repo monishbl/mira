@@ -269,6 +269,18 @@ struct Pending {
     /// Claude Code's own box has it now, and the card only says so (see
     /// [`Asks::hand_to_terminal`]).
     in_terminal: bool,
+    /// The PC's own question page shows it (an app without a question box
+    /// of its own): it can be answered with no phone around.
+    desk: Option<Desk>,
+}
+
+/// Where an ask that the PC's question page shows is seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desk {
+    /// There and on phones.
+    AndPhones,
+    /// Only there ("AI questions go to: the PC").
+    Only,
 }
 
 /// What phones show: the waiting asks, oldest first, how recent ones
@@ -319,6 +331,8 @@ pub enum Live {
 }
 
 pub struct Asks {
+    /// When the PC's question page last looked (see [`Asks::desk`]).
+    desk_seen: Mutex<Option<Instant>>,
     pending: Mutex<HashMap<String, Pending>>,
     ended: Mutex<VecDeque<AgentEnd>>,
     /// Sessions whose plan was approved with "auto-accept edits" (see
@@ -495,6 +509,7 @@ fn answer_parts(questions: &[AgentQuestion], answers: &[(String, String)]) -> Ve
 impl Asks {
     pub fn with_times(step: Duration, wait: Duration) -> Self {
         Self {
+            desk_seen: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
             ended: Mutex::new(VecDeque::new()),
             plan_accept: Mutex::new(HashMap::new()),
@@ -635,10 +650,38 @@ impl Asks {
                 tool_use_id: String::new(),
                 drive: String::new(),
                 in_terminal: false,
+                desk: None,
             },
         );
         self.publish();
         (Ticket { asks: self, id }, rx)
+    }
+
+    /// A card for an app that can't show the question itself: Mira's own
+    /// page on the PC does (see [`Asks::desk`]), and phones too.
+    pub fn open_desk(&self, ask: AgentAskMore, input: Value, pid: Option<u32>, desk: Desk) -> (Ticket<'_>, oneshot::Receiver<AgentAnswer>) {
+        let (t, rx) = self.open_hold(ask, input, pid, Hold::Both);
+        if let Some(p) = self.pending.lock().unwrap().get_mut(&t.id) {
+            p.desk = Some(desk);
+        }
+        self.publish();
+        (t, rx)
+    }
+
+    /// Every waiting ask for the PC's question page, oldest first, with how
+    /// far it got; noting that the page is open (it asks every second).
+    pub fn desk(&self) -> Vec<(AgentAskMore, Option<AgentStep>, bool)> {
+        *self.desk_seen.lock().unwrap() = Some(Instant::now());
+        let m = self.pending.lock().unwrap();
+        let mut l: Vec<_> = m.values().map(|p| (p.ask.clone(), p.step.clone(), p.in_terminal)).collect();
+        l.sort_by_key(|(a, ..)| (a.ask.since, a.ask.id.len(), a.ask.id.clone()));
+        l
+    }
+
+    /// Is the PC's question page open right now?
+    pub fn desk_open(&self) -> bool {
+        // Browsers slow a tab in the background to one look a minute.
+        self.desk_seen.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(3))
     }
 
     /// A "both" card for a question whose box Claude Code shows in a
@@ -745,7 +788,8 @@ impl Asks {
             // still wakes this.
             let mut gone = std::pin::pin!(self.no_phone.notified());
             gone.as_mut().enable();
-            if !self.has_phone() {
+            let desk = self.pending.lock().unwrap().get(&ticket.id).is_some_and(|p| p.desk.is_some());
+            if !desk && !self.has_phone() {
                 return self.time_out(&ticket.id);
             }
             let Some((deadline, moved)) = self
@@ -1081,8 +1125,7 @@ impl Asks {
                 self.remove(
                     |_, p| {
                         p.ask.ask.session == session
-                            && p.ask.ask.tool == tool
-                            && if p.tool_use_id.is_empty() { p.input == *input } else { p.tool_use_id == id }
+                            && if p.tool_use_id.is_empty() { p.ask.ask.tool == tool && p.input == *input } else { p.tool_use_id == id }
                     },
                     Some(("terminal", result)),
                 );
@@ -1127,8 +1170,8 @@ impl Asks {
         let (mut asks, mut steps, mut in_terminal): (Vec<AgentAskMore>, Vec<AgentStep>, Vec<String>) = {
             let m = self.pending.lock().unwrap();
             (
-                m.values().map(|p| p.ask.clone()).collect(),
-                m.values().filter_map(|p| p.step.clone()).collect(),
+                m.values().filter(|p| p.desk != Some(Desk::Only)).map(|p| p.ask.clone()).collect(),
+                m.values().filter(|p| p.desk != Some(Desk::Only)).filter_map(|p| p.step.clone()).collect(),
                 m.iter().filter(|(_, p)| p.in_terminal).map(|(id, _)| id.clone()).collect(),
             )
         };

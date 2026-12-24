@@ -48,6 +48,10 @@ const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 const INSTRUCTIONS: &str = "Use AskUserQuestion to ask the user questions: Mira already shows them on the \
 user's phone. This server's `ask` tool is deprecated and only kept for older setups.";
 
+// Every other app: Mira's tool is the way to reach the user.
+const INSTRUCTIONS_ASK: &str = "Use this server's `ask` tool whenever you need the user to decide something, pick an option or \
+fill in a detail before you go on, unless you have a question tool of your own. It shows the question on the user's PC and phone \
+and returns their answer.";
 const CHAT_INSTEAD: &str = "Mira can't show this question: this client doesn't support MCP elicitation (forms) and \
 no phone is connected. Ask the user in chat instead.";
 
@@ -172,6 +176,19 @@ pub fn tool() -> Value {
     })
 }
 
+/// The same tool for every other app, where it's no second way to ask.
+pub fn tool_for_all() -> Value {
+    let mut t = tool();
+    t["title"] = json!("Ask the user");
+    t["description"] = json!(
+        "Ask the user 1-4 multiple-choice questions and wait for the answer. They see it on their PC and their phone and can also type \
+         their own answer. Use it when you need a decision, a preference or a missing detail; don't use it for things you can find out yourself."
+    );
+    // It changes nothing, so apps needn't ask before it may ask.
+    t["annotations"] = json!({ "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false });
+    t
+}
+
 /// The `elicitation/create` params for question `i` of `qs` (one form per
 /// question, as Claude Code's box shows one question per tab).
 pub fn form_of(qs: &[Q], i: usize) -> Value {
@@ -272,7 +289,37 @@ fn pairs(v: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The app that started this server, from its `clientInfo`: (id, name) as
+/// the card shows it. Claude Code is "claude".
+pub fn client_of(info: &Value) -> (String, String) {
+    let name = info["name"].as_str().unwrap_or_default();
+    let l = name.to_lowercase();
+    let known = [
+        ("claude-code", "claude"),
+        ("codex", "codex"),
+        ("claude-ai", "claude-desktop"),
+        ("claude", "claude-desktop"),
+        ("cursor", "cursor"),
+        ("visual studio code", "vscode"),
+        ("vscode", "vscode"),
+        ("windsurf", "windsurf"),
+        ("lmstudio", "lmstudio"),
+        ("lm studio", "lmstudio"),
+        ("gemini", "gemini"),
+        ("copilot", "copilot"),
+        ("opencode", "opencode"),
+    ];
+    if let Some((_, id)) = known.iter().find(|(k, _)| l.starts_with(k)) {
+        return (id.to_string(), crate::agents::label(id));
+    }
+    let shown: String = info["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or(name).trim().chars().take(24).collect();
+    let id: String = l.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(24).collect();
+    if shown.is_empty() { ("app".into(), "An app".into()) } else { (id, shown) }
+}
+
 struct Server<W: Write + Send> {
+    /// See [`client_of`].
+    client: Mutex<(String, String)>,
     out: Mutex<W>,
     caps: Mutex<Value>,
     /// Our open elicitations by request id (JSON text) → their ask.
@@ -309,12 +356,26 @@ impl<W: Write + Send> Server<W> {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
     }
 
+    fn claude_code(&self) -> bool {
+        self.client.lock().unwrap().0 == "claude"
+    }
+
     /// Spec 2025-11-25: `elicitation: {}` means form mode; with keys, it
     /// needs `form`.
     fn can_form(&self) -> bool {
         match &self.caps.lock().unwrap()["elicitation"] {
             Value::Object(o) => o.is_empty() || o.contains_key("form"),
             _ => false,
+        }
+    }
+
+    /// Tells the client that call is still waiting for the user (`p`: its
+    /// progress token and how often it was told).
+    fn progress(&self, p: &(Value, AtomicU64)) {
+        if !p.0.is_null() {
+            let n = p.1.fetch_add(1, Ordering::Relaxed) + 1;
+            self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                "params": { "progressToken": p.0, "progress": n, "message": "Waiting for the user's answer" } }));
         }
     }
 
@@ -366,6 +427,7 @@ impl<W: Write + Send> Server<W> {
         match method {
             "initialize" => {
                 *self.caps.lock().unwrap() = params["capabilities"].clone();
+                *self.client.lock().unwrap() = client_of(&params["clientInfo"]);
                 let asked = params["protocolVersion"].as_str().unwrap_or_default();
                 let version = PROTOCOLS.iter().find(|p| **p == asked).unwrap_or(&PROTOCOLS[0]);
                 self.respond(
@@ -374,12 +436,12 @@ impl<W: Write + Send> Server<W> {
                         "protocolVersion": version,
                         "capabilities": { "tools": { "listChanged": false } },
                         "serverInfo": { "name": "mira", "title": "Mira", "version": env!("CARGO_PKG_VERSION") },
-                        "instructions": INSTRUCTIONS,
+                        "instructions": if self.claude_code() { INSTRUCTIONS } else { INSTRUCTIONS_ASK },
                     }),
                 );
             }
             "ping" => self.respond(&id, json!({})),
-            "tools/list" => self.respond(&id, json!({ "tools": [tool()] })),
+            "tools/list" => self.respond(&id, json!({ "tools": [if self.claude_code() { tool() } else { tool_for_all() }] })),
             "tools/call" if params["name"] == "ask" => {
                 let qs = questions(&params["arguments"]);
                 if qs.is_empty() {
@@ -391,8 +453,9 @@ impl<W: Write + Send> Server<W> {
                 let me = self.clone();
                 let raw = params["arguments"]["questions"].clone();
                 let tool_use_id = params["_meta"]["claudecode/toolUseId"].as_str().unwrap_or_default().to_string();
+                let token = params["_meta"]["progressToken"].clone();
                 let t = std::thread::spawn(move || {
-                    let result = Flow::new(&me, &qs, tx).run(&raw, &tool_use_id, rx);
+                    let result = Flow::new(&me, &qs, tx, token).run(&raw, &tool_use_id, rx);
                     me.calls.lock().unwrap().remove(&key);
                     // Cancelled: per the spec, no response.
                     if let Some(r) = result {
@@ -420,6 +483,8 @@ impl<W: Write + Send> Server<W> {
 ///   what the phone didn't answer.
 struct Flow<'a, W: Write + Send> {
     srv: &'a Server<W>,
+    /// See [`Server::progress`].
+    progress: (Value, AtomicU64),
     qs: &'a [Q],
     tx: Sender<Ev>,
     /// The open form's id and question.
@@ -437,9 +502,10 @@ struct Flow<'a, W: Write + Send> {
 }
 
 impl<'a, W: Write + Send> Flow<'a, W> {
-    fn new(srv: &'a Server<W>, qs: &'a [Q], tx: Sender<Ev>) -> Self {
+    fn new(srv: &'a Server<W>, qs: &'a [Q], tx: Sender<Ev>, token: Value) -> Self {
         Self {
             srv,
+            progress: (token, AtomicU64::new(0)),
             qs,
             tx,
             form: None,
@@ -475,6 +541,8 @@ impl<'a, W: Write + Send> Flow<'a, W> {
         match (self.from_phone.is_empty(), self.from_term.is_empty()) {
             (false, false) => "answered on the phone and in the terminal",
             (true, false) => "answered in the terminal",
+            // The PC's question page or the phone.
+            _ if !self.srv.can_form() && !self.srv.claude_code() => "answered in Mira",
             _ => "answered on the phone",
         }
     }
@@ -535,6 +603,7 @@ impl<'a, W: Write + Send> Flow<'a, W> {
         let body = json!({
             "questions": raw, "cwd": ctx.cwd, "profile": ctx.profile, "pid": ctx.pid,
             "tool_use_id": tool_use_id, "form": can_form,
+            "agent": self.srv.client.lock().unwrap().0, "agent_name": self.srv.client.lock().unwrap().1,
         });
         let opened = self.srv.daemon.open(&body, self.tx.clone());
         // No daemon: the terminal alone, as with no phone.
@@ -561,7 +630,16 @@ impl<'a, W: Write + Send> Flow<'a, W> {
             }
         }
         // `self.tx` is held here, so this only ends with a decision.
-        while let Ok(ev) = rx.recv() {
+        loop {
+            let ev = match rx.recv_timeout(PROGRESS) {
+                Ok(ev) => ev,
+                // Some apps give a tool a minute unless it says it's alive.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    self.srv.progress(&self.progress);
+                    continue;
+                }
+                Err(_) => break,
+            };
             match ev {
                 Ev::Cancel => {
                     if let Some((id, _)) = self.form.take() {
@@ -623,7 +701,7 @@ impl<'a, W: Write + Send> Flow<'a, W> {
                             if let Some((id, _)) = self.form.take() {
                                 self.srv.withdraw(&id, "Skipped on the phone");
                             }
-                            return Some(text(e["text"].as_str().unwrap_or("The user skipped this question on their phone.")));
+                            return Some(text(e["text"].as_str().unwrap_or("The user skipped this question (in Mira).")));
                         }
                         "timeout" => {
                             self.from_phone = pairs(&e["answers"]);
@@ -660,6 +738,7 @@ pub fn serve<R: BufRead, W: Write + Send + 'static>(input: R, out: W, daemon: Bo
         .and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok())
         .map(Mutex::new);
     let srv = Arc::new(Server {
+        client: Mutex::new(("claude".into(), "Claude Code".into())),
         out: Mutex::new(out),
         caps: Mutex::new(Value::Null),
         forms: Mutex::new(HashMap::new()),
@@ -732,6 +811,8 @@ const OPEN_WAIT: Duration = Duration::from_secs(5);
 /// Silence on the stream longer than this means the daemon is gone (it
 /// sends a keep-alive line every [`KEEPALIVE`]).
 const STREAM_WAIT: Duration = Duration::from_secs(30);
+/// How often a waiting call says it's alive.
+const PROGRESS: Duration = Duration::from_secs(15);
 /// How often the daemon writes a blank line, so a dropped connection is
 /// noticed on both ends.
 pub const KEEPALIVE: Duration = Duration::from_secs(5);
@@ -890,21 +971,29 @@ pub fn stream(
     input: Value,
     pid: Option<u32>,
     profile: &str,
+    desk: Option<crate::asks::Desk>,
 ) -> tokio::sync::mpsc::Receiver<String> {
     use crate::asks::{Waited, mcp_hold};
     use mira_proto::AgentAnswer;
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(4);
     let first = move |id: &str, card: bool| format!("{}\n", json!({ "id": id, "route": route.as_str(), "card": card }));
-    let hold = mcp_hold(route).filter(|_| asks.has_phone());
+    let hold = match desk {
+        Some(_) => Some(crate::asks::Hold::Both),
+        None => mcp_hold(route).filter(|_| asks.has_phone()),
+    };
     let Some(hold) = hold else {
         if route == crate::asks::Route::Terminal && asks.has_phone() {
-            asks.notice(&ask, profile, "Claude is asking in the terminal");
+            let who = if ask.ask.agent == "claude" { "Claude".into() } else { crate::agents::label(&ask.ask.agent) };
+            asks.notice(&ask, profile, &format!("{who} is asking {}", if ask.ask.agent == "claude" { "in the terminal" } else { "on the PC" }));
         }
         let _ = tx.try_send(first("", false));
         return rx;
     };
     tokio::spawn(async move {
-        let (ticket, orx) = asks.open_hold(ask, input, pid, hold);
+        let (ticket, orx) = match desk {
+            Some(d) => asks.open_desk(ask, input, pid, d),
+            None => asks.open_hold(ask, input, pid, hold),
+        };
         if tx.send(first(&ticket.id, true)).await.is_err() {
             return;
         }
@@ -921,13 +1010,13 @@ pub fn stream(
                 () = tx.closed() => return,
             }
         };
-        let skipped = "The user skipped this question on their phone.";
+        let skipped = "The user skipped this question (in Mira).";
         let ev = match got {
             Waited::Answer(AgentAnswer::Answers(a)) => json!({ "event": "answer", "answers": a }),
             Waited::Answer(AgentAnswer::Deny) => json!({ "event": "skip", "text": skipped }),
             Waited::Answer(AgentAnswer::DenyWith(m)) => json!({
                 "event": "skip",
-                "text": format!("The user skipped this question on their phone and says: {}", m.trim()),
+                "text": format!("The user skipped this question (in Mira) and says: {}", m.trim()),
             }),
             Waited::Answer(AgentAnswer::OpenOnPc) => json!({ "event": "handoff" }),
             Waited::Answer(_) | Waited::Gone => json!({ "event": "gone" }),
@@ -996,6 +1085,10 @@ mod tests {
 
     impl Client {
         fn start(caps: Value, route: &str, card: bool) -> Client {
+            Client::start_as("claude-code", caps, route, card)
+        }
+
+        fn start_as(app: &str, caps: Value, route: &str, card: bool) -> Client {
             let (srv_in, to) = std::io::pipe().unwrap();
             let (from_srv, srv_out) = std::io::pipe().unwrap();
             let seen = Arc::new(Mutex::new(Seen::default()));
@@ -1013,7 +1106,7 @@ mod tests {
             });
             let mut c = Client { to, from, seen, server: Some(server) };
             c.send(json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-                "protocolVersion": "2025-11-25", "capabilities": caps, "clientInfo": { "name": "test", "version": "0" } } }));
+                "protocolVersion": "2025-11-25", "capabilities": caps, "clientInfo": { "name": app, "version": "0" } } }));
             let init = c.recv();
             assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
             c.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -1095,7 +1188,7 @@ mod tests {
         assert_eq!(c.recv()["result"], json!({}));
         // An older client gets its own protocol.
         let mut old = Client::start(json!({}), "both", true);
-        old.send(json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {} } }));
+        old.send(json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "claude-code" } } }));
         let r = old.recv();
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         // AskUserQuestion is Claude's tool; nothing points here any more.
@@ -1239,6 +1332,21 @@ mod tests {
     }
 
     #[test]
+    fn other_apps_get_the_tool_as_their_own() {
+        let mut c = Client::start_as("codex-mcp-client", json!({}), "both", true);
+        c.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+        let t = c.recv()["result"]["tools"][0].clone();
+        assert_eq!(t["title"], "Ask the user");
+        assert!(!t.to_string().contains("AskUserQuestion"), "that tool is Claude Code's: {t}");
+        c.call();
+        assert!(c.quiet());
+        c.phone(json!({ "event": "answer", "answers": [["Which theme should Mira use?", "Widget"]] }));
+        assert!(Client::result_text(&c.recv()).ends_with("(answered in Mira)"));
+        let id = |n: &str| client_of(&json!({ "name": n })).0;
+        assert_eq!([id("claude-code"), id("claude-ai"), id("Visual Studio Code"), id("My App!"), id("")], ["claude", "claude-desktop", "vscode", "my-app-", "app"]);
+    }
+
+    #[test]
     fn decline_ends_the_card() {
         let mut c = Client::start(form_caps(), "both", true);
         c.call();
@@ -1362,7 +1470,7 @@ mod tests {
                         let hook = json!({ "session_id": "s1", "cwd": v["cwd"], "hook_event_name": "PreToolUse",
                             "tool_name": "AskUserQuestion", "tool_input": { "questions": v["questions"] } });
                         let ask = crate::asks::ask_of(&hook, 1).unwrap();
-                        let rx = stream(asks, Route::Both, ask, v["questions"].clone(), None, "sol");
+                        let rx = stream(asks, Route::Both, ask, v["questions"].clone(), None, "sol", None);
                         let s = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|l| (Ok::<_, std::io::Error>(l), rx)) });
                         axum::body::Body::from_stream(s)
                     }

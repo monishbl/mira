@@ -12,11 +12,13 @@ mod autostart;
 mod battery;
 mod catalog;
 mod config;
+mod connect;
 mod desktop;
 mod discord;
 mod discovery;
 mod extras;
 mod files;
+mod forms;
 mod dev;
 mod devport;
 mod feeds;
@@ -121,7 +123,8 @@ enum Cmd {
     /// panel's Claude Code section.
     Mcp,
     /// Hook for another coding agent: tells the phone what its session is
-    /// doing (reads the event on stdin, prints nothing).
+    /// doing and brings its questions there (reads the event on stdin,
+    /// prints only an answer the user gave).
     Agent {
         #[arg(value_parser = agents::NAMES)]
         name: String,
@@ -174,6 +177,8 @@ enum Cmd {
 pub struct AppState {
     /// The device link's port.
     pub port: u16,
+    /// The admin panel's port (always on loopback).
+    pub admin_port: u16,
     pub server: Server,
     pub hub: Arc<Hub>,
     /// Security handshakes in progress on the device port (each costs a
@@ -410,6 +415,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         ..LinkConfig::default()
     });
     let state = Arc::new(AppState {
+        admin_port: args.admin.port(),
         port: args.port,
         server,
         hub: hub.clone(),

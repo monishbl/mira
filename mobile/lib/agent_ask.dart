@@ -102,7 +102,16 @@ String fitMiddle(String head, String body, double maxWidth, TextStyle style, {Te
 String agentName(Map a) => switch ('${a['agent'] ?? 'claude'}') {
   'codex' => 'Codex',
   'opencode' => 'OpenCode',
-  _ => 'Claude Code',
+  'gemini' => 'Gemini',
+  'copilot' => 'Copilot',
+  'claude' => 'Claude Code',
+  'claude-desktop' => 'Claude',
+  'cursor' => 'Cursor',
+  'vscode' => 'VS Code',
+  'windsurf' => 'Windsurf',
+  'lmstudio' => 'LM Studio',
+  // An app Mira doesn't know by name ("my-app").
+  final o => o.isEmpty ? 'Claude Code' : o[0].toUpperCase() + o.substring(1).replaceAll('-', ' '),
 };
 
 /// The card's first line: which agent, which Claude Code profile, which
@@ -181,6 +190,9 @@ class AgentGlyph extends StatelessWidget {
     final colors = switch (agent) {
       'codex' => const [Color(0xFF6AA9FF), Color(0xFF3C6FD1)],
       'opencode' => const [Color(0xFF9A9AA2), Color(0xFF55555C)],
+      'gemini' => const [Color(0xFF8E9BFF), Color(0xFF4C5BD4)],
+      'copilot' => const [Color(0xFFB08CFF), Color(0xFF6E47C9)],
+      != 'claude' && != 'claude-desktop' => const [Color(0xFF6FC3B2), Color(0xFF2F7F70)],
       _ => const [Color(0xFFE48B5C), Color(0xFFC0653D)],
     };
     return Container(
@@ -212,7 +224,7 @@ class _GlyphPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final path = Path();
-    if (agent == 'codex' || agent == 'opencode') {
+    if (agent != 'claude' && agent != 'claude-desktop') {
       path
         ..moveTo(4, 17)
         ..lineTo(10, 11)

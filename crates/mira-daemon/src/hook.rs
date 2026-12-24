@@ -28,7 +28,7 @@ pub enum Mode {
     /// one per Claude Code session, so it skips tokio and clap the same way.
     Mcp,
     /// `mirad agent <name>`: another coding agent's hook (see
-    /// [`crate::agents`]). Prints nothing.
+    /// [`crate::agents`]). Prints only an answer the user gave.
     Agent(&'static str),
 }
 
@@ -75,8 +75,22 @@ pub fn run(admin: SocketAddr, mode: Mode) {
         Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
         Mode::StatusLine => return crate::statusline::run(admin, &input),
         Mode::Mcp => return,
-        Mode::Agent("codex") => ("/api/agent-event/codex", input, OBSERVE_WAIT),
-        Mode::Agent(_) => ("/api/agent-event/opencode", input, OBSERVE_WAIT),
+        Mode::Agent(name) => {
+            let Ok(event) = serde_json::from_slice::<serde_json::Value>(&input) else { return };
+            let body = serde_json::json!({ "event": event, "pid": mira_platform::focus::parent_pid() });
+            // OpenCode's own box is open meanwhile, so nothing is held up.
+            let wait = if name == "opencode" { crate::asks::BOTH_CAP + Duration::from_secs(5) } else { ask_wait() };
+            let answer = request(admin, "POST", &format!("/api/agent-event/{name}"), &serde_json::to_vec(&body).unwrap_or_default(), wait);
+            // Anything that isn't a decision ("{}", an error, an older
+            // mirad's "ok") prints nothing: every agent takes that as "ask
+            // yourself".
+            if let Some(a) = answer.filter(|a| is_decision(a)) {
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(&a);
+                let _ = out.flush();
+            }
+            return;
+        }
         Mode::Ask => {
             let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&input) else {
                 return;
@@ -156,6 +170,12 @@ pub fn request(addr: SocketAddr, method: &str, path: &str, body: &[u8], wait: Du
             return None;
         }
     }
+}
+
+/// Is this one of the replies [`crate::agents::reply`] makes?
+fn is_decision(body: &[u8]) -> bool {
+    const KEYS: [&str; 6] = ["hookSpecificOutput", "decision", "permissionDecision", "answers", "reply", "reject"];
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| KEYS.iter().any(|k| v.get(k).is_some()))
 }
 
 /// Does this response carry the running mirad's proof for `nonce`?
@@ -366,5 +386,13 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(450));
         assert_eq!(request(addr, "POST", "/api/claude-ask", b"{}", Duration::from_secs(2)), None, "an impostor's answer");
         t.join().unwrap();
+    }
+
+    #[test]
+    fn only_decisions_are_printed() {
+        for no in ["", "{}", "null", "{\"ok\":true}", "{\"error\":\"x\"}", "<html>"] {
+            assert!(!is_decision(no.as_bytes()), "{no}");
+        }
+        assert!(is_decision(b"{\"reject\":true}") && is_decision(b"{\"decision\":\"deny\"}"));
     }
 }

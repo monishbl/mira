@@ -21,9 +21,18 @@ phone, Home Assistant, OBS, Spotify, Codex, an MQTT broker, Windows or macOS**:
   in the background, cached deck, Wake-on-LAN, Home Assistant discovery,
   Codex sessions, WLED and Jellyfin add-ons.
 
+- AI questions on both devices for every AI app, not only Claude Code
+  (ARCHITECTURE.md, "Questions from AI apps"). Run against the real Codex
+  0.178, OpenCode 1.19, Gemini CLI 0.74, Copilot CLI 1.0 and Claude Code
+  2.1.358 with a scripted model and a simulated phone. Built from docs only:
+  Claude desktop, Cursor, VS Code, Windsurf, LM Studio, and Codex inside
+  VS Code.
+
 Left out, and why:
-- OpenCode: `mirad agent opencode` takes events, but its plugin isn't
-  written (its event names couldn't be confirmed).
+- Websites and phone apps (claude.ai, chatgpt.com, Gemini): they can't reach
+  a program on the PC without a public server, which Mira doesn't have.
+- Allowing Gemini's and Copilot's permission prompts from the phone: their
+  hooks run for every call, so an "allow" would skip the user's own rules.
 - Hue: covered through Home Assistant; an add-on can't yet do the bridge's
   press-the-button pairing. Printers: not started.
 - Per-device layouts: only worth it with several phones.

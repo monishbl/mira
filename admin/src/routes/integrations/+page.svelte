@@ -338,9 +338,24 @@
 		}
 		setTimeout(loadFeeds, 600);
 	}
-	const codexToml = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Stop', 'SessionEnd']
-		.map((e) => `[[hooks.${e}]]\n[[hooks.${e}.hooks]]\ntype = "command"\ncommand = "mirad agent codex"\ntimeout = 5`)
-		.join('\n\n');
+	// The other AI apps on this PC (connect.rs): Connect adds Mira to the
+	// app's own settings, Disconnect takes exactly that out again.
+	type AiApp = { id: string; name: string; state: 'connected' | 'outdated' | 'not connected' | 'not found'; path: string; note: string };
+	let aiApps = $state<AiApp[]>([]);
+	let aiMsg = $state('');
+	let aiErr = $state('');
+	async function loadAiApps() {
+		aiApps = await fetch('/api/ai-apps').then((r) => (r.ok ? r.json() : [])).catch(() => []);
+	}
+	onMount(loadAiApps);
+	async function connectApp(a: AiApp, on: boolean) {
+		aiMsg = aiErr = '';
+		const r = await fetch(`/api/ai-apps/${a.id}`, { method: on ? 'POST' : 'DELETE' }).catch(() => null);
+		if (!r) aiErr = "Mira isn't answering.";
+		else if (!r.ok) aiErr = await r.text();
+		else aiMsg = on ? `${a.name} connected.` : `${a.name} disconnected. Your other settings in it are kept.`;
+		await loadAiApps();
+	}
 	const fstat = (id: string) => feedStatus?.feeds?.[id]?.status ?? '';
 	const lines = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
@@ -783,6 +798,44 @@
 	{/if}
 </section>
 <section class="card plugins">
+	<div class="row"><h2>Other AI apps</h2><span class="grow"></span><span class="badge" class:off={!aiApps.some((a) => a.state === 'connected')}>{aiApps.filter((a) => a.state === 'connected').length} connected</span></div>
+	<p class="muted">
+		Their questions show on the phone and on the PC. If the app has its own question box, Mira uses that; if not, it gets one from
+		Mira, and <a href="/ask">AI questions</a> opens here when it asks.
+	</p>
+	{#if aiErr}<p class="error" role="alert">{aiErr}</p>{/if}
+	{#if aiMsg}<p class="ok">{aiMsg}</p>{/if}
+	{#if aiApps.some((a) => a.state !== 'not found')}
+		<table class="hook-profiles">
+			<tbody>
+				{#each aiApps.filter((a) => a.state !== 'not found') as a (a.id)}
+					<tr>
+						<td><b>{a.name}</b><br /><span class="muted small">{a.note}</span><br /><code class="small">{a.path}</code></td>
+						<td><span class="badge" class:off={a.state !== 'connected'}>{a.state}</span></td>
+						<td>
+							<select aria-label={`Where questions from ${a.name} go`} title={routeLine(profileRoute(a.id) || routeOf())} value={profileRoute(a.id)} onchange={(e) => setRoute((e.currentTarget as HTMLSelectElement).value, a.id)}>
+								<option value="">Default ({routeNames[routeOf()]})</option>
+								{#each Object.entries(routeNames) as [k, v] (k)}<option value={k}>{v}</option>{/each}
+							</select>
+						</td>
+						<td class="actions">
+							{#if a.state !== 'connected'}<button onclick={() => connectApp(a, true)}>{a.state === 'outdated' ? 'Update' : 'Connect'}</button>{/if}
+							{#if a.state !== 'not connected'}<button onclick={() => connectApp(a, false)}>Disconnect</button>{/if}
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	{/if}
+	{#if aiApps.some((a) => a.state === 'not found')}
+		<p class="muted small">Not on this PC: {aiApps.filter((a) => a.state === 'not found').map((a) => a.name).join(', ')}.</p>
+	{/if}
+	<p class="muted small">
+		Any other app that takes MCP servers works too: add one with the command <code>mirad</code> and the argument <code>mcp</code>.
+		Websites and phone apps (claude.ai, chatgpt.com, Gemini) can't reach a program on your PC, so they can't use this.
+	</p>
+</section>
+<section class="card plugins">
 	<div class="row"><h2>GitHub</h2><span class="grow"></span><span class="badge" class:off={!ints.github}>{ints.github ? fstat('github') || 'on' : 'off'}</span></div>
 	<p class="muted">Pull requests waiting for your review and your own open ones, and a note on the phone when their checks finish. Uses your GitHub command-line login (<code>gh</code>), or paste a token. Pick repositories to watch under <a href="/dev">Developer tools</a>.</p>
 	<div class="row">
@@ -812,11 +865,6 @@
 		<input class="txt" bind:value={games.minecraft} placeholder="127.0.0.1:25565" />
 		<button class="primary" onclick={saveGames}>Save</button>
 	</div>
-</section>
-<section class="card plugins">
-	<div class="row"><h2>Codex</h2><span class="grow"></span><span class="badge" class:off={!fstat('agents') || fstat('agents') === 'no sessions'}>{fstat('agents') || 'off'}</span></div>
-	<p class="muted">Shows what your Codex sessions are doing on the phone (widget “Coding agents”), and tells you when one waits for an answer. Add this to <code>~/.codex/config.toml</code>, then run <code>/hooks</code> in Codex once and trust it. Your prompts and commands aren't kept.</p>
-	<pre class="snippet">{codexToml}</pre>
 </section>
 <h2 class="group" id="addons">Add-ons</h2>
 <section class="card plugins">

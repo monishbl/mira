@@ -38,6 +38,11 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/agent-event/{agent}", post(agent_event))
         .route("/api/plugins/{id}/hosts", axum::routing::put(plugin_hosts))
         .route("/api/claude-ask", post(claude_ask))
+        // The PC's question page (panel → Questions).
+        .route("/api/asks", get(desk_asks))
+        .route("/api/asks/{id}", post(desk_answer))
+        .route("/api/ai-apps", get(ai_apps))
+        .route("/api/ai-apps/{id}", post(ai_app_connect).delete(ai_app_disconnect))
         .route("/api/claude-mcp-ask", post(claude_mcp_ask))
         .route("/api/claude-mcp-ask/end", post(claude_mcp_end))
         .route("/api/claude-status", get(claude_status))
@@ -582,8 +587,8 @@ async fn agent_event(State(st): St, axum::extract::Path(agent): axum::extract::P
     if !crate::agents::NAMES.contains(&agent.as_str()) {
         return err(StatusCode::NOT_FOUND, "unknown agent");
     }
-    crate::agents::event(&st.hub, &agent, &v);
-    Json(json!({ "ok": true })).into_response()
+    let pid = v["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+    Json(crate::agents::event(&st.hub, &agent, &v["event"], pid).await).into_response()
 }
 
 async fn devices(State(st): St) -> Json<serde_json::Value> {
@@ -839,6 +844,9 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    if v["hook_event_name"] == "Elicitation" {
+        return Json(claude_form(&st, &v, pid).await);
+    }
     let asks = st.hub.asks.clone();
     // The plan prompt after "Approve · auto-accept edits" on the phone.
     if asks.take_plan_accept(v["session_id"].as_str().unwrap_or_default())
@@ -894,6 +902,105 @@ async fn claude_ask(State(st): St, Json(mut v): Json<serde_json::Value>) -> Json
     Json(crate::asks::decide(&asks, &v, ask, delivery, drv, pid, &profile).await)
 }
 
+/// A form one of Claude Code's MCP servers shows (its Elicitation hook):
+/// on the phone for its glance, else Claude Code's own dialog.
+async fn claude_form(st: &AppState, v: &serde_json::Value, pid: Option<u32>) -> serde_json::Value {
+    use crate::agents::Outcome;
+    let none = json!({});
+    let asks = &st.hub.asks;
+    let server = v["mcp_server_name"].as_str().unwrap_or("An MCP server");
+    let (message, schema) = (v["message"].as_str().unwrap_or_default(), &v["requested_schema"]);
+    // A sign-in page (url mode) belongs on the PC; Mira's own forms are on
+    // the phone already.
+    if v["mode"] == "url" || server == "mira" {
+        return none;
+    }
+    let Some(input) = crate::forms::questions(message, schema) else { return none };
+    let n = json!({ "session_id": v["session_id"], "cwd": v["cwd"], "transcript_path": v["transcript_path"],
+        "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": input, "form": true });
+    let Some(mut ask) = crate::asks::ask_of(&n, crate::unix_now()) else { return none };
+    ask.ask.title = format!("{server} (used by Claude) needs an answer").chars().take(120).collect();
+    asks.note_profile(v);
+    let profile = asks.profile(&ask.ask.session);
+    let delivery = crate::asks::delivery(st.hub.config.borrow().integrations.ai_questions.route_for(&profile), "question");
+    if delivery == crate::asks::Delivery::Terminal {
+        asks.notice(&ask, &profile, "Claude is asking in the terminal");
+        return none;
+    }
+    if !asks.has_phone() {
+        return none;
+    }
+    let out = |action: &str, content: serde_json::Value| {
+        let mut o = json!({ "hookEventName": "Elicitation", "action": action });
+        if !content.is_null() {
+            o["content"] = content;
+        }
+        json!({ "hookSpecificOutput": o })
+    };
+    match crate::agents::decide(asks, &n, ask, delivery, false, pid).await {
+        // Partly answered, or not what the form takes: its own dialog.
+        Outcome::Answers { answers, .. } => crate::forms::content(message, schema, &answers).map_or(none, |c| out("accept", c)),
+        Outcome::Skip(_) => out("decline", serde_json::Value::Null),
+        _ => none,
+    }
+}
+
+/// The asks waiting now, for the PC's question page.
+async fn desk_asks(State(st): St) -> Json<serde_json::Value> {
+    let l: Vec<_> = st
+        .hub
+        .asks
+        .desk()
+        .into_iter()
+        .map(|(a, step, in_terminal)| json!({ "ask": a, "step": step, "in_terminal": in_terminal, "who": crate::agents::label(&a.ask.agent) }))
+        .collect();
+    Json(json!({ "asks": l, "now": crate::unix_now() }))
+}
+
+#[derive(serde::Deserialize)]
+struct DeskAnswer {
+    /// None: someone started on it (it stays up, see [`crate::asks::Asks::seen`]).
+    #[serde(default)]
+    answer: Option<mira_proto::AgentAnswer>,
+}
+
+async fn desk_answer(State(st): St, axum::extract::Path(id): axum::extract::Path<String>, Json(b): Json<DeskAnswer>) -> Response {
+    match b.answer {
+        None => st.hub.asks.seen(&id),
+        Some(a) => {
+            if !st.hub.asks.answer(&id, a) {
+                return err(StatusCode::GONE, "That question was already answered or is no longer waiting.");
+            }
+        }
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+fn own_exe() -> String {
+    std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "mirad".into())
+}
+
+/// AI apps on this PC and whether they use Mira (see connect.rs).
+async fn ai_apps() -> Json<serde_json::Value> {
+    Json(crate::connect::Dirs::here().map_or(json!([]), |d| crate::connect::list(&d, &own_exe())))
+}
+
+fn ai_app_set(id: &str, exe: Option<&str>) -> Response {
+    let Some(d) = crate::connect::Dirs::here() else { return err(StatusCode::BAD_REQUEST, "no home directory") };
+    match crate::connect::set(&d, id, exe) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn ai_app_connect(axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    ai_app_set(&id, Some(&own_exe()))
+}
+
+async fn ai_app_disconnect(axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    ai_app_set(&id, None)
+}
+
 /// What `mirad mcp` sends to open an ask (see [`crate::mcp`]).
 #[derive(serde::Deserialize)]
 struct McpAskReq {
@@ -912,6 +1019,19 @@ struct McpAskReq {
     /// [`crate::asks::Asks::mcp_session`]).
     #[serde(default)]
     tool_use_id: String,
+    /// The app can show the question itself (as a form). If not, Mira's
+    /// page on the PC does. (Older `mirad mcp` don't say: Claude Code can.)
+    #[serde(default = "yes")]
+    form: bool,
+    /// Which app asks (see [`crate::mcp::client_of`]); none: Claude Code.
+    #[serde(default)]
+    agent: String,
+    #[serde(default)]
+    agent_name: String,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The MCP tool's ask: the same card as the hook's AskUserQuestion, its
@@ -928,12 +1048,33 @@ async fn claude_mcp_ask(State(st): St, Json(r): Json<McpAskReq>) -> Response {
     let Some(mut ask) = crate::asks::ask_of(&v, crate::unix_now()) else {
         return err(StatusCode::BAD_REQUEST, "no questions");
     };
-    let profile = [r.profile.clone(), crate::asks::profile_of(&transcript), asks.profile(&session)]
-        .into_iter()
-        .find(|p| !p.is_empty())
-        .unwrap_or_else(|| "default".into());
-    asks.set_profile(&session, &profile);
-    let route = st.hub.config.borrow().integrations.ai_questions.route_for(&profile);
+    let other = !r.agent.is_empty() && r.agent != "claude";
+    let profile = if other {
+        ask.ask.agent = r.agent.clone();
+        let k = ask.ask.questions.len();
+        ask.ask.title = if k == 1 { format!("{} has a question", r.agent_name) } else { format!("{} has {k} questions", r.agent_name) };
+        // Desktop apps start this from the home folder or "/": no project.
+        if !matches!(r.agent.as_str(), "codex" | "cursor" | "vscode" | "windsurf") {
+            ask.ask.project = String::new();
+        }
+        String::new()
+    } else {
+        let p = [r.profile.clone(), crate::asks::profile_of(&transcript), asks.profile(&session)]
+            .into_iter()
+            .find(|p| !p.is_empty())
+            .unwrap_or_else(|| "default".into());
+        asks.set_profile(&session, &p);
+        p
+    };
+    let route = st.hub.config.borrow().integrations.ai_questions.route_for(if other { &r.agent } else { &profile });
+    let desk = (!r.form && other).then(|| {
+        if route == crate::asks::Route::Terminal { crate::asks::Desk::Only } else { crate::asks::Desk::AndPhones }
+    });
+    if desk.is_some() && !asks.desk_open() {
+        // The app has no question box, so Mira's opens, as its box would.
+        let url = format!("http://127.0.0.1:{}/login?c={}&to=/ask", st.admin_port, crate::auth::login_code());
+        tokio::task::spawn_blocking(move || open::that_detached(url));
+    }
     if !session.is_empty() {
         ask.session_title = st
             .hub
@@ -948,7 +1089,7 @@ async fn claude_mcp_ask(State(st): St, Json(r): Json<McpAskReq>) -> Response {
         // The AI widget shows the session as waiting, as for the hook.
         st.hub.ai.hook(&json!({ "session_id": session, "hook_event_name": "Notification", "message": ask.ask.title }));
     }
-    let rx = crate::mcp::stream(asks, route, ask, input, r.pid, &profile);
+    let rx = crate::mcp::stream(asks, route, ask, input, r.pid, &profile, desk);
     let lines = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|l| (Ok::<_, std::io::Error>(l), rx)) });
     ([(header::CONTENT_TYPE, "application/x-ndjson")], axum::body::Body::from_stream(lines)).into_response()
 }
@@ -1172,7 +1313,7 @@ fn hooks_outdated(v: &serde_json::Value) -> bool {
 /// part: Update fixes it) or "not installed".
 fn hooks_state(v: Option<&serde_json::Value>, ask: &str) -> &'static str {
     let Some(v) = v else { return "not installed" };
-    let any = HOOK_EVENTS.iter().chain(&["PermissionRequest"]).any(|ev| has_handler(v, ev, |_| true));
+    let any = HOOK_EVENTS.iter().chain(&["PermissionRequest", "Elicitation"]).any(|ev| has_handler(v, ev, |_| true));
     if !any {
         return "not installed";
     }
@@ -1180,7 +1321,7 @@ fn hooks_state(v: Option<&serde_json::Value>, ask: &str) -> &'static str {
     let all_current = v["hooks"].as_object().into_iter().flatten().all(|(ev, _)| !has_handler(v, ev, |c| !current(c)));
     // An install from before 1.13.1: the decide hooks' short timeout and no
     // status line (where the user has none of their own). Update fixes both.
-    let decide_current = ["PermissionRequest", "PreToolUse"].iter().all(|ev| {
+    let decide_current = ["PermissionRequest", "PreToolUse", "Elicitation"].iter().all(|ev| {
         v["hooks"][ev].as_array().into_iter().flatten().flat_map(|g| g["hooks"].as_array().into_iter().flatten()).all(|h| {
             !(is_mira(h) && h["command"].as_str().is_some_and(|c| c.ends_with("\" hook")))
                 || (h["timeout"] == crate::asks::HOOK_TIMEOUT && h["statusMessage"] == crate::asks::HOOK_STATUS)
@@ -1191,7 +1332,9 @@ fn hooks_state(v: Option<&serde_json::Value>, ask: &str) -> &'static str {
         "mira" => v["statusLine"]["command"].as_str() == Some(statusline_cmd(ask).as_str()),
         _ => false,
     };
-    if hooks_installed(v) && !hooks_outdated(v) && all_current && decide_current && line_current {
+    // MCP servers' forms on the phone (added after 1.27).
+    let forms = has_handler(v, "Elicitation", |c| c.ends_with("\" hook"));
+    if hooks_installed(v) && forms && !hooks_outdated(v) && all_current && decide_current && line_current {
         "installed"
     } else {
         "outdated"
@@ -1594,6 +1737,7 @@ fn add_hooks(v: &mut serde_json::Value, ask: &str) {
     }
     add("PermissionRequest", decide(""));
     add("PreToolUse", decide("AskUserQuestion|ExitPlanMode"));
+    add("Elicitation", decide(""));
 }
 
 #[cfg(test)]

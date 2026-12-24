@@ -344,6 +344,33 @@ pending questions and permission prompts, tokens and cost, and plan usage
 left with its reset time. Sources: local session files and hooks for each
 tool, plus quota endpoints where the tool exposes them.
 
+### Questions from AI apps (`asks.rs`, `agents.rs`, `forms.rs`, `mcp.rs`, `connect.rs`)
+
+Every question is one card in `asks.rs`, on phones and on the panel's **AI
+questions** page (`/ask`). The first answer counts; the other side closes.
+
+| App | Its question tool | On the PC and phone | Permission prompts |
+|---|---|---|---|
+| Claude Code | AskUserQuestion; MCP forms (`Elicitation` hook) | card first, then the terminal; both at once in kitty, tmux, WezTerm (not forms) | phone |
+| OpenCode | `question` | both at once | phone |
+| Codex | `request_user_input` (Plan mode), else Mira's `ask` | card for 10 s, then its own box; `ask` shows on both at once | phone |
+| Gemini CLI, Copilot CLI | `ask_user` | card for 10 s, then its own box | notice only |
+| Claude desktop, Cursor, VS Code, Windsurf, LM Studio, other MCP apps | none Mira can use: Mira's `ask` | the app's form if it has forms, else `/ask` opens; the phone at the same time | no |
+
+- `mirad agent <name>` is the hook. `agents::normal` puts each event in
+  Claude Code's words, `agents::reply` puts the answer in the agent's. No
+  answer, no daemon or no phone prints nothing, and the agent asks by itself.
+- Codex, Gemini and Copilot hooks can't fill in an answer, so it is sent as
+  the reason the tool didn't run. The model reads it; their terminal shows
+  the call as blocked.
+- Gemini's and Copilot's permission hooks run for every call. An "allow" from
+  there would skip the user's own rules, so Mira only sends a notice.
+- Codex questions marked secret, and sign-in pages (`url` forms), never leave
+  the PC.
+- `connect.rs` writes an app's settings only when the user presses Connect,
+  after a `.mira-backup` copy, and Disconnect removes only Mira's part. A file
+  that isn't plain JSON is left alone.
+
 ### Dev tools (`crates/mira-daemon/src/dev/`)
 
 Set up on the admin panel's **Dev** page; phones get list feeds
