@@ -33,6 +33,33 @@ Admin panel → Integrations → **Reload plugins** picks up new or changed ones
 Widgets and actions show up in the control gallery (phone and admin panel).
 Widgets refresh only while placed on a screen.
 
+### Keys and passwords
+
+A setting with `"secret": true` is typed into a password field. The admin
+panel never gets it back (only whether one is saved); your plugin gets it in
+`settings` like any other.
+
+### This PC and the home network
+
+`hosts` is for the internet. For something on this PC or the home network
+(Jellyfin, Pi-hole, a printer), list exact names or addresses:
+
+```json
+"local_hosts": ["localhost", "192.168.1.20", "nas.local"]
+```
+
+`"{address}"` stands for whatever the user typed in your setting `address`
+(only its host is used), for devices that are somewhere else in every home.
+
+They stay blocked until the user allows each one in the admin panel. An
+allowed host is allowed on every port, so ask only for what you need, and
+expect calls to fail until then.
+
+### List widgets
+
+`{"id": "queue", "name": "Queue", "w": 4, "h": 3, "kind": "list"}` shows rows
+instead of a card.
+
 ## Exports
 
 Both take a JSON string and return a JSON string.
@@ -41,6 +68,19 @@ Both take a JSON string and return a JSON string.
 
 Input: `{"widget": "stats", "settings": {"repo": "…"}}`
 Output: `{"title": "…", "value": "★ 1.2k", "sub": "…"}`
+
+A list widget returns rows; `value` is its status line:
+
+```json
+{
+  "title": "Queue", "value": "2 waiting",
+  "items": [{ "title": "Build", "sub": "main", "trailing": "3m", "accent": "green",
+              "action": "open", "args": { "id": 7 } }]
+}
+```
+
+Only `title` is needed per row. `accent` is `red`, `orange`, `green` or
+`blue`. With `action`, tapping the row runs that action with `args`.
 
 ### `action`
 

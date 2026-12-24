@@ -1,0 +1,17 @@
+{
+  "id": "wled",
+  "name": "WLED",
+  "version": "0.1.0",
+  "description": "A WLED light strip: on / off, brightness and presets.",
+  "local_hosts": ["{address}"],
+  "settings": [{ "key": "address", "label": "Address of the strip, e.g. 192.168.1.40", "default": "" }],
+  "widgets": [
+    { "id": "light", "name": "WLED", "w": 2, "h": 1, "refresh_s": 15 },
+    { "id": "presets", "name": "WLED presets", "w": 4, "h": 3, "refresh_s": 60, "kind": "list" }
+  ],
+  "actions": [
+    { "id": "toggle", "name": "WLED on / off", "icon": "light" },
+    { "id": "brighter", "name": "WLED brighter", "icon": "brightness" },
+    { "id": "dimmer", "name": "WLED dimmer", "icon": "bedtime" }
+  ]
+}
