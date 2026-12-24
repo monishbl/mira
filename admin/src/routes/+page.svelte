@@ -25,7 +25,7 @@
 		v == null ? '–' : `${Math.floor(v / 60000)}:${String(Math.floor(v / 1000) % 60).padStart(2, '0')}`;
 
 	// Updates
-	type Upd = { version: string; platform: string; url: string | null; default_url: string; auto: boolean; available: { version: string; notes: string } | null };
+	type Upd = { version: string; platform: string; url: string | null; default_url: string; auto: boolean; available: { version: string; notes: string } | null; managed: string | null };
 	let upd = $state<Upd | null>(null);
 	let updUrl = $state('');
 	let updMsg = $state('');
@@ -39,6 +39,25 @@
 		const r = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
 		updMsg = r.error ?? (r.results ? r.results.join(' · ') : r.version ? `Updating to ${r.version}… the page reconnects in a moment.` : 'Checked.');
 		loadUpd();
+	}
+
+	// Get started: what this PC still needs.
+	type Check = { id: string; name: string; ok: boolean; optional: boolean; detail: string; fix: string; page: string };
+	let checks = $state<Check[]>([]);
+	let showAll = $state(false);
+	let copied = $state('');
+	const loadChecks = () => fetch('/api/setup').then((r) => r.json()).then((r) => (checks = r.checks ?? [])).catch(() => {});
+	onMount(() => {
+		loadChecks();
+		const t = setInterval(loadChecks, 10000);
+		return () => clearInterval(t);
+	});
+	const todo = $derived(checks.filter((c) => !c.ok && !c.optional));
+	const shownChecks = $derived(showAll || todo.length ? checks : []);
+	async function copy(c: Check) {
+		await navigator.clipboard.writeText(c.fix).catch(() => {});
+		copied = c.id;
+		setTimeout(() => (copied = ''), 1500);
 	}
 
 	// Phone battery notices on this PC.
@@ -70,6 +89,22 @@
 <h1>Overview</h1>
 {#if error}<p class="error">{error}</p>{/if}
 
+{#if shownChecks.length}
+	<section class="card" style="margin-bottom:16px">
+		<div class="row"><h2>{todo.length ? 'Get started' : 'Setup'}</h2>{#if !todo.length}<button onclick={() => (showAll = false)}>Close</button>{/if}</div>
+		{#each shownChecks as c (c.id)}
+			<div class="check">
+				<div class="row"><b>{c.ok ? '✓' : '○'} {c.name}</b>{#if !c.ok && c.optional}<span class="badge off">optional</span>{/if}</div>
+				<p class="muted small">{c.detail}</p>
+				{#if c.fix}<pre class="fix">{c.fix}</pre><button onclick={() => copy(c)}>{copied === c.id ? 'Copied' : 'Copy'}</button>{/if}
+				{#if !c.ok && c.page}<a href={c.page}>Open</a>{/if}
+			</div>
+		{/each}
+	</section>
+{:else if checks.length}
+	<p class="muted small">This PC is set up. <button onclick={() => (showAll = true)}>Show the checks</button></p>
+{/if}
+
 {#if status && live}
 	<div class="grid">
 		<section class="card">
@@ -87,7 +122,7 @@
 				{#if upd.available}
 					<p><b>Version {upd.available.version} is available.</b> <span class="muted">{upd.available.notes}</span></p>
 					<div class="row">
-						<button class="primary" onclick={() => updCall('/api/update/apply')}>Update this PC</button>
+						{#if upd.managed}<p class="muted">{upd.managed}.</p>{:else}<button class="primary" onclick={() => updCall('/api/update/apply')}>Update this PC</button>{/if}
 						<button onclick={() => updCall('/api/update/phones')}>Update phones</button>
 					</div>
 				{:else}
@@ -210,6 +245,8 @@
 {/if}
 
 <style>
+	.check { padding: 8px 0; border-top: 1px solid var(--hairline); }
+	.fix { white-space: pre-wrap; word-break: break-all; font-size: 12px; background: var(--surface-low); padding: 10px; border-radius: 10px; margin: 6px 0; }
 	.battform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 	.battform label { display: flex; flex-direction: column; gap: 5px; flex: 1 1 110px; }
 	.battform input { width: 100%; max-width: none; }

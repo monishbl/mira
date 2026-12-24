@@ -8,6 +8,7 @@
 	let clips = $state<{ id: string; name: string }[]>([]);
 	onMount(() => {
 		api.plugins().then((r) => (plugins = r.plugins.filter((p) => !p.status.error).map((p) => p.status.manifest))).catch(() => {});
+		api.config().then((c) => (modes = c.modes ?? [])).catch(() => {});
 		fetch('/api/sound').then((r) => r.json()).then((r) => (clips = r.config?.clips ?? [])).catch(() => {});
 	});
 
@@ -17,6 +18,7 @@
 		onremove
 	}: { action: Action; targets?: { id: string; label: string }[]; onremove?: () => void } = $props();
 
+	let modes = $state<{ id: string; name: string }[]>([]);
 	const TYPES: Record<string, string> = {
 		hotkey: 'Key combo',
 		launch: 'Open app / file / URL',
@@ -34,6 +36,7 @@
 		show_page: 'Show a screen on the phone',
 		toast: 'Show a message on the phone',
 		home_assistant: 'Home Assistant',
+		mode: 'Switch a mode',
 		mqtt: 'Send a smart-home message (MQTT)',
 		desktop: 'Desktop (windows, brightness, focus…)',
 		plugin: 'Add-on action',
@@ -81,6 +84,7 @@
 		show_page: { type: 'show_page', page: '' },
 		toast: { type: 'toast', text: '' },
 		home_assistant: { type: 'home_assistant', service: 'light.toggle', entity: '' },
+		mode: { type: 'mode', mode: '', op: '' },
 		mqtt: { type: 'mqtt', topic: '', payload: '', retain: false },
 		desktop: { type: 'desktop', cmd: { op: 'snap', to: 'left' } },
 		plugin: { type: 'plugin', plugin: '', action: '' },
@@ -244,7 +248,7 @@
 		<input type="text" placeholder="station name (empty = stop)" bind:value={action.station} />
 	{:else if action.type === 'obs'}
 		<select bind:value={action.request}>
-			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'ToggleSourceVisibility', 'SaveReplayBuffer', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}
+			{#each ['ToggleRecord', 'ToggleStream', 'ToggleRecordPause', 'SetCurrentProgramScene', 'ToggleInputMute', 'ToggleSourceVisibility', 'ToggleReplayBuffer', 'SaveReplayBuffer', 'SetCurrentSceneTransition', 'ToggleVirtualCam'] as r (r)}<option>{r}</option>{/each}
 		</select>
 		{#if action.request === 'ToggleSourceVisibility'}
 			<input type="text" placeholder="source name (in the current scene)" value={(action.data as Record<string, string>)?.sourceName ?? ''}
@@ -253,6 +257,9 @@
 		{#if action.request === 'SetCurrentProgramScene'}
 			<input type="text" placeholder="scene name" value={(action.data as Record<string, string>)?.sceneName ?? ''}
 				onchange={(e) => (action.data = { sceneName: (e.currentTarget as HTMLInputElement).value })} />
+		{:else if action.request === 'SetCurrentSceneTransition'}
+			<input type="text" placeholder="transition name, e.g. Fade" value={(action.data as Record<string, string>)?.transitionName ?? ''}
+				onchange={(e) => (action.data = { transitionName: (e.currentTarget as HTMLInputElement).value })} />
 		{:else if action.request === 'ToggleInputMute'}
 			<input type="text" placeholder="input name (e.g. Mic/Aux)" value={(action.data as Record<string, string>)?.inputName ?? ''}
 				onchange={(e) => (action.data = { inputName: (e.currentTarget as HTMLInputElement).value })} />
@@ -285,6 +292,20 @@
 			<input type="text" placeholder="service, e.g. light.toggle" bind:value={action.service} />
 			<input type="text" placeholder="entity, e.g. light.desk" bind:value={action.entity} />
 		</div>
+	{:else if action.type === 'mode'}
+		{#if modes.length === 0}
+			<p class="muted">No modes yet. Make one under <a href="/rules">Automations</a>.</p>
+		{:else}
+			<div class="row">
+				<select bind:value={action.mode}>
+					<option value="" disabled>Choose…</option>
+					{#each modes as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
+				</select>
+				<select value={(action.op as string) ?? ''} onchange={(e) => (action.op = (e.currentTarget as HTMLSelectElement).value)}>
+					<option value="">on / off</option><option value="on">on</option><option value="off">off</option>
+				</select>
+			</div>
+		{/if}
 	{:else if action.type === 'mqtt'}
 		<div class="row">
 			<input type="text" placeholder="topic, e.g. home/desk/light/set" bind:value={action.topic} />

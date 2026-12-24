@@ -4,6 +4,7 @@
 	import { placeTile, type Box } from '#lib/grid.js';
 	import { kindLabel, tileIcon } from '#lib/icons.js';
 	import { categories, categoryIcon, categoryLabel, isApp, isSingle } from '#lib/categories.js';
+	import { beforeNavigate } from '$app/navigation';
 	import { onMount } from 'svelte';
 
 	let cfg = $state<Config | null>(null);
@@ -17,6 +18,11 @@
 	let err = $state('');
 	let showRaw = $state(false);
 	let rawJson = $state('');
+	/** The version `cfg` (and the text editor) shows: saving over a newer one is refused. */
+	let rev = '';
+	/** The control and the text as opened, to notice unsaved changes. */
+	let draftWas = '';
+	let rawWas = $state('');
 	let gridEl = $state<HTMLDivElement>();
 
 	const lay = $derived(cfg ? (cfg.layouts[form] ?? cfg.layouts['phone']) : null);
@@ -30,11 +36,58 @@
 
 	async function load() {
 		try {
-			cfg = await api.config();
-			rawJson = JSON.stringify(cfg, null, 2);
+			const r = await api.configRev();
+			cfg = r.config;
+			rev = r.rev;
+			if (!rawDirty()) rawJson = rawWas = JSON.stringify(cfg, null, 2);
 		} catch (e) {
 			err = (e as Error).message;
 		}
+	}
+
+	// ---- unsaved changes -----------------------------------------------------------------
+	const rawDirty = () => showRaw && rawJson !== rawWas;
+	const draftDirty = () => !!draft && JSON.stringify($state.snapshot(draft)) !== draftWas;
+	const mayLeave = () => !(draftDirty() || rawDirty()) || confirm('Leave without saving your changes?');
+	beforeNavigate((n) => {
+		if (n.willUnload) {
+			if (draftDirty() || rawDirty()) n.cancel(); // the browser asks
+		} else if (!mayLeave()) n.cancel();
+	});
+
+	async function toggleRaw() {
+		if (rawDirty() && !confirm('Close the text editor without saving your changes?')) return;
+		showRaw = !showRaw;
+		rawJson = rawWas;
+		if (showRaw) await load(); // what's there now, not at page load
+	}
+	async function saveRaw() {
+		try {
+			const parsed = JSON.parse(rawJson);
+			await api.saveConfig(parsed, rev);
+			rawWas = rawJson;
+			await run(Promise.resolve(), 'Saved.');
+		} catch (e) {
+			msg = '';
+			err = (e as Error).message;
+		}
+	}
+
+	// ---- earlier versions ----------------------------------------------------------------
+	let backups = $state<string[] | null>(null);
+	async function toggleBackups() {
+		backups = backups ? null : await api.backups().then((b) => b.backups).catch(() => []);
+	}
+	const backupTime = (n: string) => {
+		const m = n.match(/^config-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/);
+		return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).toLocaleString() : n;
+	};
+	async function restore(n: string) {
+		if (!confirm(`Bring back all screens as they were on ${backupTime(n)}? Your sign-ins and other settings stay. The screens you have now are kept as an earlier version too.`)) return;
+		await run(api.restore(n), 'Screens restored.');
+		pageIdx = 0;
+		closeInspector();
+		backups = await api.backups().then((b) => b.backups).catch(() => null);
 	}
 
 	onMount(() => {
@@ -44,8 +97,11 @@
 			live = await api.state().catch(() => live);
 			// Pick up edits made on the phone, unless mid-edit here.
 			if (drag || draft || showRaw) return;
-			const fresh = await api.config().catch(() => null);
-			if (fresh && JSON.stringify(fresh) !== JSON.stringify($state.snapshot(cfg))) cfg = fresh;
+			const fresh = await api.configRev().catch(() => null);
+			if (fresh && fresh.rev !== rev && !(drag || draft || showRaw)) {
+				cfg = fresh.config;
+				rev = fresh.rev;
+			}
 		}, 1500);
 		return () => clearInterval(t);
 	});
@@ -77,7 +133,7 @@
 			err = (e as Error).message;
 		}
 	}
-	const edit = (e: Record<string, unknown>, ok = '') => run(api.edit(form, e), ok);
+	const edit = (e: Record<string, unknown> | 'Undo' | 'Redo', ok = '') => run(api.edit(form, e), ok);
 
 	// ---- drag & resize -------------------------------------------------------------------
 	let drag = $state<{ id: string; resize: boolean; sx: number; sy: number; moved: boolean } | null>(null);
@@ -113,6 +169,9 @@
 		drag = null;
 		preview = null;
 		if (!wasMoved) return select(t);
+		place(next);
+	}
+	function place(next: Box[] | null) {
 		if (!next) return void (err = 'No room there.');
 		const changed = next.filter((n) => {
 			const o = page!.tiles.find((p) => p.id === n.id)!;
@@ -124,13 +183,29 @@
 
 	// ---- inspector -----------------------------------------------------------------------
 	function select(t: TileCfg) {
+		if (t.id === selected || (draftDirty() && !confirm('Drop your unsaved changes to this control?'))) return;
 		selected = t.id;
 		draft = structuredClone($state.snapshot(t));
+		draftWas = JSON.stringify($state.snapshot(draft));
 		err = msg = '';
 	}
 	function closeInspector() {
 		selected = null;
 		draft = null;
+	}
+	/** Arrow keys move a control (with Shift: resize it), Enter opens it. */
+	function key(e: KeyboardEvent, t: TileCfg) {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			return select(t);
+		}
+		const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+		if (!d) return;
+		e.preventDefault();
+		const w = t.w ?? 1, h = t.h ?? 1;
+		const [nx, ny, nw, nh] = e.shiftKey ? [t.x, t.y, w + d[0], h + d[1]] : [t.x + d[0], t.y + d[1], w, h];
+		if (nx < 0 || ny < 0 || nw < 1 || nh < 1 || nx + nw > lay!.cols || ny + nh > lay!.rows) return;
+		place(placeTile(boxes(), t.id, nx, ny, nw, nh, lay!.cols, lay!.rows));
 	}
 	const bindOptions = $derived([
 		{ v: '', l: 'None' },
@@ -142,6 +217,7 @@
 	]);
 	async function saveTile() {
 		if (!draft) return;
+		draftWas = JSON.stringify($state.snapshot(draft));
 		const t = $state.snapshot(draft) as TileCfg;
 		if (!t.bind) delete t.bind;
 		await run(api.putTile(form, t), 'Saved. Phones update right away.');
@@ -180,9 +256,11 @@
 	$effect(() => {
 		appsText = (page?.apps ?? []).join(', ');
 	});
+	/** Screens only: the rest of the config holds sign-ins (Home Assistant, Spotify…), which must not travel with a shared layout. */
 	function exportConfig() {
-		const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
-		const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'mira-config.json' });
+		const c = $state.snapshot(cfg!) as Config;
+		const blob = new Blob([JSON.stringify({ version: c.version, layouts: c.layouts }, null, 2)], { type: 'application/json' });
+		const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: 'mira-screens.json' });
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
@@ -191,15 +269,22 @@
 		if (!file) return;
 		try {
 			const parsed = JSON.parse(await file.text());
-			await run(api.saveConfig(parsed), 'Imported. Phones update right away.');
+			if (!parsed.layouts?.phone) throw new Error("this file has no Mira screens in it");
+			if (!confirm("Replace all your screens with the ones in this file? Buttons in it can run programs on this PC: only import files you trust. Your sign-ins and settings stay, and the current screens can be restored under “Earlier versions”.")) return;
+			const now = await api.configRev();
+			await run(api.saveConfig({ ...now.config, layouts: parsed.layouts }, now.rev), 'Imported. Phones update right away.');
 		} catch (x) {
 			err = `Import failed: ${(x as Error).message}`;
+		} finally {
+			(e.target as HTMLInputElement).value = '';
 		}
 	}
 	// The gallery: Mira's widgets or apps & integrations, by category (as on the phone).
 	let appsTab = $state(false);
-	const cats = $derived(categories(catalog, appsTab));
-	const inCat = (c: string) => catalog.filter((i) => i.category === c);
+	let search = $state('');
+	const found = $derived(catalog.filter((i) => `${i.name} ${i.category}`.toLowerCase().includes(search.trim().toLowerCase())));
+	const cats = $derived(categories(found, appsTab));
+	const inCat = (c: string) => found.filter((i) => i.category === c);
 	// The clock tile shows the time, as on the phone.
 	let now = $state(new Date());
 	onMount(() => {
@@ -215,24 +300,39 @@
 <div class="head">
 	<h1>Screens &amp; widgets</h1>
 	<div class="row">
-		<button onclick={exportConfig}>⤓ Export</button>
+		<button onclick={() => edit('Undo', 'Undone.')}>↶ Undo</button>
+		<button onclick={() => edit('Redo', 'Done again.')}>↷ Redo</button>
+		<button onclick={toggleBackups}>{backups ? 'Close earlier versions' : 'Earlier versions'}</button>
+		<button title="Your screens, without sign-ins. Buttons keep what they do, including any address or text you put in them." onclick={exportConfig}>⤓ Export</button>
 		<label class="button">⤒ Import<input type="file" accept="application/json" onchange={importConfig} hidden /></label>
-		<button onclick={() => (showRaw = !showRaw)}>{showRaw ? 'Close the text editor' : 'Edit as text'}</button>
+		<button onclick={toggleRaw}>{showRaw ? 'Close the text editor' : 'Edit as text'}</button>
 	</div>
 </div>
 {#if err}<p class="error">{err}</p>{/if}
 {#if msg}<p class="ok">{msg}</p>{/if}
 
+{#if backups}
+	<div class="card" style="margin-bottom:16px">
+		<h2>Earlier versions</h2>
+		{#if !backups.length}<p class="muted">None yet. Mira keeps one each time something changes.</p>{/if}
+		<div class="versions">
+			{#each backups as b (b)}
+				<div class="row member"><span class="grow">{backupTime(b)}</span><button onclick={() => restore(b)}>Restore</button></div>
+			{/each}
+		</div>
+	</div>
+{/if}
+
 {#if cfg && lay && page}
 	<div class="row tabs">
 		{#each ['phone', 'tablet'] as f (f)}
-			<button class:primary={f === form} onclick={() => { form = f; pageIdx = 0; closeInspector(); }}>
+			<button class:primary={f === form} onclick={() => { if (!mayLeave()) return; form = f; pageIdx = 0; closeInspector(); }}>
 				{f === 'phone' ? 'Phone' : 'Tablet'}
 			</button>
 		{/each}
 		{#if !ownLayout}
 			<span class="muted">Tablets use the phone layout.</span>
-			<button onclick={() => { const n = structuredClone($state.snapshot(cfg!)); n.layouts[form] = structuredClone(n.layouts.phone); run(api.saveConfig(n), 'Tablets now have their own layout.'); }}>
+			<button onclick={() => { const n = structuredClone($state.snapshot(cfg!)); n.layouts[form] = structuredClone(n.layouts.phone); run(api.saveConfig(n, rev), 'Tablets now have their own layout.'); }}>
 				Give tablets their own layout
 			</button>
 		{/if}
@@ -254,7 +354,7 @@
 
 	<div class="row tabs">
 		{#each lay.pages as p, i (p.id)}
-			<button class:primary={i === pageIdx} onclick={() => { pageIdx = i; closeInspector(); }}>
+			<button class:primary={i === pageIdx} onclick={() => { if (!mayLeave()) return; pageIdx = i; closeInspector(); }}>
 				{p.name}{p.apps?.length ? ' 🔗' : ''}
 			</button>
 		{/each}
@@ -279,6 +379,8 @@
 						onpointerdown={(e) => down(e, t, false)}
 						onpointermove={(e) => move(e, t)}
 						onpointerup={(e) => up(e, t)}
+						onkeydown={(e) => key(e, t)}
+						aria-label={`${t.label || kindLabel(k)}, ${kindLabel(k)}`}
 						role="button"
 						tabindex="0"
 					>
@@ -363,7 +465,7 @@
 				{/if}
 				<div class="row">
 					<button class="primary" onclick={saveTile}>Save</button>
-					<button onclick={() => { edit({ Remove: { tile: draft!.id } }, 'Removed.'); closeInspector(); }}>Delete control</button>
+					<button onclick={() => { edit({ Remove: { tile: draft!.id } }, 'Removed. Undo brings it back.'); closeInspector(); }}>Delete control</button>
 				</div>
 			{:else}
 				<h2>Screen</h2>
@@ -384,7 +486,7 @@
 				<div class="row">
 					<button disabled={pageIdx === 0} onclick={() => { edit({ MovePage: { page: page.id, index: pageIdx - 1 } }); pageIdx--; }}>← Move</button>
 					<button disabled={pageIdx === lay.pages.length - 1} onclick={() => { edit({ MovePage: { page: page.id, index: pageIdx + 1 } }); pageIdx++; }}>Move →</button>
-					<button disabled={lay.pages.length <= 1} onclick={() => { edit({ RemovePage: { page: page.id } }, 'Screen deleted.'); pageIdx = 0; }}>Delete screen</button>
+					<button disabled={lay.pages.length <= 1} onclick={() => { if (!confirm(`Delete “${page.name}” and its ${page.tiles.length} controls?`)) return; edit({ RemovePage: { page: page.id } }, 'Screen deleted. Undo brings it back.'); pageIdx = 0; }}>Delete screen</button>
 				</div>
 
 				<div class="addhead">
@@ -397,6 +499,7 @@
 				{#if appsTab && !cats.length}
 					<p class="muted small">No apps connected yet. Set them up under Integrations.</p>
 				{/if}
+				<input type="text" placeholder="Search controls…" aria-label="Search controls" bind:value={search} />
 				{#each cats as cat (cat)}
 					{@const items = inCat(cat)}
 					{@const panels = isApp(cat) ? items.filter((i) => !isSingle(i)) : items}
@@ -425,14 +528,15 @@
 			<h2>All screens as text (for experts)</h2>
 			<textarea rows="28" bind:value={rawJson}></textarea>
 			<div class="row" style="margin-top:10px">
-				<button class="primary" onclick={() => { try { run(api.saveConfig(JSON.parse(rawJson)), 'Saved.'); } catch (e) { err = (e as Error).message; } }}>Check &amp; save</button>
-				<button onclick={load}>Revert</button>
+				<button class="primary" onclick={saveRaw}>Check &amp; save</button>
+				<button onclick={() => { rawJson = rawWas; load(); }}>Revert</button>
 			</div>
 		</div>
 	{/if}
 {/if}
 
 <style>
+	.versions { max-height: 260px; overflow-y: auto; }
 	.member { padding: 4px 0; border-bottom: 1px solid var(--hairline); }
 	.head { display: flex; align-items: center; justify-content: space-between; }
 	.head h1 { margin: 0; }

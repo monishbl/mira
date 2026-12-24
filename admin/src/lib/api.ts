@@ -37,32 +37,48 @@ export type TileCfg = {
 export type PageCfg = { id: string; name: string; apps?: string[]; tiles: TileCfg[] };
 export type LayoutCfg = { cols: number; rows: number; pages: PageCfg[] };
 /** v2: one landscape grid per device form ("phone", "tablet"); tablets fall back to phone. */
-export type Config = { version: number; layouts: Record<string, LayoutCfg> };
+export type Mode = { id: string; name: string; icon?: string | null; on: Action[]; off: Action[] };
+export type Config = { version: number; layouts: Record<string, LayoutCfg>; modes?: Mode[] };
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function send(method: string, path: string, body?: unknown, extra: Record<string, string> = {}) {
 	const r = await fetch(path, {
 		method,
-		headers: body === undefined ? {} : { 'content-type': 'application/json' },
+		headers: body === undefined ? extra : { 'content-type': 'application/json', ...extra },
 		body: body === undefined ? undefined : JSON.stringify(body)
 	});
 	const data = await r.json().catch(() => ({}));
 	if (!r.ok) throw new Error(data.error ?? `${r.status} ${r.statusText}`);
-	return data as T;
+	return { data, headers: r.headers };
 }
+const req = async <T>(method: string, path: string, body?: unknown) => (await send(method, path, body)).data as T;
+
+/** Which version of the config this is (see `saveConfig`). */
+export type Rev = string;
 
 export const api = {
 	status: () => req<Status>('GET', '/api/status'),
 	state: () => req<LiveState>('GET', '/api/state'),
 	config: () => req<Config>('GET', '/api/config'),
-	saveConfig: (c: Config) => req<{ ok: true }>('PUT', '/api/config', c),
+	/** The config and its revision, for a `saveConfig` later on. */
+	configRev: async () => {
+		const r = await send('GET', '/api/config');
+		return { config: r.data as Config, rev: (r.headers.get('etag') ?? '') as Rev };
+	},
+	/** Refused if the config changed since `rev` (an edit on a phone, another tab): an old copy never overwrites newer changes. */
+	saveConfig: async (c: Config, rev: Rev) => {
+		await send('PUT', '/api/config', c, rev ? { 'if-match': rev } : {});
+	},
+	backups: () => req<{ backups: string[] }>('GET', '/api/config/backups'),
+	restore: (name: string) => req<{ ok: true }>('POST', '/api/config/restore', { name }),
 	run: (a: Action) => req<{ ok: true }>('POST', '/api/run', a),
 	catalog: () => req<CatalogItem[]>('GET', '/api/catalog'),
-	edit: (form: string, edit: Record<string, unknown>) => req<{ ok: true }>('POST', '/api/edit', { form, edit }),
+	edit: (form: string, edit: Record<string, unknown> | 'Undo' | 'Redo') => req<{ ok: true }>('POST', '/api/edit', { form, edit }),
 	putTile: (form: string, tile: TileCfg) => req<{ ok: true }>('PUT', '/api/tile', { form, tile }),
 	plugins: () => req<{ dir: string; plugins: PluginEntry[] }>('GET', '/api/plugins'),
 	reloadPlugins: () => req<{ ok: true; loaded: number }>('POST', '/api/plugins/reload'),
 	pluginSettings: (id: string, values: Record<string, string>) =>
 		req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/settings`, values),
+	pluginHosts: (id: string, hosts: string[]) => req<{ ok: true }>('PUT', `/api/plugins/${encodeURIComponent(id)}/hosts`, hosts),
 	musicServices: () => req<MusicService[]>('GET', '/api/music/services'),
 	musicConnect: (id: string) => req<{ ok: true; message: string }>('POST', '/api/music/connect', { id }),
 	templates: () => req<Templates>('GET', '/api/templates'),
@@ -93,11 +109,16 @@ export type PluginManifest = {
 	hosts: string[];
 	actions: { id: string; name: string; icon?: string }[];
 	widgets: { id: string; name: string; w: number; h: number; refresh_s: number }[];
-	settings: { key: string; label: string; default: string }[];
+	settings: { key: string; label: string; default: string; secret?: boolean }[];
+	/** Addresses on this PC or the home network it asks for. */
+	local_hosts?: string[];
 };
 export type PluginEntry = {
 	status: { manifest: PluginManifest; dir: string; error: string | null };
 	values: Record<string, string> | null;
+	/** Secret settings that have a value (it's never sent here). */
+	saved_secrets: string[];
+	allowed_hosts: string[];
 };
 
 export type CatalogItem = { id: string; name: string; category: string; w: number; h: number; tile: TileCfg };

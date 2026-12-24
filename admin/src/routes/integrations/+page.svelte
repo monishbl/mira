@@ -171,7 +171,7 @@
 	// OBS & Home Assistant
 	let obs = $state<{ configured: boolean; connected: boolean; scene: string; scenes: string[]; recording: boolean; streaming: boolean; paused?: boolean; virtualcam?: boolean; host?: string; port?: number } | null>(null);
 	let obsForm = $state({ host: '127.0.0.1', port: 4455, password: '' });
-	let ha = $state<{ configured: boolean; url?: string; entities: number } | null>(null);
+	let ha = $state<{ configured: boolean; url?: string; entities: number; connected: boolean; error: string | null } | null>(null);
 	let haForm = $state({ url: 'http://homeassistant.local:8123', token: '' });
 	async function loadInt() {
 		obs = await fetch('/api/integrations/obs').then((r) => r.json()).catch(() => null);
@@ -274,16 +274,28 @@
 		notifyOn = c?.integrations?.notifications !== false;
 	});
 	async function setNotify(on: boolean) {
-		const c = (await api.config()) as unknown as Record<string, any>;
+		const { config, rev } = await api.configRev();
+		const c = config as unknown as Record<string, any>;
 		c.integrations = { ...(c.integrations ?? {}), notifications: on };
-		await api.saveConfig(c as never);
+		await api.saveConfig(c as never, rev);
 		notifyOn = on;
 		msg = on ? 'PC notifications will show on phones.' : 'PC notifications stay on the PC.';
 	}
 
+	async function allowHost(p: PluginEntry, host: string, on: boolean) {
+		const hosts = on ? [...p.allowed_hosts, host] : p.allowed_hosts.filter((h) => h !== host);
+		try {
+			await api.pluginHosts(p.status.manifest.id, $state.snapshot(hosts));
+			p.allowed_hosts = hosts;
+		} catch (e) {
+			msg = (e as Error).message;
+		}
+	}
 	async function saveSettings(p: PluginEntry) {
 		await api.pluginSettings(p.status.manifest.id, $state.snapshot(p.values) ?? {});
 		msg = `Saved settings for ${p.status.manifest.name}.`;
+		// Its address may have changed, and with it what there is to allow.
+		plugins = (await api.plugins()).plugins;
 	}
 
 	const os = $derived(status?.os ?? '');
@@ -312,19 +324,23 @@
 		return () => clearInterval(t);
 	});
 	async function saveInt(key: string, value: unknown) {
-		const c = (await api.config()) as unknown as Record<string, any>;
+		const { config, rev } = await api.configRev();
+		const c = config as unknown as Record<string, any>;
 		const next = { ...(c.integrations ?? {}) };
 		if (value === null || value === undefined) delete next[key];
 		else next[key] = value;
 		c.integrations = next;
 		try {
-			await api.saveConfig(c as never);
+			await api.saveConfig(c as never, rev);
 			msg = value === null ? `${key} turned off.` : `${key} saved.`;
 		} catch (e) {
 			msg = (e as Error).message;
 		}
 		setTimeout(loadFeeds, 600);
 	}
+	const codexToml = ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'PostToolUse', 'Stop', 'SessionEnd']
+		.map((e) => `[[hooks.${e}]]\n[[hooks.${e}.hooks]]\ntype = "command"\ncommand = "mirad agent codex"\ntimeout = 5`)
+		.join('\n\n');
 	const fstat = (id: string) => feedStatus?.feeds?.[id]?.status ?? '';
 	const lines = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
@@ -334,7 +350,7 @@
 	let music = $state({ spotify_client_id: '', cider: false, cider_token: '', ytmusic: false, ytmusic_token: '', mpd: '' });
 	let tw = $state({ channels: '', chat: '', client_id: '', client_secret: '' });
 	let yt = $state({ channels: '', api_key: '' });
-	let mq = $state({ host: '', port: 1883, username: '', password: '' });
+	let mq = $state({ host: '', port: 1883, username: '', password: '', discovery: false });
 	let winMic = $state('');
 	$effect(() => {
 		const m = ints.music ?? {};
@@ -345,7 +361,7 @@
 		yt = { channels: (y.channels ?? []).join('\n'), api_key: y.api_key ?? '' };
 		winMic = ints.windows_mic_device ?? '';
 		const q = ints.mqtt ?? {};
-		mq = { host: q.host ?? '', port: q.port ?? 1883, username: q.username ?? '', password: q.password ?? '' };
+		mq = { host: q.host ?? '', port: q.port ?? 1883, username: q.username ?? '', password: q.password ?? '', discovery: q.discovery ?? false };
 	});
 	// Truck telemetry URL and Minecraft server (empty: the defaults).
 	let games = $state({ ets2_url: '', minecraft: '' });
@@ -586,9 +602,10 @@
 <h2 class="group" id="home">Smart home &amp; devices</h2>
 <section class="card plugins">
 	<div class="row"><h2>Home Assistant</h2><span class="grow"></span>
-		<span class="badge" class:off={!ha?.configured}>{ha?.configured ? `${ha.entities} devices` : 'off'}</span>
+		<span class="badge" class:off={!ha?.configured}>{!ha?.configured ? 'off' : ha.connected ? `connected · ${ha.entities} devices` : ha.error ? 'not connected' : 'connecting…'}</span>
 	</div>
-	<p class="muted">In Home Assistant, open your profile → Security → Long-lived access tokens, create one and paste it below. Your lights, switches and scenes then show up on the phone with their on/off state.</p>
+	{#if ha?.configured && ha.error}<p class="error">Home Assistant {ha.error}.</p>{/if}
+	<p class="muted">In Home Assistant, open your profile → Security → Long-lived access tokens, create one and paste it below. Your lights, switches, scenes and sensors then show up in the phone's gallery, with sliders for what can be dimmed or set.</p>
 	<div class="row">
 		<input class="txt" bind:value={haForm.url} placeholder="http://homeassistant.local:8123" />
 		<input class="txt sm" type="password" bind:value={haForm.token} placeholder="token" />
@@ -603,6 +620,7 @@
 		<input class="txt xs" type="number" bind:value={mq.port} />
 		<input class="txt sm" bind:value={mq.username} placeholder="user (optional)" />
 		<input class="txt sm" type="password" bind:value={mq.password} placeholder="password" />
+		<label class="inline" title="Phone, battery, meeting and OBS states, and a switch per mode. Anything on your broker can then switch your modes."><input type="checkbox" bind:checked={mq.discovery} /> Show this PC in Home Assistant</label>
 		<button class="primary" disabled={!mq.host.trim()} onclick={() => saveInt('mqtt', { ...$state.snapshot(mq), host: mq.host.trim() })}>Save</button>
 		{#if ints.mqtt}<button onclick={() => saveInt('mqtt', null)}>Remove</button>{/if}</div>
 </section>
@@ -795,6 +813,11 @@
 		<button class="primary" onclick={saveGames}>Save</button>
 	</div>
 </section>
+<section class="card plugins">
+	<div class="row"><h2>Codex</h2><span class="grow"></span><span class="badge" class:off={!fstat('agents') || fstat('agents') === 'no sessions'}>{fstat('agents') || 'off'}</span></div>
+	<p class="muted">Shows what your Codex sessions are doing on the phone (widget “Coding agents”), and tells you when one waits for an answer. Add this to <code>~/.codex/config.toml</code>, then run <code>/hooks</code> in Codex once and trust it. Your prompts and commands aren't kept.</p>
+	<pre class="snippet">{codexToml}</pre>
+</section>
 <h2 class="group" id="addons">Add-ons</h2>
 <section class="card plugins">
 	<div class="row">
@@ -822,9 +845,15 @@
 				Internet: {m.hosts.length ? m.hosts.join(', ') : 'none'} ·
 				{m.widgets.length} widget{m.widgets.length === 1 ? '' : 's'} · {m.actions.length} button{m.actions.length === 1 ? '' : 's'}
 			</p>
+			{#if m.local_hosts?.length}
+				<p class="muted small">It also asks to reach these on your PC or home network. Allow one only if you trust this add-on: it can then talk to any program there.</p>
+				{#each m.local_hosts as h (h)}
+					<label class="inline"><input type="checkbox" checked={p.allowed_hosts.includes(h)} onchange={(e) => allowHost(p, h, e.currentTarget.checked)} /> {h}</label>
+				{/each}
+			{/if}
 			{#if p.values && m.settings.length}
 				{#each m.settings as st (st.key)}
-					<label>{st.label}<input type="text" bind:value={p.values[st.key]} placeholder={st.default} /></label>
+					<label>{st.label}<input type={st.secret ? 'password' : 'text'} bind:value={p.values[st.key]} placeholder={st.secret && p.saved_secrets.includes(st.key) ? 'saved (type to replace)' : st.default} /></label>
 				{/each}
 				<button class="primary" onclick={() => saveSettings(p)}>Save settings</button>
 			{/if}
@@ -833,6 +862,7 @@
 </section>
 
 <style>
+	.snippet { max-height: 180px; overflow: auto; font-size: 12px; background: var(--surface-low); padding: 10px; border-radius: 10px; }
 	.jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 22px; position: sticky; top: 0; z-index: 5; padding: 10px 0; background: linear-gradient(var(--canvas) 70%, transparent); }
 	.jump a { padding: 8px 14px; border-radius: 99px; background: var(--control); color: var(--ink); font-weight: 600; font-size: 13px; text-decoration: none; }
 	.jump a:hover { background: var(--raised); }
