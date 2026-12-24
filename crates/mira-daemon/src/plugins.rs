@@ -31,6 +31,13 @@ pub struct Manifest {
     /// Hosts the plugin may reach over HTTP(S), e.g. `api.github.com`.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// Hosts on this PC or the home network it wants (`localhost`,
+    /// `192.168.1.20`, `nas.local`): exact names, any port. `{key}` stands
+    /// for the address in the setting `key`. Reached only
+    /// once the user allows each one in the admin panel. (Mira's own API
+    /// there still needs its token.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_hosts: Vec<String>,
     #[serde(default)]
     pub actions: Vec<ActionDef>,
     #[serde(default)]
@@ -58,6 +65,9 @@ pub struct WidgetDef {
     /// Seconds between refreshes (min 5).
     #[serde(default = "sixty")]
     pub refresh_s: u64,
+    /// "list": `widget` returns rows (`items`), shown like a feed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -66,6 +76,9 @@ pub struct SettingDef {
     pub label: String,
     #[serde(default)]
     pub default: String,
+    /// A key or password: the panel hides it and never reads it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 fn one() -> u8 {
@@ -98,6 +111,55 @@ pub struct Card {
     pub value: String,
     #[serde(default)]
     pub sub: String,
+    /// Rows of a "list" widget.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Row>,
+}
+
+/// A row of a "list" widget.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub title: String,
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub trailing: String,
+    /// "red", "orange", "green", "blue" or nothing.
+    #[serde(default)]
+    pub accent: String,
+    /// Run this action of the plugin when tapped, with `args`.
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+/// The feed id a "list" widget shows as.
+pub fn feed_id(plugin: &str, widget: &str) -> String {
+    format!("plugin:{plugin}/{widget}")
+}
+
+impl Card {
+    /// As a feed (at most 50 rows; a tap is `<plugin>/<action>/<args>`).
+    pub fn feed(&self, plugin: &str, name: &str) -> mira_proto::Feed {
+        mira_proto::Feed {
+            title: if self.title.is_empty() { name.to_string() } else { self.title.clone() },
+            status: self.sub.clone(),
+            items: self
+                .items
+                .iter()
+                .take(50)
+                .map(|r| mira_proto::FeedItem {
+                    title: r.title.clone(),
+                    sub: r.sub.clone(),
+                    trailing: r.trailing.clone(),
+                    accent: r.accent.clone(),
+                    tap: r.action.as_ref().filter(|a| !a.contains('/')).map(|a| format!("{plugin}/{a}/{}", r.args)),
+                    image: None,
+                })
+                .collect(),
+        }
+    }
 }
 
 pub struct Loaded {
@@ -133,7 +195,13 @@ impl PluginHost {
             .unwrap_or_else(|| PathBuf::from("plugins"))
     }
 
-    pub fn load(dir: &Path, cards: watch::Sender<HashMap<(String, String), Card>>) -> Self {
+    /// `allowed`: the local addresses the user allowed, per plugin.
+    pub fn load(
+        dir: &Path,
+        allowed: &BTreeMap<String, Vec<String>>,
+        settings: &BTreeMap<String, BTreeMap<String, String>>,
+        cards: watch::Sender<HashMap<(String, String), Card>>,
+    ) -> Self {
         let mut plugins = BTreeMap::new();
         let mut failed = Vec::new();
         let _ = std::fs::create_dir_all(dir);
@@ -154,7 +222,7 @@ impl PluginHost {
             if !path.join("mira-plugin.json").exists() {
                 continue;
             }
-            match load_one(&path) {
+            match load_one(&path, allowed, settings) {
                 Ok(l) => {
                     info!(plugin = %l.manifest.id, version = %l.manifest.version, "plugin loaded");
                     plugins.insert(l.manifest.id.clone(), Arc::new(l));
@@ -167,6 +235,7 @@ impl PluginHost {
                         version: String::new(),
                         description: String::new(),
                         hosts: vec![],
+                        local_hosts: vec![],
                         actions: vec![],
                         widgets: vec![],
                         settings: vec![],
@@ -225,7 +294,7 @@ fn read_manifest(dir: &Path) -> Result<Manifest> {
     serde_json::from_str(&text).context("parsing mira-plugin.json")
 }
 
-fn load_one(dir: &Path) -> Result<Loaded> {
+fn load_one(dir: &Path, allowed: &BTreeMap<String, Vec<String>>, settings: &BTreeMap<String, BTreeMap<String, String>>) -> Result<Loaded> {
     let manifest = read_manifest(dir)?;
     if manifest.id.is_empty()
         || !manifest
@@ -241,12 +310,13 @@ fn load_one(dir: &Path) -> Result<Loaded> {
     }
     #[cfg(not(feature = "plugins"))]
     {
-        let _ = manifest;
+        let _ = (manifest, allowed, settings);
         Err(anyhow!("this build of mirad has no plugin support"))
     }
     #[cfg(feature = "plugins")]
     {
-        let hosts = public_hosts(&manifest.id, &manifest.hosts);
+        let mut hosts = public_hosts(&manifest.id, &manifest.hosts);
+        hosts.extend(local_hosts(&wanted_hosts(&manifest, settings.get(&manifest.id)), allowed.get(&manifest.id).map_or(&[], Vec::as_slice)));
         let mut m = extism::Manifest::new([extism::Wasm::file(wasm)])
             .with_allowed_hosts(hosts.into_iter())
             .with_memory_max(1024) // 64 KiB pages -> 64 MiB
@@ -309,6 +379,30 @@ pub fn public_hosts(id: &str, hosts: &[String]) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+/// The local hosts a plugin asks for, with `{key}` replaced by the address
+/// the user put in that setting ("http://nas.local:8096/" → "nas.local").
+pub fn wanted_hosts(m: &Manifest, saved: Option<&BTreeMap<String, String>>) -> Vec<String> {
+    m.local_hosts
+        .iter()
+        .filter_map(|h| {
+            let Some(key) = h.strip_prefix('{').and_then(|h| h.strip_suffix('}')) else { return Some(h.clone()) };
+            let def = m.settings.iter().find(|s| s.key == key && !s.secret)?;
+            let v = saved.and_then(|s| s.get(key)).filter(|v| !v.trim().is_empty()).unwrap_or(&def.default).trim();
+            let v = v.split_once("://").map_or(v, |(_, r)| r);
+            let host = v.split(['/', '?', '#']).next()?.split(':').next()?;
+            (!host.is_empty()).then(|| host.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+/// The local hosts the plugin asks for and the user allowed: plain names
+/// or addresses, no patterns.
+#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+pub fn local_hosts(wanted: &[String], allowed: &[String]) -> Vec<String> {
+    let plain = |h: &str| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    wanted.iter().filter(|h| plain(h) && allowed.contains(h)).cloned().collect()
 }
 
 /// `*` (any run) and `?` (one byte) glob, as Extism matches hosts.
@@ -415,7 +509,7 @@ fn readable(e: &extism::Error) -> String {
             .and_then(|r| r.split(['/', ':']).next())
             .unwrap_or(url);
         if full[i..].contains("is not allowed") {
-            return format!("Blocked: {host} isn't in the plugin's allowed hosts");
+            return format!("Blocked: {host} isn't allowed for this add-on (Integrations → Add-ons)");
         }
     }
     if full.contains("timeout") || full.contains("interrupt") {
@@ -450,6 +544,88 @@ mod tests {
         .collect();
         assert_eq!(public_hosts("t", &hosts), ["api.github.com", "*.example.com"]);
         assert!(glob_match(b"*.example.com", b"api.example.com"));
+        // Local ones: asked for and allowed, and never a pattern.
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(local_hosts(&s(&["localhost", "nas.local", "*"]), &s(&["localhost", "*", "10.0.0.1"])), ["localhost"]);
         assert!(!glob_match(b"*.example.com", b"example.org"));
+    }
+
+    #[test]
+    fn a_typed_address_becomes_the_host_to_allow() {
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "id": "x", "name": "X", "local_hosts": ["{address}", "{key}", "{none}", "nas.local"],
+            "settings": [{ "key": "address", "label": "", "default": "" }, { "key": "key", "label": "", "secret": true }]
+        }))
+        .unwrap();
+        let with = |a: &str| wanted_hosts(&m, Some(&BTreeMap::from([("address".into(), a.into()), ("key".into(), "s3cret".into())])));
+        assert_eq!(with("http://192.168.1.20:8096/web"), ["192.168.1.20", "nas.local"]);
+        assert_eq!(with(" Strip.local "), ["strip.local", "nas.local"]);
+        assert_eq!(wanted_hosts(&m, None), ["nas.local"], "nothing typed yet");
+    }
+
+    /// The WLED and Jellyfin add-ons, as built, against fake devices.
+    /// `MIRA_WASM_DIR=<…/wasm32-unknown-unknown/release> cargo test -p
+    /// mira-daemon shipped_plugins -- --ignored`
+    #[test]
+    #[ignore = "needs the built plugins"]
+    fn shipped_plugins_talk_to_local_devices() {
+        use std::io::{Read, Write};
+        let wasm = PathBuf::from(std::env::var("MIRA_WASM_DIR").expect("MIRA_WASM_DIR"));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let _ = c.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                let (mut req, mut buf) = (Vec::new(), [0u8; 4096]);
+                while let Ok(n @ 1..) = c.read(&mut buf) {
+                    req.extend_from_slice(&buf[..n]);
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let body = match req.split(' ').nth(1).unwrap_or_default() {
+                    "/json/state" => r#"{"on":true,"bri":128}"#,
+                    "/presets.json" => r#"{"0":{},"2":{"n":"Sunset"},"1":{"n":"Work"}}"#,
+                    p if p.starts_with("/Sessions?") => r#"[{"Id":"ab12","UserName":"me","DeviceName":"TV","NowPlayingItem":{"Name":"Pilot","SeriesName":"Show","RunTimeTicks":36000000000},"PlayState":{"IsPaused":false,"PositionTicks":18000000000}},{"Id":"x"}]"#,
+                    _ => "",
+                };
+                log.lock().unwrap().push(req);
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("mira-plugins-{}", std::process::id()));
+        for (id, file) in [("wled", "mira_plugin_wled.wasm"), ("jellyfin", "mira_plugin_jellyfin.wasm")] {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            std::fs::copy(wasm.join(file), dir.join(id).join("plugin.wasm")).unwrap();
+            let m = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins").join(id).join("mira-plugin.json");
+            std::fs::copy(m, dir.join(id).join("mira-plugin.json")).unwrap();
+        }
+        let set = BTreeMap::from([("address".to_string(), addr), ("key".to_string(), "k3y".to_string())]);
+        let settings = BTreeMap::from([("wled".to_string(), set.clone()), ("jellyfin".to_string(), set.clone())]);
+        let load = |allowed: &BTreeMap<String, Vec<String>>| PluginHost::load(&dir, allowed, &settings, watch::Sender::new(HashMap::new()));
+
+        // Not allowed yet: nothing leaves, and the error says why.
+        let h = load(&BTreeMap::new());
+        let e = h.get("wled").unwrap().widget("light", &set).unwrap_err().to_string();
+        assert!(e.contains("127.0.0.1 isn't allowed"), "{e}");
+        assert!(seen.lock().unwrap().is_empty());
+
+        let ok = vec!["127.0.0.1".to_string()];
+        let h = load(&BTreeMap::from([("wled".to_string(), ok.clone()), ("jellyfin".to_string(), ok)]));
+        let wled = h.get("wled").unwrap();
+        assert_eq!(wled.widget("light", &set).unwrap().value, "50%");
+        let rows: Vec<_> = wled.widget("presets", &set).unwrap().items.into_iter().map(|r| (r.title, r.args)).collect();
+        assert_eq!(rows, [("Work".to_string(), serde_json::json!({"id": 1})), ("Sunset".to_string(), serde_json::json!({"id": 2}))]);
+        wled.action("preset", &rows[1].1, &set).unwrap();
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.starts_with("POST /json/state") && last.contains(r#"{"ps":2}"#), "{last}");
+
+        let jelly = h.get("jellyfin").unwrap();
+        let c = jelly.widget("playing", &set).unwrap();
+        assert_eq!((c.items.len(), c.items[0].title.as_str(), c.items[0].trailing.as_str()), (1, "Show: Pilot", "30 min left"));
+        jelly.action("pause", &c.items[0].args, &set).unwrap();
+        let last = seen.lock().unwrap().last().unwrap().clone();
+        assert!(last.starts_with("POST /Sessions/ab12/Playing/PlayPause") && last.contains("k3y"), "{last}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

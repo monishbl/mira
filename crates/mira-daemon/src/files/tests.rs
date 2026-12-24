@@ -326,8 +326,13 @@ async fn admin_api_needs_the_token() {
     assert_eq!(st, 401);
     let (st, _) = req(r.addr, "GET", "/api/files", &[("Cookie", &format!("a=b; {}={TOKEN}", crate::auth::COOKIE))], b"").await;
     assert_eq!(st, 200);
-    let (st, _) = req(r.addr, "GET", "/login?t=wrong", &[("Cookie", "x=1")], b"").await;
+    let (st, _) = req(r.addr, "GET", "/login?c=wrong", &[("Cookie", "x=1")], b"").await;
     assert_eq!(st, 403);
+    // The token itself is no sign-in link any more (it would end up in the
+    // browser history and the process list).
+    let (st, _) = req(r.addr, "GET", &format!("/login?t={TOKEN}"), &[("Cookie", "x=1")], b"").await;
+    assert_eq!(st, 403);
+    let code = crate::auth::login_code();
     // Raw: the cookie, the redirect (to a panel page only), the proof.
     let raw = |path: String, extra: String| {
         let addr = r.addr;
@@ -339,10 +344,14 @@ async fn admin_api_needs_the_token() {
             out
         })
     };
-    let out = raw(format!("/login?t={TOKEN}&to=/devices"), String::new()).await.unwrap();
+    let out = raw(format!("/login?c={code}&to=/devices"), String::new()).await.unwrap();
     assert!(out.contains("HttpOnly") && out.contains("SameSite=Strict"), "{out}");
     assert!(out.to_ascii_lowercase().contains("location: /devices\r\n"), "{out}");
-    let out = raw(format!("/login?t={TOKEN}&to=//evil.example"), String::new()).await.unwrap();
+    // Once only.
+    let out = raw(format!("/login?c={code}&to=/devices"), String::new()).await.unwrap();
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    let code = crate::auth::login_code();
+    let out = raw(format!("/login?c={code}&to=//evil.example"), String::new()).await.unwrap();
     assert!(out.to_ascii_lowercase().contains("location: /\r\n"), "{out}");
     let n = crate::auth::nonce();
     let out = raw("/api/files".into(), format!("Authorization: Bearer {TOKEN}\r\nX-Mira-Nonce: {n}\r\n")).await.unwrap();

@@ -733,6 +733,10 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             feeds.push(("calendar", "Calendar", "Info", 4, 4));
             feeds.push(("calendar", "Calendar (wide)", "Info", 8, 2));
         }
+        // Once an agent has reported here.
+        if hub.feeds.borrow().get("agents").is_some_and(|f| !f.items.is_empty()) {
+            feeds.push(("agents", "Coding agents", "AI", 4, 2));
+        }
         if i.github.is_some() {
             feeds.push(("github", "GitHub PRs & checks", "Dev", 4, 4));
         }
@@ -846,6 +850,30 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
                 format!("obs:scene:{s}"),
             ));
         }
+        if obs.replay.is_some() {
+            v.push(obs_btn("obs:replay".into(), "Replay buffer".into(), "undo", "ToggleReplayBuffer", serde_json::Value::Null, "obs:replay".into()));
+            v.push(obs_btn("obs:save-replay".into(), "Save replay".into(), "bolt", "SaveReplayBuffer", serde_json::Value::Null, "obs:replay".into()));
+        }
+        for t in &obs.transitions {
+            v.push(obs_btn(
+                format!("obs:transition:{t}"),
+                format!("Transition: {t}"),
+                "desk_next",
+                "SetCurrentSceneTransition",
+                serde_json::json!({ "transitionName": t }),
+                format!("obs:transition:{t}"),
+            ));
+        }
+        for i in obs.volumes.keys() {
+            v.push(Item {
+                id: format!("obs:volume:{i}"),
+                name: format!("{i} volume in OBS"),
+                category: "OBS".into(),
+                w: 2,
+                h: 1,
+                tile: TileCfg { bind: Some(format!("obs:volume:{i}")), ..tile(i, Some("volume_up"), TileKind::Slider) },
+            });
+        }
         for i in obs.inputs.keys() {
             v.push(obs_btn(
                 format!("obs:mute:{i}"),
@@ -875,15 +903,52 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             },
         });
     }
+    for m in &hub.config.borrow().modes {
+        v.push(Item {
+            id: format!("mode:{}", m.id),
+            name: m.name.clone(),
+            category: "Power & focus".into(),
+            w: 1,
+            h: 1,
+            tile: TileCfg {
+                bind: Some(format!("mode:{}", m.id)),
+                on_press: Some(Action::Mode { mode: m.id.clone(), op: String::new() }),
+                ..tile(&m.name, Some(m.icon.as_deref().unwrap_or("bolt")), TileKind::Toggle)
+            },
+        });
+    }
+    // Phones get this list: a home with thousands of sensors is cut.
+    let mut readings = 0;
     for (id, e) in hub.ha.entities.borrow().iter() {
         let domain = id.split('.').next().unwrap_or_default();
         let (service, toggle) = match domain {
             "light" | "switch" | "fan" | "input_boolean" | "cover" | "media_player" | "climate" => {
                 (format!("{domain}.toggle"), true)
             }
+            "automation" | "humidifier" | "siren" => (format!("{domain}.toggle"), true),
             "scene" | "script" => (format!("{domain}.turn_on"), false),
-            _ => continue,
+            "button" | "input_button" => (format!("{domain}.press"), false),
+            _ => {
+                if e.readable(id) && readings < 200 {
+                    readings += 1;
+                    v.push(Item {
+                        id: format!("ha:{id}"),
+                        name: e.name.clone(),
+                        category: "Home Assistant".into(),
+                        w: 2,
+                        h: 1,
+                        tile: TileCfg { bind: Some(format!("ha:{id}")), ..tile(&e.name, Some("home"), TileKind::Display) },
+                    });
+                }
+                if matches!(domain, "number" | "input_number") {
+                    v.push(ha_slider(id, e));
+                }
+                continue;
+            }
         };
+        if e.level.is_some() {
+            v.push(ha_slider(id, e));
+        }
         let icon = match domain {
             "light" => "light",
             "scene" | "script" => "bolt",
@@ -920,6 +985,21 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
     v
 }
 
+/// A slider for a Home Assistant light, cover, volume, thermostat…
+fn ha_slider(id: &str, e: &crate::ha::HaEntity) -> Item {
+    Item {
+        id: format!("ha-level:{id}"),
+        name: format!("{} level", e.name),
+        category: "Home Assistant".into(),
+        w: 2,
+        h: 1,
+        tile: TileCfg {
+            bind: Some(format!("ha:{id}")),
+            ..tile(&e.name, Some(if id.starts_with("light.") { "light" } else { "home" }), TileKind::Slider)
+        },
+    }
+}
+
 /// Built-ins, plugin controls and one entry per checklist.
 pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]) -> Vec<Item> {
     let mut v = items();
@@ -946,9 +1026,10 @@ pub fn with_extras(host: &crate::plugins::PluginHost, notes: &[mira_proto::Note]
                 tile: tile(
                     &w.name,
                     None,
-                    TileKind::Plugin {
-                        plugin: m.id.clone(),
-                        widget: w.id.clone(),
+                    if w.kind == "list" {
+                        TileKind::Feed { feed: crate::plugins::feed_id(&m.id, &w.id) }
+                    } else {
+                        TileKind::Plugin { plugin: m.id.clone(), widget: w.id.clone() }
                     },
                 ),
             });
@@ -1020,7 +1101,7 @@ impl Can {
                 _ => true,
             },
             // Brightness sliders are offered only for displays that were found.
-            TileKind::Slider if bind.is_some_and(|b| b.starts_with("brightness:")) => true,
+            TileKind::Slider if bind.is_some_and(|b| ["brightness:", "ha:", "obs:volume:"].iter().any(|p| b.starts_with(p))) => true,
             TileKind::Mixer | TileKind::Slider => self.audio,
             // PipeWire / PulseAudio virtual devices and stream moves; Windows:
             // a virtual cable (the soundboard says when there's none) and
@@ -1186,7 +1267,7 @@ fn fingerprint(hub: &crate::hub::Hub) -> u64 {
         let m = &p.manifest;
         (&m.id, &m.name).hash(&mut h);
         for w in &m.widgets {
-            (&w.id, &w.name, w.w, w.h).hash(&mut h);
+            (&w.id, &w.name, w.w, w.h, &w.kind).hash(&mut h);
         }
         for a in &m.actions {
             (&a.id, &a.name, &a.icon).hash(&mut h);
@@ -1200,13 +1281,19 @@ fn fingerprint(hub: &crate::hub::Hub) -> u64 {
                 src.hash(&mut h);
             }
             obs.scenes.hash(&mut h);
+            (obs.replay.is_some(), &obs.transitions).hash(&mut h);
+            obs.volumes.keys().for_each(|i| i.hash(&mut h));
             for i in obs.inputs.keys() {
                 i.hash(&mut h);
             }
         }
     }
     for (id, e) in hub.ha.entities.borrow().iter() {
-        (id, &e.name).hash(&mut h);
+        (id, &e.name, e.level.is_some()).hash(&mut h);
+    }
+    hub.feeds.borrow().get("agents").is_some_and(|f| !f.items.is_empty()).hash(&mut h);
+    for m in &hub.config.borrow().modes {
+        (&m.id, &m.name, &m.icon).hash(&mut h);
     }
     crate::desktop::fingerprint(hub, &mut h);
     h.finish()

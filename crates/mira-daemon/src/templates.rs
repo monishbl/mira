@@ -122,8 +122,8 @@ pub fn build(t: &Template, layout: &LayoutCfg, catalog: &[Item]) -> Vec<TileCfg>
 pub fn apply(hub: &Hub, id: &str, form: &str) -> Result<()> {
     let t = TEMPLATES.iter().find(|t| t.id == id).ok_or_else(|| anyhow!("no template `{id}`"))?;
     let catalog = crate::catalog::all(hub);
-    let mut cfg = (**hub.config.borrow()).clone();
-    let key = layout_key(&cfg, form);
+    hub.try_update(|cfg| {
+    let key = layout_key(cfg, form);
     let before = cfg.layouts[cfg.layout_for(form).0].clone();
     let mut layout = before.clone();
     let tiles = build(t, &layout, &catalog);
@@ -135,7 +135,8 @@ pub fn apply(hub: &Hub, id: &str, form: &str) -> Result<()> {
     page.tiles = tiles;
     std::fs::write(backup_path(hub, &key), serde_json::to_vec_pretty(&before)?).context("saving the layout backup")?;
     cfg.layouts.insert(key, layout);
-    hub.replace_config(cfg)?;
+    Ok(())
+    })?;
     refresh_feed(hub);
     Ok(())
 }
@@ -143,16 +144,17 @@ pub fn apply(hub: &Hub, id: &str, form: &str) -> Result<()> {
 /// Puts the layout from before the last template back (and keeps the
 /// current one as the backup).
 pub fn undo(hub: &Hub, form: &str) -> Result<()> {
-    let mut cfg = (**hub.config.borrow()).clone();
-    let key = layout_key(&cfg, form);
+    hub.try_update(|cfg| {
+    let key = layout_key(cfg, form);
     let path = backup_path(hub, &key);
     let text = std::fs::read(&path).map_err(|_| anyhow!("no template to undo"))?;
     let back: LayoutCfg = serde_json::from_slice(&text).context("the layout backup is damaged")?;
     back.validate().map_err(|e| anyhow!("the layout backup is invalid: {e}"))?;
     let now = cfg.layouts[cfg.layout_for(form).0].clone();
     cfg.layouts.insert(key, back);
-    hub.replace_config(cfg)?;
     std::fs::write(&path, serde_json::to_vec_pretty(&now)?)?;
+    Ok(())
+    })?;
     refresh_feed(hub);
     Ok(())
 }

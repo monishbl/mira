@@ -36,11 +36,8 @@ fn err(code: StatusCode, e: impl std::fmt::Display) -> Response {
 }
 
 fn save_dev(st: &AppState, f: impl FnOnce(&mut DevCfg) -> Result<(), String>) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    if let Err(e) = f(&mut cfg.integrations.dev) {
-        return err(StatusCode::BAD_REQUEST, e);
-    }
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.try_update(|cfg| f(&mut cfg.integrations.dev).map_err(anyhow::Error::msg));
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -270,12 +267,14 @@ async fn set_gh_repos(State(st): St, Json(repos): Json<Vec<String>>) -> Response
     if let Some(bad) = repos.iter().find(|r| !crate::feeds::github::valid_repo(r)) {
         return err(StatusCode::BAD_REQUEST, format!("`{bad}` isn't owner/name"));
     }
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.integrations
-        .github
-        .get_or_insert_with(Default::default)
-        .repos = repos;
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.integrations
+            .github
+            .get_or_insert_with(Default::default)
+            .repos = repos;
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }

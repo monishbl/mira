@@ -202,11 +202,21 @@ async fn detect_now() -> MeetingState {
     detect(&windows, mic.as_deref())
 }
 
-/// Does any tile show the meeting state? Only then is it tracked.
+/// Does anything use the meeting state? Only then is it tracked: a tile, a
+/// widget (alone or in a Smart Stack), an automation, or ducking.
 fn shown(hub: &Hub) -> bool {
+    use crate::config::{Check, Trigger};
     let cfg = hub.config.borrow();
-    // Ducking during meetings needs to know about them too.
-    cfg.tiles().any(|t| t.bind.as_deref() == Some("meeting")) || cfg.integrations.sound.ducking.as_ref().is_some_and(|d| d.meeting)
+    let in_rules = cfg.rules.iter().filter(|r| r.enabled).any(|r| {
+        let starts = match &r.trigger {
+            Trigger::MeetingStarted | Trigger::MeetingEnded => true,
+            Trigger::Signal { name } => name.starts_with("meeting:"),
+            _ => false,
+        };
+        starts || r.conditions.iter().any(|c| matches!(c.check, Check::Meeting))
+    });
+    let told = cfg.integrations.mqtt.as_ref().is_some_and(|m| m.discovery);
+    in_rules || told || crate::apps::placed(&cfg, "meeting") || cfg.tiles().any(|t| t.bind.as_deref() == Some("meeting")) || cfg.integrations.sound.ducking.as_ref().is_some_and(|d| d.meeting)
 }
 
 /// The meeting state, fresh even while it isn't tracked (the admin panel).

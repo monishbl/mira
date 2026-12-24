@@ -1,5 +1,6 @@
 mod adb;
 mod admin;
+mod agents;
 mod ai;
 #[cfg(not(windows))]
 mod aoa;
@@ -19,6 +20,7 @@ mod files;
 mod dev;
 mod devport;
 mod feeds;
+mod ha;
 mod hardware;
 mod hook;
 mod hub;
@@ -37,6 +39,8 @@ mod radio_native;
 mod rules;
 mod security;
 mod session;
+mod setup;
+mod wol;
 mod sound;
 mod statusline;
 mod system;
@@ -62,7 +66,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 #[derive(Parser)]
-#[command(name = "mirad", about = "Mira desktop daemon")]
+#[command(name = "mirad", version, about = "Mira desktop daemon")]
 struct Args {
     /// Admin panel / API address. Keep it on loopback; expose via Tailscale or a tunnel.
     #[arg(long, default_value = "127.0.0.1:7700")]
@@ -116,6 +120,15 @@ enum Cmd {
     /// and on the phone at once. Claude Code starts it; see the admin
     /// panel's Claude Code section.
     Mcp,
+    /// Hook for another coding agent: tells the phone what its session is
+    /// doing (reads the event on stdin, prints nothing).
+    Agent {
+        #[arg(value_parser = agents::NAMES)]
+        name: String,
+    },
+    /// What this PC still needs (permissions, network, webcam), and how to
+    /// fix it.
+    Setup,
     /// Open the admin panel in the browser, signed in.
     Admin,
     /// Play a soundboard clip (by id) on the running daemon, or `stop` them
@@ -159,6 +172,8 @@ enum Cmd {
 }
 
 pub struct AppState {
+    /// The device link's port.
+    pub port: u16,
     pub server: Server,
     pub hub: Arc<Hub>,
     /// Security handshakes in progress on the device port (each costs a
@@ -185,8 +200,13 @@ fn main() -> anyhow::Result<()> {
     }
     let args = Args::parse();
     if let Some(Cmd::Admin) = &args.cmd {
-        let token = auth::read().ok_or_else(|| anyhow::anyhow!("Mira hasn't run as this user yet: start it first"))?;
-        return Ok(open::that_detached(format!("http://{}/login?t={token}&to=/", args.admin))?);
+        auth::read().ok_or_else(|| anyhow::anyhow!("Mira hasn't run as this user yet: start it first"))?;
+        let (status, v) = pairing::http(args.admin, "POST", "/api/login-code", None)?;
+        let code = v["code"].as_str().filter(|_| status == 200).ok_or_else(|| anyhow::anyhow!("Mira didn't give a sign-in link (answered {status})"))?;
+        return Ok(open::that_detached(format!("http://{}/login?c={code}&to=/", args.admin))?);
+    }
+    if let Some(Cmd::Setup) = &args.cmd {
+        return setup::cli(args.admin);
     }
     if let Some(Cmd::Sound { clip }) = &args.cmd {
         return sound::cli(args.admin, clip);
@@ -217,6 +237,7 @@ fn main() -> anyhow::Result<()> {
         Some(Cmd::Hook { observe: false }) => Some(hook::Mode::Ask),
         Some(Cmd::Statusline) => Some(hook::Mode::StatusLine),
         Some(Cmd::Mcp) => Some(hook::Mode::Mcp),
+        Some(Cmd::Agent { name }) => agents::NAMES.iter().find(|n| *n == name).map(|n| hook::Mode::Agent(n)),
         _ => None,
     };
     if let Some(mode) = mode {
@@ -321,6 +342,10 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     #[cfg(windows)]
     hide_own_console();
 
+    // Started by an update that keeps failing? Back to the version before.
+    let config_path = args.config.clone().unwrap_or_else(config::Config::path);
+    update::on_start(config_path.parent().unwrap_or(std::path::Path::new(".")));
+
     let lan_on = !args.no_lan;
     let lan_urls = if lan_on {
         let mut v = lan_urls(args.port);
@@ -354,6 +379,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     dev::spawn(hub.clone());
+    agents::spawn(hub.clone());
     feeds::calendar::spawn(hub.clone());
     feeds::github::spawn(hub.clone());
     feeds::music::spawn(hub.clone());
@@ -384,6 +410,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         ..LinkConfig::default()
     });
     let state = Arc::new(AppState {
+        port: args.port,
         server,
         hub: hub.clone(),
         handshakes: Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES)),
@@ -420,7 +447,6 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     if !args.no_tray {
         tray::spawn(tray::TrayInfo {
             admin_url: format!("http://{}", args.admin),
-            token: auth::ensure(&state.hub.config_path)?,
             phones,
             files: state.hub.files.clone(),
             rt: tokio::runtime::Handle::current(),
@@ -476,6 +502,8 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         // systemd stops us with SIGTERM: save the Claude log offsets first,
         // so the next start resumes instead of re-reading recent logs.
         _ = stop_signal() => info!("stopping"),
+        // Quit in the tray, or an update: through the same clean-up.
+        _ = update::quit_asked() => info!("stopping"),
     }
     state.hub.ai.persist();
     // Stop dev tasks; remove the soundboard mic, put muted / ducked /
@@ -484,6 +512,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
         tokio::join!(dev::shutdown(), state.hub.sound.shutdown(&state.hub))
     })
     .await;
+    update::finish_quit();
     Ok(())
 }
 

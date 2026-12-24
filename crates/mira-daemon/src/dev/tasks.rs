@@ -336,6 +336,10 @@ impl Runner {
             .is_some_and(|r| r.state == Some(RunState::Running))
     }
 
+    pub fn any_running(&self) -> bool {
+        self.runs.lock().unwrap().values().any(|r| r.state == Some(RunState::Running))
+    }
+
     pub fn log(&self, id: &str) -> Vec<String> {
         self.runs
             .lock()

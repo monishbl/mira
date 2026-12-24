@@ -83,6 +83,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
 
     let mut sent_states: HashMap<String, TileState> = HashMap::new();
     let mut sent_art: HashSet<String> = HashSet::new();
+    let mut held = Held::default();
+    let mut link_up = true;
     // Counts this phone for asks while its link is up (just accepted: it is).
     let mut link = crate::asks::PhoneLink::new(hub.asks.clone());
 
@@ -103,6 +105,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         session: session.clone(),
         logs: None,
         phone: None,
+        live: None,
     };
     send(ServerMsg::Audio(hub.audio_state())).await;
     let (shuffle, repeat, liked) = *extras_rx.borrow_and_update();
@@ -118,7 +121,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         send(ServerMsg::Forecast(f)).await;
     }
     let feeds = feeds_rx.borrow_and_update().clone();
-    push_feeds(&hub, &send, feeds, &mut sent_feeds, &mut sent_art).await;
+    push_feeds(&hub, &session, &send, feeds, &mut sent_feeds, &mut sent_art).await;
     let mut sent = Sent::default();
     let cfg = cfg_rx.borrow_and_update().clone();
     send_notes(&send, &cfg, &mut sent).await;
@@ -134,7 +137,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     if let Some(rx) = &np_rx {
         let np = rx.borrow().clone();
         np_sent.worth_sending(&np); // the baseline
-        push_now_playing(&hub, &send, np, &mut sent_art).await;
+        push_now_playing(&hub, &session, &send, np, &mut sent_art).await;
     }
 
     loop {
@@ -159,7 +162,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             if let ClientMsg::Vitals { battery, charging, .. } = &msg {
                                 crate::battery::report(&hub, &device_name, *battery, *charging);
                             }
+                            held.saw(form_of(&form), &msg);
                             handle(&hub, &send, msg, &mut form, &mut media, &mut sent, peer).await;
+                            media.count_live();
                             if !had_form && form.is_some() {
                                 media.phone.get_or_insert_with(crate::dev::PhoneGuard::new);
                                 let _ = hub.events.send(crate::hub::HubEvent::PhoneConnected(device_name.clone()));
@@ -181,10 +186,20 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     Event::ActivePath(k) => {
                         info!(session = %id, active = ?k, "active path");
                         link.set(k.is_some());
+                        link_up = k.is_some();
+                        if !link_up {
+                            held.release(&hub).await;
+                        }
                     }
                     Event::Datagram { stream, payload } => {
-                        if let Some(sink) = media.sinks.get(&stream) {
-                            sink.push(payload);
+                        if let Some(sink) = media.sinks.get(&stream)
+                            && let Err(why) = sink.push(payload)
+                        {
+                            // The phone would go on showing it as live.
+                            media.sinks.remove(&stream);
+                            media.count_live();
+                            warn!(stream, why, "media stream ended");
+                            send(ServerMsg::MediaStatus { stream, ok: false, detail: why.into() }).await;
                         }
                     }
                     Event::Closed(reason) => {
@@ -291,7 +306,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = feeds_rx.changed() => {
                 let feeds = feeds_rx.borrow_and_update().clone();
-                push_feeds(&hub, &send, feeds, &mut sent_feeds, &mut sent_art).await;
+                push_feeds(&hub, &session, &send, feeds, &mut sent_feeds, &mut sent_art).await;
             }
             Ok(()) = weather_rx.changed() => {
                 let w = weather_rx.borrow_and_update().clone();
@@ -329,7 +344,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                 // The phone runs the clock between updates: skip ones where
                 // only the position moved as expected.
                 if np_sent.worth_sending(&np) {
-                    push_now_playing(&hub, &send, np, &mut sent_art).await;
+                    push_now_playing(&hub, &session, &send, np, &mut sent_art).await;
                 }
             }
             Ok(()) = focus_rx.changed() => {
@@ -348,7 +363,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(()) = stats_rx.changed() => {
                 let st = stats_rx.borrow_and_update().clone();
-                if media.stats.is_some() {
+                if media.stats.is_some() && link_up {
                     send(ServerMsg::Stats(st)).await;
                 }
             }
@@ -369,8 +384,9 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             r = levels_rx.recv() => {
                 if let Ok(bands) = r
                     && media.levels.is_some()
+                    && link_up
                 {
-                    // Levels are best-effort: drop a frame rather than queue it.
+                    // Not while the phone is away: they'd queue up and replay.
                     send(ServerMsg::Levels { bands }).await;
                 }
             }
@@ -399,6 +415,59 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                     send_unsupported(&hub, &send, &mut sent).await;
                 }
             }
+        }
+    }
+    // However the session ended, nothing stays pressed on the PC.
+    held.release(&hub).await;
+}
+
+/// What this phone is holding down. If its link breaks, the release can't
+/// arrive (or arrives much later): the PC lets go by itself.
+#[derive(Default)]
+struct Held {
+    /// (form, tile)
+    tiles: HashSet<(String, String)>,
+    keys: HashSet<String>,
+    buttons: HashSet<u8>,
+}
+
+impl Held {
+    fn saw(&mut self, form: &str, msg: &ClientMsg) {
+        use mira_proto::InputMsg as I;
+        match msg {
+            ClientMsg::Press { tile } => {
+                self.tiles.insert((form.into(), tile.clone()));
+            }
+            ClientMsg::Release { tile } => {
+                self.tiles.remove(&(form.to_string(), tile.clone()));
+            }
+            ClientMsg::Input(I::Key { key, down: true }) => {
+                self.keys.insert(key.clone());
+            }
+            ClientMsg::Input(I::Key { key, down: false }) => {
+                self.keys.remove(key);
+            }
+            ClientMsg::Input(I::Button { button, down: true }) => {
+                self.buttons.insert(*button);
+            }
+            ClientMsg::Input(I::Button { button, down: false }) => {
+                self.buttons.remove(button);
+            }
+            _ => {}
+        }
+    }
+
+    async fn release(&mut self, hub: &Arc<Hub>) {
+        use mira_proto::InputMsg as I;
+        for (form, tile) in self.tiles.drain() {
+            info!(tile, "the phone is gone: letting go");
+            hub.release_lost(&form, &tile).await;
+        }
+        for key in self.keys.drain() {
+            hub.input_event(I::Key { key, down: false });
+        }
+        for button in self.buttons.drain() {
+            hub.input_event(I::Button { button, down: false });
         }
     }
 }
@@ -450,6 +519,17 @@ struct Media {
     logs: Option<crate::dev::Follow>,
     /// Counts this phone as connected (after its Hello).
     phone: Option<crate::dev::PhoneGuard>,
+    /// Its mic, camera or the PC's sound is on.
+    live: Option<crate::media::Live>,
+}
+
+impl Media {
+    fn count_live(&mut self) {
+        let on = !self.sinks.is_empty() || self.pc_audio.is_some();
+        if on != self.live.is_some() {
+            self.live = on.then(crate::media::Live::new);
+        }
+    }
 }
 
 fn offer_of(a: &crate::update::Apk) -> ServerMsg {
@@ -509,6 +589,8 @@ async fn handle<F, Fut>(
             // frame rate).
             let hw = hub.hardware.borrow().clone();
             send(ServerMsg::Hardware(hw)).await;
+            let macs = tokio::task::spawn_blocking(|| crate::wol::macs().to_vec()).await.unwrap_or_default();
+            send(ServerMsg::Wake { macs }).await;
             let offer = hub.apk.borrow().clone();
             if let Some(a) = offer {
                 send(offer_of(&a)).await;
@@ -578,9 +660,11 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::SetWorldCities { cities } => {
-            let mut cfg = (**hub.config.borrow()).clone();
-            cfg.integrations.world_cities = cities;
-            if let Err(e) = hub.replace_config(cfg) {
+            let saved = hub.update_config(|cfg| {
+                cfg.integrations.world_cities = cities;
+                true
+            });
+            if let Err(e) = saved {
                 warn!("world cities not saved: {e:#}");
             }
         }
@@ -614,13 +698,21 @@ async fn handle<F, Fut>(
                 }
             });
         }
+        ClientMsg::Media(MediaCmd::Like(on)) => {
+            let hub = hub.clone();
+            tokio::spawn(async move {
+                if let Err(e) = hub.spotify.set_liked(&hub, on).await {
+                    let text = crate::net::hide_urls(&e.to_string());
+                    warn!("like failed: {text}");
+                    hub.toast(text);
+                }
+                hub.extras_refresh.notify_one();
+            });
+        }
         ClientMsg::Media(cmd) => {
-            let res = match cmd {
-                MediaCmd::Like(on) => hub.spotify.set_liked(hub, on).await.map_err(|e| e.to_string()),
-                cmd => match &hub.media {
-                    Some(m) => m.control(cmd).await.map_err(|e| e.to_string()),
-                    None => Ok(()),
-                },
+            let res = match &hub.media {
+                Some(m) => m.control(cmd).await.map_err(|e| e.to_string()),
+                None => Ok(()),
             };
             if let Err(e) = res {
                 warn!(%e, "media control failed");
@@ -651,9 +743,11 @@ async fn handle<F, Fut>(
         // A touch on the card: it stays on the phone (see Asks::seen).
         ClientMsg::AgentSeen { id } => hub.asks.seen(&id),
         ClientMsg::SetAskRoute { profile, route } => {
-            let mut cfg = (**hub.config.borrow()).clone();
-            cfg.integrations.ai_questions.set(profile.trim(), &route);
-            if let Err(e) = hub.replace_config(cfg) {
+            let saved = hub.update_config(|cfg| {
+                cfg.integrations.ai_questions.set(profile.trim(), &route);
+                true
+            });
+            if let Err(e) = saved {
                 warn!("AI question route not saved: {e:#}");
             }
         }
@@ -701,7 +795,11 @@ async fn handle<F, Fut>(
             }
         }
         ClientMsg::Input(ev) => hub.input_event(ev),
-        ClientMsg::FeedTap { feed, tap } => hub.feed_tap(&feed, &tap).await,
+        // Beside the session: some of these ask a server first.
+        ClientMsg::FeedTap { feed, tap } => {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.feed_tap(&feed, &tap).await });
+        }
         ClientMsg::AiDetail { session: id } => {
             let ai = hub.ai.clone();
             if let Ok(Some(d)) = tokio::task::spawn_blocking(move || ai.detail(&id)).await {
@@ -846,7 +944,8 @@ impl NpSent {
 }
 
 async fn push_now_playing<F, Fut>(
-    hub: &Hub,
+    hub: &Arc<Hub>,
+    session: &mira_link::SessionHandle,
     send: &F,
     np: Option<mira_proto::NowPlaying>,
     sent_art: &mut HashSet<String>,
@@ -854,14 +953,14 @@ async fn push_now_playing<F, Fut>(
     F: Fn(ServerMsg) -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    if let Some(key) = np.as_ref().and_then(|n| n.art_key.clone())
-        && !sent_art.contains(&key)
-        && let Some(bytes) = hub.art(&key).await
-    {
-        sent_art.insert(key.clone());
-        send(ServerMsg::Art { key, bytes }).await;
-    }
+    let art = np.as_ref().and_then(|n| n.art_key.clone());
+    // The title now; the cover when it's here.
     send(ServerMsg::NowPlaying(np)).await;
+    if let Some(key) = art
+        && sent_art.insert(key.clone())
+    {
+        send_art(hub, session, vec![key]);
+    }
 }
 
 /// Like `watch::Receiver::changed`, but pends forever for `None`.
@@ -1007,7 +1106,8 @@ where
 
 /// Sends only the feeds that changed since the last push.
 async fn push_feeds<F, Fut>(
-    hub: &Hub,
+    hub: &Arc<Hub>,
+    session: &mira_link::SessionHandle,
     send: &F,
     feeds: std::collections::BTreeMap<String, mira_proto::Feed>,
     sent: &mut HashMap<String, mira_proto::Feed>,
@@ -1034,15 +1134,26 @@ async fn push_feeds<F, Fut>(
             sent.insert(id, feed);
         }
     }
-    for url in images.into_iter().take(40) {
-        if sent_art.contains(&url) {
-            continue;
-        }
-        if let Some(bytes) = hub.art(&url).await {
-            sent_art.insert(url.clone());
-            send(ServerMsg::Art { key: url, bytes }).await;
-        }
+    let new: Vec<String> = images.into_iter().take(40).filter(|u| sent_art.insert(u.clone())).collect();
+    if !new.is_empty() {
+        send_art(hub, session, new);
     }
+}
+
+/// Fetches covers and sends them, beside the session: a slow server must
+/// not hold up the phone's taps. One that fails, the phone asks for again.
+fn send_art(hub: &Arc<Hub>, session: &mira_link::SessionHandle, keys: Vec<String>) {
+    let (hub, session) = (hub.clone(), session.clone());
+    tokio::spawn(async move {
+        for key in keys {
+            if session.is_closed() {
+                return;
+            }
+            if let Some(bytes) = hub.art(&key).await {
+                let _ = session.send(encode(&ServerMsg::Art { key, bytes })).await;
+            }
+        }
+    });
 }
 
 #[cfg(test)]

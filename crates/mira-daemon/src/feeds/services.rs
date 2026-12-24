@@ -351,7 +351,9 @@ async fn status_with(hub: &Hub, scan_age: Duration) -> Vec<MusicService> {
     out.push(cider_state(stored, live, file_token.as_deref(), running));
 
     // Spotify's Web API is on the internet.
-    let spotify = if !cfg.spotify_refresh_token.is_empty() {
+    let spotify = if !cfg.spotify_refresh_token.is_empty() && hub.spotify.signed_out() {
+        svc("spotify", "Spotify", "found", "Signed out by Spotify: sign in again on the PC", true, "")
+    } else if !cfg.spotify_refresh_token.is_empty() {
         svc("spotify", "Spotify", "connected", "Queue and likes", false, "")
     } else if !cfg.spotify_client_id.is_empty() {
         svc("spotify", "Spotify", "found", "Sign in on the PC", true, "")

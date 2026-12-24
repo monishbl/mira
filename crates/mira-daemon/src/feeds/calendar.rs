@@ -21,6 +21,8 @@ pub struct CalendarCfg {
 pub struct Event {
     pub title: String,
     pub location: String,
+    /// The video call's link, if the event has one.
+    pub join: Option<String>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub all_day: bool,
@@ -117,6 +119,8 @@ struct Raw {
     uid: String,
     title: String,
     location: String,
+    /// Fields a call link may be in, best first.
+    links: [String; 4],
     start: Option<(DateTime<Utc>, bool)>,
     start_line: String,
     end: Option<DateTime<Utc>>,
@@ -125,6 +129,32 @@ struct Raw {
     exdates: Vec<String>,
     recurrence_id: Option<DateTime<Utc>>,
     cancelled: bool,
+}
+
+/// The first video-call link in `text`. Only known services: a tap must not
+/// open whatever link somebody put in an invitation.
+fn call_link(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(i) = rest.find("https://") {
+        let url = &rest[i..];
+        let end = url.find(|c: char| c.is_whitespace() || matches!(c, '"' | '<' | '>' | ')' | ']' | '\\')).unwrap_or(url.len());
+        let (url, after) = url.split_at(end);
+        rest = after;
+        let url = url.trim_end_matches(['.', ',', ';']);
+        let Ok(u) = reqwest::Url::parse(url) else { continue };
+        let (host, path) = (u.host_str().unwrap_or(""), u.path());
+        let on = |d: &str| host == d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.'));
+        let call = (host == "meet.google.com" && path.len() > 1)
+            || (on("zoom.us") && ["/j/", "/my/", "/w/", "/s/"].iter().any(|p| path.starts_with(p)))
+            || (host == "teams.microsoft.com" && (path.starts_with("/l/meetup-join") || path.starts_with("/meet/")))
+            || (host == "teams.live.com" && path.starts_with("/meet/"))
+            || (on("webex.com") && path.len() > 1)
+            || (matches!(host, "meet.jit.si" | "whereby.com") && path.len() > 1);
+        if call {
+            return Some(url.to_string());
+        }
+    }
+    None
 }
 
 /// ISO-8601 duration like "PT1H30M" or "P1D".
@@ -165,7 +195,13 @@ pub fn parse(ics: &str, calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) 
                 match name.as_str() {
                     "UID" => r.uid = value,
                     "SUMMARY" => r.title = unescape(&value),
-                    "LOCATION" => r.location = unescape(&value),
+                    "LOCATION" => {
+                        r.location = unescape(&value);
+                        r.links[2] = r.location.clone();
+                    }
+                    "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" | "CONFERENCE" => r.links[0] = value,
+                    "URL" => r.links[1] = value,
+                    "DESCRIPTION" => r.links[3] = unescape(&value),
                     "DTSTART" => {
                         r.start = parse_dt(&params, &value);
                         r.start_line = format!(
@@ -236,6 +272,7 @@ pub fn parse(ics: &str, calendar: &str, from: DateTime<Utc>, to: DateTime<Utc>) 
                     r.title.clone()
                 },
                 location: r.location.clone(),
+                join: r.links.iter().find_map(|t| call_link(t)),
                 start: s,
                 end: e,
                 all_day,
@@ -327,7 +364,11 @@ pub fn to_feed(events: &[Event], now: DateTime<Utc>, status: String) -> Feed {
                 (String::new(), "blue")
             };
             let mut sub = when(e, local_now);
-            if !e.location.is_empty() {
+            // A tap joins, from 15 minutes before.
+            let join = e.join.clone().filter(|_| !e.all_day && mins <= 15);
+            if join.is_some() {
+                sub.push_str(" · tap to join");
+            } else if !e.location.is_empty() && !e.location.starts_with("https://") {
                 sub.push_str(" · ");
                 sub.push_str(&e.location);
             }
@@ -336,7 +377,7 @@ pub fn to_feed(events: &[Event], now: DateTime<Utc>, status: String) -> Feed {
                 sub,
                 trailing,
                 accent: accent.into(),
-                tap: None,
+                tap: join.map(|u| format!("open:{u}")),
                 image: None,
             }
         })
@@ -370,7 +411,7 @@ async fn fetch_all(hub: &Hub, cals: &[CalendarCfg]) -> (Vec<Event>, Vec<String>)
         match res.context(c.name.clone()) {
             Ok(text) => events.extend(parse(&text, &c.name, from, to)),
             Err(e) => {
-                warn!("calendar {}: {e:#}", c.name);
+                warn!("calendar {}: {}", c.name, crate::net::hide_urls(&format!("{e:#}")));
                 errors.push(c.name.clone());
             }
         }
@@ -408,7 +449,7 @@ pub fn spawn(hub: Arc<Hub>) {
                     && (0..5).contains(&mins)
                     && announced.insert((e.title.clone(), e.start.timestamp()))
                 {
-                    hub.toast(format!("{} in {} min", e.title, mins + 1));
+                    hub.toast(format!("{} in {} min{}", e.title, mins + 1, if e.join.is_some() { ". Join from the calendar" } else { "" }));
                 }
             }
             let status = if errors.is_empty() {
@@ -441,6 +482,17 @@ mod tests {
 
     fn utc(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn finds_call_links() {
+        let l = |s: &str| call_link(s);
+        assert_eq!(l("Join: https://meet.google.com/abc-defg-hij.").as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+        assert_eq!(l("see https://example.com/x <https://acme.zoom.us/j/99?pwd=a>").as_deref(), Some("https://acme.zoom.us/j/99?pwd=a"));
+        assert_eq!(l("https://teams.microsoft.com/l/meetup-join/19%3ameeting/0?context=x").as_deref(), Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting/0?context=x"));
+        // Look-alikes and other links aren't calls.
+        assert_eq!(l("https://evilzoom.us/j/1 https://meet.google.com.evil.example/a https://zoom.us/pricing"), None);
+        assert_eq!(l("Office"), None);
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub enum Mode {
     /// `mirad mcp`: the MCP server (see [`crate::mcp`]). Long-running, but
     /// one per Claude Code session, so it skips tokio and clap the same way.
     Mcp,
+    /// `mirad agent <name>`: another coding agent's hook (see
+    /// [`crate::agents`]). Prints nothing.
+    Agent(&'static str),
 }
 
 /// The `hook`, `statusline` and `mcp` subcommands, found without clap:
@@ -46,6 +49,12 @@ pub fn fast_args(args: &[String]) -> Option<(SocketAddr, Mode)> {
             "hook" if !hook => hook = true,
             "--observe" if hook && mode == Mode::Ask => mode = Mode::Observe,
             "statusline" if !hook => (hook, mode) = (true, Mode::StatusLine),
+            // Unknown names go through clap, which explains itself.
+            "agent" if !hook => {
+                let name = crate::agents::NAMES.iter().find(|n| Some(**n) == it.clone().next().map(String::as_str))?;
+                it.next();
+                (hook, mode) = (true, Mode::Agent(name));
+            }
             "mcp" if !hook => (hook, mode) = (true, Mode::Mcp),
             _ => return None,
         }
@@ -66,6 +75,8 @@ pub fn run(admin: SocketAddr, mode: Mode) {
         Mode::Observe => ("/api/claude-hook", input, OBSERVE_WAIT),
         Mode::StatusLine => return crate::statusline::run(admin, &input),
         Mode::Mcp => return,
+        Mode::Agent("codex") => ("/api/agent-event/codex", input, OBSERVE_WAIT),
+        Mode::Agent(_) => ("/api/agent-event/opencode", input, OBSERVE_WAIT),
         Mode::Ask => {
             let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&input) else {
                 return;

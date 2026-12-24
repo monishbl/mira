@@ -261,6 +261,12 @@ impl Files {
         }
     }
 
+    /// Is a file on its way, either direction?
+    pub fn busy(&self) -> bool {
+        use mira_xfer::Status;
+        self.peers.lock().unwrap().values().any(|p| p.engine.snapshot().transfers.iter().any(|t| matches!(t.status, Status::Active | Status::Asking)))
+    }
+
     /// For Admin → Files: every paired device with its transfers.
     pub fn list(&self) -> serde_json::Value {
         let peers = self.peers.lock().unwrap();

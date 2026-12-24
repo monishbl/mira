@@ -28,6 +28,9 @@ pub struct Config {
     /// Automations: when a trigger fires, run actions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
+    /// See [`Mode`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<Mode>,
     /// Checklists shown by Notes tiles.
     #[serde(default = "default_notes")]
     pub notes: Vec<mira_proto::Note>,
@@ -37,6 +40,9 @@ pub struct Config {
     /// Per-plugin settings (plugin id -> key -> value).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Local addresses the user let each plugin reach.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_hosts: BTreeMap<String, Vec<String>>,
     /// Lite mode and plugins (see crate::perf).
     #[serde(default, skip_serializing_if = "crate::perf::PerfCfg::is_default")]
     pub performance: crate::perf::PerfCfg,
@@ -402,7 +408,69 @@ pub struct Rule {
     #[serde(default = "yes")]
     pub enabled: bool,
     pub trigger: Trigger,
+    /// Only while all of these hold (none = always).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<Condition>,
+    /// After running, ignore the trigger for this many seconds (a flapping
+    /// Wi-Fi must not run "phone connected" ten times).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cooldown_s: u32,
     pub actions: Vec<Action>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// One condition of a rule. JSON: `{"type": "meeting", "not": true}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Condition {
+    /// Holds when the check does not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not: bool,
+    #[serde(flatten)]
+    pub check: Check,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Check {
+    /// This app is in front (substring, case-insensitive).
+    AppFocused { app: String },
+    /// Local time from "HH:MM" up to "HH:MM" (past midnight if `to` is
+    /// earlier), on `days` as in [`Trigger::Time`] (the day it started).
+    Time {
+        from: String,
+        to: String,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
+    PhoneConnected,
+    Meeting,
+    ObsRecording,
+    ObsStreaming,
+    /// A mode is on (empty = any).
+    Mode {
+        #[serde(default)]
+        mode: String,
+    },
+    /// A Home Assistant entity's state ("on", "home"…).
+    HomeAssistant { entity: String, is: String },
+}
+
+/// A set of actions to switch on and off as one ("Focus", "Streaming",
+/// "Movie"). One is on at a time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Mode {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub on: Vec<Action>,
+    /// Run when it's switched off, or another mode takes over.
+    #[serde(default)]
+    pub off: Vec<Action>,
 }
 
 fn yes() -> bool {
@@ -512,6 +580,23 @@ pub enum Trigger {
     PhoneCharging {
         on: bool,
     },
+    /// A Home Assistant entity changes: to the state `to` (empty = any
+    /// change), or its reading passes `above` / `below`.
+    HomeAssistant {
+        entity: String,
+        #[serde(default)]
+        to: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        above: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below: Option<f64>,
+    },
+    /// A mode is switched on / off (empty = any mode).
+    Mode {
+        #[serde(default)]
+        mode: String,
+        on: bool,
+    },
 }
 
 /// Everything a tile can do. JSON: `{"type": "hotkey", "keys": "ctrl+shift+t"}`.
@@ -571,6 +656,12 @@ pub enum Action {
         payload: String,
         #[serde(default)]
         retain: bool,
+    },
+    /// Switches a mode (its id): "toggle" (default), "on" or "off".
+    Mode {
+        mode: String,
+        #[serde(default)]
+        op: String,
     },
     HomeAssistant {
         service: String,
@@ -702,7 +793,34 @@ impl Config {
 
     /// Loads the config (migrating old formats), writing the starter
     /// config on first run.
+    /// The config at `path` (a starter one if there is none). A damaged
+    /// file (a crash or a full disk while saving, a wrong edit by hand) is
+    /// set aside and the newest good backup used, so Mira still starts.
     pub fn load_or_init(path: &Path) -> anyhow::Result<Self> {
+        let e = match Self::load(path) {
+            Ok(c) => return Ok(c),
+            Err(e) => e,
+        };
+        for b in backups(path) {
+            let Ok(cfg) = std::fs::read(&b).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_slice::<Config>(&t)?)) else { continue };
+            if cfg.validate().is_err() {
+                continue;
+            }
+            let aside = path.with_extension(format!("damaged-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+            std::fs::rename(path, &aside)?;
+            cfg.save(path)?;
+            tracing::error!("the config was damaged ({e:#}); using the backup {}. The damaged file is kept as {}", b.display(), aside.display());
+            return Ok(cfg);
+        }
+        Err(e)
+    }
+
+    /// Names this exact content: changes whenever anything in it does.
+    pub fn revision(&self) -> String {
+        crate::update::sha256_hex(&serde_json::to_vec(self).unwrap_or_default())[..16].to_string()
+    }
+
+    fn load(path: &Path) -> anyhow::Result<Self> {
         if path.exists() {
             let text = std::fs::read_to_string(path)?;
             // Windows editors (PowerShell 5, old Notepad) start UTF-8 with a BOM.
@@ -727,10 +845,12 @@ impl Config {
                             LayoutCfg { cols, rows, pages },
                         )]),
                         plugin_settings: BTreeMap::new(),
+                        plugin_hosts: BTreeMap::new(),
                         performance: Default::default(),
                         integrations: Integrations::default(),
                         notes: default_notes(),
                         rules: vec![],
+                        modes: vec![],
                         update_url: None,
                         auto_update: true,
                         discovery: true,
@@ -798,6 +918,25 @@ impl Config {
             l.validate().map_err(|e| format!("{form} layout: {e}"))?;
         }
         self.integrations.sound.validate()?;
+        let mut ids = std::collections::HashSet::new();
+        for m in &self.modes {
+            if m.id.trim().is_empty() || !ids.insert(&m.id) {
+                return Err(format!("mode “{}” needs its own id", m.name));
+            }
+            // A mode switching modes could go round forever.
+            if m.on.iter().chain(&m.off).any(switches_mode) {
+                return Err(format!("mode “{}” can't switch another mode", m.name));
+            }
+        }
+        for r in &self.rules {
+            for c in &r.conditions {
+                if let Check::Time { from, to, .. } = &c.check
+                    && (hhmm(from).is_none() || hhmm(to).is_none())
+                {
+                    return Err(format!("automation “{}”: times look like 09:00", r.name));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -946,6 +1085,21 @@ impl LayoutCfg {
     }
 }
 
+/// "HH:MM" as minutes since midnight.
+pub fn hhmm(s: &str) -> Option<u32> {
+    let (h, m) = s.trim().split_once(':')?;
+    let (h, m) = (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+fn switches_mode(a: &Action) -> bool {
+    match a {
+        Action::Mode { .. } => true,
+        Action::Multi { actions } => actions.iter().any(switches_mode),
+        _ => false,
+    }
+}
+
 fn validate_action(a: &Action) -> Result<(), String> {
     match a {
         Action::Hotkey { keys } => keys.parse::<mira_platform::keys::Combo>().map(|_| ()),
@@ -960,19 +1114,47 @@ fn backup(path: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
     write_private(&dir.join(format!("config-{stamp}.json")), &std::fs::read(path)?)?;
-    let mut all: Vec<_> = std::fs::read_dir(&dir)?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with("config-"))
-        })
-        .collect();
-    all.sort();
-    while all.len() > 30 {
-        let _ = std::fs::remove_file(all.remove(0));
+    for p in outdated(&backups(path)) {
+        let _ = std::fs::remove_file(p);
     }
     Ok(())
+}
+
+/// Mira's own backups of the config at `path`, newest first. (Copies put
+/// there by hand, `config-before-….json`, are the user's: never touched.)
+pub fn backups(path: &Path) -> Vec<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().strip_prefix("config-").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.ends_with(".json"))))
+        .collect();
+    all.sort();
+    all.reverse();
+    all
+}
+
+/// Which of these (newest first) to drop: beyond the last 30, one per day
+/// stays for the 14 days before them. An evening of small edits must not
+/// push out last week's version.
+fn outdated(all: &[PathBuf]) -> Vec<PathBuf> {
+    let day = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().chars().skip("config-".len()).take(8).collect::<String>());
+    let mut days: Vec<_> = all.iter().take(30).filter_map(day).collect();
+    days.dedup();
+    let recent = days.len();
+    all.iter()
+        .skip(30)
+        .filter(|p| match day(p) {
+            Some(d) if !days.contains(&d) && days.len() < recent + 14 => {
+                days.push(d);
+                false
+            }
+            _ => true,
+        })
+        .cloned()
+        .collect()
 }
 
 /// Writes a file only this user can read (0600 on Unix): the config holds
@@ -991,12 +1173,58 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    std::io::Write::write_all(&mut f, bytes)
+    std::io::Write::write_all(&mut f, bytes)?;
+    // On disk before anyone renames it over a good file.
+    f.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_config_falls_back_to_a_backup() {
+        let dir = std::env::temp_dir().join(format!("mira-cfg-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        let mut c = Config::starter();
+        c.integrations.world_cities = vec!["Asia/Kolkata".into()];
+        c.save(&path).unwrap();
+        c.save(&path).unwrap(); // the first one is now a backup
+        std::fs::write(&path, "{ half a fi").unwrap();
+        let got = Config::load_or_init(&path).unwrap();
+        assert_eq!(got.integrations.world_cities, ["Asia/Kolkata"]);
+        assert!(Config::load(&path).is_ok(), "repaired on disk too");
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("damaged"));
+        assert!(kept, "the damaged file is kept");
+        // Nothing to fall back to: still an error, not a silent reset.
+        let _ = std::fs::remove_dir_all(dir.join("backups"));
+        std::fs::write(&path, "nope").unwrap();
+        assert!(Config::load_or_init(&path).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backups_keep_one_a_day_beyond_the_recent_ones() {
+        let mut all: Vec<PathBuf> = (0..40).map(|i| format!("/b/config-20261220-{:06}.000.json", 100 - i).into()).collect();
+        for d in (1..=19).rev() {
+            all.push(format!("/b/config-202612{d:02}-120000.000.json").into());
+            all.push(format!("/b/config-202612{d:02}-110000.000.json").into());
+        }
+        let gone = outdated(&all);
+        assert_eq!(all.len() - gone.len(), 30 + 14);
+        assert!(!gone.contains(&PathBuf::from("/b/config-20261219-120000.000.json")));
+        assert!(gone.contains(&PathBuf::from("/b/config-20261219-110000.000.json")));
+    }
+
+    #[test]
+    fn revision_follows_the_content() {
+        let a = Config::starter();
+        let mut b = a.clone();
+        assert_eq!(a.revision(), b.revision());
+        b.auto_update = !b.auto_update;
+        assert_ne!(a.revision(), b.revision());
+    }
 
     #[test]
     fn panel_parts_are_numbered_and_found() {

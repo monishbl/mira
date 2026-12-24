@@ -688,6 +688,12 @@ pub enum ServerMsg {
     },
     /// File sharing, PC side (see [`FileMsg`]).
     File(FileMsg),
+    /// The PC's network card addresses ("aa:bb:cc:dd:ee:ff"), sent after
+    /// [`ServerMsg::Welcome`]: the phone keeps them to wake the PC with
+    /// (Wake-on-LAN). Older phones ignore it.
+    Wake {
+        macs: Vec<String>,
+    },
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1439,7 +1445,7 @@ mod wire_order {
                 "Unsupported", "Forecast", "MediaExtras", "Lyrics", "Levels", "PageParents",
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
-                "PairPending", "PairResult", "File",
+                "PairPending", "PairResult", "File", "Wake",
             ]
         );
     }

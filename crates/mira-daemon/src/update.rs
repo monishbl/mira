@@ -215,6 +215,9 @@ fn hex(b: &[u8]) -> String {
 /// Installs the release: replaces the running binary with the verified
 /// download, or (Windows) runs the verified Setup.
 pub async fn apply_self(http: &crate::net::Net, m: &Manifest, dir: &Path) -> Result<Applied> {
+    if let Some(why) = managed_elsewhere() {
+        bail!(why);
+    }
     let key = asset_key();
     let a = m.assets.get(&key).ok_or_else(|| anyhow!("no build for {key} in this release"))?;
     let bytes = download_verified(http, a).await?;
@@ -229,6 +232,12 @@ pub async fn apply_self(http: &crate::net::Net, m: &Manifest, dir: &Path) -> Res
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
     }
+    let (path, version) = (new.clone(), m.version.clone());
+    if let Err(e) = tokio::task::spawn_blocking(move || starts_here(&path, &version)).await? {
+        let _ = std::fs::remove_file(&new);
+        skip(dir, &m.version);
+        return Err(e);
+    }
     // A running binary can be renamed (on Windows too), not overwritten.
     let old = exe.with_extension("old");
     let _ = std::fs::remove_file(&old);
@@ -237,6 +246,8 @@ pub async fn apply_self(http: &crate::net::Net, m: &Manifest, dir: &Path) -> Res
         let _ = std::fs::rename(&old, &exe); // roll back
         return Err(e.into());
     }
+    let trial = Trial { version: m.version.trim_start_matches('v').to_string(), exe: exe.clone(), starts: 0 };
+    let _ = std::fs::write(trial_file(dir), serde_json::to_vec(&trial)?);
     info!(version = %m.version, "updated mirad; restarting");
     Ok(Applied::Restart(exe))
 }
@@ -332,29 +343,43 @@ pub fn spawn_auto(hub: std::sync::Arc<crate::hub::Hub>) {
         // Let the network come up after sign-in.
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         loop {
-            if let Err(e) = auto_once(&hub).await {
-                tracing::debug!("update check: {e:#}");
-            }
-            tokio::time::sleep(EVERY).await;
+            let wait = match auto_once(&hub).await {
+                Ok(wait) => wait,
+                Err(e) => {
+                    tracing::debug!("update check: {e:#}");
+                    EVERY
+                }
+            };
+            tokio::time::sleep(wait).await;
         }
     });
 }
 
-async fn auto_once(hub: &std::sync::Arc<crate::hub::Hub>) -> Result<()> {
+/// Returns when to look again.
+async fn auto_once(hub: &std::sync::Arc<crate::hub::Hub>) -> Result<std::time::Duration> {
     if let Some(e) = hub.check_update().await {
         bail!(e);
     }
     let auto = hub.config.borrow().auto_update;
     if !auto {
-        return Ok(());
+        return Ok(EVERY);
     }
     let pending = hub.update.borrow().clone();
     match pending {
         Some(m) => {
             let dir = hub.config_path.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+            if managed_elsewhere().is_some() || skipped(&dir, &m.version) {
+                return Ok(EVERY); // the admin panel still shows it
+            }
+            if let Some(why) = busy(hub).await {
+                info!(version = %m.version, "update waits: {why}");
+                return Ok(std::time::Duration::from_secs(5 * 60));
+            }
             match apply_self(&hub.http, &m, &dir).await? {
-                Applied::Restart(exe) => restart(&exe),
-                Applied::Installer => {}
+                Applied::Restart(exe) => restart(exe),
+                // Windows asks the user. Once per version: "No" means no
+                // (the admin panel can still install it).
+                Applied::Installer => skip(&dir, &m.version),
             }
         }
         None => {
@@ -366,19 +391,209 @@ async fn auto_once(hub: &std::sync::Arc<crate::hub::Hub>) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(EVERY)
 }
 
-/// Restarts into the new binary. Under Mira's own systemd unit
-/// (`MIRA_SUPERVISED=1`) a non-zero exit makes systemd start it again;
-/// otherwise we launch the new binary ourselves first.
-pub fn restart(exe: &Path) -> ! {
+/// Quit was asked for; `Some` = start this binary again afterwards.
+static QUIT: std::sync::Mutex<Option<Option<PathBuf>>> = std::sync::Mutex::new(None);
+static QUIT_ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Stops Mira the clean way (muted and lowered volumes put back, dev tasks
+/// stopped), from any thread.
+pub fn quit(then_start: Option<PathBuf>) {
+    *QUIT.lock().unwrap() = Some(then_start);
+    QUIT_ASKED.notify_one();
+}
+
+pub async fn quit_asked() {
+    QUIT_ASKED.notified().await;
+}
+
+/// After the clean-up: exits if [`quit`] was called.
+pub fn finish_quit() {
+    match QUIT.lock().unwrap().take() {
+        None => {}
+        Some(None) => std::process::exit(0),
+        Some(Some(exe)) => start_again(&exe),
+    }
+}
+
+/// Restarts into the new binary, through the clean stop.
+pub fn restart(exe: PathBuf) {
+    quit(Some(exe));
+}
+
+/// Under Mira's own systemd unit (`MIRA_SUPERVISED=1`) a non-zero exit
+/// makes systemd start it again; otherwise we launch the binary ourselves
+/// first.
+fn start_again(exe: &Path) -> ! {
     if std::env::var_os("MIRA_SUPERVISED").is_none() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = std::process::Command::new(exe).args(args).spawn();
         std::process::exit(0);
     }
     std::process::exit(75);
+}
+
+// ---- a new version that doesn't work --------------------------------------------
+
+/// A version just installed, until it has run for [`HEALTHY`].
+#[derive(Deserialize, serde::Serialize)]
+struct Trial {
+    version: String,
+    exe: PathBuf,
+    starts: u32,
+}
+
+const HEALTHY: std::time::Duration = std::time::Duration::from_secs(60);
+/// The start on which a version that never got healthy is given up.
+/// (systemd itself gives up after 5 quick ones.)
+const GIVE_UP_AT: u32 = 3;
+
+fn trial_file(dir: &Path) -> PathBuf {
+    dir.join("update-trial.json")
+}
+
+/// Versions not to install by themselves (one per line): they failed here,
+/// or (Windows) the user was asked already.
+fn skip_file(dir: &Path) -> PathBuf {
+    dir.join("update-skip.txt")
+}
+
+fn skipped(dir: &Path, version: &str) -> bool {
+    std::fs::read_to_string(skip_file(dir)).is_ok_and(|s| s.lines().any(|l| l.trim() == version))
+}
+
+fn skip(dir: &Path, version: &str) {
+    if !skipped(dir, version) {
+        let mut s = std::fs::read_to_string(skip_file(dir)).unwrap_or_default();
+        s.push_str(version);
+        s.push('\n');
+        let _ = std::fs::write(skip_file(dir), s);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Start {
+    Normal,
+    OnTrial,
+    /// Put back; start this one.
+    WentBack(PathBuf),
+}
+
+fn count_start(dir: &Path, running: &str) -> Start {
+    let file = trial_file(dir);
+    let Some(mut t) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Trial>(&b).ok()) else { return Start::Normal };
+    if t.version != running {
+        let _ = std::fs::remove_file(&file);
+        return Start::Normal;
+    }
+    t.starts += 1;
+    let old = t.exe.with_extension("old");
+    if t.starts >= GIVE_UP_AT && old.exists() {
+        let _ = std::fs::remove_file(&file);
+        skip(dir, &t.version);
+        let bad = t.exe.with_extension("failed");
+        let _ = std::fs::remove_file(&bad);
+        if std::fs::rename(&t.exe, &bad).is_ok() {
+            if std::fs::rename(&old, &t.exe).is_ok() {
+                return Start::WentBack(t.exe);
+            }
+            let _ = std::fs::rename(&bad, &t.exe);
+        }
+        return Start::Normal;
+    }
+    let _ = std::fs::write(&file, serde_json::to_vec(&t).unwrap_or_default());
+    Start::OnTrial
+}
+
+/// Called first thing: counts the starts of a version just installed, and
+/// goes back to the one before if it keeps dying.
+pub fn on_start(dir: &Path) {
+    match count_start(dir, VERSION) {
+        Start::Normal => {}
+        Start::WentBack(exe) => {
+            tracing::error!("Mira {VERSION} kept stopping; going back to the version before it");
+            start_again(&exe);
+        }
+        Start::OnTrial => {
+            let file = trial_file(dir);
+            tokio::spawn(async move {
+                tokio::time::sleep(HEALTHY).await;
+                let _ = std::fs::remove_file(file);
+            });
+        }
+    }
+}
+
+/// Does the new binary start at all here (right CPU, libraries, glibc)?
+fn starts_here(new: &Path, version: &str) -> Result<()> {
+    let mut child = std::process::Command::new(new)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("the new version doesn't start on this PC")?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait()?.is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("the new version doesn't answer on this PC");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output()?;
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() || !said.split_whitespace().any(|w| w == version.trim_start_matches('v')) {
+        bail!("the new version doesn't start on this PC: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Why this copy of Mira can't replace itself, if it can't.
+pub fn managed_elsewhere() -> Option<&'static str> {
+    if cfg!(windows) {
+        return installed_from_msi().then_some("Mira was installed from the .msi package: update it with the new .msi");
+    }
+    let exe = std::env::current_exe().ok()?;
+    (exe.starts_with("/usr") && !exe.starts_with("/usr/local") || exe.starts_with("/nix") || exe.starts_with("/app"))
+        .then_some("Mira was installed by your system's package manager: update it there")
+}
+
+#[cfg(windows)]
+fn installed_from_msi() -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("reg")
+        .args(["query", r"HKLM\SOFTWARE\Mira", "/v", "InstalledBy", "/reg:64"])
+        .creation_flags(0x0800_0000) // no console window
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == "msi"))
+}
+#[cfg(not(windows))]
+fn installed_from_msi() -> bool {
+    false
+}
+
+/// What an update would interrupt now, if anything.
+async fn busy(hub: &crate::hub::Hub) -> Option<&'static str> {
+    if crate::media::Live::any() {
+        return Some("a phone's mic, camera or the PC's sound is in use");
+    }
+    if hub.files.busy() {
+        return Some("a file is on its way");
+    }
+    if !hub.asks.list.borrow().asks.is_empty() {
+        return Some("an AI question is waiting");
+    }
+    if crate::dev::runner().any_running() {
+        return Some("a dev task is running");
+    }
+    if crate::meetings::current(hub).await.app.is_some() {
+        return Some("a meeting is on");
+    }
+    None
 }
 
 /// A phone app update, downloaded and checked, offered to the phones.
@@ -463,6 +678,60 @@ pub async fn install_apk(apk: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mira-upd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_version_that_keeps_dying_is_put_back() {
+        let d = temp("trial");
+        let exe = d.join("mirad");
+        std::fs::write(&exe, "new").unwrap();
+        std::fs::write(exe.with_extension("old"), "old").unwrap();
+        let t = Trial { version: "9.9.9".into(), exe: exe.clone(), starts: 0 };
+        std::fs::write(trial_file(&d), serde_json::to_vec(&t).unwrap()).unwrap();
+        assert_eq!(count_start(&d, "9.9.9"), Start::OnTrial);
+        assert_eq!(count_start(&d, "9.9.9"), Start::OnTrial);
+        assert_eq!(count_start(&d, "9.9.9"), Start::WentBack(exe.clone()));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        assert!(skipped(&d, "9.9.9") && !skipped(&d, "9.9.8"));
+        // The old version starts normally, and nothing is counted any more.
+        assert_eq!(count_start(&d, "9.9.8"), Start::Normal);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn another_version_ends_the_trial() {
+        let d = temp("other");
+        let t = Trial { version: "2.0.0".into(), exe: d.join("mirad"), starts: 2 };
+        std::fs::write(trial_file(&d), serde_json::to_vec(&t).unwrap()).unwrap();
+        assert_eq!(count_start(&d, "2.0.1"), Start::Normal);
+        assert!(!trial_file(&d).exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_that_cannot_start_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("starts");
+        let make = |name: &str, body: &str| {
+            let p = d.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let good = make("good", "#!/bin/sh\necho mirad 3.1.0\n");
+        let bad = make("bad", "#!/bin/sh\necho 'GLIBC_2.43 not found' >&2\nexit 1\n");
+        assert!(starts_here(&good, "v3.1.0").is_ok());
+        assert!(starts_here(&good, "3.2.0").is_err());
+        assert!(starts_here(&bad, "3.1.0").unwrap_err().to_string().contains("GLIBC"));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn plain_http_only_on_this_pc() {

@@ -12,8 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg_attr(not(any(target_os = "linux", windows, target_os = "macos")), allow(dead_code))]
 pub struct TrayInfo {
     pub admin_url: String,
-    /// The admin token: the panel opens signed in.
-    pub token: String,
     /// Number of connected phones, kept fresh by the daemon.
     pub phones: Arc<AtomicUsize>,
     /// "Send a file to phone…".
@@ -49,7 +47,7 @@ impl TrayInfo {
 
     /// A panel page, through /login (sets the panel's cookie).
     fn url(&self, to: &str) -> String {
-        format!("{}/login?t={}&to={to}", self.admin_url.trim_end_matches('/'), self.token)
+        format!("{}/login?c={}&to={to}", self.admin_url.trim_end_matches('/'), crate::auth::login_code())
     }
 
     /// Tooltip: "Mira — 1 phone connected · Phone 64% ⚡".
@@ -169,7 +167,7 @@ mod imp {
                 MenuItem::Separator,
                 StandardItem {
                     label: "Quit Mira".into(),
-                    activate: Box::new(|_: &mut Self| std::process::exit(0)),
+                    activate: Box::new(|_: &mut Self| crate::update::quit(None)),
                     ..Default::default()
                 }
                 .into(),
@@ -278,7 +276,7 @@ mod imp {
                     }
                     login.set_checked(crate::autostart::enabled());
                 } else if ev.id == *quit.id() {
-                    std::process::exit(0);
+                    crate::update::quit(None);
                 }
             }
         }
@@ -390,7 +388,7 @@ mod imp {
                     }
                     login.set_checked(crate::autostart::enabled());
                 } else if ev.id == *quit.id() {
-                    std::process::exit(0);
+                    crate::update::quit(None);
                 }
             }
             if refreshed.elapsed() >= Duration::from_secs(2) {

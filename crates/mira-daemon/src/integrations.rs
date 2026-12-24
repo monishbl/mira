@@ -1,17 +1,17 @@
-//! OBS (obs-websocket v5) and Home Assistant (REST).
+//! OBS (obs-websocket v5). Home Assistant is in ha.rs.
 //!
-//! Both are configured in the admin panel; nothing connects until then.
+//! Configured in the admin panel; nothing connects until then.
 //! Tiles bind to their state:
 //!
 //! * `obs:recording`, `obs:streaming`, `obs:paused`, `obs:virtualcam`,
 //!   `obs:scene:<name>`, `obs:mute:<input>`, `obs:source:<source in the
-//!   current scene>`
-//! * `ha:<entity_id>` (on / open / playing / unlocked count as "on")
+//!   current scene>`, `obs:replay`, `obs:transition:<name>`, and the slider
+//!   `obs:volume:<input>`
 //!
 //! OBS also publishes three list feeds: `obs:scenes`, `obs:inputs` and
 //! `obs:sources` (tap a row to switch / mute / show-hide).
 
-use crate::config::{HaCfg, ObsCfg};
+use crate::config::ObsCfg;
 use crate::hub::Hub;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -27,8 +27,8 @@ use tracing::{debug, info};
 
 // ---- OBS -------------------------------------------------------------------------
 
-/// Events Mira listens to: General, Scenes, Inputs, Outputs, SceneItems.
-pub const OBS_EVENTS: u32 = 1 | (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7);
+/// Events Mira listens to: General, Scenes, Inputs, Transitions, Outputs, SceneItems.
+pub const OBS_EVENTS: u32 = 1 | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 6) | (1 << 7);
 
 /// Mira's own request: flips a source's visibility in the current program
 /// scene (OBS needs the item id and the new state, which the phone can't know).
@@ -39,10 +39,19 @@ pub struct ObsState {
     pub connected: bool,
     pub scene: String,
     pub scenes: Vec<String>,
+    /// OBS said whether it records / streams (not yet, right after connecting).
+    pub record_known: bool,
+    pub stream_known: bool,
     pub recording: bool,
     pub record_paused: bool,
     pub streaming: bool,
     pub virtualcam: bool,
+    /// The replay buffer runs (None: it's off in OBS's settings).
+    pub replay: Option<bool>,
+    /// Each audio input's fader, 0 to 1 as OBS draws it.
+    pub volumes: BTreeMap<String, f32>,
+    pub transition: String,
+    pub transitions: Vec<String>,
     /// Audio inputs and whether they're muted.
     pub inputs: BTreeMap<String, bool>,
     /// Sources in the current program scene, top first: (name, item id, shown).
@@ -78,6 +87,11 @@ fn scene_items(data: &Value) -> Vec<(String, i64, bool)> {
         .unwrap_or_default()
 }
 
+/// OBS's fader is cubic: the sound's multiplier is its position cubed.
+fn fader(mul: f64) -> f32 {
+    (mul.max(0.0).cbrt() as f32).clamp(0.0, 1.0)
+}
+
 fn is_audio_input(kind: &str) -> bool {
     ["audio", "pulse", "wasapi", "pipewire", "coreaudio", "alsa", "jack"]
         .iter()
@@ -87,7 +101,7 @@ fn is_audio_input(kind: &str) -> bool {
 impl ObsState {
     /// Requests that fill the state right after Identified.
     pub fn initial_requests() -> Vec<ObsFollowUp> {
-        ["GetSceneList", "GetRecordStatus", "GetStreamStatus", "GetVirtualCamStatus", "GetInputList"]
+        ["GetSceneList", "GetRecordStatus", "GetStreamStatus", "GetVirtualCamStatus", "GetInputList", "GetReplayBufferStatus", "GetSceneTransitionList"]
             .into_iter()
             .map(|r| (r, json!({}), None))
             .collect()
@@ -110,11 +124,31 @@ impl ObsState {
             }
             "GetSceneItemList" => self.sources = scene_items(data),
             "GetRecordStatus" => {
+                self.record_known = true;
                 self.recording = data["outputActive"].as_bool().unwrap_or(false);
                 self.record_paused = data["outputPaused"].as_bool().unwrap_or(false);
             }
-            "GetStreamStatus" => self.streaming = data["outputActive"].as_bool().unwrap_or(false),
+            "GetStreamStatus" => {
+                self.stream_known = true;
+                self.streaming = data["outputActive"].as_bool().unwrap_or(false);
+            }
             "GetVirtualCamStatus" => self.virtualcam = data["outputActive"].as_bool().unwrap_or(false),
+            // Fails (and stays None) while the replay buffer is off in OBS.
+            "GetReplayBufferStatus" => self.replay = data["outputActive"].as_bool(),
+            "GetSceneTransitionList" => {
+                self.transition = data["currentSceneTransitionName"].as_str().unwrap_or_default().to_string();
+                self.transitions = data["transitions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| t["transitionName"].as_str().map(String::from))
+                    .collect();
+            }
+            "GetInputVolume" => {
+                if let (Some(n), Some(mul)) = (input, data["inputVolumeMul"].as_f64()) {
+                    self.volumes.insert(n, fader(mul));
+                }
+            }
             "GetInputList" => {
                 self.inputs = data["inputs"]
                     .as_array()
@@ -123,11 +157,12 @@ impl ObsState {
                     .filter(|i| is_audio_input(i["inputKind"].as_str().unwrap_or_default()))
                     .filter_map(|i| i["inputName"].as_str().map(|n| (n.to_string(), false)))
                     .collect();
-                // Ask each audio input for its mute state.
+                self.volumes.retain(|n, _| self.inputs.contains_key(n));
+                // Ask each audio input for its mute state and volume.
                 return self
                     .inputs
                     .keys()
-                    .map(|n| ("GetInputMute", json!({ "inputName": n }), Some(n.clone())))
+                    .flat_map(|n| ["GetInputMute", "GetInputVolume"].map(|r| (r, json!({ "inputName": n }), Some(n.clone()))))
                     .collect();
             }
             "GetInputMute" => {
@@ -179,6 +214,20 @@ impl ObsState {
             }
             "StreamStateChanged" => self.streaming = on,
             "VirtualcamStateChanged" => self.virtualcam = on,
+            "ReplayBufferStateChanged" => self.replay = Some(on),
+            "CurrentSceneTransitionChanged" => {
+                self.transition = e["transitionName"].as_str().unwrap_or_default().to_string();
+                if !self.transitions.contains(&self.transition) {
+                    return vec![("GetSceneTransitionList", json!({}), None)];
+                }
+            }
+            "InputVolumeChanged" => {
+                if let (Some(n), Some(mul)) = (e["inputName"].as_str(), e["inputVolumeMul"].as_f64())
+                    && self.inputs.contains_key(n)
+                {
+                    self.volumes.insert(n.to_string(), fader(mul));
+                }
+            }
             "InputMuteStateChanged" => {
                 if let Some(n) = e["inputName"].as_str()
                     && self.inputs.contains_key(n)
@@ -222,9 +271,11 @@ impl ObsState {
             "streaming" => Some(self.streaming),
             "paused" => Some(self.record_paused),
             "virtualcam" => Some(self.virtualcam),
+            "replay" => self.replay,
             k => k
                 .strip_prefix("scene:")
                 .map(|n| self.scene == n)
+                .or_else(|| k.strip_prefix("transition:").map(|n| self.transition == n))
                 .or_else(|| k.strip_prefix("mute:").and_then(|n| self.inputs.get(n).copied()))
                 .or_else(|| {
                     let n = k.strip_prefix("source:")?;
@@ -310,6 +361,8 @@ type ObsReq = (String, Value, oneshot::Sender<Result<Value>>);
 pub struct Obs {
     pub state: watch::Sender<ObsState>,
     tx: Mutex<Option<mpsc::Sender<ObsReq>>>,
+    /// Faders being moved: the newest value not sent yet (see ha.rs).
+    sliding: Mutex<HashMap<String, Option<f32>>>,
 }
 
 /// obs-websocket v5 authentication string.
@@ -333,6 +386,7 @@ impl Obs {
         Self {
             state: watch::Sender::new(ObsState::default()),
             tx: Mutex::new(None),
+            sliding: Default::default(),
         }
     }
 
@@ -364,6 +418,31 @@ impl Obs {
             .await
             .context("OBS didn't answer")?
             .context("OBS closed")?
+    }
+
+    /// An input's fader moved. One request at a time; only the newest
+    /// value waits.
+    pub fn slide(self: &Arc<Self>, hub: &Arc<Hub>, input: &str, v: f32) {
+        if self.sliding.lock().unwrap().insert(input.to_string(), Some(v)).is_some() {
+            return; // the task below picks it up
+        }
+        let (obs, hub, input) = (self.clone(), hub.clone(), input.to_string());
+        tokio::spawn(async move {
+            loop {
+                let v = {
+                    let mut s = obs.sliding.lock().unwrap();
+                    let Some(v) = s.get_mut(&input).and_then(Option::take) else {
+                        s.remove(&input);
+                        return;
+                    };
+                    v.clamp(0.0, 1.0)
+                };
+                let data = json!({ "inputName": input, "inputVolumeMul": f64::from(v).powi(3) });
+                if let Err(e) = obs.request("SetInputVolume", data).await {
+                    hub.toast(crate::net::explain(&e));
+                }
+            }
+        });
     }
 
     pub fn spawn(self: Arc<Self>, hub: Arc<Hub>) {
@@ -537,130 +616,6 @@ where
     }
 }
 
-// ---- Home Assistant -------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct HaEntity {
-    pub state: String,
-    pub name: String,
-}
-
-pub struct HomeAssistant {
-    pub entities: watch::Sender<BTreeMap<String, HaEntity>>,
-    poke: tokio::sync::Notify,
-}
-
-/// `light.toggle` -> ("light", "toggle")
-pub fn split_service(s: &str) -> Option<(&str, &str)> {
-    let (d, v) = s.split_once('.')?;
-    (!d.is_empty() && !v.is_empty()).then_some((d, v))
-}
-
-pub fn ha_on(state: &str) -> bool {
-    matches!(
-        state,
-        "on" | "open" | "opening" | "playing" | "unlocked" | "home" | "active"
-    )
-}
-
-impl HomeAssistant {
-    pub fn new() -> Self {
-        Self {
-            entities: watch::Sender::new(BTreeMap::new()),
-            poke: tokio::sync::Notify::new(),
-        }
-    }
-
-    pub async fn call(
-        &self,
-        http: &crate::net::Net,
-        cfg: &HaCfg,
-        service: &str,
-        entity: Option<&str>,
-        data: &Value,
-    ) -> Result<()> {
-        let (domain, svc) =
-            split_service(service).ok_or_else(|| anyhow!("service must look like light.toggle"))?;
-        let mut body = if data.is_object() {
-            data.clone()
-        } else {
-            json!({})
-        };
-        if let Some(e) = entity {
-            body["entity_id"] = json!(e);
-        }
-        let url = format!(
-            "{}/api/services/{domain}/{svc}",
-            cfg.url.trim_end_matches('/')
-        );
-        http.post(url)
-            .bearer_auth(&cfg.token)
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?;
-        self.poke.notify_one(); // refresh states right away
-        Ok(())
-    }
-
-    pub fn spawn(self: Arc<Self>, hub: Arc<Hub>) {
-        tokio::spawn(async move {
-            let mut warned = false;
-            loop {
-                let cfg = hub.config.borrow().integrations.home_assistant.clone();
-                if let Some(c) = cfg {
-                    match fetch_states(&hub.http, &c).await {
-                        Ok(m) => {
-                            warned = false;
-                            self.entities.send_if_modified(|cur| {
-                                let changed = *cur != m;
-                                *cur = m;
-                                changed
-                            });
-                        }
-                        Err(e) if !warned => {
-                            debug!("Home Assistant: {e:#}");
-                            warned = true;
-                        }
-                        Err(_) => {}
-                    }
-                } else if !self.entities.borrow().is_empty() {
-                    self.entities.send_replace(BTreeMap::new());
-                }
-                let _ = tokio::time::timeout(Duration::from_secs(3), self.poke.notified()).await;
-            }
-        });
-    }
-}
-
-async fn fetch_states(http: &crate::net::Net, cfg: &HaCfg) -> Result<BTreeMap<String, HaEntity>> {
-    let url = format!("{}/api/states", cfg.url.trim_end_matches('/'));
-    let v: Vec<Value> = http
-        .get(url)
-        .bearer_auth(&cfg.token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(v.into_iter()
-        .filter_map(|e| {
-            let id = e["entity_id"].as_str()?.to_string();
-            let name = e["attributes"]["friendly_name"]
-                .as_str()
-                .unwrap_or(&id)
-                .to_string();
-            Some((
-                id,
-                HaEntity {
-                    state: e["state"].as_str().unwrap_or_default().to_string(),
-                    name,
-                },
-            ))
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,6 +677,9 @@ mod tests {
                         json!({"inputs":[{"inputName":"Mic","inputKind":"pulse_input_capture"}]})
                     }
                     "GetInputMute" => json!({"inputMuted": true}),
+                    "GetInputVolume" => json!({"inputVolumeMul": 0.125, "inputVolumeDb": -18.0}),
+                    "GetReplayBufferStatus" => json!({"outputActive": true}),
+                    "GetSceneTransitionList" => json!({"currentSceneTransitionName":"Fade","transitions":[{"transitionName":"Cut"},{"transitionName":"Fade"}]}),
                     "ToggleRecord" => json!({"outputActive": true}),
                     k => panic!("unexpected {k}"),
                 };
@@ -757,6 +715,9 @@ mod tests {
                         && s.scene == "Live"
                         && s.recording
                         && s.inputs.get("Mic") == Some(&true)
+                        && s.volumes.contains_key("Mic")
+                        && s.replay == Some(true)
+                        && s.transition == "Fade"
                         && s.sources.first().map(|x| x.0.as_str()) == Some("Live cam")
                     {
                         return s.clone();
@@ -768,6 +729,8 @@ mod tests {
         .await
         .expect("state never converged");
         assert_eq!(ok.scenes, vec!["Desk".to_string(), "Live".to_string()]);
+        assert!((ok.volumes["Mic"] - 0.5).abs() < 0.001, "the fader is the cube root");
+        assert_eq!((obs.bound("replay"), obs.bound("transition:Cut")), (Some(true), Some(false)));
         assert_eq!(obs.bound("scene:Live"), Some(true));
         assert_eq!(obs.bound("mute:Mic"), Some(true));
         assert_eq!(obs.bound("source:Live cam"), Some(true));
@@ -785,7 +748,7 @@ mod tests {
         );
         // No data: no requestData at all.
         assert_eq!(obs_request_msg("StartVirtualCam", "m2", &Value::Null)["d"].get("requestData"), None);
-        assert_eq!(OBS_EVENTS, 205);
+        assert_eq!(OBS_EVENTS, 221);
         let kinds: Vec<_> = ObsState::initial_requests().into_iter().map(|r| r.0).collect();
         assert!(kinds.contains(&"GetVirtualCamStatus") && kinds.contains(&"GetSceneList"));
     }
@@ -836,7 +799,12 @@ mod tests {
             &json!({"inputs":[{"inputName":"Mic","inputKind":"pulse_input_capture"},{"inputName":"Screen","inputKind":"pipewire-screen-capture-source"},{"inputName":"Cam","inputKind":"v4l2_input"}]}),
         );
         // pipewire screen capture matches "pipewire": OBS gives it audio too.
-        assert_eq!(f.iter().map(|x| x.2.clone().unwrap()).collect::<Vec<_>>(), ["Mic", "Screen"]);
+        assert_eq!(
+            f.iter().map(|x| (x.0, x.2.as_deref().unwrap())).collect::<Vec<_>>(),
+            [("GetInputMute", "Mic"), ("GetInputVolume", "Mic"), ("GetInputMute", "Screen"), ("GetInputVolume", "Screen")]
+        );
+        s.on_event(&ev("InputVolumeChanged", json!({"inputName":"Mic","inputVolumeMul":1.0})));
+        assert_eq!(s.volumes["Mic"], 1.0);
         s.on_response("GetInputMute", Some("Mic".into()), &json!({"inputMuted":true}));
         assert_eq!(s.bound("mute:Mic"), Some(true));
         s.on_event(&ev("InputMuteStateChanged", json!({"inputName":"Mic","inputMuted":false})));
@@ -857,12 +825,5 @@ mod tests {
         assert_eq!(feeds[1].1.items[0].tap.as_deref(), Some("mute:Mic"));
         assert_eq!(ObsState::default().bound("recording"), None);
         assert_eq!(ObsState::default().feeds()[0].1.status, "OBS isn't connected");
-    }
-
-    #[test]
-    fn ha_helpers() {
-        assert_eq!(split_service("light.toggle"), Some(("light", "toggle")));
-        assert_eq!(split_service("toggle"), None);
-        assert!(ha_on("on") && ha_on("playing") && !ha_on("off") && !ha_on("unavailable"));
     }
 }

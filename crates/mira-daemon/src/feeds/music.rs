@@ -188,6 +188,8 @@ pub struct Spotify {
     access: Mutex<Option<(String, Instant)>>,
     /// PKCE verifier of a login in progress.
     pub verifier: Mutex<Option<String>>,
+    /// Spotify said the sign-in is over (revoked, or the app was changed).
+    signed_out: std::sync::atomic::AtomicBool,
 }
 
 impl Spotify {
@@ -195,7 +197,12 @@ impl Spotify {
         Self {
             access: Mutex::new(None),
             verifier: Mutex::new(None),
+            signed_out: Default::default(),
         }
+    }
+
+    pub fn signed_out(&self) -> bool {
+        self.signed_out.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// URL to send the browser to.
@@ -259,6 +266,7 @@ impl Spotify {
     }
 
     fn store(&self, v: &Value) {
+        self.signed_out.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(t) = v["access_token"].as_str() {
             let ttl = v["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
             *self.access.lock().unwrap() =
@@ -275,7 +283,7 @@ impl Spotify {
         if cfg.spotify_refresh_token.is_empty() {
             bail!("Spotify isn't connected");
         }
-        let v: Value = hub
+        let v = hub
             .http
             .post("https://accounts.spotify.com/api/token")
             .form(&[
@@ -284,7 +292,13 @@ impl Spotify {
                 ("client_id", cfg.spotify_client_id.as_str()),
             ])
             .send()
-            .await?
+            .await?;
+        // "invalid_grant": this sign-in never works again.
+        if v.status() == reqwest::StatusCode::BAD_REQUEST {
+            self.signed_out.store(true, std::sync::atomic::Ordering::Relaxed);
+            bail!("Spotify needs you to sign in again (admin panel → Apps & services)");
+        }
+        let v: Value = v
             .error_for_status()?
             .json()
             .await?;
@@ -293,11 +307,7 @@ impl Spotify {
         if let Some(r) = v["refresh_token"].as_str()
             && r != cfg.spotify_refresh_token
         {
-            let mut c = (**hub.config.borrow()).clone();
-            if let Some(m) = c.integrations.music.as_mut() {
-                m.spotify_refresh_token = r.to_string();
-            }
-            let _ = hub.replace_config(c);
+            let _ = hub.update_config(|c| c.integrations.music.as_mut().map(|m| m.spotify_refresh_token = r.to_string()).is_some());
         }
         self.access
             .lock()
@@ -329,8 +339,8 @@ impl Spotify {
         let tok = self.token(hub, &cfg).await.ok()?;
         let v: Value = hub
             .http
-            .get("https://api.spotify.com/v1/me/tracks/contains")
-            .query(&[("ids", id.as_str())])
+            .get("https://api.spotify.com/v1/me/library/contains")
+            .query(&[("uris", format!("spotify:track:{id}"))])
             .bearer_auth(tok)
             .send()
             .await
@@ -348,8 +358,11 @@ impl Spotify {
         let cfg = hub.config.borrow().integrations.music.clone().context("Spotify isn't set up")?;
         let id = self.current_id(hub, &cfg).await?.context("nothing playing on Spotify")?;
         let tok = self.token(hub, &cfg).await?;
-        let req = if on { hub.http.put("https://api.spotify.com/v1/me/tracks") } else { hub.http.delete("https://api.spotify.com/v1/me/tracks") };
-        req.query(&[("ids", id.as_str())]).bearer_auth(tok).send().await?.error_for_status()?;
+        // (Spotify removed /me/tracks for this in February 2026.)
+        let url = "https://api.spotify.com/v1/me/library";
+        let req = if on { hub.http.put(url) } else { hub.http.delete(url) };
+        // Spotify wants a length even for an empty body.
+        req.header("content-length", "0").query(&[("uris", format!("spotify:track:{id}"))]).bearer_auth(tok).send().await?.error_for_status()?;
         Ok(())
     }
 

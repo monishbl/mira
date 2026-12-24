@@ -9,7 +9,9 @@
 //! * Mira's own tools (`mirad hook`, `statusline`, `mcp`, `pair`, `send`,
 //!   `sound`…) read the file and send `Authorization: Bearer <token>`.
 //! * The panel in a browser: the tray / `mirad admin` open
-//!   `/login?t=<token>`, which sets an HttpOnly, SameSite=Strict cookie.
+//!   `/login?c=<code>`, which sets an HttpOnly, SameSite=Strict cookie. The
+//!   code works once, for two minutes: other users of the PC can see a
+//!   program's arguments (so the link), and browsers keep a history.
 //!
 //! And the other way round: while mirad isn't running another program could
 //! listen on the port and answer Mira's tools (e.g. allow any command Claude
@@ -65,6 +67,30 @@ pub fn read() -> Option<String> {
     let t = std::fs::read_to_string(p).ok()?;
     let t = t.trim();
     (!t.is_empty()).then(|| t.to_string())
+}
+
+/// Sign-in codes given out and not used yet.
+static CODES: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const CODE_LIFE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A new sign-in code for the panel.
+pub fn login_code() -> String {
+    let c = hex(&rand::random::<[u8; 16]>());
+    let mut all = CODES.lock().unwrap();
+    all.retain(|(_, at)| at.elapsed() < CODE_LIFE);
+    // The tray menu may make some that are never opened.
+    if all.len() >= 32 {
+        all.remove(0);
+    }
+    all.push((c.clone(), std::time::Instant::now()));
+    c
+}
+
+/// Takes a sign-in code: true once per code.
+pub fn use_code(c: &str) -> bool {
+    let mut all = CODES.lock().unwrap();
+    let hit = all.iter().position(|(k, at)| at.elapsed() < CODE_LIFE && same(k, c));
+    hit.map(|i| all.remove(i)).is_some()
 }
 
 /// Equal without leaking where they differ.

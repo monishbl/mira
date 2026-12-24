@@ -21,6 +21,10 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/status", get(status))
         .route("/api/state", get(live_state))
         .route("/api/config", get(get_config).put(put_config))
+        .route("/api/login-code", post(|| async { Json(json!({ "code": crate::auth::login_code() })) }))
+        .route("/api/setup", get(setup_checks))
+        .route("/api/config/backups", get(config_backups))
+        .route("/api/config/restore", post(config_restore))
         .route("/api/run", post(run_action))
         .route("/api/catalog", get(catalog))
         .route("/api/notes", get(get_notes).put(put_notes))
@@ -31,6 +35,8 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .route("/api/templates/undo", post(templates_undo))
         .route("/hooks/{name}", post(incoming_hook))
         .route("/api/claude-hook", post(claude_hook))
+        .route("/api/agent-event/{agent}", post(agent_event))
+        .route("/api/plugins/{id}/hosts", axum::routing::put(plugin_hosts))
         .route("/api/claude-ask", post(claude_ask))
         .route("/api/claude-mcp-ask", post(claude_mcp_ask))
         .route("/api/claude-mcp-ask/end", post(claude_mcp_end))
@@ -128,11 +134,13 @@ pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: Sock
                     return (StatusCode::FORBIDDEN, why).into_response();
                 }
                 let path = req.uri().path().to_string();
-                // The tray / `mirad admin` open /login?t=<token>: a cookie
+                // The tray / `mirad admin` open /login?c=<code>: a cookie
                 // for the panel, then the panel itself.
                 if path == "/login" {
-                    let t = req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("t=")).unwrap_or("");
-                    if !crate::auth::same(t, &token) {
+                    let c = req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("c=")).unwrap_or("");
+                    // Signed in already (the page reloaded): nothing to check.
+                    let known = presented(req.headers()).is_some_and(|t| crate::auth::same(&t, &token));
+                    if !known && !crate::auth::use_code(c) {
                         return (StatusCode::FORBIDDEN, LOGIN_HELP).into_response();
                     }
                     // Where to: a page of the panel only (no other site).
@@ -363,12 +371,53 @@ async fn live_state(State(st): St) -> Json<serde_json::Value> {
     }))
 }
 
-async fn get_config(State(st): St) -> Json<Config> {
-    Json((**st.hub.config.borrow()).clone())
+async fn get_config(State(st): St) -> Response {
+    let cfg = st.hub.config.borrow().clone();
+    ([(axum::http::header::ETAG, format!("\"{}\"", cfg.revision()))], Json((*cfg).clone())).into_response()
 }
 
-async fn put_config(State(st): St, Json(cfg): Json<Config>) -> Response {
-    match st.hub.replace_config(cfg) {
+/// Replaces the config. `If-Match` (the `ETag` it was read with): refused
+/// with 409 if it changed since, e.g. on a phone.
+async fn put_config(State(st): St, headers: axum::http::HeaderMap, Json(cfg): Json<Config>) -> Response {
+    let rev = headers.get(axum::http::header::IF_MATCH).and_then(|v| v.to_str().ok()).map(|v| v.trim_matches('"'));
+    match st.hub.replace_config_if(cfg, rev) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => err(StatusCode::CONFLICT, "Something changed since you opened this (on a phone, or in another tab). Reload it, then make your change again."),
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+async fn setup_checks(State(st): St) -> Json<serde_json::Value> {
+    Json(json!({ "checks": crate::setup::checks(&st.hub, st.port).await }))
+}
+
+/// Earlier versions of the config, newest first.
+async fn config_backups(State(st): St) -> Json<serde_json::Value> {
+    let list: Vec<_> = crate::config::backups(&st.hub.config_path)
+        .into_iter()
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    Json(json!({ "backups": list }))
+}
+
+#[derive(serde::Deserialize)]
+struct RestoreReq {
+    name: String,
+}
+
+/// Brings back the screens from an earlier version. Only them: sign-ins
+/// and settings made since stay. The current version is backed up first.
+async fn config_restore(State(st): St, Json(r): Json<RestoreReq>) -> Response {
+    let Some(p) = crate::config::backups(&st.hub.config_path).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == r.name)) else {
+        return err(StatusCode::NOT_FOUND, "no such version");
+    };
+    let res = std::fs::read(&p).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<Config>(&b)?)).and_then(|old| {
+        st.hub.try_update(|cfg| {
+            cfg.layouts = old.layouts;
+            Ok(())
+        })
+    });
+    match res {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -441,23 +490,7 @@ struct TileReq {
 /// Replaces one tile's settings (label, icon, kind, bind, actions); its
 /// position and size stay as they are.
 async fn put_tile(State(st): St, Json(req): Json<TileReq>) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    let key = cfg.layout_for(&req.form).0.to_string();
-    let Some(layout) = cfg.layouts.get_mut(&key) else {
-        return err(StatusCode::NOT_FOUND, "no such layout");
-    };
-    let Some(t) = layout
-        .pages
-        .iter_mut()
-        .flat_map(|p| p.tiles.iter_mut())
-        .find(|t| t.id == req.tile.id)
-    else {
-        return err(StatusCode::NOT_FOUND, format!("no tile `{}`", req.tile.id));
-    };
-    let (x, y, w, h) = (t.x, t.y, t.w, t.h);
-    *t = req.tile;
-    (t.x, t.y, t.w, t.h) = (x, y, w, h);
-    match st.hub.replace_config(cfg) {
+    match st.hub.put_tile(&req.form, req.tile) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -469,11 +502,24 @@ async fn plugins_status(State(st): St) -> Json<serde_json::Value> {
     let list: Vec<_> = host
         .status()
         .into_iter()
-        .map(|s| {
-            let values = host
+        .map(|mut s| {
+            // What it really asks for: `{address}` as the user's address.
+            s.manifest.local_hosts = crate::plugins::wanted_hosts(&s.manifest, cfg.plugin_settings.get(&s.manifest.id));
+            let mut values = host
                 .get(&s.manifest.id)
                 .map(|p| p.settings(cfg.plugin_settings.get(&s.manifest.id)));
-            json!({ "status": s, "values": values })
+            // Secrets are written here, never read back.
+            let mut saved = Vec::new();
+            if let Some(v) = &mut values {
+                for d in s.manifest.settings.iter().filter(|d| d.secret) {
+                    if v.get(&d.key).is_some_and(|x| !x.is_empty()) {
+                        saved.push(d.key.clone());
+                    }
+                    v.insert(d.key.clone(), String::new());
+                }
+            }
+            let hosts = cfg.plugin_hosts.get(&s.manifest.id).cloned().unwrap_or_default();
+            json!({ "status": s, "values": values, "saved_secrets": saved, "allowed_hosts": hosts })
         })
         .collect();
     Json(json!({ "dir": host.dir.display().to_string(), "plugins": list }))
@@ -487,14 +533,57 @@ async fn plugins_reload(State(st): St) -> Json<serde_json::Value> {
 async fn plugin_settings(
     State(st): St,
     axum::extract::Path(id): axum::extract::Path<String>,
-    Json(values): Json<std::collections::BTreeMap<String, String>>,
+    Json(mut values): Json<std::collections::BTreeMap<String, String>>,
 ) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.plugin_settings.insert(id, values);
-    match st.hub.replace_config(cfg) {
+    let secret: Vec<String> = st.hub.plugins().get(&id).map(|p| p.manifest.settings.iter().filter(|s| s.secret).map(|s| s.key.clone()).collect()).unwrap_or_default();
+    let saved = st.hub.update_config(|cfg| {
+        // A secret left empty stays as it was.
+        for k in &secret {
+            if values.get(k).is_none_or(String::is_empty)
+                && let Some(old) = cfg.plugin_settings.get(&id).and_then(|m| m.get(k))
+            {
+                values.insert(k.clone(), old.clone());
+            }
+        }
+        cfg.plugin_settings.insert(id.clone(), values);
+        true
+    });
+    // A new address changes which hosts it may reach.
+    if saved.is_ok() && st.hub.plugins().get(&id).is_some_and(|p| p.manifest.local_hosts.iter().any(|h| h.starts_with('{'))) {
+        st.hub.reload_plugins();
+    }
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
+}
+
+/// Which local addresses an add-on may reach (of those it asks for).
+async fn plugin_hosts(State(st): St, axum::extract::Path(id): axum::extract::Path<String>, Json(hosts): Json<Vec<String>>) -> Response {
+    let saved = st.hub.update_config(|cfg| {
+        if hosts.is_empty() {
+            cfg.plugin_hosts.remove(&id);
+        } else {
+            cfg.plugin_hosts.insert(id, hosts);
+        }
+        true
+    });
+    match saved {
+        Ok(()) => {
+            st.hub.reload_plugins();
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+    }
+}
+
+/// `mirad agent <name>` (see agents.rs).
+async fn agent_event(State(st): St, axum::extract::Path(agent): axum::extract::Path<String>, Json(v): Json<serde_json::Value>) -> Response {
+    if !crate::agents::NAMES.contains(&agent.as_str()) {
+        return err(StatusCode::NOT_FOUND, "unknown agent");
+    }
+    crate::agents::event(&st.hub, &agent, &v);
+    Json(json!({ "ok": true })).into_response()
 }
 
 async fn devices(State(st): St) -> Json<serde_json::Value> {
@@ -641,14 +730,16 @@ async fn set_weather(State(st): St, Json(r): Json<WeatherReq>) -> Response {
         Ok(x) => x,
         Err(e) => return err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     };
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.integrations.weather = Some(crate::config::WeatherCfg {
-        place: label.clone(),
-        lat,
-        lon,
-        fahrenheit: r.fahrenheit,
+    let saved = st.hub.update_config(|cfg| {
+        cfg.integrations.weather = Some(crate::config::WeatherCfg {
+            place: label.clone(),
+            lat,
+            lon,
+            fahrenheit: r.fahrenheit,
+        });
+        true
     });
-    match st.hub.replace_config(cfg) {
+    match saved {
         Ok(()) => Json(json!({ "ok": true, "place": label })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -659,9 +750,11 @@ async fn put_world_cities(State(st): St, Json(cities): Json<Vec<String>>) -> Res
     if cities.iter().any(|c| c.is_empty() || c.len() > 64 || !c.contains('/')) {
         return err(StatusCode::BAD_REQUEST, "use time zone names like Europe/London".to_string());
     }
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.integrations.world_cities = cities;
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.integrations.world_cities = cities;
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -690,9 +783,11 @@ async fn put_phone_battery(State(st): St, Json(mut c): Json<crate::battery::Batt
 }
 
 async fn clear_weather(State(st): St) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.integrations.weather = None;
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.integrations.weather = None;
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -714,9 +809,11 @@ async fn put_notes(State(st): St, Json(notes): Json<Vec<mira_proto::Note>>) -> R
             "checklist ids must be unique and non-empty",
         );
     }
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.notes = notes;
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.notes = notes;
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -1699,9 +1796,11 @@ async fn save_integration(
     st: &AppState,
     f: impl FnOnce(&mut crate::config::Integrations),
 ) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    f(&mut cfg.integrations);
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        f(&mut cfg.integrations);
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -1825,8 +1924,9 @@ async fn meeting_status(State(st): St) -> Json<serde_json::Value> {
 
 async fn ha_status(State(st): St) -> Json<serde_json::Value> {
     let cfg = st.hub.config.borrow().integrations.home_assistant.clone();
-    let n = st.hub.ha.entities.borrow().len();
-    Json(json!({ "configured": cfg.is_some(), "url": cfg.map(|c| c.url), "entities": n }))
+    let status = st.hub.ha.status.borrow().clone();
+    let list: Vec<_> = st.hub.ha.entities.borrow().iter().map(|(id, e)| json!({ "id": id, "name": e.name, "state": e.text(id) })).collect();
+    Json(json!({ "configured": cfg.is_some(), "url": cfg.map(|c| c.url), "entities": list.len(), "connected": status.connected, "error": status.error, "list": list }))
 }
 
 async fn set_ha(State(st): St, Json(c): Json<crate::config::HaCfg>) -> Response {
@@ -1881,9 +1981,11 @@ async fn get_rules(State(st): St) -> Json<Vec<crate::config::Rule>> {
 }
 
 async fn put_rules(State(st): St, Json(rules): Json<Vec<crate::config::Rule>>) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.rules = rules;
-    match st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.rules = rules;
+        true
+    });
+    match saved {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
@@ -1897,6 +1999,8 @@ async fn update_status(State(st): St) -> Json<serde_json::Value> {
         "default_url": crate::update::DEFAULT_URL,
         "auto": st.hub.config.borrow().auto_update,
         "available": *st.hub.update.borrow(),
+        // Why this copy can't update itself (a package manager's job).
+        "managed": crate::update::managed_elsewhere(),
     }))
 }
 
@@ -1909,12 +2013,14 @@ struct UrlReq {
 }
 
 async fn set_update_url(State(st): St, Json(r): Json<UrlReq>) -> Response {
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    cfg.update_url = r.url.filter(|u| !u.trim().is_empty());
-    if let Some(a) = r.auto {
-        cfg.auto_update = a;
-    }
-    if let Err(e) = st.hub.replace_config(cfg) {
+    let saved = st.hub.update_config(|cfg| {
+        cfg.update_url = r.url.filter(|u| !u.trim().is_empty());
+        if let Some(a) = r.auto {
+            cfg.auto_update = a;
+        }
+        true
+    });
+    if let Err(e) = saved {
         return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
     }
     update_check(State(st)).await
@@ -1938,7 +2044,7 @@ async fn update_apply(State(st): St) -> Response {
             // Answer first, then restart.
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                crate::update::restart(&exe);
+                crate::update::restart(exe);
             });
             Json(json!({ "ok": true, "version": m.version })).into_response()
         }
@@ -2051,19 +2157,18 @@ async fn spotify_callback(
             q.error.unwrap_or_default()
         ));
     };
-    let mut cfg = (**st.hub.config.borrow()).clone();
-    let Some(m) = cfg.integrations.music.as_mut() else {
+    let Some(client_id) = st.hub.config.borrow().integrations.music.as_ref().map(|m| m.spotify_client_id.clone()) else {
         return page("Save your Spotify client id first.");
     };
     match st
         .hub
         .spotify
-        .finish_login(&st.hub.http, &m.spotify_client_id.clone(), &code)
+        .finish_login(&st.hub.http, &client_id, &code)
         .await
     {
         Ok(refresh) => {
-            m.spotify_refresh_token = refresh;
-            match st.hub.replace_config(cfg) {
+            // Into the config as it is now, not as it was before Spotify answered.
+            match st.hub.update_config(|cfg| cfg.integrations.music.as_mut().map(|m| m.spotify_refresh_token = refresh).is_some()) {
                 Ok(()) => page("Spotify connected ✓"),
                 Err(e) => page(&format!("Couldn't save: {e:#}")),
             }

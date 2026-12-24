@@ -58,6 +58,8 @@ pub struct Hub {
     /// What this PC is: CPU model, cores, threads, memory (bytes).
     pub machine: watch::Sender<(String, usize, usize, u64)>,
     /// Phones showing stats right now; the sampler idles at 0.
+    /// Covers fetched from the internet, newest last (see [`Hub::art`]).
+    covers: std::sync::Mutex<std::collections::VecDeque<(String, Arc<tokio::sync::OnceCell<Vec<u8>>>)>>,
     pub stats_watchers: Arc<std::sync::atomic::AtomicUsize>,
     /// The admin panel looked at stats (unix secs): sample until a bit after.
     pub stats_admin: Arc<std::sync::atomic::AtomicU64>,
@@ -120,7 +122,7 @@ pub struct Hub {
     pub discord: Arc<crate::discord::Discord>,
     /// The Zoom / Teams / Meet call that's on, if any.
     pub meeting: watch::Sender<crate::meetings::MeetingState>,
-    pub ha: Arc<crate::integrations::HomeAssistant>,
+    pub ha: Arc<crate::ha::HomeAssistant>,
     pub radio: Arc<crate::radio::Radio>,
     /// Soundboard, emergency mute, ducking, sleep timer.
     pub sound: Arc<crate::sound::Sound>,
@@ -254,6 +256,7 @@ impl Hub {
         let plugin_cards = watch::Sender::new(HashMap::new());
         let secrets = config_path.with_file_name("secrets.json");
         let http = http.await.context("starting the HTTP client")??;
+        let (plugin_hosts, plugin_settings) = (cfg.plugin_hosts.clone(), cfg.plugin_settings.clone());
         let config = watch::Sender::new(Arc::new(cfg));
         let files = crate::files::Files::new(
             config.subscribe(),
@@ -271,6 +274,7 @@ impl Hub {
             hardware: hardware_tx,
             ups: ups_tx,
             machine: machine_tx,
+            covers: Default::default(),
             stats_watchers,
             stats_admin,
             watch_wake,
@@ -282,6 +286,8 @@ impl Hub {
             focus: mira_platform::focus::watch(),
             plugins: std::sync::RwLock::new(Arc::new(crate::plugins::PluginHost::load(
                 &crate::plugins::PluginHost::default_dir(),
+                &plugin_hosts,
+                &plugin_settings,
                 plugin_cards.clone(),
             ))),
             plugin_cards,
@@ -311,7 +317,7 @@ impl Hub {
             obs: Arc::new(crate::integrations::Obs::new()),
             discord: Arc::new(crate::discord::Discord::new(secrets)),
             meeting: watch::Sender::new(Default::default()),
-            ha: Arc::new(crate::integrations::HomeAssistant::new()),
+            ha: Arc::new(crate::ha::HomeAssistant::default()),
             radio: Arc::new(crate::radio::Radio::new()),
             sound: Default::default(),
             events: tokio::sync::broadcast::channel(64).0,
@@ -343,13 +349,39 @@ impl Hub {
         update_config_in(&self.config_lock, &self.config, &self.config_path, f)
     }
 
+    /// [`Self::update_config`] for a change that can be refused: on an
+    /// error nothing is saved.
+    pub fn try_update<T>(&self, f: impl FnOnce(&mut Config) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut out = None;
+        self.update_config(|cfg| {
+            let r = f(cfg);
+            let ok = r.is_ok();
+            out = Some(r);
+            ok
+        })?;
+        out.expect("update_config runs the change")
+    }
+
+    /// Replaces the whole config, but only if it still is the one the
+    /// caller read (`rev`, see [`Config::revision`]): an old copy must not
+    /// undo what was changed since. `Ok(false)` = it isn't.
+    pub fn replace_config_if(&self, cfg: Config, rev: Option<&str>) -> anyhow::Result<bool> {
+        let _g = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if rev.is_some_and(|r| r != self.config.borrow().revision()) {
+            return Ok(false);
+        }
+        commit_config(&self.config, &self.config_path, cfg)?;
+        Ok(true)
+    }
+
     pub fn plugins(&self) -> Arc<crate::plugins::PluginHost> {
         self.plugins.read().unwrap().clone()
     }
 
     /// Re-scans the plugins folder (new or updated plugins).
     pub fn reload_plugins(&self) {
-        let host = crate::plugins::PluginHost::load(&self.plugins().dir, self.plugin_cards.clone());
+        let cfg = self.config.borrow().clone();
+        let host = crate::plugins::PluginHost::load(&self.plugins().dir, &cfg.plugin_hosts, &cfg.plugin_settings, self.plugin_cards.clone());
         *self.plugins.write().unwrap() = Arc::new(host);
         self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
     }
@@ -439,7 +471,7 @@ impl Hub {
         if let Some(f) = handler
             && let Err(e) = f(tap.to_string()).await
         {
-            self.toast(format!("{e:#}"));
+            self.toast(crate::net::explain(&e));
         }
     }
 
@@ -449,6 +481,25 @@ impl Hub {
 
     /// Keeps plugin widgets that are placed on a screen up to date.
     pub fn spawn_plugin_refresh(self: &Arc<Self>) {
+        // A row of a list widget runs an action of its own plugin.
+        let taps = Arc::downgrade(self);
+        self.on_feed_tap(
+            "plugin:",
+            Arc::new(move |tap: String| {
+                let hub = taps.upgrade();
+                Box::pin(async move {
+                    let (Some(hub), Some((plugin, rest))) = (hub, tap.split_once('/')) else { return Ok(()) };
+                    // Only what a list shows (a phone can't make one up).
+                    let shown = hub.feeds.borrow().iter().any(|(id, f)| {
+                        id.strip_prefix("plugin:").and_then(|i| i.split_once('/')).is_some_and(|(p, _)| p == plugin)
+                            && f.items.iter().any(|i| i.tap.as_deref() == Some(&tap))
+                    });
+                    let Some((action, args)) = rest.split_once('/').filter(|_| shown) else { return Ok(()) };
+                    let args = serde_json::from_str(args).unwrap_or_default();
+                    hub.run(Action::Plugin { plugin: plugin.into(), action: action.into(), args }).await
+                })
+            }),
+        );
         let hub = self.clone();
         tokio::spawn(async move {
             let mut last: HashMap<(String, String), std::time::Instant> = HashMap::new();
@@ -466,15 +517,8 @@ impl Hub {
                 cfg_rx.borrow_and_update();
                 let cfg = hub.config.borrow().clone();
                 let host = hub.plugins();
-                let mut used: Vec<(String, String)> = cfg
-                    .tiles()
-                    .filter_map(|t| match &t.kind {
-                        TileKind::Plugin { plugin, widget } => {
-                            Some((plugin.clone(), widget.clone()))
-                        }
-                        _ => None,
-                    })
-                    .collect();
+                let mut used: Vec<(String, String)> = Vec::new();
+                cfg.tiles().for_each(|t| plugin_widgets(&t.kind, &mut used));
                 used.sort();
                 used.dedup();
                 busy = used.iter().any(|k| host.get(&k.0).is_some());
@@ -492,7 +536,7 @@ impl Hub {
                     }
                     last.insert(key.clone(), std::time::Instant::now());
                     let settings = p.settings(cfg.plugin_settings.get(&key.0));
-                    let cards = hub.plugin_cards.clone();
+                    let (cards, hub) = (hub.plugin_cards.clone(), hub.clone());
                     tokio::task::spawn_blocking(move || {
                         let card =
                             p.widget(&key.1, &settings)
@@ -500,7 +544,12 @@ impl Hub {
                                     title: def.name.clone(),
                                     value: "—".into(),
                                     sub: format!("{e:#}").chars().take(80).collect(),
+                                    items: vec![],
                                 });
+                        if def.kind == "list" {
+                            hub.set_feed(&crate::plugins::feed_id(&key.0, &key.1), card.feed(&key.0, &def.name));
+                            return;
+                        }
                         cards.send_if_modified(|m| {
                             let changed = m.get(&key) != Some(&card);
                             m.insert(key, card);
@@ -528,7 +577,7 @@ impl Hub {
     /// Applies a checklist change and broadcasts it.
     pub fn apply_note(&self, op: mira_proto::NoteOp) -> anyhow::Result<()> {
         use mira_proto::NoteOp as N;
-        let mut cfg = (**self.config.borrow()).clone();
+        self.try_update(|cfg| {
         let find = |cfg: &mut Config, id: &str| -> anyhow::Result<usize> {
             cfg.notes
                 .iter()
@@ -537,7 +586,7 @@ impl Hub {
         };
         match op {
             N::Toggle { note, index } => {
-                let i = find(&mut cfg, &note)?;
+                let i = find(cfg, &note)?;
                 let it = cfg.notes[i]
                     .items
                     .get_mut(index as usize)
@@ -545,7 +594,7 @@ impl Hub {
                 it.done = !it.done;
             }
             N::Add { note, text } => {
-                let i = find(&mut cfg, &note)?;
+                let i = find(cfg, &note)?;
                 let text = text.trim().to_string();
                 if !text.is_empty() {
                     cfg.notes[i]
@@ -554,47 +603,76 @@ impl Hub {
                 }
             }
             N::Remove { note, index } => {
-                let i = find(&mut cfg, &note)?;
+                let i = find(cfg, &note)?;
                 if (index as usize) < cfg.notes[i].items.len() {
                     cfg.notes[i].items.remove(index as usize);
                 }
             }
             N::ClearDone { note } => {
-                let i = find(&mut cfg, &note)?;
+                let i = find(cfg, &note)?;
                 cfg.notes[i].items.retain(|it| !it.done);
             }
         }
-        self.replace_config(cfg)
+        Ok(())
+        })
+    }
+
+    /// Replaces one control's settings (its place stays); undoable like the
+    /// other layout edits.
+    pub fn put_tile(&self, form: &str, tile: crate::config::TileCfg) -> anyhow::Result<()> {
+        let (key, before) = self.try_update(|cfg| {
+            let key = history_key(cfg, form);
+            let at = cfg.layout_for(form).0.to_string();
+            let before = cfg.layouts[&at].clone();
+            let t = cfg
+                .layouts
+                .get_mut(&at)
+                .into_iter()
+                .flat_map(|l| l.pages.iter_mut())
+                .flat_map(|p| p.tiles.iter_mut())
+                .find(|t| t.id == tile.id)
+                .ok_or_else(|| anyhow!("no tile `{}`", tile.id))?;
+            let (x, y, w, h) = (t.x, t.y, t.w, t.h);
+            *t = tile;
+            (t.x, t.y, t.w, t.h) = (x, y, w, h);
+            Ok((key, before))
+        })?;
+        self.history.lock().unwrap().entry(key).or_default().record(before, false);
+        Ok(())
     }
 
     /// Applies a layout edit from a device and broadcasts the result.
     pub fn apply_edit(&self, form: &str, edit: mira_proto::LayoutEdit) -> anyhow::Result<()> {
         use mira_proto::LayoutEdit as E;
-        let mut cfg = (**self.config.borrow()).clone();
-        let key = history_key(&cfg, form);
+        // Edit history: every change can be undone until edit mode closes.
+        if matches!(edit, E::BeginEdit) {
+            let key = history_key(&self.config.borrow(), form);
+            self.history.lock().unwrap().insert(key, Default::default());
+            return Ok(());
+        }
+        let (key, now, join) = self.try_update(|cfg| {
+        let key = history_key(cfg, form);
         let now = cfg.layouts[cfg.layout_for(form).0].clone();
         match edit {
-            // Edit history: every change can be undone until edit mode closes.
-            E::BeginEdit => {
-                self.history.lock().unwrap().insert(key, Default::default());
-                Ok(())
-            }
             E::Undo | E::Redo => {
                 let back = matches!(edit, E::Undo);
                 let prev = self.history.lock().unwrap().entry(key.clone()).or_default().step(back, now)?;
-                cfg.layouts.insert(key, prev);
-                self.replace_config(cfg)
+                cfg.layouts.insert(key.clone(), prev);
+                Ok((key, None, false))
             }
             edit => {
                 let join = matches!(edit, E::Join { .. });
                 // On a copy: a batch that fails part-way changes nothing.
-                edit_layout(&mut cfg, form, edit, &|| crate::catalog::all(self), &self.last_removed)?;
-                self.replace_config(cfg)?;
-                // Only a change that happened is a step (a refused one isn't).
-                self.history.lock().unwrap().entry(key).or_default().record(now, join);
-                Ok(())
+                edit_layout(cfg, form, edit, &|| crate::catalog::all(self), &self.last_removed)?;
+                Ok((key, Some(now), join))
             }
         }
+        })?;
+        // Only a change that happened is a step (a refused one isn't).
+        if let Some(now) = now {
+            self.history.lock().unwrap().entry(key).or_default().record(now, join);
+        }
+        Ok(())
     }
 
     // ---- tile events -----------------------------------------------------
@@ -647,6 +725,22 @@ impl Hub {
         }
     }
 
+    /// The phone holding this tile is gone (its link broke), so its finger
+    /// can't lift any more: undo the hold now, however short it was. A push
+    /// to talk must not leave the microphone open.
+    pub async fn release_lost(self: &Arc<Self>, form: &str, tile_id: &str) {
+        let cfg = self.config.borrow().clone();
+        let Some(tile) = cfg.tile(form, tile_id) else { return };
+        if !is_mute_toggle(tile) {
+            return self.release(form, tile_id).await;
+        }
+        if self.held.lock().unwrap().remove(&tile.id).is_some()
+            && let Some(a) = tile.on_press.clone()
+        {
+            self.spawn_action(tile_id.to_string(), a);
+        }
+    }
+
     pub async fn slider(self: &Arc<Self>, form: &str, tile_id: &str, value: f32) {
         let cfg = self.config.borrow().clone();
         let Some(bind) = cfg.tile(form, tile_id).and_then(|t| t.bind.clone()) else {
@@ -656,20 +750,77 @@ impl Hub {
             self.log_err(tile_id, self.set_volume(target, value).await);
         } else if let Some(target) = bind.strip_prefix("brightness:") {
             crate::desktop::set_brightness(self, target, value);
+        } else if let Some(id) = bind.strip_prefix("ha:") {
+            self.ha.slide(self, id, value);
+        } else if let Some(input) = bind.strip_prefix("obs:volume:") {
+            self.obs.slide(self, input, value);
         }
+    }
+
+    // ---- modes -------------------------------------------------------------
+
+    /// The mode that is on. (Kept with the toggles as `mode:<id>`, so its
+    /// tiles update like theirs.)
+    pub fn mode(&self) -> Option<String> {
+        self.toggles.borrow().iter().find_map(|(k, on)| k.strip_prefix("mode:").filter(|_| *on).map(String::from))
+    }
+
+    /// Switches a mode. Whatever was on is switched off first.
+    async fn switch_mode(self: &Arc<Self>, id: &str, op: &str) -> anyhow::Result<()> {
+        let modes = self.config.borrow().modes.clone();
+        let mode = modes.iter().find(|m| m.id == id).ok_or_else(|| anyhow!("that mode doesn't exist any more"))?;
+        let was = self.mode();
+        let on = match op {
+            "on" => true,
+            "off" => false,
+            _ => was.as_deref() != Some(id),
+        };
+        if on == (was.as_deref() == Some(id)) {
+            return Ok(());
+        }
+        // Lit right away; its steps may take a while.
+        self.toggles.send_modify(|t| {
+            t.retain(|k, _| !k.starts_with("mode:"));
+            if on {
+                t.insert(format!("mode:{id}"), true);
+            }
+        });
+        let mut failed = None;
+        let mut steps = Vec::new();
+        if let Some(old) = was.as_deref().and_then(|w| modes.iter().find(|m| m.id == w)) {
+            steps.extend(old.off.iter().cloned());
+            crate::rules::happen(crate::rules::Happening::Mode { id: old.id.clone(), name: old.name.clone(), on: false });
+        }
+        if on {
+            steps.extend(mode.on.iter().cloned());
+            crate::rules::happen(crate::rules::Happening::Mode { id: mode.id.clone(), name: mode.name.clone(), on: true });
+        }
+        // One step that fails (an app that's closed) doesn't stop the rest.
+        for a in steps {
+            if let Err(e) = self.run(a).await {
+                failed.get_or_insert(e);
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     fn spawn_action(self: &Arc<Self>, tile_id: String, action: Action) {
         let hub = self.clone();
         tokio::spawn(async move {
             let res = hub.run(action).await;
+            // A button that did nothing must not feel like one that worked.
+            if let Err(e) = &res
+                && !e.is::<Told>()
+            {
+                hub.toast(crate::net::explain(e));
+            }
             hub.log_err(&tile_id, res);
         });
     }
 
     fn log_err(&self, tile_id: &str, res: anyhow::Result<()>) {
         if let Err(e) = res {
-            warn!(tile_id, "action failed: {e:#}");
+            warn!(tile_id, "action failed: {}", crate::net::explain(&e));
         }
     }
 
@@ -746,14 +897,12 @@ impl Hub {
                 // no meeting found…): the tile alone can't show it.
                 Action::Discord { cmd } => {
                     if let Err(e) = hub.discord_act(cmd).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::Meeting { cmd, app } => {
                     if let Err(e) = crate::meetings::run(&hub, cmd, app.as_deref()).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::Mqtt {
@@ -761,6 +910,7 @@ impl Hub {
                     payload,
                     retain,
                 } => hub.mqtt.publish(&topic, &payload, retain).await?,
+                Action::Mode { mode, op } => hub.switch_mode(&mode, &op).await?,
                 Action::HomeAssistant {
                     service,
                     entity,
@@ -798,8 +948,7 @@ impl Hub {
                 // missing tool…), like Discord and meetings.
                 Action::Desktop { cmd } => {
                     if let Err(e) = crate::desktop::run(&hub, cmd).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::Dev { target, op } => crate::dev::op(&hub, &target, &op, false).await?,
@@ -839,30 +988,26 @@ impl Hub {
                 // The phone says why a clip or the routing didn't work.
                 Action::Sound { clip } => {
                     if let Err(e) = hub.sound.play(&hub, &clip, false).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::SoundStop => hub.sound.stop_all(),
                 Action::PanicMute => {
                     if let Err(e) = hub.sound.panic_toggle(&hub).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::SleepTimer { minutes, suspend } => hub.sound.sleep_toggle(&hub, minutes, suspend),
                 Action::RouteApp { app, output } => {
                     if let Err(e) = hub.sound.route_app(&app, &output).await {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 }
                 Action::AudioDevice { target } => match crate::audiodev::switch_to(&hub, &target).await {
                     Ok(s) if !s.unchanged => hub.toast(format!("Now on {}", s.label)),
                     Ok(_) => {}
                     Err(e) => {
-                        hub.toast(format!("{e:#}"));
-                        return Err(e);
+                        return Err(told(&hub, e));
                     }
                 },
             }
@@ -1011,6 +1156,9 @@ impl Hub {
                 }
                 (TileKind::Plugin { plugin, widget }, _) => self.plugins().card(plugin, widget),
                 (_, Some(b)) if b.starts_with("hook:") => self.hooks.borrow().get(&b[5..]).cloned(),
+                (_, Some(b)) if b.starts_with("obs:volume:") => {
+                    self.obs.state.borrow().volumes.get(&b[11..]).map(|v| TileState::Value(*v))
+                }
                 (_, Some(b)) if b.starts_with("obs:") => self.obs.bound(&b[4..]).map(TileState::On),
                 (_, Some(b)) if b.starts_with("discord:") => {
                     self.discord.state.borrow().bound(&b[8..]).map(TileState::On)
@@ -1030,12 +1178,12 @@ impl Hub {
                         _ => TileState::Text(p),
                     })
                 }
-                (_, Some(b)) if b.starts_with("ha:") => self
-                    .ha
-                    .entities
-                    .borrow()
-                    .get(&b[3..])
-                    .map(|e| TileState::On(crate::integrations::ha_on(&e.state))),
+                (kind, Some(b)) if b.starts_with("ha:") => self.ha.entities.borrow().get(&b[3..]).map(|e| match kind {
+                    TileKind::Slider => TileState::Value(e.level.unwrap_or(0.0)),
+                    TileKind::Display => TileState::Text(e.text(&b[3..])),
+                    _ => TileState::On(crate::ha::ha_on(&e.state)),
+                }),
+                (_, Some(b)) if b.starts_with("mode:") => Some(TileState::On(toggles.get(b).copied().unwrap_or(false))),
                 (kind, Some(b)) if crate::desktop::Desktop::binds(b) => self.desktop.bound(kind, b),
                 (TileKind::Toggle, None) => {
                     Some(TileState::On(toggles.get(&t.id).copied().unwrap_or(false)))
@@ -1060,20 +1208,80 @@ impl Hub {
             return Some(b);
         }
         if key.starts_with("https://") || key.starts_with("http://") {
-            let resp = self
-                .http
-                .get(key)
-                .timeout(std::time::Duration::from_secs(5))
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?;
-            let bytes = resp.bytes().await.ok()?;
-            return (bytes.len() < 4 * 1024 * 1024).then(|| bytes.to_vec());
+            // Several phones (or a reconnect) want the same covers: one
+            // fetch, shared while it runs too.
+            let cell = {
+                let mut cache = self.covers.lock().unwrap();
+                match cache.iter().position(|(k, _)| k == key) {
+                    Some(i) => cache[i].1.clone(),
+                    None => {
+                        if cache.len() >= 64 {
+                            cache.pop_front();
+                        }
+                        let c = Arc::new(tokio::sync::OnceCell::new());
+                        cache.push_back((key.to_string(), c.clone()));
+                        c
+                    }
+                }
+            };
+            let got = cell.get_or_try_init(|| async { self.fetch_cover(key).await.ok_or(()) }).await.ok().cloned();
+            // Not kept: failures (try again next time) and very large ones.
+            if got.as_ref().is_none_or(|b| b.len() > 512 * 1024) {
+                self.covers.lock().unwrap().retain(|(k, _)| k != key);
+            }
+            return got;
         }
         None
     }
+
+    async fn fetch_cover(&self, url: &str) -> Option<Vec<u8>> {
+        let resp = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let bytes = resp.bytes().await.ok()?;
+        (bytes.len() < 4 * 1024 * 1024).then(|| bytes.to_vec())
+    }
+}
+
+/// The plugin widgets a tile shows (also inside a Smart Stack).
+fn plugin_widgets(k: &TileKind, out: &mut Vec<(String, String)>) {
+    match k {
+        TileKind::Plugin { plugin, widget } => out.push((plugin.clone(), widget.clone())),
+        TileKind::Feed { feed } => {
+            if let Some((p, w)) = feed.strip_prefix("plugin:").and_then(|r| r.split_once('/')) {
+                out.push((p.into(), w.into()));
+            }
+        }
+        TileKind::Stack { items } => items.iter().for_each(|i| plugin_widgets(i, out)),
+        _ => {}
+    }
+}
+
+/// An action's error that the phones were already told about.
+#[derive(Debug)]
+struct Told(String);
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Told {}
+
+fn told(hub: &Hub, e: anyhow::Error) -> anyhow::Error {
+    if e.is::<Told>() {
+        return e;
+    }
+    let text = crate::net::explain(&e);
+    hub.toast(&text);
+    Told(text).into()
 }
 
 type InputJob = Box<dyn FnOnce(&mut Input) + Send>;
@@ -1095,7 +1303,12 @@ fn spawn_input_thread() -> std::sync::mpsc::Sender<InputJob> {
                         }
                     }
                 }
-                job(input.as_mut().unwrap());
+                // A job that panics must not end all typing and buttons.
+                let i = input.as_mut().unwrap();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(i))).is_err() {
+                    warn!("an input job failed badly; opening the input device again");
+                    input = None;
+                }
             }
         })
         .expect("spawn input thread");

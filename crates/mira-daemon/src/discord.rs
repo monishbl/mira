@@ -465,6 +465,10 @@ pub struct Secrets {
     pub client_secret: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Token>,
+    /// The user said no (or signed out): don't ask again until Connect,
+    /// not even after a restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_prompt: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -868,24 +872,29 @@ pub struct Discord {
 
 impl Discord {
     pub fn new(secrets_path: PathBuf) -> Self {
+        let secrets = SecretsStore::new(secrets_path);
         Self {
             state: watch::Sender::new(DiscordState::default()),
             tx: Mutex::new(None),
             poke: Notify::new(),
-            may_prompt: AtomicBool::new(true),
-            secrets: SecretsStore::new(secrets_path),
+            may_prompt: AtomicBool::new(!secrets.get().no_prompt),
+            secrets,
         }
     }
 
     /// Admin "Connect": allow the Authorize prompt again and retry now.
     pub fn connect_now(&self) {
+        self.secrets.update(|s| s.no_prompt = false);
         self.may_prompt.store(true, Ordering::Relaxed);
         self.poke.notify_one();
     }
 
     /// Forget the sign-in (Disconnect in the admin panel).
     pub fn sign_out(&self) {
-        self.secrets.save(None);
+        self.secrets.update(|s| {
+            s.token = None;
+            s.no_prompt = true;
+        });
         self.may_prompt.store(false, Ordering::Relaxed);
         self.poke.notify_one();
     }
@@ -941,6 +950,10 @@ impl Discord {
                             match res {
                                 Ok(()) => Link::NotRunning,
                                 Err(e) if e.is::<Declined>() => {
+                                    // Declined without having been asked isn't an answer.
+                                    if prompt {
+                                        self.secrets.update(|s| s.no_prompt = true);
+                                    }
                                     self.may_prompt.store(false, Ordering::Relaxed);
                                     failed.clone().map_or(Link::Declined, Link::Failed)
                                 }

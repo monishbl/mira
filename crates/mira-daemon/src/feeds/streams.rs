@@ -373,7 +373,7 @@ async fn youtube_poll(hub: &Hub, c: &YoutubeCfg) -> Result<Feed> {
             .and_then(|r| r.error_for_status())
         {
             Ok(r) => uploads.extend(parse_rss(&r.text().await?).into_iter().take(5)),
-            Err(e) => warn!("YouTube {ch}: {e}"),
+            Err(e) => warn!("YouTube {ch}: {}", crate::net::hide_urls(&e.to_string())),
         }
     }
     let mut live = std::collections::HashMap::new();
@@ -463,7 +463,7 @@ pub fn spawn(hub: Arc<Hub>) {
                                 "twitch",
                                 Feed {
                                     title: "Twitch".into(),
-                                    status: format!("{e:#}"),
+                                    status: crate::net::explain(&e),
                                     items: vec![],
                                 },
                             );
@@ -501,7 +501,7 @@ pub fn spawn(hub: Arc<Hub>) {
                                 "youtube",
                                 Feed {
                                     title: "YouTube".into(),
-                                    status: format!("{e:#}"),
+                                    status: crate::net::explain(&e),
                                     items: vec![],
                                 },
                             ),

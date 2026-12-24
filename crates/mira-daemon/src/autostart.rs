@@ -50,6 +50,11 @@ mod imp {
 
     pub fn enable(exe: &str) -> Result<()> {
         let path = unit_path().context("no home directory")?;
+        // Installed by a package, which brings its own unit: one written
+        // here would hide it, and every update to it.
+        if exe == "/usr/bin/mirad" && !path.exists() && PathBuf::from("/usr/lib/systemd/user").join(UNIT).exists() {
+            return run(Command::new("systemctl").args(["--user", "enable", UNIT]));
+        }
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(
             &path,

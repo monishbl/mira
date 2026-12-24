@@ -6,7 +6,7 @@
 //! time-of-day rules and, while an "app launched/closed" rule is on, a
 //! light process scan every 3 s (Linux).
 
-use crate::config::{Action, Rule, Trigger};
+use crate::config::{Action, Check, Condition, Rule, Trigger, hhmm};
 use crate::hub::{Hub, HubEvent};
 use chrono::{Datelike, Local, Timelike};
 use mira_proto::PcNotification;
@@ -57,6 +57,18 @@ pub enum Happening {
         repo: String,
         state: String,
     },
+    HomeAssistant {
+        id: String,
+        name: String,
+        from: String,
+        to: String,
+    },
+    /// A mode was switched on / off.
+    Mode {
+        id: String,
+        name: String,
+        on: bool,
+    },
     /// A phone reported its battery: `prev` the level before (None: first
     /// report), `level` now.
     PhoneBattery {
@@ -92,6 +104,8 @@ impl Happening {
             Self::Task { label, state, .. } => format!("task {label}: {state}"),
             Self::Container { name, state } => format!("container {name}: {state}"),
             Self::Ci { repo, state } => format!("CI {repo}: {state}"),
+            Self::HomeAssistant { name, to, .. } => format!("{name}: {to}"),
+            Self::Mode { name, on, .. } => format!("mode {name} {}", if *on { "on" } else { "off" }),
             Self::PhoneBattery { level, charging, .. } => {
                 format!("phone battery {level}%{}", if *charging { " (charging)" } else { "" })
             }
@@ -103,6 +117,7 @@ impl Happening {
         match self {
             Self::Webhook { body, .. } => body.clone(),
             Self::Mqtt(_, p) => p.clone(),
+            Self::HomeAssistant { to, .. } => to.clone(),
             Self::Notification(n) => format!("{}: {}", n.title, n.body),
             other => other.describe(),
         }
@@ -193,6 +208,8 @@ pub fn matches(t: &Trigger, h: &Happening) -> bool {
             let rose = above.is_some_and(|a| *level >= a as i32 && prev.is_none_or(|p| p < a as i32));
             fell || rose
         }
+        (Trigger::HomeAssistant { .. }, Happening::HomeAssistant { id, from, to, .. }) => crate::ha::trigger_matches(t, id, from, to),
+        (Trigger::Mode { mode, on }, Happening::Mode { id, on: now, .. }) => (mode.is_empty() || mode == id) && on == now,
         (
             Trigger::Task { task, state },
             Happening::Task {
@@ -350,14 +367,139 @@ pub fn count_matching(hub: &Hub, h: &Happening) -> usize {
         .count()
 }
 
+/// What conditions look at.
+#[derive(Default)]
+struct Now {
+    app: Option<String>,
+    /// Minutes since midnight; 1 = Monday.
+    minute: u32,
+    weekday: u8,
+    phone: bool,
+    meeting: bool,
+    recording: bool,
+    streaming: bool,
+    mode: Option<String>,
+}
+
+impl Now {
+    fn of(hub: &Hub) -> Self {
+        let t = Local::now();
+        let (recording, streaming) = {
+            let o = hub.obs.state.borrow();
+            (o.recording, o.streaming)
+        };
+        Self {
+            app: hub.focus.borrow().as_ref().map(|f| f.app.clone()),
+            minute: t.hour() * 60 + t.minute(),
+            weekday: t.weekday().number_from_monday() as u8,
+            phone: *crate::dev::phones().borrow() > 0,
+            meeting: hub.meeting.borrow().app.is_some(),
+            recording,
+            streaming,
+            mode: hub.mode(),
+        }
+    }
+
+    fn holds(&self, c: &Condition, ha: impl Fn(&str) -> Option<String>) -> bool {
+        let yes = match &c.check {
+            Check::AppFocused { app } => !app.trim().is_empty() && self.app.as_deref().is_some_and(|a| has(a, app)),
+            Check::Time { from, to, days } => {
+                let (Some(from), Some(to)) = (hhmm(from), hhmm(to)) else { return false };
+                let (inside, yesterday) = if from <= to {
+                    (from == to || (from..to).contains(&self.minute), false)
+                } else {
+                    (self.minute >= from || self.minute < to, self.minute < to)
+                };
+                // 23:00–02:00 on Fridays includes Saturday 01:00.
+                let day = if yesterday { (self.weekday + 5) % 7 + 1 } else { self.weekday };
+                inside && (days.is_empty() || days.contains(&day))
+            }
+            Check::PhoneConnected => self.phone,
+            Check::Meeting => self.meeting,
+            Check::ObsRecording => self.recording,
+            Check::ObsStreaming => self.streaming,
+            Check::Mode { mode } => self.mode.as_deref().is_some_and(|m| mode.is_empty() || m == mode),
+            Check::HomeAssistant { entity, is } => {
+                // Not known: neither "is" nor "is not".
+                let Some(state) = ha(entity) else { return false };
+                state.eq_ignore_ascii_case(is.trim())
+            }
+        };
+        yes != c.not
+    }
+}
+
+/// When each rule with a pause last ran.
+static LAST_RUN: LazyLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+
+/// Still pausing after the last run? If not, the pause starts now.
+fn resting(r: &Rule) -> bool {
+    if r.cooldown_s == 0 {
+        return false;
+    }
+    let mut last = LAST_RUN.lock().unwrap();
+    if last.get(&r.id).is_some_and(|t| t.elapsed() < Duration::from_secs(r.cooldown_s as u64)) {
+        return true;
+    }
+    last.insert(r.id.clone(), std::time::Instant::now());
+    false
+}
+
+/// Recording / streaming as OBS reports it. A lost connection isn't "OBS
+/// stopped recording", and coming back isn't "it started".
+#[derive(Default)]
+struct Edge {
+    last: Option<bool>,
+    lost: Option<std::time::Instant>,
+}
+
+impl Edge {
+    const GRACE: Duration = Duration::from_secs(15);
+
+    /// `now`: None while OBS isn't connected or hasn't said. Returns what
+    /// changed, if anything.
+    fn see(&mut self, now: Option<bool>, at: std::time::Instant) -> Option<bool> {
+        match now {
+            Some(v) => {
+                self.lost = None;
+                self.last.replace(v).is_some_and(|old| old != v).then_some(v)
+            }
+            None => {
+                let lost = *self.lost.get_or_insert(at);
+                // OBS is closed: it doesn't record any more.
+                (at.duration_since(lost) >= Self::GRACE && self.last.replace(false) == Some(true)).then_some(false)
+            }
+        }
+    }
+}
+
 fn fire(hub: &Arc<Hub>, h: &Happening) {
-    let rules: Vec<Rule> = hub.config.borrow().rules.clone();
-    for r in rules
-        .into_iter()
-        .filter(|r| r.enabled && matches(&r.trigger, h))
-    {
+    let rules: Vec<Rule> = hub.config.borrow().rules.iter().filter(|r| r.enabled && matches(&r.trigger, h)).cloned().collect();
+    if rules.is_empty() {
+        return;
+    }
+    let now = Now::of(hub);
+    let ha = |id: &str| hub.ha.entities.borrow().get(id).map(|e| e.state.clone());
+    for r in rules {
+        if !r.conditions.iter().all(|c| now.holds(c, ha)) || resting(&r) {
+            continue;
+        }
         info!(rule = %r.name, "rule triggered");
         tokio::spawn(execute(hub.clone(), r, h.describe(), h.payload(), false));
+    }
+}
+
+fn see_obs(hub: &Arc<Hub>, rec: &mut Edge, live: &mut Edge) {
+    let (r, s) = {
+        let o = hub.obs.state.borrow();
+        ((o.connected && o.record_known).then_some(o.recording), (o.connected && o.stream_known).then_some(o.streaming))
+    };
+    let at = std::time::Instant::now();
+    if let Some(on) = rec.see(r, at) {
+        fire(hub, &Happening::Recording(on));
+    }
+    if let Some(on) = live.see(s, at) {
+        fire(hub, &Happening::Streaming(on));
     }
 }
 
@@ -372,10 +514,7 @@ pub fn spawn(hub: Arc<Hub>) {
             focus.borrow_and_update().as_ref().map(|f| f.app.clone());
         let mut notes = hub.notify_tx.subscribe();
         let mut obs = hub.obs.state.subscribe();
-        let (mut rec, mut live) = {
-            let s = obs.borrow_and_update();
-            (s.recording, s.streaming)
-        };
+        let (mut rec, mut live) = (Edge::default(), Edge::default());
         let mut last_minute = None;
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -403,15 +542,9 @@ pub fn spawn(hub: Arc<Hub>) {
                     }
                 }
                 Ok(n) = notes.recv() => fire(&hub, &Happening::Notification(n)),
-                Ok(()) = obs.changed() => {
-                    let (r, s) = {
-                        let s = obs.borrow_and_update();
-                        (s.recording, s.streaming)
-                    };
-                    if r != rec { rec = r; fire(&hub, &Happening::Recording(r)); }
-                    if s != live { live = s; fire(&hub, &Happening::Streaming(s)); }
-                }
+                Ok(()) = obs.changed() => see_obs(&hub, &mut rec, &mut live),
                 _ = tick.tick() => {
+                    see_obs(&hub, &mut rec, &mut live);
                     let now = Local::now();
                     let key = (now.hour(), now.minute());
                     if last_minute != Some(key) {
@@ -633,6 +766,90 @@ pub async fn lan_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn c(json: &str) -> Condition {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn conditions() {
+        let ha = |id: &str| (id == "person.me").then(|| "home".to_string());
+        // Saturday 01:00.
+        let now = Now { app: Some("com.obsproject.Studio".into()), minute: 60, weekday: 6, mode: Some("focus".into()), ..Default::default() };
+        let yes = |j: &str| now.holds(&c(j), ha);
+        assert!(yes(r#"{"type":"app_focused","app":"OBS"}"#));
+        assert!(!yes(r#"{"type":"app_focused","app":"OBS","not":true}"#));
+        assert!(!yes(r#"{"type":"meeting"}"#) && yes(r#"{"type":"meeting","not":true}"#));
+        assert!(yes(r#"{"type":"mode"}"#) && yes(r#"{"type":"mode","mode":"focus"}"#) && !yes(r#"{"type":"mode","mode":"movie"}"#));
+        // Past midnight belongs to the evening it started on (Friday).
+        assert!(yes(r#"{"type":"time","from":"23:00","to":"02:00","days":[5]}"#));
+        assert!(!yes(r#"{"type":"time","from":"23:00","to":"02:00","days":[6]}"#));
+        assert!(!yes(r#"{"type":"time","from":"09:00","to":"17:00"}"#));
+        assert!(yes(r#"{"type":"home_assistant","entity":"person.me","is":"home"}"#));
+        assert!(!yes(r#"{"type":"home_assistant","entity":"person.me","is":"home","not":true}"#));
+        // Unknown is neither.
+        assert!(!yes(r#"{"type":"home_assistant","entity":"person.you","is":"home","not":true}"#));
+        // Monday's early hours belong to Sunday.
+        let monday = Now { minute: 60, weekday: 1, ..Default::default() };
+        assert!(monday.holds(&c(r#"{"type":"time","from":"23:00","to":"02:00","days":[7]}"#), ha));
+    }
+
+    #[test]
+    fn obs_connection_loss_is_no_event() {
+        let t = std::time::Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut e = Edge::default();
+        assert_eq!(e.see(Some(true), at(0)), None, "Mira started while OBS records");
+        // A short drop: nothing.
+        assert_eq!(e.see(None, at(1)), None);
+        assert_eq!(e.see(None, at(6)), None);
+        assert_eq!(e.see(Some(true), at(7)), None);
+        // Stopped by hand, started again.
+        assert_eq!(e.see(Some(false), at(8)), Some(false));
+        assert_eq!(e.see(Some(true), at(9)), Some(true));
+        // OBS closed for good: it stopped, once.
+        assert_eq!(e.see(None, at(10)), None);
+        assert_eq!(e.see(None, at(26)), Some(false));
+        assert_eq!(e.see(None, at(31)), None);
+        assert_eq!(e.see(Some(true), at(40)), Some(true), "opened again, recording");
+    }
+
+    #[test]
+    fn cooldown() {
+        let mut r: Rule = serde_json::from_str(r#"{"id":"cooldown-test","name":"x","trigger":{"type":"phone_connected"},"actions":[]}"#).unwrap();
+        assert!(!resting(&r) && !resting(&r), "none by default");
+        r.cooldown_s = 60;
+        assert!(!resting(&r) && resting(&r));
+    }
+
+    /// One mode at a time; switching runs the old one's "off" steps.
+    #[tokio::test]
+    async fn modes_take_over() {
+        let dir = std::env::temp_dir().join(format!("mira-modes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = Hub::start(dir.join("config.json"), vec![]).await.unwrap();
+        let m = |id: &str| -> crate::config::Mode {
+            serde_json::from_value(serde_json::json!({ "id": id, "name": id, "on": [{ "type": "toast", "text": format!("{id} on") }], "off": [{ "type": "toast", "text": format!("{id} off") }] })).unwrap()
+        };
+        hub.update_config(|c| { c.modes = vec![m("a"), m("b")]; true }).unwrap();
+        let mut toasts = hub.toasts.subscribe();
+        let go = |id: &str, op: &str| Action::Mode { mode: id.into(), op: op.into() };
+        hub.run(go("a", "")).await.unwrap();
+        hub.run(go("a", "on")).await.unwrap(); // already on: nothing
+        hub.run(go("b", "")).await.unwrap();
+        assert_eq!(hub.mode().as_deref(), Some("b"));
+        hub.run(go("b", "")).await.unwrap();
+        assert_eq!(hub.mode(), None);
+        let mut seen = vec![];
+        while let Ok(t) = toasts.try_recv() { seen.push(t); }
+        assert_eq!(seen, ["a on", "a off", "b on", "b off"]);
+        assert!(hub.run(go("nope", "")).await.is_err());
+        // A mode can't switch modes (it could go round forever).
+        let mut bad = m("c");
+        bad.on = vec![Action::Multi { actions: vec![go("a", "on")] }];
+        assert!(hub.update_config(|c| { c.modes.push(bad); true }).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn trigger_matching() {

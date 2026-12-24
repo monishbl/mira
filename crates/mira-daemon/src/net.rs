@@ -11,6 +11,32 @@ use reqwest::{Client, ClientBuilder, Method, RequestBuilder};
 #[cfg(test)]
 use reqwest::Url;
 
+/// An error as text for a phone, a feed or the log. HTTP errors carry the
+/// whole URL, which may hold a key (`?key=…`) or be a secret itself (a
+/// private calendar link): only the host is kept.
+pub fn explain(e: &anyhow::Error) -> String {
+    hide_urls(&format!("{e:#}"))
+}
+
+/// Cuts every http(s) URL in `s` down to its scheme and host.
+pub fn hide_urls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = ["https://", "http://"].iter().filter_map(|p| rest.find(p).map(|i| (i, p.len()))).min() {
+        let (i, scheme) = at;
+        let url = &rest[i..];
+        let end = url.find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | '`' | '>')).unwrap_or(url.len());
+        let after = &url[scheme..end];
+        let host = after.split(['/', '?', '#']).next().unwrap_or("");
+        let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+        out.push_str(&rest[..i + scheme]);
+        out.push_str(host);
+        rest = &url[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[derive(Clone)]
 pub struct Net {
     client: Client,
@@ -44,6 +70,16 @@ impl Net {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls_in_errors_keep_only_the_host() {
+        assert_eq!(
+            hide_urls("HTTP status client error (403 Forbidden) for url (https://www.googleapis.com/youtube/v3/videos?id=a&key=SECRET)"),
+            "HTTP status client error (403 Forbidden) for url (https://www.googleapis.com)"
+        );
+        assert_eq!(hide_urls("a http://u:pw@nas.local:8080/x b https://h/secret.ics"), "a http://nas.local:8080 b https://h");
+        assert_eq!(hide_urls("no link"), "no link");
+    }
 
     /// Nothing is refused any more: an internet URL builds a real request.
     #[test]
