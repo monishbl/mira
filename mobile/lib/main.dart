@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'ask_layer.dart';
+import 'away.dart' show AwayTile, LostCapsule, TroubleActions, troubleText;
 import 'context_menu.dart';
 import 'controls.dart' show kRoundControl, showToggleChooser;
 import 'deck_state.dart';
@@ -497,13 +498,30 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
   Timer? _slowDown, _fxSleep;
   bool _fast = true;
 
+  /// Android's "Remove animations" is on: everything that moves just for
+  /// looks (glows, sky, vinyl) stays still, as when nobody touched the
+  /// phone for a while.
+  bool _calm = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final calm = MediaQuery.disableAnimationsOf(context);
+    if (calm == _calm) return;
+    _calm = calm;
+    // (Later: listeners rebuild, and this runs during a build.)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _awake();
+    });
+  }
+
   void _awake() {
     if (!_fast) {
       _fast = true;
       state.applyFrameRate(state.wantedRate);
     }
     _slowSoon();
-    if (!fxAwake.value) fxAwake.value = true;
+    if (fxAwake.value == _calm) fxAwake.value = !_calm;
     _fxSleep?.cancel();
     _fxSleep = Timer(const Duration(seconds: 15), () {
       if (_fingers > 0) return _awake();
@@ -525,6 +543,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   // Screensaver: backlight down, display at its slowest.
   void _onSaver() {
+    state.setDeckCovered(saver: saverState.value);
     state.saverBacklight(saverState.value, night: saverNight.value);
     if (saverState.value) {
       _slowDown?.cancel();
@@ -551,40 +570,49 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
 
   void _touched() {
     _awake();
+    _armIdle();
+  }
+
+  void _armIdle() {
     _idle?.cancel();
     final secs = state.dimAfter;
-    if (secs <= 0) return;
-    _idle = Timer(Duration(seconds: secs), () async {
-      if (!mounted || state.editing || dragging || saverOn || state.pcDark.value || _pairUp) return;
-      // A finger is still down (holding push-to-talk, a slider…): not idle.
-      if (_fingers > 0) {
-        _touched();
-        return;
-      }
-      AudioOverlay.dismiss(); // going idle closes the audio panel
-      final onTop = ModalRoute.of(context)?.isCurrent ?? true;
-      if (!onTop && fullOpen.value == 0)
-        return; // a sheet or another page is open
+    if (secs > 0) _idle = Timer(Duration(seconds: secs), _onIdle);
+  }
+
+  Future<void> _onIdle() async {
+    // Each of these arms it again when it ends (see [_onPcDark], [_onState];
+    // the screensaver ends with a touch).
+    if (!mounted || saverOn || state.pcDark.value || _pairUp) return;
+    // A finger is still down (holding push-to-talk, a slider…): not idle.
+    if (_fingers > 0) return _touched();
+    if (dragging || carry.active) return _armIdle();
+    AudioOverlay.dismiss(); // going idle closes the audio panel
+    final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+    final touches = _touches;
+    if (!onTop) {
       // A fullscreen view is open: it becomes the screensaver in place.
-      if (fullOpen.value > 0) {
-        saverRequest.value++;
-        return;
-      }
-      if (_menu.value > 0) _closeMenu();
-      final touches = _touches;
-      if (pager.hasClients && page != 0) {
-        await pager.animateToPage(
-          0,
-          duration: const Duration(milliseconds: 600),
-          curve: Curves.easeInOutCubic,
-        );
-      }
-      // Night mode by the room's light: one reading before it picks a view.
+      if (fullOpen.value > 0) saverRequest.value++;
+      if (saverOn) return;
+      // A sheet, a menu or another page: dim over it. It stays open, with
+      // whatever was typed in it.
       await state.readRoomLight();
-      // Touched while it slid back to Home: not idle any more.
-      if (mounted && !saverOn && touches == _touches)
-        _widgetSaver();
-    });
+      if (mounted && !saverOn && touches == _touches) expand(context, state, saverKind(state), saver: true, over: true);
+      return;
+    }
+    // Each edit was sent as it was made: leaving edit mode loses nothing.
+    if (state.editing) state.setEditing(false);
+    if (_menu.value > 0) _closeMenu();
+    if (pager.hasClients && page != 0) {
+      await pager.animateToPage(
+        0,
+        duration: const Duration(milliseconds: 600),
+        curve: Curves.easeInOutCubic,
+      );
+    }
+    // Night mode by the room's light: one reading before it picks a view.
+    await state.readRoomLight();
+    // Touched while it slid back to Home: not idle any more.
+    if (mounted && !saverOn && touches == _touches) _widgetSaver();
   }
 
   /// Widget style: the screensaver grows out of its widget on Home (or the
@@ -677,7 +705,12 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     super.initState();
     LastTouch.install(); // sheets and menus grow from what was touched
     _life = AppLifecycleListener(
-      onHide: AudioOverlay.dismiss, // the phone sleeps / app hides
+      // The phone sleeps / the app hides.
+      onHide: () {
+        AudioOverlay.dismiss();
+        state.setDeckCovered(hidden: true);
+      },
+      onShow: () => state.setDeckCovered(hidden: false),
       // Back in front: ask for the rate this side believes is set (Android
       // may have changed the window's mode while away; see resendFrameRate).
       onResume: () {
@@ -694,7 +727,10 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     saverNight.addListener(_onSaver);
     askShowing.addListener(_onAskShowing);
     state.pcDark.addListener(_onPcDark);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _awake());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _awake();
+      _reportPage(); // the first layout may be here already
+    });
     GestureBinding.instance.pointerRouter.addGlobalRoute(_anyPointer);
     carry.edgeOf = _edgeOf;
     carry.addListener(_onCarry);
@@ -799,7 +835,12 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
       saverDismiss.value++;
       _touched();
     }
+    if (!pairUp && _pairUp) _armIdle();
     _pairUp = pairUp;
+    // The deck went (the PC was forgotten or switched, or its place is
+    // taken by a code to type): it comes back on its first screen.
+    if ((state.layout == null || pairUp) && page != widget.startPage) setState(() => page = widget.startPage);
+    _reportPage();
     _syncAmbient();
     if (mounted) _precacheQueue();
     if (state.errorSeq != _errorSeen && mounted) {
@@ -815,15 +856,17 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     if (state.toastSeq != _toastSeen && mounted) {
       _toastSeen = state.toastSeq;
       final update = state.toastUpdate;
+      final (label, tap) = state.toastAction ?? (null, null);
       showToast(
         context,
         state.lastToast ?? '',
         seconds: state.toastSeconds,
-        action: update ? 'Update' : null,
-        onAction: update ? state.installUpdate : null,
+        action: update ? 'Update' : label,
+        onAction: update ? state.installUpdate : tap,
       );
       state.toastSeconds = 3;
       state.toastUpdate = false;
+      state.toastAction = null;
     }
     if (state.bannerSeq != _bannerSeen && mounted) {
       _bannerSeen = state.bannerSeq;
@@ -953,6 +996,13 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     return pages[page.within(0, pages.length - 1)].id;
   }
 
+  /// The page you're looking at (a screen, or the page under it that it was
+  /// swiped to), told to the PC side at every change.
+  void _reportPage() {
+    final id = state.layout == null ? null : _pageId, shown = shownPage[id];
+    state.setVisiblePage(id != null && shown != null && state.subPages(id).any((p) => p.id == shown) ? shown : id);
+  }
+
   /// Back: closes the top thing (edit mode, the menu), then goes Home; on
   /// Home, a second back within 2 s exits (one shows a hint).
   DateTime? _backAt;
@@ -1055,6 +1105,16 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                 ),
               ),
             ),
+          // The PC is away: says so, over the deck (which stays usable).
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              minimum: const EdgeInsets.only(top: 6),
+              child: Center(heightFactor: 1, child: LostCapsule(state: state, onHelp: () => _showConnectHelp(context, state))),
+            ),
+          ),
           // The left menu: half the screen, over the deck.
           // Built once here and reused every frame: while it slides, only
           // its offset, the scrim's alpha and the Offstage/TickerMode flags
@@ -1236,10 +1296,11 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                     itemCount: deck.pages.length,
                                     onPageChanged: (i) {
                                       // The PC first, then the local feedback.
-                                      state.setVisiblePage(deck.pages[i].id);
+                                      page = i;
+                                      _reportPage();
                                       Fb.tick();
                                       AudioOverlay.dismiss();
-                                      setState(() => page = i);
+                                      setState(() {});
                                     },
                                     // 6 px each side: screens sit one grid gap (12) apart.
                                     itemBuilder: (context, i) => _PageFade(
@@ -1253,6 +1314,7 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
                                                 state: state,
                                                 dragging: dragging,
                                                 screen: deck.pages[i],
+                                                onShown: _reportPage,
                                                 grid: (page) => DeckGrid(
                                                   layout: deck,
                                                   page: page,
@@ -1525,7 +1587,11 @@ class _ScreenStack extends StatefulWidget {
     required this.screen,
     required this.grid,
     required this.dragging,
+    required this.onShown,
   });
+
+  /// Another page of it is up ([shownPage] says which).
+  final VoidCallback onShown;
   final DeckState state;
   final PageDef screen;
   final Widget Function(PageDef) grid;
@@ -1574,8 +1640,9 @@ class _ScreenStackState extends State<_ScreenStack>
               : const PageScrollPhysics(),
           itemCount: all.length,
           onPageChanged: (i) {
-            Fb.tick();
             shownPage[widget.screen.id] = all[i].id;
+            widget.onShown();
+            Fb.tick();
             setState(() => _at = i);
           },
           itemBuilder: (context, i) => Padding(
@@ -1646,7 +1713,10 @@ class _GrabberState extends State<_Grabber> {
       setState(() => _on = false);
       widget.onEnd(d.primaryVelocity ?? 0);
     },
-    child: Center(
+    child: Semantics(
+      label: 'Menu',
+      button: true,
+      child: Center(
       child: Padding(
         padding: const EdgeInsets.only(left: 5),
         child: Align(
@@ -1663,6 +1733,7 @@ class _GrabberState extends State<_Grabber> {
           ),
         ),
       ),
+      ),
     ),
   );
 }
@@ -1678,7 +1749,11 @@ class _Dots extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         for (var i = 0; i < count; i++)
-          GestureDetector(
+          Semantics(
+            label: 'Screen ${i + 1} of $count',
+            button: true,
+            selected: i == index,
+            child: GestureDetector(
             onTap: () => onTap(i),
             behavior: HitTestBehavior.opaque,
             child: Padding(
@@ -1693,6 +1768,7 @@ class _Dots extends StatelessWidget {
                 ),
               ),
             ),
+          ),
           ),
       ],
     ),
@@ -1790,9 +1866,11 @@ class _DeckGridState extends State<DeckGrid>
         if (carry.tile?.id == id) carry.end();
       });
     }
-    if (editing && !_jiggle.isAnimating) {
+    // ("Remove animations": the badges alone say it's edit mode.)
+    final wobble = editing && !MediaQuery.disableAnimationsOf(context);
+    if (wobble && !_jiggle.isAnimating) {
       _jiggle.repeat(reverse: true);
-    } else if (!editing && _jiggle.isAnimating) {
+    } else if (!wobble && _jiggle.isAnimating) {
       _jiggle.stop();
       _jiggle.value = 0.5;
     }
@@ -2267,10 +2345,13 @@ class _DeckGridState extends State<DeckGrid>
     final first =
         widget.page.tiles.firstWhere((e) => e.kind == t.kind).id == t.id;
     // (Marked as a tile from outside, so the element that travels is the widget itself.)
+    final looks = const {'WeatherView', 'MusicView'}.contains(t.kind);
     return MetaData(
       metaData: kTileTag,
       behavior: HitTestBehavior.translucent,
-      child: Expandable(
+      // Drawn here rather than by [buildTile]: dimmed here too when the PC
+      // is away (its other looks bring that along in [child]).
+      child: _away(t, !looks, Expandable(
         kind: open,
         state: widget.state,
         tapOpens: true,
@@ -2281,8 +2362,8 @@ class _DeckGridState extends State<DeckGrid>
         // Clock and weather are their own morph (drawn by Expandable); music
         // keeps its widget, whose art the morph moves. Other looks (sky,
         // vinyl, lyrics…) show themselves and hand over to the view.
-        pictureOnly: const {'WeatherView', 'MusicView'}.contains(t.kind),
-        child: const {'WeatherView', 'MusicView'}.contains(t.kind)
+        pictureOnly: looks,
+        child: looks
             ? child
             : open == 'music'
             ? WMusic(
@@ -2290,9 +2371,11 @@ class _DeckGridState extends State<DeckGrid>
                 onSound: () => showSoundSheet(context, widget.state),
               )
             : null,
-      ),
+      )),
     );
   }
+
+  Widget _away(TileDef t, bool wrap, Widget child) => wrap ? AwayTile(state: widget.state, kind: t.kind, child: child) : child;
 
   void _openTile(TileDef t) {
     Fb.tick();
@@ -2673,14 +2756,20 @@ class _Waiting extends StatefulWidget {
 
 /// Looking for the PC; meanwhile lists the PCs on this network to pick.
 class _WaitingState extends State<_Waiting> {
+  /// Nothing after a while: say what to check.
+  Timer? _slow;
+  bool _hint = false;
+
   @override
   void initState() {
     super.initState();
     widget.state.startDiscovery();
+    _slow = Timer(const Duration(seconds: 10), () => setState(() => _hint = true));
   }
 
   @override
   void dispose() {
+    _slow?.cancel();
     widget.state.stopDiscovery();
     super.dispose();
   }
@@ -2740,11 +2829,135 @@ class _WaitingState extends State<_Waiting> {
                 ],
               ),
             ),
+            if (troubleText(state) != null || _hint) ...[
+              const SizedBox(height: 14),
+              _ConnectHint(state: state),
+            ],
+            const SizedBox(height: 10),
+            TroubleActions(state: state),
+            const SizedBox(height: 10),
+            _ConnectActions(state: state),
           ],
         ),
       ),
     );
   }
+}
+
+/// Why there's no PC, if the link knows; else what to check.
+class _ConnectHint extends StatelessWidget {
+  const _ConnectHint({required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxWidth: 420),
+    child: Text(
+      troubleText(state) ??
+      'Check that Mira is running on the PC and that both are on the same Wi‑Fi (guest networks often keep devices apart). A USB cable always works.',
+      textAlign: TextAlign.center,
+      style: W.body(13.5, color: W.ink2),
+    ),
+  );
+}
+
+/// The other ways in: a typed address, and where to get the PC side.
+class _ConnectActions extends StatelessWidget {
+  const _ConnectActions({required this.state});
+  final DeckState state;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    alignment: WrapAlignment.center,
+    spacing: 8,
+    children: [
+      TextButton.icon(
+        icon: const Icon(Icons.dialpad_rounded, size: 18),
+        label: const Text('Enter address'),
+        onPressed: () async {
+          final a = await askText(context, 'PC address', '', hint: 'e.g. 192.168.1.20', done: 'Pair', type: TextInputType.url);
+          if (a != null && a.trim().isNotEmpty) await state.pairWith(a.trim());
+        },
+      ),
+      TextButton.icon(
+        icon: const Icon(Icons.download_rounded, size: 18),
+        label: const Text('Get Mira for your PC'),
+        onPressed: () => _showGetMira(context),
+      ),
+    ],
+  );
+}
+
+/// Where the PC app is. Text to copy or type there, not a link: Mira never
+/// goes to the internet itself.
+const kPcDownload = 'https://github.com/monishbl/mira/releases/latest';
+
+void _showGetMira(BuildContext context) => showCard<void>(
+  context,
+  builder: (context) => WSheet(
+    title: 'Get Mira for your PC',
+    subtitle: 'Open this address on the PC, then install and start Mira there.',
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(22, 4, 22, 14),
+        child: SelectableText(kPcDownload, style: W.body(15.5, color: W.ink, weight: FontWeight.w600)),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 22),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton.icon(
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: const Text('Copy address'),
+            style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+            onPressed: () {
+              Fb.tick();
+              Clipboard.setData(const ClipboardData(text: kPcDownload));
+              Navigator.pop(context);
+              showToast(context, 'Address copied');
+            },
+          ),
+        ),
+      ),
+    ],
+  ),
+);
+
+/// The capsule's help, over a deck whose PC can't be reached.
+Future<void> _showConnectHelp(BuildContext context, DeckState state) async {
+  unawaited(state.startDiscovery());
+  await showCard<void>(
+  context,
+  builder: (context) => ListenableBuilder(
+    listenable: state,
+    builder: (context, _) => WSheet(
+      title: state.linkLost ? 'Can’t reach your PC' : (state.updateNeeded ? 'Update Mira' : 'Connected'),
+      subtitle: state.linkLost ? 'Mira keeps trying. Timers and the clock work meanwhile.' : null,
+      children: [
+        if (state.linkLost) ...[
+          Padding(padding: const EdgeInsets.fromLTRB(22, 4, 22, 10), child: _ConnectHint(state: state)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
+            child: TroubleActions(state: state, onPairing: () => Navigator.pop(context)),
+          ),
+          WGroup(title: 'PCs on this network', children: [FoundPcList(state: state)]),
+          _ConnectActions(state: state),
+        ] else if (state.updateNeeded) ...[
+          Padding(padding: const EdgeInsets.fromLTRB(22, 4, 22, 10), child: _ConnectHint(state: state)),
+          if (state.appUpdate != null)
+            Center(
+              child: FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
+                onPressed: state.updateProgress == null ? state.installUpdate : null,
+                child: const Text('Update'),
+              ),
+            ),
+        ],
+      ],
+    ),
+  ),
+  );
+  unawaited(state.stopDiscovery());
 }
 
 /// A PC notification as a capsule that drops in at the top and leaves.

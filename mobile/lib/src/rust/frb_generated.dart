@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1133283354;
+  int get rustContentHash => -1146469106;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -172,6 +172,8 @@ abstract class RustLibApi extends BaseApi {
   void crateApiClientTypeText({required String text});
 
   Future<void> crateApiClientUnpair();
+
+  Future<int> crateApiClientWakePc({required List<String> macs});
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -1069,6 +1071,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiClientUnpairConstMeta =>
       const TaskConstMeta(debugName: "unpair", argNames: []);
+
+  @override
+  Future<int> crateApiClientWakePc({required List<String> macs}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_String(macs, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 36,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_i_32,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientWakePcConstMeta,
+        argValues: [macs],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientWakePcConstMeta =>
+      const TaskConstMeta(debugName: "wake_pc", argNames: ["macs"]);
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {

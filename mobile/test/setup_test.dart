@@ -144,7 +144,12 @@ void main() {
     expect(s.setupShowing.value, isTrue);
   });
 
-  test('shown on the first launch only', () async {
+  test('shown on the first launch with a paired PC only', () async {
+    // No PC yet: pairing comes first (see connect_screen_test).
+    final unpaired = DeckState();
+    await unpaired.loadPrefs();
+    expect(unpaired.setupShowing.value, isFalse);
+    SharedPreferences.setMockInitialValues({'pcs': '[{"key":"AAAA","name":"PC","urls":[]}]'});
     final first = DeckState();
     await first.loadPrefs();
     expect(first.setupShowing.value, isTrue);

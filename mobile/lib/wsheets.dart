@@ -799,7 +799,7 @@ Future<void> _confirmTemplate(BuildContext context, DeckState s, Map t) async {
 
 // ---- screens -------------------------------------------------------------------------------------
 
-Future<String?> askText(BuildContext context, String title, String initial) => showCard<String>(
+Future<String?> askText(BuildContext context, String title, String initial, {String? hint, String done = 'Save', TextInputType? type}) => showCard<String>(
   context,
   builder: (context) {
     final ctl = TextEditingController(text: initial);
@@ -808,7 +808,7 @@ Future<String?> askText(BuildContext context, String title, String initial) => s
       action: FilledButton(
         onPressed: () => Navigator.pop(context, ctl.text),
         style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black),
-        child: const Text('Save'),
+        child: Text(done),
       ),
       children: [
         WGroup(
@@ -818,8 +818,10 @@ Future<String?> askText(BuildContext context, String title, String initial) => s
               child: TextField(
                 controller: ctl,
                 autofocus: true,
+                keyboardType: type,
+                autocorrect: type == null,
                 style: W.body(15.5, color: W.ink),
-                decoration: const InputDecoration(border: InputBorder.none),
+                decoration: InputDecoration(border: InputBorder.none, hintText: hint, hintStyle: W.body(15.5, color: W.ink3)),
                 onSubmitted: (v) => Navigator.pop(context, v),
               ),
             ),
@@ -1019,7 +1021,7 @@ class _SettingsState extends State<_Settings> {
       controller: c,
       keyboardType: type,
       style: W.body(15, color: W.ink),
-      decoration: InputDecoration(border: InputBorder.none, hintText: hint, hintStyle: W.body(15, color: W.ink4), isDense: true),
+      decoration: InputDecoration(border: InputBorder.none, hintText: hint, hintStyle: W.body(15, color: W.ink3), isDense: true),
     ),
   );
 

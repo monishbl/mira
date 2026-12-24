@@ -472,8 +472,19 @@ class PcmPlayer(private val am: AudioManager, private val rate: Int, private val
 
     fun write(data: ByteArray) {
         if (held) return
-        // Drop the oldest packet if we're behind: latency beats completeness.
         if (!queue.offer(data)) { queue.poll(); queue.offer(data) }
+        // A stall ended and its audio came all at once: played in full, the
+        // sound would stay that late for good. Back to TARGET_MS, the oldest
+        // goes. Only past HIGH_MS: ordinary Wi-Fi jitter loses nothing.
+        if (queuedMs() > HIGH_MS) while (queuedMs() > TARGET_MS) queue.poll() ?: break
+    }
+
+    /** What waits to be played (packets are 20 ms: a dozen at most). */
+    private fun queuedMs(): Int = queue.sumOf { it.size } * 1000 / (rate * channels * 2)
+
+    private companion object {
+        const val TARGET_MS = 100
+        const val HIGH_MS = 200
     }
 
     fun stop() {

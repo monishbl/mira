@@ -8,6 +8,8 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/widgets.dart';
 
+import 'away.dart' show AwayTile;
+
 /// Set by the open view around a look that draws its own zoom: [t] runs
 /// from 0 (laid out as on Home, at [from]) to 1 (the full view, at [to]).
 /// The box it is given at [t] is (very nearly) the lerp of the two.
@@ -57,6 +59,7 @@ bool selfZooms(Widget? w) {
     if (w is SelfZooming) return true;
     w = switch (w) {
       MetaData m => m.child,
+      AwayTile a => a.child,
       KeyedSubtree k => k.child,
       RepaintBoundary r => r.child,
       _ => null,

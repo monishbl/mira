@@ -100,14 +100,14 @@ class _RoundControlState extends State<RoundControl> {
   bool _down = false;
 
   void _lift(bool ptt) {
-    if (ptt) s.setMute('in:default', true);
+    if (ptt && _down) s.setMute('in:default', true, release: true);
     if (mounted) setState(() => _down = false);
   }
 
   @override
   void dispose() {
     // Gone while held (screen changed): never leave the mic open.
-    if (_down && widget.id == 'ptt') s.setMute('in:default', true);
+    if (_down && widget.id == 'ptt') s.setMute('in:default', true, release: true);
     super.dispose();
   }
 
@@ -127,6 +127,11 @@ class _RoundControlState extends State<RoundControl> {
     'dnd' => (s.pcDnd == null ? Icons.do_not_disturb_off_rounded : Icons.do_not_disturb_on_rounded, s.pcDnd ?? false),
     _ => (Icons.help_outline_rounded, false),
   };
+
+  void _lock() {
+    Fb.bump();
+    s.system('Lock');
+  }
 
   void _tap() {
     Fb.click();
@@ -157,6 +162,18 @@ class _RoundControlState extends State<RoundControl> {
       builder: (context, c) => MetaData(
         metaData: kRoundControl,
         behavior: HitTestBehavior.translucent,
+        child: Semantics(
+        label: homeControlNames[widget.id] ?? widget.id,
+        button: true,
+        toggled: switch (widget.id) {
+          'next' || 'lock' => null,
+          'ptt' => !(_in?.mute ?? true), // the mic is open
+          _ => on,
+        },
+        // Push to talk can't be held here: a tap opens the mic, another closes it.
+        onTap: hold ? null : (ptt ? () => s.setMute('in:default', !(_in?.mute ?? true)) : _tap),
+        onLongPress: hold ? _lock : null,
+        excludeSemantics: true,
         child: Listener(
           // Push to talk: mic open while held.
           onPointerDown: (_) {
@@ -171,12 +188,7 @@ class _RoundControlState extends State<RoundControl> {
           onPointerCancel: (_) => _lift(ptt),
           child: GestureDetector(
             onTap: ptt || hold ? null : _tap,
-            onLongPress: hold
-                ? () {
-                    Fb.bump();
-                    s.system('Lock');
-                  }
-                : null,
+            onLongPress: hold ? _lock : null,
             child: AnimatedScale(
               scale: _down ? 0.93 : 1,
               duration: const Duration(milliseconds: 120),
@@ -191,6 +203,7 @@ class _RoundControlState extends State<RoundControl> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

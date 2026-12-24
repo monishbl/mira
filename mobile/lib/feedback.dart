@@ -23,6 +23,10 @@ abstract final class Fb {
       .invokeMethod('play', {'kind': 'chime', 'haptic': haptic > 0 ? 0.7 : 0.0, 'sound': sound ? 0.45 : 0.0})
       .catchError((_) => null);
 
+  /// A timer ran out: the chime and a firm nudge, whatever the tap
+  /// feedback is set to.
+  static void alarm() => _ch.invokeMethod('play', {'kind': 'alarm', 'haptic': 1.0, 'sound': 1.0}).catchError((_) => null);
+
   static void _play(String kind) {
     if (haptic <= 0 && sound <= 0) return;
     _ch.invokeMethod('play', {'kind': kind, 'haptic': haptic, 'sound': sound}).catchError((_) => null);

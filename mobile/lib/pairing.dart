@@ -122,7 +122,7 @@ class _PairingPanelState extends State<PairingPanel> {
                 Text('Over $via · ${left > 0 ? '${left ~/ 60}:${(left % 60).toString().padLeft(2, '0')} left' : 'timing out'}', style: W.eyebrow(11)),
                 const SizedBox(height: 6),
                 if (p.fingerprint.isNotEmpty)
-                  Text('PC key ${spacedFingerprint(p.fingerprint)}', style: W.eyebrow(10, color: W.ink4)),
+                  Text('PC key ${spacedFingerprint(p.fingerprint)}', style: W.eyebrow(10)),
                 const SizedBox(height: 22),
                 TextButton(
                   onPressed: () {

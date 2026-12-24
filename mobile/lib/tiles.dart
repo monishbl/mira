@@ -13,6 +13,7 @@ import 'dev_tiles.dart';
 import 'glance.dart';
 import 'phone_media.dart' show PhoneMediaTile;
 import 'controls.dart' show ControlsGroup;
+import 'away.dart' show AwayTile;
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -134,7 +135,7 @@ const kTileTag = 'mira-tile';
 Widget buildTile(TileDef t, DeckState s) => MetaData(
   metaData: kTileTag,
   behavior: HitTestBehavior.translucent,
-  child: _tileOf(t, s),
+  child: AwayTile(state: s, kind: t.kind, child: _tileOf(t, s)),
 );
 
 Widget _tileOf(TileDef t, DeckState s) {
@@ -239,50 +240,136 @@ class PressTile extends StatefulWidget {
   State<PressTile> createState() => _PressTileState();
 }
 
+/// How far a finger may move and still be tapping: past this the pager
+/// takes the touch as a swipe (Android's own figure on a phone).
+double tapSlopOf(BuildContext context) => MediaQuery.maybeGestureSettingsOf(context)?.touchSlop ?? kTouchSlop;
+
 class _PressTileState extends State<PressTile> {
   bool _down = false;
 
-  Timer? _hold;
+  /// A press went to the PC and its release hasn't.
+  bool _sent = false;
+
+  /// The finger left the tile's tap (a page swipe): nothing fires.
+  bool _swiped = false;
+  Offset _at = Offset.zero, _still = Offset.zero;
+  int? _pointer; // the finger that counts (a second one changes nothing)
+
+  Timer? _hold, _fire;
+
+  /// A finger resting this long on a button means it: the press goes out
+  /// while it's still down. The PC doesn't say which buttons do something
+  /// on release (push to talk), so every button can be held.
+  static const _rest = Duration(milliseconds: 120);
+
+  /// Touchpad and phone-side toggles act here, on lift.
+  bool get _local => widget.opensTouchpad || const {'PhoneMic', 'PhoneCamera', 'PcAudioHere'}.contains(widget.tile.kind);
 
   @override
   void dispose() {
     _hold?.cancel();
+    _fire?.cancel();
+    _pointer = null; // its finger may still be down: no more events here
+    _release(); // gone while held (the screen changed): never leave it pressed
     super.dispose();
   }
 
-  void _set(bool down) {
-    if (_down == down) return;
-    // Plain PC buttons go out first, before any local work (feedback,
-    // rebuild); phone-side toggles below still act on their own.
-    final plain = !widget.opensTouchpad && !const {'PhoneMic', 'PhoneCamera', 'PcAudioHere'}.contains(widget.tile.kind);
-    if (plain) down ? widget.state.press(widget.tile.id) : widget.state.release(widget.tile.id);
-    setState(() => _down = down);
-    if (down) Fb.click();
+  void _press() {
+    _fire?.cancel();
+    if (!_sent) _sent = widget.state.press(widget.tile.id);
+  }
+
+  void _release() {
+    if (!_sent) return;
+    _sent = false;
+    widget.state.release(widget.tile.id);
+  }
+
+  void _pointerDown(PointerDownEvent e) {
+    if (_pointer != null) return;
+    _pointer = e.pointer;
+    _swiped = false;
+    _at = _still = e.position;
+    // Toggles go out at once, before any local work (feedback, rebuild).
+    if (widget.toggle && !_local) {
+      _press();
+    } else if (!_local) {
+      _restSoon();
+    }
+    setState(() => _down = true);
+    if (!widget.state.linkLost) Fb.click();
     // Mute toggles: holding flips them only while held (push to talk /
     // push to mute); a firm tick says the hold took.
     _hold?.cancel();
-    if (down && widget.toggle) {
+    if (widget.toggle) {
       _hold = Timer(const Duration(milliseconds: 350), () {
         if (mounted && _down) Fb.bump();
       });
     }
+  }
+
+  void _restSoon() {
+    _fire?.cancel();
+    _fire = Timer(_rest, () {
+      if (mounted && _down && !_swiped) _press();
+    });
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    if (e.pointer != _pointer || _swiped || _sent) return;
+    if ((e.position - _at).distance > tapSlopOf(context)) {
+      _swiped = true;
+      _fire?.cancel();
+      _hold?.cancel();
+      setState(() => _down = false);
+    } else if (!_local && (e.position - _still).distance > 3) {
+      // Still on its way somewhere (a slow swipe): not resting yet.
+      _still = e.position;
+      _restSoon();
+    }
+  }
+
+  void _pointerUp(PointerEvent e) {
+    if (e.pointer != _pointer) return;
+    _pointer = null;
+    _fire?.cancel();
+    _hold?.cancel();
+    final tapped = _down && !_swiped && e is PointerUpEvent;
+    if (tapped && !_local) _press(); // a quick tap: both now
+    _release();
+    if (_down) setState(() => _down = false);
+    if (tapped && _local) _act();
+  }
+
+  void _act() {
     if (widget.opensTouchpad) {
-      if (!down) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
       return;
     }
-    // Phone-side media toggles act locally.
     final m = widget.state.phoneMedia;
+    // Away from the PC: turning off works, turning on has nowhere to go.
+    final on = switch (widget.tile.kind) {
+      'PhoneMic' => m.mic,
+      'PhoneCamera' => m.camera,
+      _ => m.pcAudio,
+    };
+    if (!on && widget.state.refused()) return;
     switch (widget.tile.kind) {
       case 'PhoneMic':
-        if (!down) m.toggleMic();
-        return;
+        m.toggleMic();
       case 'PhoneCamera':
-        if (!down) m.toggleCamera();
-        return;
+        m.toggleCamera();
       case 'PcAudioHere':
-        if (!down) m.togglePcAudio();
-        return;
+        m.togglePcAudio();
     }
+  }
+
+  /// A screen reader's tap.
+  void _tap() {
+    Fb.click();
+    if (_local) return _act();
+    _press();
+    _release();
   }
 
   @override
@@ -307,10 +394,14 @@ class _PressTileState extends State<PressTile> {
     return Semantics(
       label: label,
       button: true,
+      toggled: widget.toggle ? on : null,
+      onTap: _tap,
+      excludeSemantics: true,
       child: Listener(
-        onPointerDown: (_) => _set(true),
-        onPointerUp: (_) => _set(false),
-        onPointerCancel: (_) => _set(false),
+        onPointerDown: _pointerDown,
+        onPointerMove: _pointerMove,
+        onPointerUp: _pointerUp,
+        onPointerCancel: _pointerUp,
         child: WControl(
           icon: kindIcon(t.kind, t.icon),
           label: label,
@@ -398,7 +489,19 @@ class _SliderTileState extends State<SliderTile> {
           size: (thick * 0.34).clamp(18, 34),
         );
         final length = vertical ? c.maxHeight : c.maxWidth;
-        return RawGestureDetector(
+        // A screen reader's step: 5 %.
+        void step(double by) => _send((v + by).clamp(0.0, 1.0));
+        String pct(double x) => '${(x.clamp(0.0, 1.0) * 100).round()}%';
+        return Semantics(
+          slider: true,
+          label: widget.tile.label.isEmpty ? 'Slider' : widget.tile.label,
+          value: pct(v),
+          increasedValue: pct(v + 0.05),
+          decreasedValue: pct(v - 0.05),
+          onIncrease: () => step(0.05),
+          onDecrease: () => step(-0.05),
+          excludeSemantics: true,
+          child: RawGestureDetector(
           behavior: HitTestBehavior.opaque,
           // Any swipe that starts on a slider moves the slider (never the
           // page). Dragging is relative, like Control Center; a tap sets it.
@@ -461,6 +564,7 @@ class _SliderTileState extends State<SliderTile> {
               ),
             ),
           ),
+        ),
         );
       },
     );
@@ -521,6 +625,7 @@ class _MixerRowState extends State<_MixerRow> {
       child: Row(
         children: [
           IconButton(
+            tooltip: s.mute ? 'Unmute ${s.label}' : 'Mute ${s.label}',
             icon: Icon(icon, color: s.mute ? kRed : kText),
             onPressed: () => widget.state.setMute(s.id, !s.mute),
           ),

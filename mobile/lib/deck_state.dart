@@ -13,6 +13,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'background.dart';
 import 'media.dart';
 import 'pairing.dart';
+import 'pc_media.dart';
 import 'pc_sleep.dart';
 import 'screen_timeout.dart';
 import 'debug_borders.dart';
@@ -165,10 +166,13 @@ bool isCellularOrVpnIface(String name, String transport) =>
 
 /// A PC this phone has paired with (F5: one phone, several PCs).
 class PcEntry {
-  PcEntry(this.key, this.name, this.urls);
+  PcEntry(this.key, this.name, this.urls, [this.macs = const []]);
   final String key; // base64 public key
   String name;
   List<String> urls;
+
+  /// Its network cards, for waking it (Wake-on-LAN); empty if it never said.
+  List<String> macs;
 
   /// The key's fingerprint, as the PC advertises it on the network.
   String get fingerprint => _fps[key] ??= fingerprintOf(base64Decode(key));
@@ -176,9 +180,11 @@ class PcEntry {
 
   /// The link's fingerprint function (tests swap it: no native library).
   static String Function(Uint8List key) fingerprintOf = (k) => link.keyFingerprint(key: k);
-  Map<String, dynamic> toJson() => {'key': key, 'name': name, 'urls': urls};
+  Map<String, dynamic> toJson() => {'key': key, 'name': name, 'urls': urls, 'macs': macs};
   factory PcEntry.fromJson(Map<String, dynamic> j) =>
-      PcEntry(j['key'], j['name'] ?? 'PC', [for (final u in (j['urls'] as List? ?? const [])) u as String]);
+      PcEntry(j['key'], j['name'] ?? 'PC', [for (final u in (j['urls'] as List? ?? const [])) u as String], [
+        for (final m in (j['macs'] as List? ?? const [])) m as String,
+      ]);
 }
 
 // ---- state ------------------------------------------------------------------
@@ -245,6 +251,26 @@ class ArtCache {
 }
 
 class DeckState extends ChangeNotifier {
+  DeckState() {
+    // Here, not in [start]: that runs again on every PC switch.
+    phoneMedia
+      ..onError = _toastNow
+      ..onDenied = _denied
+      ..addListener(notifyListeners);
+  }
+
+  void _toastNow(String m) {
+    lastToast = m;
+    toastSeq++;
+    notifyListeners();
+  }
+
+  /// The user (or Android) said no to the microphone or the camera.
+  void _denied(String what) {
+    toastAction = ('Open settings', openAppDetails);
+    _toast('Mira isn’t allowed to use the $what. You can allow it in Android’s settings.', seconds: 8);
+  }
+
   DeckLayout? layout;
   final Map<String, Object> tileStates = {}; // bool (On) | double (Value) | String (Text) | Map (Card)
   NowPlaying? nowPlaying;
@@ -592,6 +618,85 @@ class DeckState extends ChangeNotifier {
   final Set<String> _artAsked = {};
   LinkPath path = LinkPath.offline;
 
+  /// The deck is showing but its PC can't be reached: offline for over
+  /// [lostAfter] (a USB/Wi-Fi hop is shorter), or a remembered deck shown
+  /// before the PC answered. PC tiles are dimmed and nothing is sent.
+  /// (Not the same as [path] being offline: that's also true before
+  /// anything ever connected.)
+  bool linkLost = false;
+  static const lostAfter = Duration(seconds: 1);
+  Timer? _lostTimer;
+
+  void _setLost(bool lost) {
+    _lostTimer?.cancel();
+    _lostTimer = null;
+    if (lost == linkLost) return;
+    linkLost = lost;
+    if (lost) editing = false; // the PC keeps the layout: nothing to edit now
+    notifyListeners();
+  }
+
+  void _syncLost() {
+    if (path != LinkPath.offline) return _setLost(false);
+    if (layout == null || linkLost) return;
+    _lostTimer ??= Timer(lostAfter, () {
+      if (path == LinkPath.offline && layout != null) _setLost(true);
+    });
+  }
+
+  /// Why the PC can't be reached, as the link found: 'no_network',
+  /// 'not_found', 'refused' (it doesn't know this phone any more), or ''.
+  String trouble = '';
+
+  /// Connected, but the PC sent something this version can't read.
+  bool updateNeeded = false;
+
+  /// The phone has a local network (Wi-Fi or Ethernet) of its own.
+  bool _onLan = false;
+
+  /// "Wake PC" makes sense: it's away, and on a network a packet can reach
+  /// it by.
+  bool get canWakePc => path == LinkPath.offline && _onLan && _activeMacs.isNotEmpty;
+  List<String> get _activeMacs => pcs.where((p) => p.key == activePc).firstOrNull?.macs ?? const [];
+
+  /// Sends the wake-up packets (tests swap it: no native library).
+  FutureOr<int> Function(List<String> macs) wakeSender = (m) => link.wakePc(macs: m);
+
+  /// Asks the PC to wake up: false if no packet could be sent.
+  Future<bool> wakePc() async {
+    try {
+      return await wakeSender(_activeMacs) > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The PC doesn't know this phone any more: a new code, from where it was
+  /// last seen (over the cable if it's plugged in).
+  Future<void> pairAgain() async {
+    trouble = '';
+    if (pressSink == null && (await _native.invokeMethod<bool>('usb').catchError((_) => false) ?? false)) return pairOverUsb();
+    final here = found.values.where((f) => statusOf(f).$2?.key == activePc).firstOrNull?.url;
+    final url = here ?? lanUrls.where((u) => !isTailnetUrl(u)).firstOrNull;
+    url == null ? await pairOverUsb() : await pairWith(url);
+  }
+
+  DateTime _refusedAt = DateTime(0);
+
+  /// True (with the refusal haptic) while the PC can't be reached: the
+  /// caller neither sends nor shows a change that didn't happen. (Sent, it
+  /// would only act at some later moment, when the link is back.)
+  bool refused() {
+    if (!linkLost) return false;
+    final now = DateTime.now();
+    // A dragged slider asks many times a second.
+    if (now.difference(_refusedAt) > const Duration(milliseconds: 400)) {
+      _refusedAt = now;
+      Fb.bump();
+    }
+    return true;
+  }
+
   /// Which paths are up: USB (accessory / adb), USB tethering, and the
   /// LAN ([wifiUp]: Wi-Fi or Ethernet, see [lanVia]).
   bool usbUp = false, wifiUp = false, tetherUp = false;
@@ -639,6 +744,9 @@ class DeckState extends ChangeNotifier {
   /// Phone-local timers / pomodoro / stopwatch.
   final time = TimeTools();
 
+  /// The PC's music on the lock screen and its mic in Quick Settings.
+  PcMedia? _pcMedia;
+
   /// Phone mic/camera → PC, PC audio → phone.
   final phoneMedia = MediaController();
   LinkPath _lastPath = LinkPath.offline;
@@ -652,11 +760,7 @@ class DeckState extends ChangeNotifier {
 
   /// Files and texts to and from the PC (see files.dart).
   late final files = FileShare()
-    ..toast = (m) {
-      lastToast = m;
-      toastSeq++;
-      notifyListeners();
-    }
+    ..toast = _toastNow
     ..wantSheet = () {
       filesSheetSeq++;
       notifyListeners();
@@ -670,6 +774,9 @@ class DeckState extends ChangeNotifier {
 
   /// The next toast offers "Update" (the shell clears it after showing).
   bool toastUpdate = false;
+
+  /// Another button for the next toast (cleared after showing).
+  (String, VoidCallback)? toastAction;
 
   void _toast(String text, {int seconds = 4}) {
     lastToast = text;
@@ -938,6 +1045,7 @@ class DeckState extends ChangeNotifier {
     }
     if (dark == pcDark.value) return;
     pcDark.value = dark;
+    _syncStatsIfLinked();
     // Lit again because the PC is back (not by hand or the setting): the
     // phone turns its screen on by itself.
     final wake = !dark && pcSleep.reason(now) == null;
@@ -1090,15 +1198,38 @@ class DeckState extends ChangeNotifier {
   String? _visible;
   bool? _statsSent;
 
+  /// Reported by the deck at every change, its first layout included.
   void setVisiblePage(String? pageId) {
+    if (_visible == pageId) return;
     _visible = pageId;
-    if (_vitals != null) _syncStats(); // only with a real link (not in tests)
+    _syncStatsIfLinked();
+  }
+
+  /// The deck can't be seen: the screensaver is up, or the app is hidden.
+  /// (Dark for the PC counts too, see [_syncStats].)
+  bool _saverUp = false, _appHidden = false;
+
+  void setDeckCovered({bool? saver, bool? hidden}) {
+    _saverUp = saver ?? _saverUp;
+    _appHidden = hidden ?? _appHidden;
+    _syncStatsIfLinked();
+  }
+
+  /// Tests: send WatchStats to the [pressSink].
+  @visibleForTesting
+  bool statsToSink = false;
+
+  // Only with a real link (not in tests).
+  bool get _statsLinked => _vitals != null || statsToSink;
+  void _syncStatsIfLinked() {
+    if (_statsLinked) _syncStats();
   }
 
   /// PC stats are sampled and sent only while a screen showing them is up.
   void _syncStats({bool force = false}) {
     final pages = layout?.pages ?? const [];
-    final on = pages.any((p) => p.id == _visible && p.tiles.any(showsLiveData));
+    final seen = !_saverUp && !_appHidden && !pcDark.value;
+    final on = seen && pages.any((p) => p.id == _visible && p.tiles.any(showsLiveData));
     if (on == _statsSent && !force) return;
     _statsSent = on;
     _sendMsg({'WatchStats': {'on': on}});
@@ -1235,6 +1366,11 @@ class DeckState extends ChangeNotifier {
   /// Show the first-launch setup (until it's done or skipped).
   final setupShowing = ValueNotifier<bool>(false);
 
+  /// Brings the setup up over everything unless it was done or skipped.
+  void _offerSetup() {
+    if (defaultTargetPlatform == TargetPlatform.android && !(_prefs?.getBool('setup_done') ?? false)) setupShowing.value = true;
+  }
+
   /// The setup is done (or skipped): never shown by itself again.
   Future<void> finishSetup() async {
     setupShowing.value = false;
@@ -1365,6 +1501,7 @@ class DeckState extends ChangeNotifier {
 
   /// PC quick action: Lock, DisplayOff, DisplayOn.
   void system(String cmd) {
+    if (refused()) return;
     if (cmd == 'DisplayOff' || cmd == 'DisplayOn') {
       displayOff = cmd == 'DisplayOff';
       notifyListeners();
@@ -1411,9 +1548,10 @@ class DeckState extends ChangeNotifier {
     edgeToEdge = _prefs!.getBool('edge_to_edge_on') ?? false;
     sleepWithPc = _prefs!.getBool('sleep_with_pc') ?? true;
     screenOffAfter = screenOffChoice(_prefs!.getInt('screen_off_after'));
-    // First launch (or the first since the setup was added): the setup
-    // comes up over everything; pairing and the link go on behind it.
-    if (defaultTargetPlatform == TargetPlatform.android && !(_prefs!.getBool('setup_done') ?? false)) setupShowing.value = true;
+    time.restore(_prefs!);
+    // A PC first, the permissions after: they only make sense once it's
+    // paired (then [_offerSetup] is asked again).
+    if ((_prefs!.getString('pcs') ?? '[]') != '[]' || _prefs!.getString('pc_key') != null) _offerSetup();
     _syncLook();
     worldCities = _prefs!.getStringList('world_cities') ?? const [];
     try {
@@ -1437,13 +1575,8 @@ class DeckState extends ChangeNotifier {
     this.form = form;
     _screenW = screenW;
     _screenH = screenH;
+    if (pressSink != null) return _showCachedLayout(); // tests and previews: no link
     phoneMedia.init();
-    phoneMedia.onError = (m) {
-      lastToast = m;
-      toastSeq++;
-      notifyListeners();
-    };
-    phoneMedia.addListener(notifyListeners);
     _prefs ??= await SharedPreferences.getInstance();
     if (pressSink == null) unawaited(files.init(_prefs!));
     if (pressSink == null) {
@@ -1471,8 +1604,10 @@ class DeckState extends ChangeNotifier {
     final active = pcs.where((p) => p.key == activePc).firstOrNull;
     pcKey = active == null ? null : base64Decode(active.key);
     lanUrls = active?.urls ?? (_prefs!.getStringList('lan_urls') ?? []);
+    _showCachedLayout();
     if (stayConnected) unawaited(Background.start(statusText));
     _startVitals();
+    _pcMedia ??= PcMedia(this);
     if (pressSink == null) unawaited(checkPerms());
     // Not awaited: while the link is offline its stream is quiet and the
     // cancel only completes once the old link stops, which link.start
@@ -1507,7 +1642,7 @@ class DeckState extends ChangeNotifier {
   /// Pairs with a PC on this network (or a typed address): the phone shows
   /// a code, the PC's user types it. Never trusts a PC by itself.
   Future<void> pairWith(String address) async {
-    _pairUrl = address.contains('://') ? address : 'ws://$address:7701/link';
+    _pairUrl = pcUrl(address);
     pairing = null;
     pairFailed = null;
     pairBlocked = false;
@@ -1691,6 +1826,7 @@ class DeckState extends ChangeNotifier {
     final key = [for (final m in usable) '${m['name']}=${m['address']}/${m['prefix']}'].join(',');
     if (key == _netKey) return;
     _netKey = key;
+    _onLan = usable.any((m) => const {'wifi', 'ethernet'}.contains('${m['transport'] ?? ''}'));
     tetherOn = usable.any((m) => isTetherIface('${m['name'] ?? ''}'));
     notifyListeners();
     // A network came or went: look for the paired PC's address with mDNS
@@ -1743,6 +1879,117 @@ class DeckState extends ChangeNotifier {
     _prefs?.setStringList('lan_urls', lanUrls);
   }
 
+  // ---- one PC's deck ----
+
+  /// Drops everything the PC told us, so nothing of one PC shows as
+  /// another's. The phone's own things (timers, looks) stay.
+  void _clearDeck() {
+    layout = null;
+    _layoutJson = null;
+    pageParents = {};
+    editing = false;
+    undoSteps = redoSteps = 0;
+    _stepPending = false;
+    tileStates.clear();
+    nowPlaying = null;
+    history.clear();
+    players = [];
+    currentPlayer = '';
+    shuffle = liked = null;
+    repeat = null;
+    lyricsKey = null;
+    lyrics = const [];
+    levels.value = const [];
+    musicServices = [];
+    weather = forecast = ai = stats = sensors = hardware = banner = null;
+    aiDetails = {};
+    _aiSig = '';
+    feeds = {};
+    logs = {};
+    notes = {};
+    notifications = [];
+    audio = Audio.empty();
+    for (final h in [cpuHistory, netHistory, memHistory, cpuTempHistory, gpuHistory]) {
+      h.clear();
+    }
+    agentAsks = [];
+    _richAsks = false;
+    _stepsPc = false;
+    for (final m in <Map>[askGot, askEnds, askSteps, stepGot, askMoved, _sentSteps]) {
+      m.clear();
+    }
+    for (final s in [asksHidden, answeredHere, _asksSeen]) {
+      s.clear();
+    }
+    agentProfiles = {};
+    askInTerminal = {};
+    askRoute = null;
+    askRouteProfiles = [];
+    unsupported = {};
+    catalog = [];
+    art.clear();
+    _artAsked.clear();
+    updateNeeded = false;
+    displayOff = false;
+    pcDnd = null;
+    focusedApp = null;
+    showPageId = null;
+    if (_apk == null) appUpdate = null; // (a download under way ends by itself)
+    _visible = null;
+    _statsSent = null;
+  }
+
+  /// Leaving this PC (switching, forgetting): its deck goes, and nothing
+  /// more its link says counts (Rust keeps it going until [start]).
+  void _leavePc() {
+    _clearDeck();
+    unawaited(_sub?.cancel());
+    _sub = null;
+    trouble = '';
+    path = LinkPath.offline;
+    usbUp = wifiUp = tetherUp = false;
+    _setLost(false);
+    // Another PC (or none) isn't "the PC is away": don't go dark for it.
+    pcSleep.forget();
+    _evalSleep();
+  }
+
+  /// The last layout as the PC sent it, kept per PC: shown dimmed at the
+  /// next cold start until the PC answers.
+  Map<String, dynamic>? _layoutJson;
+  static String _layoutKey(String pc) => 'layout:$pc';
+
+  void _cacheLayout() {
+    final pc = activePc, l = _layoutJson;
+    if (pc == null || l == null || _prefs == null) return;
+    unawaited(_prefs!.setString(_layoutKey(pc), jsonEncode({'layout': l, 'parents': pageParents})));
+  }
+
+  /// Shows the active PC's remembered deck, if there is one and nothing
+  /// newer.
+  void _showCachedLayout() {
+    final pc = activePc;
+    if (layout != null || pc == null || _pairUrl != null || path != LinkPath.offline) return;
+    final raw = _prefs?.getString(_layoutKey(pc));
+    if (raw == null) return;
+    try {
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      final l = DeckLayout.fromJson(m['layout'] as Map<String, dynamic>);
+      pageParents = Map<String, String>.from(m['parents'] as Map);
+      layout = l;
+    } catch (_) {
+      // From another version: the PC sends a fresh one.
+      pageParents = {};
+      unawaited(_prefs!.remove(_layoutKey(pc)));
+      return;
+    }
+    _setLost(true);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void showCachedLayoutForTest() => _showCachedLayout();
+
   PcEntry _pcFor(String key) {
     final e = pcs.where((p) => p.key == key).firstOrNull;
     if (e != null) return e;
@@ -1753,6 +2000,7 @@ class DeckState extends ChangeNotifier {
 
   /// Connect to another known PC.
   Future<void> switchPc(String key) async {
+    if (activePc != key) _leavePc();
     activePc = key;
     final e = _pcFor(key);
     pcKey = base64Decode(key);
@@ -1768,11 +2016,13 @@ class DeckState extends ChangeNotifier {
   /// addresses go, and the phone moves to another paired PC, if any.
   Future<void> forgetPc(String key) async {
     final current = activePc == key || (pcKey != null && base64Encode(pcKey!) == key);
-    if (current && path != LinkPath.offline) await link.unpair().catchError((_) {});
+    if (current && path != LinkPath.offline && pressSink == null) await link.unpair().catchError((_) {});
     pcs.removeWhere((p) => p.key == key);
     if (activePc == key) activePc = pcs.firstOrNull?.key;
     if (activePc == null) await _prefs?.remove('active_pc');
     _savePcs();
+    await _prefs?.remove(_layoutKey(key));
+    if (current) _leavePc();
     notifyListeners();
     if (current) {
       pcKey = null;
@@ -1784,8 +2034,16 @@ class DeckState extends ChangeNotifier {
     }
   }
 
+  /// A typed address as the link dials it: `192.168.1.5`, with a port or
+  /// a whole `ws://` URL.
+  static String pcUrl(String address) {
+    final a = address.trim();
+    if (a.contains('://')) return a;
+    return RegExp(r'^[^:]+:\d+$|^\[.+\]:\d+$').hasMatch(a) ? 'ws://$a/link' : 'ws://$a:7701/link';
+  }
+
   Future<void> addPcAddress(String address) async {
-    final url = address.contains('://') ? address : 'ws://$address:7701/link';
+    final url = pcUrl(address);
     lanUrls = [url, ...lanUrls.where((u) => u != url)];
     if (activePc != null) _pcFor(activePc!).urls = lanUrls;
     _savePcs();
@@ -1834,9 +2092,11 @@ class DeckState extends ChangeNotifier {
         devicePublic: _devPub!,
       );
       pcKey = Uint8List.fromList(key);
+      if (activePc != base64Encode(key)) _leavePc();
       activePc = base64Encode(key);
       _pcFor(activePc!).name = address;
       await addPcAddress(address);
+      _offerSetup();
       await start(screenW: _screenW, screenH: _screenH, form: form); // reconnect, encrypted
       return null;
     } catch (e) {
@@ -1870,6 +2130,7 @@ class DeckState extends ChangeNotifier {
         wifiUp = lan;
         host = h ?? host;
         files.pcName = host ?? 'PC';
+        _syncLost();
         pcSleep.link(path != LinkPath.offline, sleepClock());
         _evalSleep();
         if (path != _lastPath) {
@@ -1901,6 +2162,7 @@ class DeckState extends ChangeNotifier {
         final k64 = base64Encode(key);
         pcKey = key;
         if (activePc != k64) {
+          _clearDeck(); // its own Layout comes after the Welcome
           activePc = k64;
           lanUrls = _pcFor(k64).urls;
         }
@@ -1919,6 +2181,7 @@ class DeckState extends ChangeNotifier {
         pairBlocked = true; // the link pairs once per ask
         if (ok) {
           pairedWith = was?.host ?? host;
+          _offerSetup();
           pairing = null;
           pairFailed = null;
           if (was != null) {
@@ -1984,11 +2247,27 @@ class DeckState extends ChangeNotifier {
     final type = m.keys.first;
     final body = m[type];
     switch (type) {
+      case 'LinkTrouble':
+        // From the link itself, not the PC. '' = nothing wrong (any more);
+        // a deck this version can't read stays so until one it can.
+        final why = body['why'];
+        if (why == 'update_app') {
+          updateNeeded = true;
+        } else {
+          trouble = const {'no_network', 'not_found', 'refused'}.contains(why) ? why as String : '';
+        }
+      case 'Wake':
+        final pc = pcs.where((p) => p.key == activePc).firstOrNull;
+        if (pc == null) return false;
+        pc.macs = [for (final m in (body['macs'] as List? ?? const [])) '$m'];
+        _savePcs();
+        return false;
       case 'Welcome':
+        trouble = '';
         pairBlocked = true; // connected to the paired PC: the link stops pairing too
         pcSleep.welcomed();
         _evalSleep();
-        if (_vitals != null) _syncStats(force: true);
+        if (_statsLinked) _syncStats(force: true);
         if (_quotaWatchers > 0) _sendMsg({'WatchQuota': {'on': true}}); // a new session
         if (_vitals != null) unawaited(Future.delayed(const Duration(seconds: 5), sendVitals));
         host = body['host'];
@@ -2007,7 +2286,10 @@ class DeckState extends ChangeNotifier {
         _savePcs();
       case 'Layout':
         layout = DeckLayout.fromJson(body);
-        if (_vitals != null) _syncStats();
+        updateNeeded = false;
+        _layoutJson = body as Map<String, dynamic>;
+        _cacheLayout();
+        _syncStatsIfLinked();
       case 'TileState':
         final s = body['state'] as Map<String, dynamic>;
         final v = s.values.first;
@@ -2156,6 +2438,7 @@ class DeckState extends ChangeNotifier {
         askRouteProfiles = [for (final p in body['profiles'] as List) ('${(p as List)[0]}', '${p[1]}')];
       case 'PageParents':
         pageParents = {for (final l in body['links'] as List) (l as List)[0] as String: l[1] as String};
+        _cacheLayout();
       case 'Forecast':
         forecast = Map<String, dynamic>.from(body);
       case 'Unsupported':
@@ -2202,9 +2485,17 @@ class DeckState extends ChangeNotifier {
 
   /// Tests capture presses here ("press:id" / "release:id").
   void Function(String)? pressSink;
-  void press(String tile) => pressSink != null ? pressSink!('press:$tile') : link.press(tile: tile);
+  /// False: refused, so there is nothing to [release].
+  bool press(String tile) {
+    if (refused()) return false;
+    pressSink != null ? pressSink!('press:$tile') : link.press(tile: tile);
+    return true;
+  }
+
+  /// Always sent: a press that got through must never stay held.
   void release(String tile) => pressSink != null ? pressSink!('release:$tile') : link.release(tile: tile);
   void slider(String tile, double v) {
+    if (refused()) return;
     tileStates[tile] = v; // optimistic
     pressSink != null ? pressSink!('slider:$tile') : link.slider(tile: tile, value: v);
     notifyListeners();
@@ -2216,20 +2507,28 @@ class DeckState extends ChangeNotifier {
   void _sendMsg(Object msg) => pressSink != null ? pressSink!('msg:${jsonEncode(msg)}') : link.sendMessage(json: jsonEncode(msg));
   void requestPlayers() => _sendMsg('Players');
   void selectPlayer(String id) {
+    if (refused()) return;
     currentPlayer = id;
     notifyListeners();
     _sendMsg({'MediaSelect': {'player': id}});
   }
 
   /// Make an output (`out:…`) or input (`in:…`) the PC's default.
-  void setDefaultAudio(String target) => _sendMsg({'SetDefaultAudio': {'target': target}});
+  void setDefaultAudio(String target) {
+    if (!refused()) _sendMsg({'SetDefaultAudio': {'target': target}});
+  }
 
-  void media(String cmd) => pressSink != null ? pressSink!('media:$cmd') : link.media(cmd: cmd);
+  void media(String cmd) {
+    if (refused()) return;
+    pressSink != null ? pressSink!('media:$cmd') : link.media(cmd: cmd);
+  }
 
   // ---- editing (daemon applies, saves and echoes the new layout) -------------
 
   void setEditing(bool on) {
     if (on == editing) return;
+    // The layout lives on the PC: nothing to edit without it.
+    if (on && refused()) return;
     editing = on;
     if (on) {
       // A fresh history for this edit session (kept on the PC).
@@ -2286,6 +2585,7 @@ class DeckState extends ChangeNotifier {
   bool _stepPending = false;
 
   void _edit(Object op, {bool join = false}) {
+    if (refused()) return;
     if (_batch != null) {
       _batch!.add(op);
       return;
@@ -2348,11 +2648,14 @@ class DeckState extends ChangeNotifier {
       ? pressSink!('ai:$session')
       : link.sendMessage(json: jsonEncode({'AiDetail': {'session': session}}));
 
-  void feedTap(String feed, String tap) => pressSink != null
-      ? pressSink!('feed:$feed:$tap')
-      : link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
+  void feedTap(String feed, String tap) {
+    if (refused()) return;
+    pressSink != null ? pressSink!('feed:$feed:$tap') : link.sendMessage(json: jsonEncode({'FeedTap': {'feed': feed, 'tap': tap}}));
+  }
 
-  void noteOp(Map<String, dynamic> op) => link.sendMessage(json: jsonEncode({'Note': op}));
+  void noteOp(Map<String, dynamic> op) {
+    if (!refused()) link.sendMessage(json: jsonEncode({'Note': op}));
+  }
 
   /// Ask for a dev task's / container's / service's log; `follow` keeps
   /// it updating until [stopLogs].
@@ -2363,8 +2666,14 @@ class DeckState extends ChangeNotifier {
     'SetPageApps': {'page': page, 'apps': apps},
   });
   void movePage(String page, int index) => _edit({'MovePage': {'page': page, 'index': index}});
-  void setVolume(String target, double v) =>
-      pressSink != null ? pressSink!('volume:$target') : link.setVolume(target: target, volume: v);
-  void setMute(String target, bool mute) =>
-      pressSink != null ? pressSink!('mute:$target:$mute') : link.setMute(target: target, mute: mute);
+  void setVolume(String target, double v) {
+    if (refused()) return;
+    pressSink != null ? pressSink!('volume:$target') : link.setVolume(target: target, volume: v);
+  }
+
+  /// [release]: the end of a hold (push to talk), sent whatever the link does.
+  void setMute(String target, bool mute, {bool release = false}) {
+    if (!release && refused()) return;
+    pressSink != null ? pressSink!('mute:$target:$mute') : link.setMute(target: target, mute: mute);
+  }
 }

@@ -2,6 +2,8 @@ package dev.mira.mira
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
@@ -13,11 +15,13 @@ import io.flutter.plugin.common.MethodChannel
 /**
  * Touch feedback: a vibration and/or a soft sound per interaction.
  *
- * Channel "mira/feedback": play {kind: "tick"|"click"|"bump"|"chime", haptic: 0..1, sound: 0..1}.
+ * Channel "mira/feedback": play {kind: "tick"|"click"|"bump"|"chime"|"alarm", haptic: 0..1, sound: 0..1}.
  * Haptic strength scales the motor's amplitude (when the phone supports it);
  * sound plays a short UI click at that volume (SoundPool, low latency).
+ * "alarm" (a timer ran out): the chime three times as an alarm sound, so it
+ * is heard with the phone's touch sounds and ringer off.
  */
-class Feedback(context: Context, messenger: BinaryMessenger) {
+class Feedback(private val context: Context, messenger: BinaryMessenger) {
     private val vibrator: Vibrator? =
         if (Build.VERSION.SDK_INT >= 31) (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
         else @Suppress("DEPRECATION") (context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
@@ -51,7 +55,25 @@ class Feedback(context: Context, messenger: BinaryMessenger) {
         }
     }
 
+    private var alarm: MediaPlayer? = null
+
+    private fun alarm() {
+        alarm?.release()
+        val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        var left = 2
+        alarm = MediaPlayer.create(context, R.raw.fb_chime, attrs, AudioManager.AUDIO_SESSION_ID_GENERATE)?.apply {
+            setOnCompletionListener { if (left-- > 0) it.start() }
+            start()
+        }
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        val buzz = longArrayOf(0, 300, 200, 300, 200, 300)
+        if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(buzz, -1))
+        else @Suppress("DEPRECATION") v.vibrate(buzz, -1)
+    }
+
     private fun play(kind: String, haptic: Float, sound: Float) {
+        if (kind == "alarm") return alarm()
         if (haptic > 0f) vibrate(kind, haptic.coerceIn(0f, 1f))
         if (sound > 0f) sounds[kind]?.let { pool.play(it, sound, sound, 1, 0, 1f) }
     }
@@ -81,5 +103,9 @@ class Feedback(context: Context, messenger: BinaryMessenger) {
         }
     }
 
-    fun release() = pool.release()
+    fun release() {
+        pool.release()
+        alarm?.release()
+        alarm = null
+    }
 }

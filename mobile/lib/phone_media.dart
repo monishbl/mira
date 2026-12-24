@@ -11,7 +11,7 @@ import 'feedback.dart';
 import 'media.dart';
 import 'morph.dart' show showSheet;
 import 'theme.dart';
-import 'tiles.dart' show kindIcon;
+import 'tiles.dart' show kindIcon, tapSlopOf;
 import 'wtiles.dart' show WControl;
 
 /// The live camera picture, filling its box (cropped to fit). The phone
@@ -189,22 +189,31 @@ class _PhoneMediaTileState extends State<PhoneMediaTile> {
     _moved = false;
     _held = false;
     setState(() => _down = true);
-    Fb.click();
+    if (!widget.state.linkLost) Fb.click();
     _hold?.cancel();
     _hold = Timer(const Duration(milliseconds: 450), () {
       if (!mounted || !_down || _moved) return;
       _held = true;
       Fb.bump();
       setState(() => _down = false);
-      _camera ? showCameraSheet(context, widget.state) : showMicSheet(context, widget.state);
+      _openSheet();
     });
   }
 
+  void _openSheet() => _camera ? showCameraSheet(context, widget.state) : showMicSheet(context, widget.state);
+
   void _release({bool cancel = false}) {
     _hold?.cancel();
-    if (!_down) return;
+    if (!mounted || !_down) return;
     setState(() => _down = false);
     if (cancel || _held || _moved) return;
+    _toggle();
+  }
+
+  void _toggle() {
+    // Away from the PC: turning off works, turning on has nowhere to go.
+    final m = widget.state.phoneMedia;
+    if (!(_camera ? m.camera : m.mic) && widget.state.refused()) return;
     if (!_camera) {
       _m.toggleMic();
     } else if (_m.camera && !_m.previewVisible && _m.preview != null) {
@@ -232,10 +241,17 @@ class _PhoneMediaTileState extends State<PhoneMediaTile> {
           label: label,
           button: true,
           toggled: on,
+          onTap: _toggle,
+          onLongPress: _openSheet,
+          excludeSemantics: true,
           child: Listener(
             onPointerDown: (e) => _press(e.localPosition),
             onPointerMove: (e) {
-              if ((e.localPosition - _at).distance > 18) _moved = true;
+              // A page swipe: not a tap any more.
+              if (_moved || !_down || (e.localPosition - _at).distance <= tapSlopOf(context)) return;
+              _moved = true;
+              _hold?.cancel();
+              setState(() => _down = false);
             },
             onPointerUp: (_) => _release(),
             onPointerCancel: (_) => _release(cancel: true),
@@ -325,13 +341,38 @@ Widget _sheetHead(String title, bool on, VoidCallback toggle) => Row(
   ],
 );
 
+/// Android said no: what that means, and the way to change it.
+class _DeniedNote extends StatelessWidget {
+  const _DeniedNote(this.what, this.onSettings);
+  final String what;
+  final VoidCallback? onSettings;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Row(
+      children: [
+        Expanded(child: Text('Mira isn’t allowed to use the $what. Allow it in Android’s settings, then turn it on here.', style: W.body(13.5, color: W.ink2))),
+        const SizedBox(width: 12),
+        FilledButton(
+          key: const ValueKey('open-settings'),
+          onPressed: onSettings,
+          style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.black, visualDensity: VisualDensity.compact),
+          child: const Text('Open settings'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Hold the camera tile: the live picture, the lenses, on/off.
 Future<void> showCameraSheet(BuildContext context, DeckState state) =>
-    showSheet(context, scrollControlled: true, builder: (_) => CameraSheet(media: state.phoneMedia));
+    showSheet(context, scrollControlled: true, builder: (_) => CameraSheet(media: state.phoneMedia, onSettings: state.openAppDetails));
 
 class CameraSheet extends StatefulWidget {
-  const CameraSheet({super.key, required this.media});
+  const CameraSheet({super.key, required this.media, this.onSettings});
   final MediaController media;
+  final VoidCallback? onSettings;
   @override
   State<CameraSheet> createState() => _CameraSheetState();
 }
@@ -364,6 +405,7 @@ class _CameraSheetState extends State<CameraSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _sheetHead('Phone camera', m.camera, m.toggleCamera),
+              if (m.cameraDenied) _DeniedNote('camera', widget.onSettings),
               const SizedBox(height: 12),
               Center(
                 child: ConstrainedBox(
@@ -452,11 +494,12 @@ class _FitRow extends StatelessWidget {
 
 /// Hold the mic tile: which phone input feeds the PC, and on/off.
 Future<void> showMicSheet(BuildContext context, DeckState state) =>
-    showSheet(context, scrollControlled: true, builder: (_) => MicSheet(media: state.phoneMedia));
+    showSheet(context, scrollControlled: true, builder: (_) => MicSheet(media: state.phoneMedia, onSettings: state.openAppDetails));
 
 class MicSheet extends StatelessWidget {
-  const MicSheet({super.key, required this.media});
+  const MicSheet({super.key, required this.media, this.onSettings});
   final MediaController media;
+  final VoidCallback? onSettings;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -477,6 +520,7 @@ class MicSheet extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _sheetHead('Phone mic', m.mic, m.toggleMic),
+              if (m.micDenied) _DeniedNote('microphone', onSettings),
               const SizedBox(height: 12),
               Text('INPUT', style: W.eyebrow(11, color: W.ink3)),
               const SizedBox(height: 4),

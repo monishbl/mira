@@ -1,17 +1,89 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'theme.dart';
 import 'tiles.dart';
 import 'feedback.dart';
 import 'morph.dart' show showSheet;
 
+/// The clock the timers count by (tests set it).
+DateTime Function() timerNow = DateTime.now;
+
 /// Phone-local timers, kept outside the widgets so they survive page
 /// switches and rebuilds. One ticker drives every running one.
+///
+/// What's set is saved with its end time, so it goes on after the app was
+/// closed or killed, and Android holds an alarm for each running one
+/// (Timers.kt): it rings from a notification when Mira isn't in front.
 class TimeTools extends ChangeNotifier {
+  static const _alarms = MethodChannel('mira/timers');
+  static const _key = 'timers';
+  SharedPreferences? _prefs; // null (tests, previews): nothing kept
+  String _saved = '';
+
+  /// Back from a closed app: what was running goes on, what ended meanwhile
+  /// is done (its alarm rang).
+  void restore(SharedPreferences prefs) {
+    if (_prefs != null) return;
+    _prefs = prefs;
+    try {
+      final m = jsonDecode(_saved = prefs.getString(_key) ?? '{}') as Map<String, dynamic>;
+      for (final MapEntry(:key, :value) in (m['countdowns'] as Map? ?? const {}).entries) {
+        final c = countdowns[key as String] = Countdown.fromJson(value as Map);
+        if (c.running && c.remaining <= Duration.zero) c.finish();
+      }
+      for (final MapEntry(:key, :value) in (m['pomodoros'] as Map? ?? const {}).entries) {
+        final p = pomodoros[key as String] = PomodoroRun.fromJson(value as Map);
+        // Its phase ended with nobody there: the next one waits for a tap.
+        if (p.running && p.remaining <= Duration.zero) {
+          p
+            ..next()
+            ..cd.reset();
+        }
+      }
+    } catch (_) {
+      // From another version: start afresh.
+      countdowns.clear();
+      pomodoros.clear();
+    }
+    changed();
+    _setAlarms(); // even if nothing changed: an app update clears them
+  }
+
+  void _save() {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final now = jsonEncode({
+      'countdowns': {for (final MapEntry(:key, :value) in countdowns.entries) if (!value.idle) key: value.toJson()},
+      'pomodoros': {for (final MapEntry(:key, :value) in pomodoros.entries) if (!value.cd.idle || value.completed > 0) key: value.toJson()},
+    });
+    if (now == _saved) return;
+    _saved = now;
+    unawaited(prefs.setString(_key, now));
+    _setAlarms();
+  }
+
+  void _setAlarms() {
+    _alarms.invokeMethod('set', {
+      'alarms': [
+        for (final MapEntry(:key, :value) in countdowns.entries)
+          if (value._endsAt != null) _alarm(key, value._endsAt!, _countdownText(value)),
+        for (final MapEntry(:key, :value) in pomodoros.entries)
+          if (value.cd._endsAt != null) _alarm(key, value.cd._endsAt!, _pomodoroText(!value.onBreak)),
+      ],
+    }).catchError((_) => null);
+  }
+
+  static Map<String, Object> _alarm(String id, DateTime at, (String, String) text) =>
+      {'id': id, 'at': at.millisecondsSinceEpoch, 'title': text.$1, 'text': text.$2};
+  static (String, String) _countdownText(Countdown c) => ('Time’s up', '${mmss(c.total)} timer');
+  static (String, String) _pomodoroText(bool workEnded) => workEnded ? ('Focus done', 'Time for a break') : ('Break over', 'Back to focus');
+
   final Map<String, Countdown> countdowns = {};
   final Map<String, PomodoroRun> pomodoros = {};
   final Map<String, StopwatchRun> stopwatches = {};
@@ -34,36 +106,50 @@ class TimeTools extends ChangeNotifier {
   }
 
   void _onTick() {
-    for (final c in countdowns.values) {
+    for (final MapEntry(key: id, value: c) in countdowns.entries) {
       if (c.running && c.remaining <= Duration.zero) {
         c.finish();
-        _alert();
+        _alert(id, _countdownText(c));
       }
     }
-    for (final p in pomodoros.values) {
+    for (final MapEntry(key: id, value: p) in pomodoros.entries) {
       if (p.running && p.remaining <= Duration.zero) {
         p.next();
-        _alert();
+        _alert(id, _pomodoroText(p.onBreak));
       }
     }
     _ensureTicking();
+    _save();
     notifyListeners();
   }
 
-  void _alert() {
-    Fb.bump();
-    Future.delayed(const Duration(milliseconds: 250), Fb.bump);
-    Future.delayed(const Duration(milliseconds: 500), Fb.bump);
-    SystemSound.play(SystemSoundType.alert);
+  /// In front, Mira rings itself; else its alarm's notification does (at
+  /// once: the alarm itself may be a little late).
+  void _alert(String id, (String, String) text) {
+    final life = WidgetsBinding.instance.lifecycleState;
+    if (life == null || life == AppLifecycleState.resumed) return Fb.alarm();
+    _alarms.invokeMethod('ring', {'id': id, 'title': text.$1, 'text': text.$2}).catchError((_) => null);
   }
 
   void changed() {
     _ensureTicking();
+    _save();
     notifyListeners();
   }
 }
 
 class Countdown {
+  Countdown();
+
+  Countdown.fromJson(Map m)
+    : total = Duration(milliseconds: m['total'] as int),
+      _left = Duration(milliseconds: m['left'] as int),
+      _endsAt = m['ends'] == null ? null : DateTime.fromMillisecondsSinceEpoch(m['ends'] as int),
+      done = m['done'] == true;
+
+  Map<String, Object?> toJson() =>
+      {'total': total.inMilliseconds, 'left': _left.inMilliseconds, 'ends': _endsAt?.millisecondsSinceEpoch, 'done': done};
+
   Duration total = Duration.zero;
   Duration _left = Duration.zero;
   DateTime? _endsAt;
@@ -71,12 +157,12 @@ class Countdown {
 
   bool get running => _endsAt != null;
   bool get idle => !running && _left == Duration.zero && !done;
-  Duration get remaining => _endsAt?.difference(DateTime.now()) ?? _left;
+  Duration get remaining => _endsAt?.difference(timerNow()) ?? _left;
 
   void start(Duration d) {
     total = d;
     done = false;
-    _endsAt = DateTime.now().add(d);
+    _endsAt = timerNow().add(d);
   }
 
   void toggle() {
@@ -84,7 +170,7 @@ class Countdown {
       _left = remaining;
       _endsAt = null;
     } else if (_left > Duration.zero) {
-      _endsAt = DateTime.now().add(_left);
+      _endsAt = timerNow().add(_left);
     }
   }
 
@@ -102,10 +188,19 @@ class Countdown {
 }
 
 class PomodoroRun {
+  PomodoroRun() : cd = Countdown();
+
+  PomodoroRun.fromJson(Map m)
+    : completed = m['completed'] as int,
+      onBreak = m['break'] == true,
+      cd = Countdown.fromJson(m['cd'] as Map);
+
+  Map<String, Object?> toJson() => {'completed': completed, 'break': onBreak, 'cd': cd.toJson()};
+
   static const work = Duration(minutes: 25), short = Duration(minutes: 5), long = Duration(minutes: 15);
   int completed = 0; // work sessions done
   bool onBreak = false;
-  final cd = Countdown();
+  final Countdown cd;
   bool get running => cd.running;
   Duration get remaining => cd.remaining;
   Duration get phaseTotal => onBreak ? (completed % 4 == 0 ? long : short) : work;
@@ -203,6 +298,23 @@ class TimerTile extends StatelessWidget {
     }
   }
 
+  void _tap(BuildContext context, Countdown c) {
+    Fb.tick();
+    if (c.idle) {
+      _pick(context, c);
+    } else if (c.done) {
+      c.reset();
+    } else {
+      c.toggle();
+    }
+    tools.changed();
+  }
+
+  void _reset(Countdown c) {
+    c.reset();
+    tools.changed();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: tools,
@@ -210,22 +322,16 @@ class TimerTile extends StatelessWidget {
       final c = tools.countdown(id);
       final color = c.done ? kRed : (c.running ? kOrange : kMuted);
       final progress = c.total.inMilliseconds == 0 ? 0.0 : c.remaining.inMilliseconds / c.total.inMilliseconds;
-      return GestureDetector(
-        onTap: () {
-          Fb.tick();
-          if (c.idle) {
-            _pick(context, c);
-          } else if (c.done) {
-            c.reset();
-          } else {
-            c.toggle();
-          }
-          tools.changed();
-        },
-        onLongPress: () {
-          c.reset();
-          tools.changed();
-        },
+      return Semantics(
+        label: 'Timer',
+        value: c.idle ? 'Not set' : (c.done ? 'Done' : '${mmss(c.remaining)} left${c.running ? '' : ', paused'}'),
+        button: true,
+        excludeSemantics: true,
+        onTap: () => _tap(context, c),
+        onLongPress: () => _reset(c),
+        child: GestureDetector(
+        onTap: () => _tap(context, c),
+        onLongPress: () => _reset(c),
         child: Module(
           circle: false,
           on: c.done && DateTime.now().millisecond < 500, // flash when done
@@ -252,6 +358,7 @@ class TimerTile extends StatelessWidget {
               ),
             ],
           ),
+        ),
         ),
       );
     },

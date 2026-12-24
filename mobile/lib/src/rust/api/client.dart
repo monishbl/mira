@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `check_dial`, `dial`, `file_event`, `file_of`, `files_sink`, `files`, `identity_of`, `lan_route`, `lan`, `link_url`, `may_pair`, `net_changed`, `net`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `until_net_changes`, `url_ipv4`, `usb`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `blocked_at_start`, `check_dial`, `dial`, `file_event`, `file_of`, `files_sink`, `files`, `identity_of`, `is_view`, `lan_route`, `lan`, `link_trouble`, `link_url`, `magic_packet`, `may_pair`, `net_changed`, `net`, `note`, `pairing_shown`, `pointless_late`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `trouble`, `until_net_changes`, `url_ipv4`, `usb`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `PhoneHost`, `Running`, `SessionGuard`, `TetherScan`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `changed`, `clone`, `clone`, `discard`, `drop`, `offer`, `received`, `text`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
@@ -24,6 +24,13 @@ void setInterfaces({required List<NetIface> list}) =>
 /// TCP connect; nothing is sent, and connecting still needs the code.
 Future<List<String>> scanTether() =>
     RustLib.instance.api.crateApiClientScanTether();
+
+/// Wakes a sleeping PC (Wake-on-LAN): a "magic packet" for each of `macs`,
+/// broadcast on the phone's own Wi-Fi / Ethernet links and nowhere else.
+/// Returns how many were sent (0: not on a local network). Nothing answers
+/// one, so whether the PC wakes only shows when it connects.
+Future<int> wakePc({required List<String> macs}) =>
+    RustLib.instance.api.crateApiClientWakePc(macs: macs);
 
 /// A new device key pair: (private, public). The app stores both.
 (Uint8List, Uint8List) generateIdentity() =>
@@ -42,11 +49,15 @@ void cancelPairing() => RustLib.instance.api.crateApiClientCancelPairing();
 /// moment for the message to leave before the app stops the link.
 Future<void> unpair() => RustLib.instance.api.crateApiClientUnpair();
 
-/// "Try again" after a failed or cancelled pairing.
+/// The user asked to pair over USB ("Pair over USB", "Try again"): the
+/// USB link (accessory or adb reverse) may now pair with the PC on the
+/// cable, once. Pairing is off after every [`start`] (unless it has a
+/// `pair_url`) and after each pairing ends.
 void retryPairing() => RustLib.instance.api.crateApiClientRetryPairing();
 
-/// Legacy: pairs over Wi-Fi with a code shown in an older PC's admin panel
-/// (before 1.13). Returns the PC's public key to store.
+/// Legacy: paired over Wi-Fi with a code shown in an older PC's admin panel
+/// (before 1.13). That handshake let a fake PC guess the code, so it's gone:
+/// the PC needs updating.
 Future<Uint8List> pair({
   required String url,
   required String code,
@@ -300,8 +311,8 @@ sealed class LinkEvent with _$LinkEvent {
     required int expiresIn,
   }) = LinkEvent_Pairing;
 
-  /// The pairing ended: paired (`ok`), or not (`reason`). After a failure
-  /// the phone doesn't pair again until [`retry_pairing`] or [`start`].
+  /// The pairing ended: paired (`ok`), or not (`reason`). After it the
+  /// phone doesn't pair again until [`retry_pairing`].
   const factory LinkEvent.pairResult({
     required bool ok,
     required String reason,

@@ -154,6 +154,9 @@ double _extra(double p) =>
 
 /// Expands [kind] out of [from] (the block's rect on screen). Without
 /// [from] (a screensaver with no widget on Home) it grows from the middle.
+/// [over]: the screensaver over a sheet or another page (black behind it;
+/// Home and any view under it are left as they are, so waking shows the
+/// sheet again with what was typed in it).
 /// [look] is ignored: every view, the screensaver too, uses the Widget look.
 Future<void> expand(
   BuildContext context,
@@ -169,6 +172,7 @@ Future<void> expand(
   bool contentIsMorph = true,
   Widget? card,
   bool fullCard = false,
+  bool over = false,
 }) {
   if (!saver) Fb.click();
   AudioOverlay.dismiss();
@@ -185,6 +189,7 @@ Future<void> expand(
       contentIsMorph: contentIsMorph,
       card: card,
       fullCard: fullCard,
+      over: over,
     ),
   );
 }
@@ -204,8 +209,9 @@ class _ExpandRoute extends PageRoute<void> {
     this.contentIsMorph = true,
     this.card,
     this.fullCard = false,
+    this.over = false,
   });
-  final bool fullCard;
+  final bool fullCard, over;
   final DeckState state;
   final String kind;
   final Rect? from;
@@ -248,6 +254,7 @@ class _ExpandRoute extends PageRoute<void> {
       contentIsMorph: contentIsMorph,
       card: card,
       fullCard: fullCard,
+      over: over,
     );
   }
 }
@@ -265,6 +272,7 @@ class _Expanded extends StatefulWidget {
     this.contentIsMorph = true,
     this.card,
     this.fullCard = false,
+    this.over = false,
   });
   final DeckState state;
   final String kind;
@@ -294,6 +302,9 @@ class _Expanded extends StatefulWidget {
   /// [content] is the block's MorphView (else something the morph places,
   /// like the music widget's controls).
   final bool contentIsMorph;
+
+  /// Over a sheet or page: see [expand].
+  final bool over;
 
   /// Opens as a floating card holding [card] (the widget itself), not a
   /// fullscreen view.
@@ -361,7 +372,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     saverRequest.addListener(_onSaverRequest);
     saverDismiss.addListener(_onSaverDismiss);
     // A card leaves Home visible behind it, dimmed.
-    _p.addListener(
+    if (!widget.over) _p.addListener(
       () => homeOut.value =
           _out(_p.value) * (_card && !widget.fullCard ? 0.6 : 1),
     );
@@ -370,7 +381,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       if (st == AnimationStatus.completed &&
           _p.value >= 0.999 &&
           !_closing &&
-          !_card)
+          !_card &&
+          !widget.over)
         homeFrozen.value = true;
     });
     if (_saver) _startSaver();
@@ -385,9 +397,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       saverOn = false;
       saverNight.value = false;
     }
-    final src = widget.source;
+    final src = widget.source, over = widget.over;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       fullOpen.value--;
+      if (over) return; // what's under it still needs Home as it is
       if (expandedSource.value == src) expandedSource.value = null;
       homeOut.value = 0;
       homeFrozen.value = false;
@@ -439,7 +452,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           curve: W.ease,
         );
     }
-    homeFrozen.value =
+    if (!widget.over) homeFrozen.value =
         false; // Home shows again as this collapses: refresh it now
     Fb.tick();
     _run(0, velocity, 0.44).whenCompleteOrCancel(() {
@@ -458,7 +471,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   /// A finger takes over (drag or pinch), even mid-collapse.
   void _grab() {
     _closing = false;
-    homeFrozen.value = false;
+    if (!widget.over) homeFrozen.value = false;
     _p.stop();
   }
 
@@ -574,6 +587,13 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         type: MaterialType.transparency,
         child: Stack(
           children: [
+            if (widget.over)
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _p,
+                  builder: (context, _) => ColoredBox(color: Colors.black.withValues(alpha: _out(_p.value).clamp(0.0, 1.0))),
+                ),
+              ),
             // A look of its own (sky, vinyl…): it zooms open full screen (no reflow), see [_zoomView].
             if (_zoom) _zoomView(size, full, fromNow),
             // Music: one cover-flow from first frame to last (the other covers

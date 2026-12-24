@@ -19,6 +19,13 @@ class MainActivity : FlutterActivity() {
     private var discovery: Discovery? = null
     private var netWatch: NetWatch? = null
     private var files: Files? = null
+    private var pcMedia: PcMedia? = null
+
+    companion object {
+        /** Mira is on screen: its timers ring by themselves (see TimerAlarm). */
+        @Volatile var inFront = false
+            private set
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -193,6 +200,9 @@ class MainActivity : FlutterActivity() {
         netWatch?.stop()
         netWatch = NetWatch(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // USB tethering / Wi-Fi / Ethernet for the link
         files = Files(this, flutterEngine.dartExecutor.binaryMessenger) // send to / receive from the PC
+        Timers(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // alarms for the phone's timers
+        pcMedia?.release()
+        pcMedia = PcMedia(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // the PC's music on the lock screen
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -205,6 +215,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        inFront = true
         pausedByScreenOff = false
         stayAwake()
         // Back in front while still dark: the short timeout again.
@@ -219,6 +230,7 @@ class MainActivity : FlutterActivity() {
     // applies, and only streaming keeps the CPU awake (see Locks).
     override fun onPause() {
         resumed = false
+        inFront = false
         pausedByScreenOff = !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         // Left for another app (not the screen going off): Mira no longer
         // shows over the lock screen.
@@ -261,6 +273,7 @@ class MainActivity : FlutterActivity() {
         speech?.release()
         netWatch?.stop()
         files?.release()
+        pcMedia?.release()
         super.onDestroy()
     }
 }

@@ -7,10 +7,34 @@ plugins {
 }
 
 // Release signing: android/key.properties (git-ignored) points at the
-// keystore. Without it, release builds fall back to the debug key.
+// keystore. Without it a release build stops: phones refuse to update from
+// one key to another, so a debug-signed release must never get out.
 val keyProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
+}
+
+val hasReleaseKey = keyProps.getProperty("storeFile") != null
+
+// Local testing without the release key, only when asked for:
+//   ORG_GRADLE_PROJECT_miraDebugSigning=true flutter build apk --release
+// (or -PmiraDebugSigning=true with gradlew).
+val debugSigning = providers.gradleProperty("miraDebugSigning").orNull == "true"
+
+if (!hasReleaseKey && !debugSigning) {
+    gradle.taskGraph.whenReady {
+        val release = allTasks.any {
+            it.project == project && it.name.contains("Release") &&
+                (it.name.startsWith("package") || it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("install"))
+        }
+        if (release) {
+            throw GradleException(
+                "No release signing key: mobile/android/key.properties is missing or has no storeFile " +
+                    "(see docs/RELEASING.md, \"Android signing\"). To build a debug-signed APK for your own " +
+                    "testing, set ORG_GRADLE_PROJECT_miraDebugSigning=true. Never publish it.",
+            )
+        }
+    }
 }
 
 android {
@@ -38,7 +62,7 @@ android {
     }
 
     signingConfigs {
-        if (keyProps.getProperty("storeFile") != null) {
+        if (hasReleaseKey) {
             create("release") {
                 storeFile = file(keyProps.getProperty("storeFile"))
                 storePassword = keyProps.getProperty("storePassword")
@@ -50,6 +74,7 @@ android {
 
     buildTypes {
         release {
+            // The debug key only gets here with miraDebugSigning (see above).
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         // Profile builds (performance tracing) install over the release app.

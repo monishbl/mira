@@ -189,6 +189,41 @@ pub async fn scan_tether() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// Wakes a sleeping PC (Wake-on-LAN): a "magic packet" for each of `macs`,
+/// broadcast on the phone's own Wi-Fi / Ethernet links and nowhere else.
+/// Returns how many were sent (0: not on a local network). Nothing answers
+/// one, so whether the PC wakes only shows when it connects.
+pub fn wake_pc(macs: Vec<String>) -> i32 {
+    use mira_link::nearby::Medium;
+    let links: Vec<_> = net()
+        .lock()
+        .unwrap()
+        .ifaces
+        .iter()
+        .flatten()
+        .filter(|i| matches!(i.medium, Medium::Wifi | Medium::Ethernet) && i.prefix < 31)
+        .cloned()
+        .collect();
+    let packets: Vec<_> = macs.iter().filter_map(|m| magic_packet(m)).collect();
+    let mut sent = 0;
+    for l in links {
+        let Ok(s) = std::net::UdpSocket::bind((l.addr, 0)) else { continue };
+        if s.set_broadcast(true).is_err() {
+            continue;
+        }
+        for p in &packets {
+            sent += i32::from(s.send_to(p, (l.broadcast(), 9)).is_ok());
+        }
+    }
+    sent
+}
+
+/// Six 0xff, then the card's address sixteen times.
+fn magic_packet(mac: &str) -> Option<Vec<u8>> {
+    let m: Vec<u8> = mac.split([':', '-']).map(|p| u8::from_str_radix(p, 16).ok()).collect::<Option<_>>()?;
+    (m.len() == 6).then(|| [vec![0xff; 6], m.repeat(16)].concat())
+}
+
 fn tether_links() -> Vec<mira_link::nearby::Iface> {
     net().lock().unwrap().ifaces.as_deref().map(|l| mira_link::nearby::tethers(l).cloned().collect()).unwrap_or_default()
 }
@@ -708,6 +743,8 @@ struct Dialer {
     /// What the last LAN path went over ("wifi" / "ethernet"), if known.
     lan_via: Arc<Mutex<Option<mira_link::nearby::Medium>>>,
     tether: Arc<Mutex<TetherScan>>,
+    /// The PC answered but doesn't know this phone (any more).
+    refused: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A wait for the interfaces to change, armed before they are read (so a
@@ -722,6 +759,28 @@ fn refused(e: &mira_link::LinkError) -> bool {
 }
 
 impl Dialer {
+    fn note(&self, e: &mira_link::LinkError) {
+        if refused(e) {
+            self.refused.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Why a whole round of dialling failed, as a code for the app ("" for
+    /// a phone that isn't paired yet: the pairing screen covers that).
+    fn trouble(&self) -> &'static str {
+        if self.pc_key.lock().unwrap().is_none() || self.pair_url.is_some() {
+            return "";
+        }
+        if self.refused.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return "refused";
+        }
+        let n = net().lock().unwrap();
+        match n.ifaces.as_deref() {
+            Some(i) if mira_link::nearby::any_lan(i).is_none() && mira_link::nearby::tethers(i).next().is_none() => "no_network",
+            _ => "not_found",
+        }
+    }
+
     fn may_pair(&self) -> bool {
         !self.pairing_blocked.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -738,7 +797,10 @@ impl Dialer {
                 match secure::client(io, mode, 8192).await {
                     Ok(s) => return Ok(s.path),
                     Err(e) if may_pair && refused(&e) => dial(url).await?,
-                    Err(e) => return Err(e.to_string()),
+                    Err(e) => {
+                        self.note(&e);
+                        return Err(e.to_string());
+                    }
                 }
             }
             None => io,
@@ -819,9 +881,12 @@ impl Dialer {
                 identity: identity.clone(),
                 server,
             };
-            if let Ok(s) = secure::client(io, mode, 8192).await {
-                *self.lan_via.lock().unwrap() = via;
-                return Ok(s.path);
+            match secure::client(io, mode, 8192).await {
+                Ok(s) => {
+                    *self.lan_via.lock().unwrap() = via;
+                    return Ok(s.path);
+                }
+                Err(e) => self.note(&e),
             }
         }
         Err("no Wi-Fi address reachable".into())
@@ -937,6 +1002,14 @@ async fn run(
         pairing_blocked,
         lan_via: Default::default(),
         tether: Default::default(),
+        refused: Default::default(),
+    };
+    let mut trouble = "";
+    let mut tell = |why: &'static str| {
+        if trouble != why {
+            trouble = why;
+            let _ = sink.add(link_trouble(why));
+        }
     };
     let hello = ClientMsg::Hello {
         device_name: cfg.device_name.clone(),
@@ -985,8 +1058,10 @@ async fn run(
                     let _ = sink.add(LinkEvent::PairResult { ok: false, reason: format!("Couldn't reach that PC ({failed})") });
                 }
             }
+            tell(dialer.trouble());
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
+        tell("");
 
         // 2. Keep every path attached for the life of the session.
         let mut initial = Some(watch);
@@ -1107,6 +1182,9 @@ async fn run(
                                 let _ = sink.add(LinkEvent::PairResult { ok, reason });
                             }
                             Ok(msg) => {
+                                if matches!(msg, ServerMsg::Layout(_)) {
+                                    tell("");
+                                }
                                 if let ServerMsg::Welcome { host: h, lan_urls, .. } = &msg {
                                     // Connected to the paired PC: a pairing
                                     // the user allowed isn't needed any more.
@@ -1148,6 +1226,10 @@ async fn run(
                                     let _ = sink.add(LinkEvent::Message { json });
                                 }
                             }
+                            // A newer PC's screens can hold things this app
+                            // doesn't know. Other unknown messages are just
+                            // skipped.
+                            Err(_) if is_view(&b) => tell("update_app"),
                             Err(_) => {}
                         },
                         Event::PathUp(k) | Event::PathDown(k) => {
@@ -1179,11 +1261,46 @@ async fn run(
                 }
                 Some(msg) = rx.recv() => {
                     if active.is_some() {
-                        let _ = session.send(encode(&msg)).await;
+                        let _ = if pointless_late(&msg) {
+                            session.send_expiring(encode(&msg), INPUT_TTL).await
+                        } else {
+                            session.send(encode(&msg)).await
+                        };
                     }
                 }
             }
         }
+    }
+}
+
+/// Tells the app why there is no connection (or why the screens can't be
+/// shown). Sent as a message of its own, like the PC's.
+fn link_trouble(why: &str) -> LinkEvent {
+    LinkEvent::Message { json: format!(r#"{{"LinkTrouble":{{"why":"{why}"}}}}"#) }
+}
+
+/// Their places in `ServerMsg` (a test holds them to it).
+const LAYOUT_MSG: u8 = 3;
+const CATALOG_MSG: u8 = 11;
+
+/// Is this (undecodable) message a layout or the gallery? postcard starts
+/// a message with its variant's number.
+fn is_view(b: &[u8]) -> bool {
+    matches!(b.first(), Some(&(LAYOUT_MSG | CATALOG_MSG)))
+}
+
+/// A tap that hasn't reached the PC by now is given up: the user has seen
+/// nothing happen and moved on (or tapped again).
+const INPUT_TTL: Duration = Duration::from_millis(1500);
+
+/// Must this not happen once the moment has passed? Letting go (a release,
+/// a key up) and settings (a volume, a mute, an edit) always go through.
+fn pointless_late(msg: &ClientMsg) -> bool {
+    match msg {
+        ClientMsg::Press { .. } | ClientMsg::System { .. } | ClientMsg::FeedTap { .. } => true,
+        ClientMsg::Media(cmd) => !matches!(cmd, MediaCmd::Like(_)),
+        ClientMsg::Input(i) => !matches!(i, InputMsg::Key { down: false, .. } | InputMsg::Button { down: false, .. }),
+        _ => false,
     }
 }
 
@@ -1226,6 +1343,22 @@ mod tests {
         assert_eq!(link_url("fd00::5".into()), "ws://[fd00::5]:7701/link");
     }
 
+    #[test]
+    fn magic_packets() {
+        let p = magic_packet("aa:bb:cc:00:11:22").unwrap();
+        assert_eq!((p.len(), &p[..8]), (102, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa, 0xbb][..]));
+        assert_eq!(&p[96..], [0xaa, 0xbb, 0xcc, 0, 0x11, 0x22]);
+        assert!(magic_packet("nonsense").is_none() && magic_packet("aa:bb").is_none());
+    }
+
+    /// The numbers [`is_view`] goes by are the protocol's.
+    #[test]
+    fn view_messages_are_recognised() {
+        assert!(is_view(&encode(&ServerMsg::Layout(mira_proto::Layout { form: "phone".into(), cols: 4, rows: 6, pages: vec![] }))));
+        assert!(is_view(&encode(&ServerMsg::Catalog(Default::default()))));
+        assert!(!is_view(&encode(&ServerMsg::Toast { text: "hi".into() })));
+    }
+
     /// A tailnet address is dialled only with remote over Tailscale on and
     /// once the user (or the PC over USB) added it.
     #[test]
@@ -1265,6 +1398,7 @@ mod tests {
             pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             lan_via: Default::default(),
             tether: Default::default(),
+            refused: Default::default(),
         };
         let t = std::time::Instant::now();
         assert!(d.lan().await.is_err());
@@ -1344,6 +1478,7 @@ mod tests {
             pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(blocked)),
             lan_via: Default::default(),
             tether: Default::default(),
+            refused: Default::default(),
         }
     }
 
@@ -1448,6 +1583,7 @@ mod tests {
             pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             lan_via: Default::default(),
             tether: Default::default(),
+            refused: Default::default(),
         };
         let t = std::time::Instant::now();
         assert_eq!(d.tether(false).await.err().as_deref(), Some("not paired yet"));

@@ -45,6 +45,13 @@ class PcSleep {
     }
   }
 
+  /// Another PC, or none: nothing known about it yet (see [_everOnline]).
+  void forget() {
+    pcState = 'Active';
+    offlineSince = null;
+    _heardThisSession = _everOnline = overridden = false;
+  }
+
   /// A new session started: whatever the PC said before is old news until
   /// its next Presence.
   void newSession() => _heardThisSession = false;

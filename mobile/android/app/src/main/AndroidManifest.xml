@@ -111,6 +111,25 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
+        <!-- A timer set on the phone ran out while Mira isn't in front -->
+        <receiver android:name=".TimerAlarm" android:exported="false"/>
+        <!-- The PC's music on the lock screen: its buttons -->
+        <receiver android:name=".PcMediaAction" android:exported="false"/>
+        <!-- Quick Settings tile: mute the PC's microphone (only the system
+             may bind to it) -->
+        <service
+            android:name=".MicTile"
+            android:exported="true"
+            android:icon="@drawable/ic_pc_mic"
+            android:label="PC mic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true"/>
+        </service>
         <!-- flutter_foreground_task: keeps the link alive in the background -->
         <service
             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"

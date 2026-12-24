@@ -68,6 +68,22 @@ class MediaController extends ChangeNotifier {
   String? micDetail, cameraDetail;
   void Function(String message)? onError;
 
+  /// Android said no to 'microphone' or 'camera' (the shell offers its settings).
+  void Function(String what)? onDenied;
+
+  /// Turned down the last time it was asked for (its sheet says so).
+  bool micDenied = false, cameraDenied = false;
+
+  void _failed(PlatformException e, {required bool camera}) {
+    final denied = e.code == 'permission';
+    camera ? cameraDenied = denied : micDenied = denied;
+    if (denied) {
+      onDenied?.call(camera ? 'camera' : 'microphone');
+    } else {
+      onError?.call('${camera ? 'Camera' : 'Microphone'}: ${e.message}');
+    }
+  }
+
   /// Messages to the PC (tests swap this out; the app sends over the link).
   @visibleForTesting
   void Function(Map<String, dynamic> msg) send = _linkSend;
@@ -190,9 +206,10 @@ class MediaController extends ChangeNotifier {
       try {
         await _ch.invokeMethod('startMic', {'rate': 48000, 'source': micSource});
         mic = true;
+        micDenied = false;
       } on PlatformException catch (e) {
         send({'MediaClose': {'stream': kStreamMic}});
-        onError?.call('Microphone: ${e.message}');
+        _failed(e, camera: false);
       }
     }
     notifyListeners();
@@ -226,12 +243,13 @@ class MediaController extends ChangeNotifier {
       try {
         final r = await _ch.invokeMethod('startCamera', {'width': 1280, 'height': 720, 'fps': 30, 'front': true, 'lens': lens, 'fit': cameraFit});
         camera = true;
+        cameraDenied = false;
         final tex = r is Map ? (r['texture'] as num?)?.toInt() ?? -1 : -1;
         preview = tex >= 0 ? CameraPreview(texture: tex) : null;
         showPreview();
       } on PlatformException catch (e) {
         send({'MediaClose': {'stream': kStreamCamera}});
-        onError?.call('Camera: ${e.message}');
+        _failed(e, camera: true);
       }
     }
     notifyListeners();

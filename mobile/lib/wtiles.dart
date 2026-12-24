@@ -12,7 +12,7 @@ import 'deck_state.dart';
 import 'expand.dart' show Look, MorphView;
 import 'fullscreen.dart' show skyFor;
 import 'theme.dart';
-import 'tiles.dart' show EagerPan;
+import 'tiles.dart' show EagerPan, tapSlopOf;
 import 'feedback.dart';
 import 'phone_media.dart' show micInputIcon;
 import 'zoom_morph.dart' show SharedSlot, laidFor;
@@ -161,6 +161,7 @@ class _WMusicState extends State<WMusic> {
   }
 
   Widget _btn(IconData icon, VoidCallback onTap, double d, {double iconScale = 0.5, bool solid = false}) => _Press(
+    label: musicButtonName(icon),
     onTap: () {
       Fb.tick();
       onTap();
@@ -410,10 +411,22 @@ class _ProgressState extends State<_Progress> {
 
 // ---- controls -------------------------------------------------------------------------------
 
+/// What a music button does, for screen readers (null: not one).
+String? musicButtonName(IconData icon) => switch (icon) {
+  Icons.skip_previous_rounded => 'Previous track',
+  Icons.skip_next_rounded => 'Next track',
+  Icons.play_arrow_rounded => 'Play',
+  Icons.pause_rounded => 'Pause',
+  Icons.favorite_rounded => 'Unlike',
+  Icons.favorite_border_rounded => 'Like',
+  _ => null,
+};
+
 /// Scales down under the finger with a soft spring back.
 class _Press extends StatefulWidget {
-  const _Press({required this.child, this.onTap});
+  const _Press({required this.child, this.onTap, this.label});
   final Widget child;
+  final String? label;
   final VoidCallback? onTap;
   @override
   State<_Press> createState() => _PressState();
@@ -422,17 +435,21 @@ class _Press extends StatefulWidget {
 class _PressState extends State<_Press> {
   bool _down = false;
   @override
-  Widget build(BuildContext context) => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onTapDown: (_) => setState(() => _down = true),
-    onTapUp: (_) => setState(() => _down = false),
-    onTapCancel: () => setState(() => _down = false),
-    onTap: widget.onTap,
-    child: AnimatedScale(
-      scale: _down ? 0.88 : 1,
-      duration: _down ? W.quick : W.medium,
-      curve: _down ? Curves.easeOut : W.spring,
-      child: widget.child,
+  Widget build(BuildContext context) => Semantics(
+    label: widget.label,
+    button: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) => setState(() => _down = false),
+      onTapCancel: () => setState(() => _down = false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.88 : 1,
+        duration: _down ? W.quick : W.medium,
+        curve: _down ? Curves.easeOut : W.spring,
+        child: widget.child,
+      ),
     ),
   );
 }
@@ -1224,6 +1241,8 @@ class _WAudioControlState extends State<WAudioControl> {
   DateTime _sent = DateTime(0), _released = DateTime(0);
   Timer? _holdT, _longT;
   double _moved = 0; // finger travel on the rail this touch
+  Offset _btnAt = Offset.zero;
+  bool? _wasMuted; // before a hold flipped it
 
   @override
   void initState() {
@@ -1236,7 +1255,7 @@ class _WAudioControlState extends State<WAudioControl> {
     s.removeListener(_settle);
     _holdT?.cancel();
     _longT?.cancel();
-    if (_holding) _flip(); // never leave it flipped
+    if (_holding) _unhold(); // never leave it flipped
     AudioOverlay.release(this);
     super.dispose();
   }
@@ -1257,25 +1276,44 @@ class _WAudioControlState extends State<WAudioControl> {
     if (st != null) s.setMute(widget.target, !st.mute);
   }
 
+  /// The end of a hold: back to how it was before, whatever the PC has told
+  /// us since (its word on the flip may still be on the way).
+  void _unhold() {
+    final was = _wasMuted;
+    _wasMuted = null;
+    if (was != null) s.setMute(widget.target, was, release: true);
+  }
+
   void _overlay() => AudioOverlay.show(context, this, s, _input);
 
   // The button: tap toggles, hold pushes.
   void _btnDown(PointerDownEvent e) {
+    _btnAt = e.position;
+    _holdT?.cancel();
     setState(() => _pressing = true);
     Fb.click();
     _holdT = Timer(const Duration(milliseconds: 350), () {
       if (!mounted || !_pressing) return;
       _holding = true;
       Fb.bump();
+      _wasMuted = _stream?.mute;
       _flip(); // push to talk / push to mute
       setState(() {});
     });
   }
 
+  // A page swipe that began here is neither.
+  void _btnMove(PointerMoveEvent e) {
+    if (!_pressing || _holding || (e.position - _btnAt).distance <= tapSlopOf(context)) return;
+    _holdT?.cancel();
+    setState(() => _pressing = false);
+  }
+
   void _btnUp(PointerEvent e) {
+    if (!mounted) return; // [dispose] ended it
     _holdT?.cancel();
     if (_holding) {
-      _flip(); // back to how it was
+      _unhold();
     } else if (e is PointerUpEvent && _pressing) {
       _flip(); // a tap: toggle
     }
@@ -1351,6 +1389,7 @@ class _WAudioControlState extends State<WAudioControl> {
     final on = muted || _holding;
     return Listener(
       onPointerDown: _btnDown,
+      onPointerMove: _btnMove,
       onPointerUp: _btnUp,
       onPointerCancel: _btnUp,
       child: AnimatedScale(
@@ -1382,8 +1421,27 @@ class _WAudioControlState extends State<WAudioControl> {
     final st = _stream;
     final muted = st?.mute ?? false;
     final vol = (_vol ?? st?.volume ?? 0).clamp(0.0, 1.0);
+    String level(double v) => '${(v.clamp(0.0, 1.0) * 100).round()}%';
+    void step(double by) {
+      if (st != null) s.setVolume(widget.target, (vol + by).clamp(0.0, 1.0));
+    }
+
     return Semantics(
       label: widget.label,
+      button: true,
+      toggled: muted,
+      hint: muted ? 'Muted' : null,
+      onTap: () {
+        Fb.click();
+        _flip();
+      },
+      slider: !widget.round,
+      value: widget.round ? null : level(vol),
+      increasedValue: widget.round ? null : level(vol + 0.05),
+      decreasedValue: widget.round ? null : level(vol - 0.05),
+      onIncrease: widget.round ? null : () => step(0.05),
+      onDecrease: widget.round ? null : () => step(-0.05),
+      excludeSemantics: true,
       child: LayoutBuilder(
         builder: (context, c) {
           final w = c.maxWidth, h = c.maxHeight;
