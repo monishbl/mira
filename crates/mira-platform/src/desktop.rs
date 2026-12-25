@@ -516,6 +516,8 @@ pub struct GnomeExtension {
     pub installed: bool,
     /// Loaded and answering.
     pub live: bool,
+    /// Older than the one this Mira brings.
+    pub outdated: bool,
 }
 
 /// Its state on GNOME; None elsewhere.
@@ -523,7 +525,7 @@ pub fn gnome_extension() -> Option<GnomeExtension> {
     #[cfg(target_os = "linux")]
     if compositor() == Compositor::Gnome {
         use crate::linux::gnome;
-        return Some(GnomeExtension { uuid: gnome::EXT_UUID, installed: gnome::extension_installed(), live: gnome::extension_live() });
+        return Some(GnomeExtension { uuid: gnome::EXT_UUID, installed: gnome::extension_installed(), live: gnome::extension_live(), outdated: gnome::extension_outdated() });
     }
     None
 }

@@ -59,8 +59,8 @@ app. Everything is in `github.com/monishbl/mira`.
   afterwards. The camera reopens on its own if another app took it.
 
 - **Phone and PC together:** the phone's notifications on the PC, with
-  replies; a shared clipboard; buttons on PC notifications (dismiss
-  everywhere on Linux, press and reply where the desktop allows it); find my
+  replies; a shared clipboard; buttons on PC notifications (KDE,
+  GNOME with the extension, mako, Tessera; dismiss elsewhere and on Windows); find my
   phone; voice typing into AI messages and any PC window; AI questions and
   notifications from all paired PCs at once.
 

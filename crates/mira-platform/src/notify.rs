@@ -1,8 +1,9 @@
 //! Desktop notifications on the PC (D6: mirrored to the phone).
 //!
 //! Linux: a D-Bus monitor connection sees every
-//! `org.freedesktop.Notifications.Notify` call (read-only). Windows'
-//! notification listener needs a packaged app identity: not supported yet.
+//! `org.freedesktop.Notifications.Notify` call (read-only). Windows: the
+//! notification listener, asked every two seconds; it can list and dismiss,
+//! never press a button.
 //! macOS has no API to read other apps' notifications (only the private
 //! database behind Full Disk Access): not mirrored.
 
@@ -68,8 +69,18 @@ pub async fn send_with_actions(title: &str, body: &str, icon: &str, actions: &[(
 #[cfg(windows)]
 mod win {
     use windows::Data::Xml::Dom::XmlDocument;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use super::{PcNotification, Seen};
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus as Access};
+    use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, ToastNotification, ToastNotificationManager, UserNotification};
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::core::HSTRING;
+
+    /// What Mira showed lately: its toasts carry PowerShell's name, so they
+    /// are known by their words.
+    static OURS: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
 
     /// Toasts need a registered app id; an unpackaged program borrows
     /// PowerShell's (shown as "Windows PowerShell"), as many tools do.
@@ -80,6 +91,13 @@ mod win {
     }
 
     pub fn send(title: &str, body: &str) -> windows::core::Result<()> {
+        {
+            let mut o = OURS.lock().unwrap();
+            o.push_back((title.to_string(), body.to_string()));
+            while o.len() > 32 {
+                o.pop_front();
+            }
+        }
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
             esc(title),
@@ -90,14 +108,80 @@ mod win {
         let toast = ToastNotification::CreateToastNotification(&doc)?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&toast)
     }
+
+    pub fn allowed() -> bool {
+        UserNotificationListener::Current().and_then(|l| l.GetAccessStatus()).is_ok_and(|s| s == Access::Allowed)
+    }
+
+    pub fn close(id: u32) -> windows::core::Result<()> {
+        UserNotificationListener::Current()?.RemoveNotification(id)
+    }
+
+    fn read(n: &UserNotification) -> windows::core::Result<PcNotification> {
+        let binding = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
+        let mut lines = Vec::new();
+        for t in binding.GetTextElements()? {
+            lines.push(t.Text()?.to_string());
+        }
+        let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+        // Some apps' notifications say no app.
+        let app = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName()).map(|s| s.to_string()).unwrap_or_default();
+        // 100 ns steps since 1601.
+        let time = (n.CreationTime()?.UniversalTime / 10_000_000 - 11_644_473_600).max(0) as u64;
+        Ok(PcNotification { app, title, body: lines.join("\n"), time })
+    }
+
+    /// Follows Notification Center until nobody listens (its change event
+    /// isn't there for programs without a package).
+    pub fn run(tx: &tokio::sync::mpsc::Sender<Seen>) -> windows::core::Result<()> {
+        // SAFETY: this thread's own COM; it lives as long as the thread.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let l = UserNotificationListener::Current()?;
+        if l.GetAccessStatus()? != Access::Allowed {
+            l.RequestAccessAsync()?.join()?;
+        }
+        let mut known: HashMap<u32, i64> = HashMap::new();
+        let mut first = true;
+        let mut call = 0u64;
+        loop {
+            // Switched off in Windows' settings: an empty list, no error.
+            let mut now = HashMap::new();
+            for n in l.GetNotificationsAsync(NotificationKinds::Toast)?.join()? {
+                let (id, at) = (n.Id()?, n.CreationTime()?.UniversalTime);
+                now.insert(id, at);
+                // What was there before Mira isn't news.
+                if first || known.get(&id) == Some(&at) {
+                    continue;
+                }
+                let Ok(note) = read(&n) else { continue };
+                if OURS.lock().unwrap().iter().any(|(t, b)| *t == note.title && *b == note.body) {
+                    continue;
+                }
+                call += 1;
+                for s in [Seen::Posted { call, note, actions: Vec::new(), resident: false }, Seen::Shown { call, id }] {
+                    if tx.blocking_send(s).is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+            for id in known.keys().filter(|id| !now.contains_key(id)) {
+                if tx.blocking_send(Seen::Closed { id: *id, by_user: true }).is_err() {
+                    return Ok(());
+                }
+            }
+            (known, first) = (now, false);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
 }
 
 /// What happens to the desktop's notifications.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seen {
     /// `call`: names this Notify call until [`Seen::Shown`] tells its id.
-    /// `actions`: (key, label) as the app gave them.
-    Posted { call: u64, note: PcNotification, actions: Vec<(String, String)> },
+    /// `actions`: (key, label) as the app gave them. `resident`: it stays
+    /// after one is pressed.
+    Posted { call: u64, note: PcNotification, actions: Vec<(String, String)>, resident: bool },
     /// The server's id for that call.
     Shown { call: u64, id: u32 },
     /// Gone from the desktop. `by_user`: dismissed, not timed out.
@@ -116,28 +200,33 @@ pub struct Reach {
 pub async fn reach() -> Reach {
     #[cfg(target_os = "linux")]
     return linux::reach().await;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Reach { close: win::allowed(), ..Reach::default() };
+    #[cfg(not(any(target_os = "linux", windows)))]
     Reach::default()
 }
 
 /// Dismisses a notification.
 pub async fn close(id: u32) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    return linux::close(id).await.map_err(|e| e.to_string());
-    #[cfg(not(target_os = "linux"))]
+    return linux::close(id).await;
+    #[cfg(windows)]
+    return tokio::task::spawn_blocking(move || win::close(id)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string());
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = id;
         Err("not on this system".into())
     }
 }
 
-/// Presses the button `key` ("default": the notification itself).
-pub async fn press(id: u32, key: &str) -> Result<(), String> {
+/// Presses the button `key` ("default": the notification itself) of the
+/// notification `id`, which came with `actions` and `resident`.
+pub async fn press(id: u32, key: &str, actions: &[(String, String)], resident: bool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    return linux::press(id, key).await;
+    return linux::press(id, key, actions, resident).await;
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (id, key);
+        let _ = (id, key, actions, resident);
         Err("not on this system".into())
     }
 }
@@ -158,7 +247,13 @@ pub fn watch() -> mpsc::Receiver<Seen> {
     let (tx, rx) = mpsc::channel(64);
     #[cfg(target_os = "linux")]
     tokio::spawn(linux::run(tx));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        if let Err(e) = win::run(&tx) {
+            tracing::info!(%e, "Windows doesn't let Mira read its notifications");
+        }
+    });
+    #[cfg(not(any(target_os = "linux", windows)))]
     drop(tx);
     rx
 }
@@ -245,42 +340,63 @@ mod linux {
 
     const NAME: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
-    /// Proposed for Tessera, on the same object (docs/DESKTOP-API.md):
-    /// `Invoke(u id, s key) -> b` and `Reply(u id, s text) -> b` do what a
-    /// click or a typed reply there does. A server without it: dismiss only.
+    /// On the same object (docs/DESKTOP-API.md): `Invoke(u id, s key) -> b`
+    /// and `Reply(u id, s text) -> b` do what a click or a typed reply does.
     const TESSERA: &str = "org.tessera.Notifications1";
+    /// Plasma, on the same object: `InvokeAction(u id, s key)`.
+    const KDE: &str = "org.kde.NotificationManager";
+    const MAKO: &str = "fr.emersion.Mako";
+    const MAKO_PATH: &str = "/fr/emersion/Mako";
 
-    /// How buttons can be pressed here.
+    /// How a button can be pressed here. Only ways that name both the
+    /// notification and the button count: dunst (a place in its queue) and
+    /// swaync (the newest one) could press the wrong one.
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Way {
         No,
+        /// GNOME without the extension: only the app itself may even close it.
+        Nothing,
         Tessera,
-        /// `makoctl invoke`
+        Kde,
         Mako,
+        /// Mira's own GNOME extension.
+        Gnome,
     }
 
     async fn way(c: &zbus::Connection) -> Option<Way> {
         let info = c.call_method(Some(NAME), PATH, Some(NAME), "GetServerInformation", &()).await.ok()?;
         let (server, ..): (String, String, String, String) = info.body().deserialize().ok()?;
-        if server.eq_ignore_ascii_case("mako") && crate::desktop::which("makoctl") {
-            return Some(Way::Mako);
+        match server.to_ascii_lowercase().as_str() {
+            "mako" => return Some(Way::Mako),
+            "gnome-shell" => return Some(if crate::linux::gnome::can_press(c).await { Way::Gnome } else { Way::Nothing }),
+            _ => {}
         }
         let xml = c.call_method(Some(NAME), PATH, Some("org.freedesktop.DBus.Introspectable"), "Introspect", &()).await.ok();
         let xml = xml.and_then(|m| m.body().deserialize::<String>().ok()).unwrap_or_default();
-        Some(if xml.contains(&format!("\"{TESSERA}\"")) { Way::Tessera } else { Way::No })
+        let has = |i: &str| xml.contains(&format!("\"{i}\""));
+        Some(if has(TESSERA) {
+            Way::Tessera
+        } else if has(KDE) {
+            Way::Kde
+        } else {
+            Way::No
+        })
     }
 
     pub async fn reach() -> Reach {
         let Ok(c) = zbus::Connection::session().await else { return Reach::default() };
         match way(&c).await {
             None => Reach::default(),
-            Some(w) => Reach { close: true, press: w != Way::No, reply: w == Way::Tessera },
+            Some(w) => Reach { close: w != Way::Nothing, press: !matches!(w, Way::No | Way::Nothing), reply: w == Way::Tessera },
         }
     }
 
-    pub async fn close(id: u32) -> zbus::Result<()> {
-        let c = zbus::Connection::session().await?;
-        c.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,)).await?;
+    pub async fn close(id: u32) -> Result<(), String> {
+        let c = zbus::Connection::session().await.map_err(|e| e.to_string())?;
+        if way(&c).await == Some(Way::Gnome) {
+            return crate::linux::gnome::dismiss(&c, id).await;
+        }
+        c.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,)).await.map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -292,21 +408,22 @@ mod linux {
         }
     }
 
-    pub async fn press(id: u32, key: &str) -> Result<(), String> {
+    pub async fn press(id: u32, key: &str, actions: &[(String, String)], resident: bool) -> Result<(), String> {
         let c = zbus::Connection::session().await.map_err(|e| e.to_string())?;
         match way(&c).await {
-            Some(Way::Tessera) => tessera(&c, "Invoke", id, key).await,
-            Some(Way::Mako) => {
-                let st = tokio::process::Command::new("makoctl")
-                    .args(["invoke", "-n", &id.to_string(), key])
-                    .stdin(std::process::Stdio::null())
-                    .status()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if st.success() { Ok(()) } else { Err("that notification is gone".into()) }
-            }
-            _ => Err("this desktop doesn't let other programs press its buttons".into()),
+            Some(Way::Tessera) => return tessera(&c, "Invoke", id, key).await,
+            // Closes it by itself, as a click does.
+            Some(Way::Gnome) => return crate::linux::gnome::press(&c, id, key, actions).await,
+            Some(Way::Kde) => c.call_method(Some(NAME), PATH, Some(KDE), "InvokeAction", &(id, key)).await,
+            Some(Way::Mako) => c.call_method(Some(NAME), MAKO_PATH, Some(MAKO), "InvokeAction", &(id, key)).await,
+            _ => return Err("this desktop doesn't let other programs press its buttons".into()),
         }
+        .map_err(|e| e.to_string())?;
+        // These two only tell the app; a click there also closes it.
+        if !resident {
+            let _ = c.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,)).await;
+        }
+        Ok(())
     }
 
     pub async fn reply(id: u32, text: &str) -> Result<(), String> {
@@ -389,9 +506,14 @@ mod linux {
                 HashMap<String, OwnedValue>,
                 i32,
             );
-            let Ok((app, _, _, title, body, actions, _, _)) = msg.body().deserialize::<Body>() else {
+            let Ok((app, _, _, title, body, actions, hints, _)) = msg.body().deserialize::<Body>() else {
                 continue;
             };
+            // GNOME passes every call on to the Shell: that's the same one again.
+            if hints.contains_key("x-shell-sender") {
+                continue;
+            }
+            let resident = hints.get("resident").is_some_and(|v| matches!(**v, zbus::zvariant::Value::Bool(true)));
             let note = PcNotification {
                 app,
                 title,
@@ -409,7 +531,7 @@ mod linux {
                 }
             }
             let actions = actions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect();
-            if tx.send(Seen::Posted { call: next, note, actions }).await.is_err() {
+            if tx.send(Seen::Posted { call: next, note, actions, resident }).await.is_err() {
                 return;
             }
         }
@@ -469,6 +591,82 @@ mod linux {
             }
         }
 
+        /// Against a real desktop started on a bus of its own: an app's button
+        /// is pressed, the app hears which, and the notification goes.
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore]
+        async fn a_real_desktop() {
+            assert!(std::env::var_os("MIRA_TEST_BUS").is_some(), "only on a throwaway bus");
+            let app = zbus::Connection::session().await.unwrap();
+            for _ in 0..80 {
+                if reach().await.close {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            // (a Shell still starting: its extension comes a moment later)
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let r = reach().await;
+            println!("desktop: {:?} {r:?}", way(&app).await);
+            let (tx, mut rx) = mpsc::channel(64);
+            tokio::spawn(run(tx));
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(NAME).unwrap().member("ActionInvoked").unwrap().build();
+            let mut heard = zbus::MessageStream::for_match_rule(rule, &app, Some(16)).await.unwrap();
+            let actions = ["default", "Open", "read", "Mark as read", "mute", "Mute"];
+            let mut ids = Vec::new();
+            for title in ["One", "Two", "Three"] {
+                let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &("Chat", 0u32, "", title, "hi", actions.to_vec(), hints, 60_000i32)).await.unwrap();
+                let Some(Seen::Posted { call, note, actions, resident }) = rx.recv().await else { panic!("not seen once") };
+                assert_eq!((note.title.as_str(), resident), (title, false));
+                let Some(Seen::Shown { call: c, id }) = rx.recv().await else { panic!("no id, or seen twice") };
+                assert_eq!(c, call);
+                ids.push((id, actions));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert!(rx.try_recv().is_err(), "each is seen once");
+            let gone = async |rx: &mut mpsc::Receiver<Seen>, want: u32| {
+                loop {
+                    match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("it stays on the desktop") {
+                        Some(Seen::Closed { id, .. }) if id == want => return,
+                        Some(Seen::Closed { .. }) => {}
+                        o => panic!("{o:?}"),
+                    }
+                }
+            };
+            if r.press {
+                // The oldest first: not simply the newest one there.
+                for (i, key) in [(0, "mute"), (2, "default")] {
+                    let (id, actions) = &ids[i];
+                    if way(&app).await == Some(Way::Gnome) {
+                        assert!(press(*id, "delete", &[("delete".into(), "Delete".into())], false).await.is_err(), "another label there");
+                    }
+                    press(*id, key, actions, false).await.unwrap();
+                    let m = tokio::time::timeout(std::time::Duration::from_secs(5), heard.next()).await.expect("the app heard nothing").unwrap().unwrap();
+                    assert_eq!(m.body().deserialize::<(u32, String)>().unwrap(), (*id, key.to_string()));
+                    gone(&mut rx, *id).await;
+                    println!("pressed {key} on {id}: the app heard it, and it's gone");
+                }
+            }
+            if r.reply {
+                let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(NAME).unwrap().member("NotificationReplied").unwrap().build();
+                let mut heard = zbus::MessageStream::for_match_rule(rule, &app, Some(16)).await.unwrap();
+                let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                let m = app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &("Chat", 0u32, "", "Four", "hi", vec!["inline-reply", "Reply"], hints, 60_000i32)).await.unwrap();
+                let id: u32 = m.body().deserialize().unwrap();
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                reply(id, "on my way").await.unwrap();
+                let m = tokio::time::timeout(std::time::Duration::from_secs(5), heard.next()).await.expect("the app heard no reply").unwrap().unwrap();
+                assert_eq!(m.body().deserialize::<(u32, String)>().unwrap(), (id, "on my way".to_string()));
+                while rx.recv().await.is_some_and(|s| !matches!(s, Seen::Closed { id: i, .. } if i == id)) {}
+                println!("replied to {id}: the app heard it, and it's gone");
+            }
+            close(ids[1].0).await.unwrap();
+            gone(&mut rx, ids[1].0).await;
+            println!("dismissed {}", ids[1].0);
+        }
+
         /// Needs a bus of its own, never the desktop's:
         /// `MIRA_TEST_BUS=1 dbus-run-session -- cargo test -p mira-platform notifications_on_a_bus -- --ignored`
         #[tokio::test(flavor = "multi_thread")]
@@ -478,7 +676,7 @@ mod linux {
             let (tx, mut did) = mpsc::unbounded_channel();
             let server = zbus::connection::Builder::session().unwrap().serve_at(PATH, Server(tx.clone())).unwrap().name(NAME).unwrap().build().await.unwrap();
             assert_eq!(reach().await, Reach { close: true, press: false, reply: false });
-            assert!(press(41, "default").await.is_err());
+            assert!(press(41, "default", &[], false).await.is_err());
             server.object_server().at(PATH, Buttons(tx)).await.unwrap();
             assert_eq!(reach().await, Reach { close: true, press: true, reply: true });
 
@@ -490,14 +688,14 @@ mod linux {
             app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &("Chat", 0u32, "", "Alex", "<b>hi</b>", vec!["default", "Open", "inline-reply", "Reply"], hints, -1i32))
                 .await
                 .unwrap();
-            let Some(Seen::Posted { call, note, actions }) = rx.recv().await else { panic!() };
+            let Some(Seen::Posted { call, note, actions, .. }) = rx.recv().await else { panic!() };
             assert_eq!((note.app.as_str(), note.title.as_str(), note.body.as_str()), ("Chat", "Alex", "hi"));
             assert_eq!(actions, [("default".into(), "Open".into()), ("inline-reply".to_string(), "Reply".to_string())]);
             assert_eq!(rx.recv().await, Some(Seen::Shown { call, id: 41 }));
 
-            press(41, "default").await.unwrap();
+            press(41, "default", &[], false).await.unwrap();
             reply(41, "on my way").await.unwrap();
-            assert!(press(9, "default").await.is_err(), "one that's gone");
+            assert!(press(9, "default", &[], false).await.is_err(), "one that's gone");
             close(41).await.unwrap();
             assert_eq!(rx.recv().await, Some(Seen::Closed { id: 41, by_user: true }));
             for want in ["invoke 41 default", "reply 41 on my way", "invoke 9 default", "close 41"] {

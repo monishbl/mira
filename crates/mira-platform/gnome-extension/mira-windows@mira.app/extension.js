@@ -3,13 +3,16 @@
 // org.gnome.Shell, path /io/mira/Shell) that the Mira daemon reads.
 // Windows() and Workspaces() return JSON; Changed is emitted (at most every
 // 150 ms) when windows open, close, are retitled, focused, minimized or
-// moved, and when workspaces change. Nothing runs while nothing changes.
+// moved, and when workspaces change. PressNotification() does what a click on
+// a notification (or one of its buttons) does, DismissNotification() what its
+// close button does (GNOME lets only the app itself do either). Nothing runs while nothing changes.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 const IFACE = `<node>
   <interface name="io.mira.Shell">
@@ -23,6 +26,13 @@ const IFACE = `<node>
       <arg type="b" direction="out"/>
     </method>
     <method name="SwitchWorkspace"><arg type="i" name="index" direction="in"/><arg type="b" direction="out"/></method>
+    <method name="PressNotification">
+      <arg type="u" name="id" direction="in"/>
+      <arg type="i" name="button" direction="in"/>
+      <arg type="s" name="label" direction="in"/>
+      <arg type="b" direction="out"/>
+    </method>
+    <method name="DismissNotification"><arg type="u" name="id" direction="in"/><arg type="b" direction="out"/></method>
     <signal name="Changed"/>
   </interface>
 </node>`;
@@ -104,7 +114,7 @@ class Bridge {
     }
 
     Version() {
-        return 1;
+        return 2;
     }
 
     Windows() {
@@ -190,6 +200,32 @@ class Bridge {
         if (index < 0 || index >= wm.get_n_workspaces())
             return false;
         wm.get_workspace_by_index(index).activate(global.get_current_time());
+        return true;
+    }
+
+    _notification(id) {
+        return Main.notificationDaemon?._fdoNotificationDaemon?._notifications?.get(id);
+    }
+
+    DismissNotification(id) {
+        const n = this._notification(id);
+        n?.destroy(MessageTray.NotificationDestroyedReason.DISMISSED);
+        return !!n;
+    }
+
+    // `button`: its place, with the label it must have; -1: the notification.
+    PressNotification(id, button, label) {
+        const n = this._notification(id);
+        if (!n)
+            return false;
+        if (button < 0) {
+            n.activate();
+            return true;
+        }
+        const action = n.actions?.[button];
+        if (!action || action.label !== label)
+            return false;
+        action.activate();
         return true;
     }
 

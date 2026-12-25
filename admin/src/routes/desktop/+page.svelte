@@ -18,7 +18,7 @@
 		screenshot_dir?: string;
 	};
 	type Support = { feature: string; ok: boolean; note: string };
-	type GnomeExt = { uuid: string; installed: boolean; live: boolean };
+	type GnomeExt = { uuid: string; installed: boolean; live: boolean; outdated?: boolean };
 	type Status = {
 		compositor: string;
 		compositor_id?: string;
@@ -165,8 +165,8 @@
 			<h3>Window control on GNOME</h3>
 			<p class="muted small">
 				GNOME doesn't let other apps see or move its windows. Mira has a small, optional GNOME extension that does: without it,
-				the app dock, snapping, saved layouts, desktops and screens that follow the app in front don't work. Nothing is
-				installed unless you click below.
+				the app dock, snapping, saved layouts, desktops, screens that follow the app in front and the buttons of PC
+				notifications on your phone don't work. Nothing is installed unless you click below.
 			</p>
 			<div class="row wrap">
 				{#if st.gnome_extension.live}
@@ -177,6 +177,9 @@
 				{#if !st.gnome_extension.installed}
 					<button disabled={extBusy} onclick={() => gnomeExtension(true)}>Install the extension</button>
 				{:else}
+					{#if st.gnome_extension.live && st.gnome_extension.outdated}
+						<button disabled={extBusy} onclick={() => gnomeExtension(true)}>Update it (notification buttons)</button>
+					{/if}
 					{#if !st.gnome_extension.live}<button disabled={extBusy} onclick={() => gnomeExtension(true)}>Switch it on</button>{/if}
 					<button class="danger" disabled={extBusy} onclick={() => gnomeExtension(false)}>Remove it</button>
 				{/if}

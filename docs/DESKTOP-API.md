@@ -312,11 +312,23 @@ curl -si -H "Authorization: Bearer $T" -H "X-Mira-Nonce: $N" http://127.0.0.1:77
 
 ## Letting the phone press the desktop's buttons
 
-The other way round: Mira shows the PC's notifications on the phone. It
-dismisses them with the standard `CloseNotification`. The standard has no
-way to press another app's button or to send a typed reply. This is the
-interface Mira looks for on `/org/freedesktop/Notifications` (listed by
-`Introspect`), proposed for Tessera, which doesn't serve it yet:
+The other way round: Mira shows the PC's notifications on the phone. The
+freedesktop standard lets another program dismiss one, but not press its
+button or send a typed reply. Mira presses a button only where the desktop
+takes both the notification's id and the button, so it can't hit another one:
+
+| Desktop | From the phone | How |
+|---|---|---|
+| Tessera | dismiss, buttons, replies | `org.tessera.Notifications1` (below) |
+| KDE Plasma | dismiss, buttons | `org.kde.NotificationManager.InvokeAction` |
+| GNOME | dismiss, buttons | Mira's optional GNOME extension, version 2 or newer (Admin → Windows & displays). Without it nothing: GNOME lets only the app itself close its notification |
+| mako | dismiss, buttons | `fr.emersion.Mako.InvokeAction` |
+| dunst, swaync, others | dismiss | their own commands press by place in a queue, or on the newest one |
+| Windows | dismiss | `UserNotificationListener`; Windows has no way to press another app's button |
+| macOS | nothing | no API to read notifications |
+
+Any desktop shell can offer what Tessera does. Mira looks for this interface
+on `/org/freedesktop/Notifications` (listed by `Introspect`):
 
 ```
 org.tessera.Notifications1
@@ -324,9 +336,7 @@ org.tessera.Notifications1
   Reply(u id, s text) -> b          what a typed inline reply does
 ```
 
-Both answer false when that notification is gone. Mira looks for the
-interface by itself; on mako it uses `makoctl invoke` (not tried on a real
-mako yet). Elsewhere the phone only offers Dismiss.
+Both answer false when that notification is gone.
 
 A notification whose app name ends in " on <phone's name>", or that matches
 one the phone sent, is taken as the phone's own and isn't sent back to it.

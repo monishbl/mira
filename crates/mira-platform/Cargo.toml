@@ -53,6 +53,8 @@ windows = { version = "0.62", features = [
     "Foundation_Collections",
     "Storage_Streams",
     "UI_Notifications",
+    "UI_Notifications_Management",
+    "ApplicationModel",
     "Data_Xml_Dom",
     # Windows parity: presence, power, desktop, clipboard, camera, sound.
     "Win32_Devices_Display",

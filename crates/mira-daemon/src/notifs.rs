@@ -29,6 +29,8 @@ struct Held {
     id: Option<u32>,
     note: PcNotification,
     actions: Vec<(String, String)>,
+    /// Stays after a button is pressed.
+    resident: bool,
 }
 
 #[derive(Default)]
@@ -38,8 +40,8 @@ struct List {
 }
 
 impl List {
-    fn posted(&mut self, call: u64, note: PcNotification, actions: Vec<(String, String)>) {
-        self.held.push_back(Held { call, id: None, note, actions });
+    fn posted(&mut self, call: u64, note: PcNotification, actions: Vec<(String, String)>, resident: bool) {
+        self.held.push_back(Held { call, id: None, note, actions, resident });
         while self.held.len() > HELD {
             self.held.pop_front();
         }
@@ -145,10 +147,15 @@ impl Notifs {
     /// A phone pressed something ([`mira_proto::ClientMsg::NotifAct`]).
     /// Err: words for its user.
     pub async fn act(&self, call: u64, act: &str, text: &str) -> Result<(), String> {
-        let (id, what) = self.list.lock().unwrap().resolve(call, act, text)?;
+        let (id, what, actions, resident) = {
+            let l = self.list.lock().unwrap();
+            let (id, what) = l.resolve(call, act, text)?;
+            let (a, r) = l.held.iter().find(|h| h.call == call).map(|h| (h.actions.clone(), h.resident)).unwrap_or_default();
+            (id, what, a, r)
+        };
         let r = match &what {
             Act::Close => notify::close(id).await,
-            Act::Press(k) => notify::press(id, k).await,
+            Act::Press(k) => notify::press(id, k, &actions, resident).await,
             Act::Reply(t) => notify::reply(id, t).await,
         };
         r.map_err(|e| {
@@ -165,7 +172,7 @@ pub fn spawn(hub: Arc<crate::hub::Hub>) {
         let mut asked: Option<Instant> = None;
         while let Some(s) = rx.recv().await {
             match s {
-                Seen::Posted { call, note, actions } => {
+                Seen::Posted { call, note, actions, resident } => {
                     // Mira's own (phone battery) aren't news to the phone,
                     // nor are its own notifications shown here.
                     if hub.config.borrow().integrations.notifications == Some(false)
@@ -186,7 +193,7 @@ pub fn spawn(hub: Arc<crate::hub::Hub>) {
                             q.pop_front();
                         }
                     }
-                    hub.notifs.change(|l| l.posted(call, note.clone(), actions));
+                    hub.notifs.change(|l| l.posted(call, note.clone(), actions, resident));
                     let _ = hub.notify_tx.send(note);
                 }
                 Seen::Shown { call, id } => hub.notifs.change(|l| l.shown(call, id)),
@@ -213,7 +220,7 @@ mod tests {
     #[test]
     fn buttons_only_where_the_desktop_lets_them_be_pressed() {
         let mut l = List { reach: ALL, ..Default::default() };
-        l.posted(1, note("Alex"), acts());
+        l.posted(1, note("Alex"), acts(), false);
         assert!(l.controls().is_empty(), "no id yet: nothing can be done with it");
         l.shown(1, 41);
         let c = l.controls();
@@ -239,15 +246,15 @@ mod tests {
     #[test]
     fn replaced_and_closed_ones_go() {
         let mut l = List { reach: ALL, ..Default::default() };
-        l.posted(1, note("1 new message"), acts());
+        l.posted(1, note("1 new message"), acts(), false);
         l.shown(1, 41);
-        l.posted(2, note("2 new messages"), acts());
+        l.posted(2, note("2 new messages"), acts(), false);
         l.shown(2, 41);
         assert_eq!(l.controls().iter().map(|c| c.id).collect::<Vec<_>>(), [2]);
         l.closed(41);
         assert!(l.controls().is_empty());
         for n in 0..50u64 {
-            l.posted(n, note("x"), vec![]);
+            l.posted(n, note("x"), vec![], false);
             l.shown(n, n as u32);
         }
         assert_eq!(l.controls().len(), HELD);

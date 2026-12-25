@@ -155,7 +155,7 @@ Status: ✅ built and verified on hardware · ☑️ built, type-checked only ·
 | Volume / mute | ✅ PipeWire via pactl | ☑️ WASAPI endpoints | ☑️ CoreAudio: every device, default switching |
 | Per-app mixer | ✅ sink inputs | ☑️ WASAPI sessions | — |
 | Now playing + art | ✅ MPRIS | ☑️ GSMTC | ☑️ Music + Spotify (AppleScript); others: media keys only (MediaRemote) |
-| PC notifications → phone | ✅ D-Bus monitor | — (needs a packaged MSIX app for UserNotificationListener) | — (no API) |
+| PC notifications → phone | ✅ D-Bus monitor | ✅ UserNotificationListener, asked every 2 s; list and dismiss only | — (no API) |
 | Phone mic → PC | ✅ "Mira Phone Mic" (null sink + remap source) | ☑️ WASAPI into a virtual cable, found automatically (VB-CABLE, Virtual-Audio-Driver, VoiceMeeter…) | ☑️ AudioQueue into BlackHole |
 | Phone camera → PC | ✅ v4l2loopback + ffmpeg | ☑️ Windows 11 `MFCreateVirtualCamera` + Mira's media source DLL (`crates/mira-vcam`, registered once by the installer; no driver, no signing) | — (needs a signed CoreMediaIO extension) |
 | PC audio → phone | ✅ parec monitor | ☑️ WASAPI loopback | — |
@@ -530,9 +530,10 @@ The bus monitor also reads the notification server's answers (their ids)
 and `NotificationClosed`, so Mira knows which notifications still show.
 `ServerMsg::NotifControls` lists what the phone can do with each: only
 buttons this desktop lets another program press
-([DESKTOP-API.md](DESKTOP-API.md#letting-the-phone-press-the-desktops-buttons)).
-`ClientMsg::NotifAct` presses one; the PC checks it against that list. Linux
-only: elsewhere the list is empty and the phone shows no buttons.
+([DESKTOP-API.md](DESKTOP-API.md#letting-the-phone-press-the-desktops-buttons)
+says which do). `ClientMsg::NotifAct` presses one; the PC checks it against
+that list. Windows only lets them be listed and dismissed
+(`UserNotificationListener`, asked every 2 s); macOS neither.
 
 ### Find my phone (`continuity.rs`, `FindPhone.kt`)
 

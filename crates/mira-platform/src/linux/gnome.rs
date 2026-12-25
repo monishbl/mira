@@ -356,6 +356,42 @@ pub async fn monitors() -> Vec<Monitor> {
     to_monitors(&phys, &logical)
 }
 
+// ---- notifications ---------------------------------------------------------------
+
+/// The extension's version that can press and dismiss notifications.
+const PRESSES: u32 = 2;
+
+/// The extension is there and new enough to press and dismiss.
+pub async fn can_press(c: &zbus::Connection) -> bool {
+    match call(c, "Version", &()).await {
+        Ok(m) => m.body().deserialize::<u32>().is_ok_and(|v| v >= PRESSES),
+        Err(_) => false,
+    }
+}
+
+/// Which of the Shell's buttons `key` is: it keeps them in the app's order,
+/// without "default" (the notification itself: -1) and without their keys.
+fn nth(key: &str, actions: &[(String, String)]) -> Option<(i32, String)> {
+    if key == "default" {
+        return actions.iter().any(|(k, _)| k == key).then(|| (-1, String::new()));
+    }
+    let mut buttons = actions.iter().filter(|(k, _)| k != "default");
+    let i = buttons.clone().position(|(k, _)| k == key)?;
+    Some((i32::try_from(i).ok()?, buttons.nth(i)?.1.clone()))
+}
+
+pub async fn dismiss(c: &zbus::Connection, id: u32) -> std::result::Result<(), String> {
+    let m = call(c, "DismissNotification", &(id,)).await.map_err(|e| e.to_string())?;
+    if m.body().deserialize::<bool>().unwrap_or(false) { Ok(()) } else { Err("that notification is gone".into()) }
+}
+
+pub async fn press(c: &zbus::Connection, id: u32, key: &str, actions: &[(String, String)]) -> std::result::Result<(), String> {
+    let gone = || "that notification or button is gone".to_string();
+    let (i, label) = nth(key, actions).ok_or_else(gone)?;
+    let m = call(c, "PressNotification", &(id, i, label.as_str())).await.map_err(|e| e.to_string())?;
+    if m.body().deserialize::<bool>().unwrap_or(false) { Ok(()) } else { Err(gone()) }
+}
+
 // ---- the extension ---------------------------------------------------------------
 
 /// Where GNOME Shell looks for the user's extensions.
@@ -371,12 +407,19 @@ pub fn extension_installed() -> bool {
     extension_dir().is_some_and(|d| d.join("metadata.json").is_file())
 }
 
+/// Installed, but an older one than this Mira brings (it's never replaced
+/// without asking).
+pub fn extension_outdated() -> bool {
+    extension_dir().and_then(|d| std::fs::read(d.join("extension.js")).ok()).is_some_and(|js| js != EXT_JS.as_bytes())
+}
+
 /// Copies the extension into the user's extensions folder and asks GNOME
 /// Shell to enable it. Only ever called from the admin panel, at the
 /// user's request. On Wayland the Shell picks up a newly installed
 /// extension at the next login.
 pub async fn install_extension() -> Result<String> {
     let dir = extension_dir().ok_or_else(|| PlatformError::Other("no home directory".into()))?;
+    let update = extension_live() && extension_outdated();
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("metadata.json"), EXT_METADATA)?;
     std::fs::write(dir.join("extension.js"), EXT_JS)?;
@@ -393,7 +436,9 @@ pub async fn install_extension() -> Result<String> {
     if !enabled && crate::desktop::which("gnome-extensions") {
         enabled = tokio::process::Command::new("gnome-extensions").args(["enable", EXT_UUID]).status().await.is_ok_and(|s| s.success());
     }
-    Ok(if extension_live() {
+    Ok(if update {
+        "Updated. Log out and back in to load it.".into()
+    } else if extension_live() {
         "The extension is on.".into()
     } else if enabled {
         "Installed and switched on. If windows don't show up in a few seconds, log out and back in (GNOME loads new extensions at login on Wayland).".into()
@@ -434,6 +479,16 @@ mod tests {
         assert_eq!((w[0].space.as_str(), w[1].space.as_str()), ("", "0"));
         assert!(w[1].focused && w[2].minimized);
         assert_eq!((w[1].app.as_str(), w[2].monitor, w[2].at), ("org.gnome.nautilus", 1, (1920, 0)));
+    }
+
+    #[test]
+    fn notification_buttons_by_place() {
+        let a = [("reply", "Reply"), ("default", "Open"), ("read", "Mark as read")].map(|(k, l)| (k.to_string(), l.to_string()));
+        assert_eq!(nth("default", &a), Some((-1, String::new())));
+        assert_eq!(nth("reply", &a), Some((0, "Reply".into())));
+        assert_eq!(nth("read", &a), Some((1, "Mark as read".into())));
+        assert_eq!(nth("delete", &a), None);
+        assert_eq!(nth("default", &a[2..]), None, "it can't be clicked");
     }
 
     #[test]
