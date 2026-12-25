@@ -74,11 +74,14 @@ pub struct FilesCfg {
     pub clipboard: bool,
     /// Largest file accepted from a phone, in MiB.
     pub max_mb: u64,
+    /// Text copied on the PC goes to the linked phone's clipboard (see
+    /// crate::continuity). Off by default.
+    pub clipboard_to_phone: bool,
 }
 
 impl Default for FilesCfg {
     fn default() -> Self {
-        Self { folder: None, ask: false, clipboard: true, max_mb: 4096 }
+        Self { folder: None, ask: false, clipboard: true, max_mb: 4096, clipboard_to_phone: false }
     }
 }
 

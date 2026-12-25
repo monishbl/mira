@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
         @Volatile var inFront = false
             private set
     }
+    private var continuity: Continuity? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -203,6 +204,8 @@ class MainActivity : FlutterActivity() {
         Timers(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // alarms for the phone's timers
         pcMedia?.release()
         pcMedia = PcMedia(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // the PC's music on the lock screen
+        continuity?.release()
+        continuity = Continuity(this, flutterEngine.dartExecutor.binaryMessenger) // phone notifications and clipboard for the PC
         UsbLink.attached(this, accessoryOf(intent))
     }
 
@@ -274,6 +277,7 @@ class MainActivity : FlutterActivity() {
         netWatch?.stop()
         files?.release()
         pcMedia?.release()
+        continuity?.release()
         super.onDestroy()
     }
 }

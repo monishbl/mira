@@ -7,7 +7,7 @@
 		note: string; path: string; text?: string; at: number; rate: number;
 	};
 	type Device = { key: string; name: string; connected: boolean; ready: boolean; max: number; transfers: Transfer[] };
-	type Settings = { folder?: string; ask: boolean; clipboard: boolean; max_mb: number };
+	type Settings = { folder?: string; ask: boolean; clipboard: boolean; max_mb: number; clipboard_to_phone?: boolean };
 	type Info = { folder: string; default_folder: string; settings: Settings; devices: Device[] };
 	type Upload = { name: string; loaded: number; total: number };
 
@@ -255,6 +255,11 @@
 				<input type="checkbox" checked={info.settings.clipboard} onchange={(e) => save({ clipboard: (e.currentTarget as HTMLInputElement).checked })} />
 				Texts and links go to the clipboard
 			</label>
+			<label class="toggle">
+				<input type="checkbox" checked={info.settings.clipboard_to_phone ?? false} onchange={(e) => save({ clipboard_to_phone: (e.currentTarget as HTMLInputElement).checked })} />
+				Clipboard to phone
+			</label>
+			<p class="muted small">Text you copy on this PC goes to the linked phone's clipboard (up to 8 KB; password managers' copies are skipped). The phone can refuse it in Settings → Continuity.</p>
 			<label class="row field">
 				Largest file
 				<select value={info.settings.max_mb} onchange={(e) => save({ max_mb: Number((e.currentTarget as HTMLSelectElement).value) })}>

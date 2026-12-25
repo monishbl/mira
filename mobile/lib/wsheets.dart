@@ -21,6 +21,7 @@ import 'fullscreen.dart' show cityOf, pickWorldCity;
 import 'picker_gallery.dart' show showPicker;
 import 'screen_timeout.dart';
 import 'setup.dart' show setupPerms, oemBackgroundNote;
+import 'phone_sync.dart';
 
 // ---- the card --------------------------------------------------------------------------------
 
@@ -1003,6 +1004,7 @@ class _SettingsState extends State<_Settings> {
   void _recheck() {
     widget.state.checkReopen();
     widget.state.checkPerms();
+    widget.state.phoneSync.refresh();
   }
 
   @override
@@ -1106,12 +1108,79 @@ class _SettingsState extends State<_Settings> {
     );
   }
 
+  /// Settings → Continuity: the phone's notifications on the PC, the PC's
+  /// clipboard here.
+  Widget _continuity(PhoneSync p) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      WGroup(
+        title: 'Notifications on the PC',
+        footer: 'Calls, texts and your apps’ notifications show on the PC while it’s linked. Nothing is kept on the PC after the link goes. '
+            'Android asks you to allow “Notification access” for Mira; some phones first need “Allow restricted settings” in Mira’s app info.',
+        children: [
+          WRow(
+            key: const ValueKey('sync-notifs'),
+            icon: Icons.notifications_active_rounded,
+            iconColor: W.red,
+            title: 'Send notifications to the PC',
+            sub: p.enabled && !p.access ? 'Waiting for Android’s notification access' : 'Not Mira’s own, ongoing or silent ones (calls always)',
+            trailing: wSwitch(p.enabled, p.setEnabled),
+          ),
+          WRow(
+            icon: Icons.verified_user_rounded,
+            iconColor: W.indigo,
+            title: 'Notification access',
+            value: p.access ? 'Allowed' : 'Not allowed',
+            chevron: true,
+            onTap: p.openAccess,
+          ),
+          WRow(
+            icon: Icons.clear_all_rounded,
+            iconColor: W.orange,
+            title: 'Dismissed on the PC, gone here too',
+            sub: 'Off: the phone keeps them',
+            trailing: wSwitch(p.dismiss, p.setDismiss),
+          ),
+          WRow(
+            icon: Icons.fiber_new_rounded,
+            iconColor: W.green,
+            title: 'New apps',
+            sub: 'Apps you haven’t switched yet',
+            trailing: wSwitch(p.newApps, p.setNewApps),
+          ),
+        ],
+      ),
+      if (p.apps.isNotEmpty)
+        WGroup(
+          title: 'Apps',
+          footer: 'Apps appear here once they’ve shown a notification.',
+          children: [
+            for (final a in p.apps)
+              WRow(key: ValueKey('sync-app-${a.package}'), title: a.name, sub: a.package, trailing: wSwitch(a.on, (v) => p.setApp(a.package, v))),
+          ],
+        ),
+      WGroup(
+        title: 'Clipboard',
+        footer: 'Text you copy on the PC lands on this phone’s clipboard when “Clipboard to phone” is on in Mira’s admin panel (Files). Password managers’ copies are never sent.',
+        children: [
+          WRow(
+            icon: Icons.content_paste_rounded,
+            iconColor: W.teal,
+            title: 'Take the PC’s clipboard',
+            trailing: wSwitch(p.clipboard, p.setClipboard),
+          ),
+        ],
+      ),
+    ],
+  );
+
   static const _cats = [
     ('look', 'Look', Icons.palette_rounded, W.purple),
     ('screen', 'Screen & power', Icons.bolt_rounded, W.green),
     ('saver', 'Screensaver', Icons.bedtime_rounded, W.orange),
     ('widgets', 'Widgets', Icons.widgets_rounded, W.blue),
     ('connection', 'Connection', Icons.wifi_rounded, W.teal),
+    ('continuity', 'Continuity', Icons.devices_rounded, W.purple),
     ('permissions', 'Permissions', Icons.verified_user_rounded, W.indigo),
     ('about', 'About', Icons.info_outline_rounded, W.ink3),
   ];
@@ -1532,6 +1601,7 @@ class _SettingsState extends State<_Settings> {
             ],
           ),
       ],
+      'continuity' => [ListenableBuilder(listenable: s.phoneSync, builder: (context, _) => _continuity(s.phoneSync))],
       'permissions' => [
           WGroup(
             title: 'Android permissions',

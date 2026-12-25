@@ -117,7 +117,9 @@ void main() {
     ));
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    await tap(tester, find.text(page)); // the category list scrolls on a phone
+    // The category list scrolls on a phone; what's below isn't built yet.
+    await tester.scrollUntilVisible(find.text(page), 60, scrollable: find.byType(Scrollable).first);
+    await tap(tester, find.text(page));
     return s;
   }
 

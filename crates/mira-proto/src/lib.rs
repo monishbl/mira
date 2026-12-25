@@ -201,6 +201,10 @@ pub enum ClientMsg {
     /// [`ServerMsg::AiSteered`]. The PC refuses it unless its user switched
     /// this on.
     AiSteer(AiSteer),
+    /// The phone's notifications (opt-in on the phone, see
+    /// [`PhoneNotif`]). Sent only to a PC that said
+    /// [`ServerMsg::Continuity`] in this session.
+    PhoneNotif(PhoneNotif),
 }
 
 /// See [`ClientMsg::AiSteer`].
@@ -244,6 +248,76 @@ pub struct AiTarget {
     pub stop: bool,
     /// Why not, in words for the user.
     pub why: String,
+}
+
+/// The phone's own notifications, for the PC's desktop (phone ->
+/// PC). Opt-in on the phone (Android's notification access plus Mira's
+/// switch), filtered there per app; the PC caps and rate-limits them again.
+///
+/// Wire format: postcard numbers variants by position; ADD only at the END.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum PhoneNotif {
+    /// Everything showing now (sent once the PC said
+    /// [`ServerMsg::Continuity`], and again whenever the phone's switch or
+    /// app list changes): replaces what the PC had from this phone.
+    Active(Vec<PhoneNotification>),
+    /// A notification was posted or updated (same `key`: replaces it).
+    Posted(PhoneNotification),
+    /// It's gone from the phone (swiped, read, cancelled by its app).
+    Removed { key: String },
+}
+
+/// One notification on the phone.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PhoneNotification {
+    /// Android's key (`StatusBarNotification.getKey()`): names it for
+    /// updates, removal and dismissing from the PC.
+    pub key: String,
+    /// The app's package ("com.whatsapp").
+    pub package: String,
+    /// The app's name as the phone shows it ("WhatsApp").
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    /// When it was posted, Unix milliseconds (the phone's clock).
+    pub time: u64,
+    /// Android's category ("call", "msg", "email", "event", "alarm"… or
+    /// empty): incoming calls are "call", texts "msg".
+    pub category: String,
+    /// The user may dismiss it (not ongoing): the PC offers "dismiss".
+    pub clearable: bool,
+    /// Its buttons the PC may press (at most 3; calls: Answer / Decline or
+    /// Hang up), see [`ServerMsg::PhoneNotifAction`].
+    #[serde(default)]
+    pub actions: Vec<PhoneNotifAction>,
+}
+
+/// One of a phone notification's buttons ("Reply", "Mark as read",
+/// "Answer"…).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PhoneNotifAction {
+    /// The phone's own number for it (its place in Android's
+    /// `Notification.actions`, or 100+ for a call's system buttons): handed
+    /// back unchanged in [`ServerMsg::PhoneNotifAction`].
+    pub index: u8,
+    /// Its label, plain text.
+    pub title: String,
+    /// It takes typed text (a RemoteInput: "Reply").
+    #[serde(default)]
+    pub input: bool,
+}
+
+/// What the PC takes from this phone, said once per session (after
+/// [`ServerMsg::Welcome`]); a PC that never says it is older and the phone
+/// sends it no [`ClientMsg::PhoneNotif`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct ContinuityCaps {
+    /// It takes [`ClientMsg::PhoneNotif`].
+    pub notifications: bool,
+    /// It may send [`ServerMsg::PhoneNotifDismiss`] and
+    /// [`ServerMsg::Clipboard`].
+    pub dismiss: bool,
+    pub clipboard: bool,
 }
 
 /// File and text sharing, either way (phone -> PC in [`ClientMsg::File`],
@@ -750,6 +824,21 @@ pub enum ServerMsg {
         ok: bool,
         text: String,
     },
+    /// What this PC takes from the phone (see [`ContinuityCaps`]); sent
+    /// once per session, after [`ServerMsg::Welcome`].
+    Continuity(ContinuityCaps),
+    /// The PC's user dismissed this phone notification (its
+    /// [`PhoneNotification::key`]): the phone cancels it if its user
+    /// allowed that.
+    PhoneNotifDismiss { key: String },
+    /// Text copied on the PC (or sent from the desktop): the phone puts it
+    /// on its clipboard. Only sent to a live session, never queued.
+    Clipboard { text: String },
+    /// The PC's user pressed one of this phone notification's buttons
+    /// ([`PhoneNotifAction`]): the phone fires it if the notification is
+    /// still showing and its button `index` still has this `title`, with
+    /// `text` as the typed answer for an `input` one.
+    PhoneNotifAction { key: String, index: u8, title: String, text: Option<String> },
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1485,7 +1574,7 @@ mod wire_order {
                 "MediaOpen", "MediaClose", "Players", "MediaSelect", "SetDefaultAudio", "PcAudio", "RegisterDevice", "System",
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
-                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair", "AiSteer",
+                "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair", "AiSteer", "PhoneNotif",
             ]
         );
     }
@@ -1502,6 +1591,7 @@ mod wire_order {
                 "AgentAsks", "AgentQueue", "Offline", "MusicServices", "AgentProfiles", "AgentSteps",
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
                 "PairPending", "PairResult", "File", "Wake", "AiSteering", "AiSteered",
+                "Continuity", "PhoneNotifDismiss", "Clipboard", "PhoneNotifAction",
             ]
         );
     }
@@ -1541,6 +1631,81 @@ mod wire_order {
         let b = encode(&m);
         assert!(b.len() < 60_000 + 16, "{}", b.len());
         assert_eq!(decode::<ClientMsg>(&b).unwrap(), m);
+    }
+
+    #[test]
+    fn phone_notifs_keep_their_places() {
+        assert_eq!(names::<PhoneNotif>(), ["Active", "Posted", "Removed"]);
+    }
+
+    /// A call from the phone, both ways through postcard, and as the JSON
+    /// the app builds (`send_message`) and reads.
+    #[test]
+    fn phone_notifications_round_trip() {
+        let n = PhoneNotification {
+            key: "0|com.android.dialer|1|null|10123".into(),
+            package: "com.android.dialer".into(),
+            app: "Phone".into(),
+            title: "Incoming call".into(),
+            text: "Alex · Mobile".into(),
+            time: 1_765_000_000_000,
+            category: "call".into(),
+            clearable: false,
+            actions: vec![
+                PhoneNotifAction { index: 100, title: "Answer".into(), input: false },
+                PhoneNotifAction { index: 101, title: "Decline".into(), input: false },
+            ],
+        };
+        for m in [
+            ClientMsg::PhoneNotif(PhoneNotif::Posted(n.clone())),
+            ClientMsg::PhoneNotif(PhoneNotif::Active(vec![n.clone(), PhoneNotification::default()])),
+            ClientMsg::PhoneNotif(PhoneNotif::Removed { key: n.key.clone() }),
+        ] {
+            assert_eq!(decode::<ClientMsg>(&encode(&m)).unwrap(), m);
+        }
+        // What Dart sends.
+        let j = r#"{"PhoneNotif":{"Posted":{"key":"k","package":"p","app":"A","title":"t","text":"x","time":5,"category":"msg","clearable":true}}}"#;
+        let m: ClientMsg = serde_json::from_str(j).unwrap();
+        assert!(matches!(&m, ClientMsg::PhoneNotif(PhoneNotif::Posted(p)) if p.category == "msg" && p.clearable));
+        let j = r#"{"PhoneNotif":{"Removed":{"key":"k"}}}"#;
+        assert_eq!(serde_json::from_str::<ClientMsg>(j).unwrap(), ClientMsg::PhoneNotif(PhoneNotif::Removed { key: "k".into() }));
+        // What Dart reads.
+        let caps = ServerMsg::Continuity(ContinuityCaps { notifications: true, dismiss: true, clipboard: true });
+        assert_eq!(serde_json::to_string(&caps).unwrap(), r#"{"Continuity":{"notifications":true,"dismiss":true,"clipboard":true}}"#);
+        assert_eq!(decode::<ServerMsg>(&encode(&caps)).unwrap(), caps);
+        let d = ServerMsg::PhoneNotifDismiss { key: "0|a|1|null|2".into() };
+        assert_eq!(serde_json::to_string(&d).unwrap(), r#"{"PhoneNotifDismiss":{"key":"0|a|1|null|2"}}"#);
+        let c = ServerMsg::Clipboard { text: "héllo".into() };
+        assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"Clipboard":{"text":"héllo"}}"#);
+        assert_eq!(decode::<ServerMsg>(&encode(&c)).unwrap(), c);
+    }
+
+    /// Buttons: from the phone with the notification (an app a version
+    /// older sends none in its JSON), and pressed from the PC.
+    #[test]
+    fn phone_notification_actions_round_trip() {
+        let reply = PhoneNotifAction { index: 1, title: "Reply".into(), input: true };
+        let n = PhoneNotification { key: "k".into(), category: "msg".into(), actions: vec![reply.clone()], ..Default::default() };
+        let m = ClientMsg::PhoneNotif(PhoneNotif::Active(vec![n.clone()]));
+        assert_eq!(decode::<ClientMsg>(&encode(&m)).unwrap(), m);
+        // What Dart sends.
+        let j = r#"{"PhoneNotif":{"Posted":{"key":"k","package":"p","app":"A","title":"t","text":"x","time":5,"category":"msg","clearable":true,"actions":[{"index":1,"title":"Reply","input":true},{"index":0,"title":"Mark as read"}]}}}"#;
+        let ClientMsg::PhoneNotif(PhoneNotif::Posted(p)) = serde_json::from_str::<ClientMsg>(j).unwrap() else { panic!() };
+        assert_eq!(p.actions, [reply, PhoneNotifAction { index: 0, title: "Mark as read".into(), input: false }]);
+        // No `actions` in the JSON: none.
+        let j = r#"{"PhoneNotif":{"Posted":{"key":"k","package":"p","app":"A","title":"t","text":"x","time":5,"category":"msg","clearable":true}}}"#;
+        let ClientMsg::PhoneNotif(PhoneNotif::Posted(p)) = serde_json::from_str::<ClientMsg>(j).unwrap() else { panic!() };
+        assert!(p.actions.is_empty());
+        // What Dart reads.
+        let a = ServerMsg::PhoneNotifAction { key: "0|a|1|null|2".into(), index: 1, title: "Reply".into(), text: Some("on my way".into()) };
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            r#"{"PhoneNotifAction":{"key":"0|a|1|null|2","index":1,"title":"Reply","text":"on my way"}}"#
+        );
+        assert_eq!(decode::<ServerMsg>(&encode(&a)).unwrap(), a);
+        let b = ServerMsg::PhoneNotifAction { key: "k".into(), index: 100, title: "Answer".into(), text: None };
+        assert_eq!(serde_json::to_string(&b).unwrap(), r#"{"PhoneNotifAction":{"key":"k","index":100,"title":"Answer","text":null}}"#);
+        assert_eq!(decode::<ServerMsg>(&encode(&b)).unwrap(), b);
     }
 
     #[test]

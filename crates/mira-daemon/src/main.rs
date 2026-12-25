@@ -13,6 +13,7 @@ mod battery;
 mod catalog;
 mod config;
 mod connect;
+mod continuity;
 mod desktop;
 mod discord;
 mod discovery;
@@ -386,6 +387,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     meetings::spawn(hub.clone());
     desktop::spawn(hub.clone());
     presence::spawn(hub.clone());
+    continuity::spawn(hub.continuity.clone());
     sound::spawn(hub.clone());
     audiodev::spawn(hub.clone());
     hub.ha.clone().spawn(hub.clone());

@@ -142,6 +142,8 @@ pub struct Hub {
     pub desktop: Arc<crate::desktop::Desktop>,
     /// Files and texts to and from phones.
     pub files: Arc<crate::files::Files>,
+    /// Phone notifications, clipboard and trust for the desktop (`/v1`).
+    pub continuity: Arc<crate::continuity::Continuity>,
 }
 
 #[derive(Debug, Clone)]
@@ -265,6 +267,11 @@ impl Hub {
             security.clone(),
             config_path.with_file_name("outbox"),
         );
+        let continuity = crate::continuity::Continuity::new(security.clone(), config.subscribe(), files.clone());
+        {
+            let c = continuity.clone();
+            files.set_text_hook(move |key, text| c.clipboard_from_phone(key, text));
+        }
         let hub = Arc::new(Self {
             config,
             config_path,
@@ -330,6 +337,7 @@ impl Hub {
             apk: watch::Sender::new(None),
             desktop: Arc::new(crate::desktop::Desktop::new()),
             files,
+            continuity,
         });
         {
             let weak = Arc::downgrade(&hub);
@@ -1642,7 +1650,7 @@ fn commit_config(tx: &watch::Sender<Arc<Config>>, path: &std::path::Path, mut cf
 }
 
 /// [`Hub::update_config`], on its parts (so tests need no Hub).
-fn update_config_in(
+pub(crate) fn update_config_in(
     lock: &std::sync::Mutex<()>,
     tx: &watch::Sender<Arc<Config>>,
     path: &std::path::Path,

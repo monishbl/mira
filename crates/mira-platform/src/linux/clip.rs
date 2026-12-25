@@ -142,9 +142,14 @@ async fn read_text() -> Option<String> {
     (!t.trim().is_empty()).then_some(t)
 }
 
+/// Types password managers add to mark a copy secret: KDE's hint
+/// (KeePassXC, KWallet), and the nspasteboard.org ones some cross-platform
+/// managers set on Linux too.
+const SECRET_TYPES: &[&str] = &["x-kde-passwordManagerHint", "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"];
+
 /// Text offered, and not a password manager's secret.
 pub(crate) fn is_plain_text(types: &str) -> bool {
-    let secret = types.lines().any(|t| t.trim() == "x-kde-passwordManagerHint");
+    let secret = types.lines().any(|t| SECRET_TYPES.contains(&t.trim()));
     let text = types.lines().any(|t| {
         let t = t.trim();
         t.starts_with("text/plain") || t == "UTF8_STRING" || t == "STRING" || t == "TEXT"
@@ -159,6 +164,8 @@ mod tests {
         assert!(super::is_plain_text("text/plain;charset=utf-8\nUTF8_STRING\n"));
         assert!(!super::is_plain_text("image/png\n"));
         assert!(!super::is_plain_text("text/plain\nx-kde-passwordManagerHint\n"));
+        assert!(!super::is_plain_text("text/plain;charset=utf-8\norg.nspasteboard.ConcealedType\n"));
+        assert!(!super::is_plain_text("UTF8_STRING\norg.nspasteboard.TransientType\n"));
         // xclip's TARGETS list.
         assert!(super::is_plain_text("TARGETS\nTIMESTAMP\nUTF8_STRING\nTEXT\n"));
     }
