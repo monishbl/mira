@@ -8,6 +8,9 @@
 //! - The session's ScreenSaver `ActiveChanged` (KDE, GNOME).
 //! - A screen locker process (hyprlock, swaylock…): ext-session-lock has
 //!   no way for another client to ask whether the session is locked.
+//! - Hyprland does say (`j/locked`), and then only its answer counts: a
+//!   desktop shell's own lock screen sets none of the above, and a
+//!   `LockedHint` can stay on long after the unlock.
 //! - Displays: Hyprland's `dpmsStatus`, else the DRM connectors' `dpms`.
 //! - Input idle: the compositor's `ext-idle-notify-v1` (v2's input-only
 //!   notification where offered, so a video's idle inhibitor doesn't count
@@ -46,6 +49,8 @@ struct Raw {
     saver: bool,
     /// A screen locker process runs.
     locker: bool,
+    /// The compositor's own answer, where it has one: it beats the rest.
+    compositor: Option<bool>,
     display_off: bool,
     sleeping: bool,
     /// The compositor says no input for the asked-for time.
@@ -57,9 +62,13 @@ struct Raw {
 }
 
 impl Raw {
+    fn locked(&self) -> bool {
+        self.compositor.unwrap_or(self.lock_hint || self.saver || self.locker)
+    }
+
     fn signals(&self) -> Signals {
         Signals {
-            locked: self.lock_hint || self.saver || self.locker,
+            locked: self.locked(),
             display_off: self.display_off,
             sleeping: self.sleeping,
             idle: self.idle || self.idle_hint,
@@ -68,7 +77,7 @@ impl Raw {
 
     /// Displays and lockers can change without an event: poll them.
     fn worth_polling(&self) -> bool {
-        self.short_idle || self.locker || self.display_off || self.lock_hint || self.saver
+        self.short_idle || self.display_off || self.locked()
     }
 }
 
@@ -208,7 +217,12 @@ async fn logind(sh: Arc<Shared>) {
         return;
     };
     let l = locked_hint(&c, &session).await;
-    sh.update(|r| r.lock_hint = l);
+    // Asked first, so a stale hint never shows as a lock at startup.
+    let compositor = tokio::task::spawn_blocking(compositor_locked).await.unwrap_or_default();
+    sh.update(|r| {
+        r.lock_hint = l;
+        r.compositor = compositor;
+    });
     let mut delay = delay_sleep(&c).await;
     loop {
         tokio::select! {
@@ -312,6 +326,17 @@ fn locker_running() -> bool {
         .any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| LOCKERS.contains(&c.trim())))
 }
 
+/// Whether the session is locked, from Hyprland's `j/locked`. None where
+/// it doesn't say (another desktop, an older Hyprland).
+pub(crate) fn hypr_locked(json: &str) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(json).ok()?["locked"].as_bool()
+}
+
+fn compositor_locked() -> Option<bool> {
+    crate::linux::focus::hypr_dir()?;
+    hypr_locked(&crate::linux::focus::hypr_request("j/locked")?)
+}
+
 /// All displays off, from Hyprland (`j/monitors`, enabled ones only).
 pub(crate) fn hypr_all_off(json: &str) -> Option<bool> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -391,7 +416,13 @@ async fn poll(sh: Arc<Shared>) {
     let mut session: Option<Connection> = None;
     let gnome = super::session::compositor() == crate::desktop::Compositor::Gnome;
     loop {
-        let (mut off, locker) = tokio::task::spawn_blocking(|| (displays_off(), locker_running())).await.unwrap_or_default();
+        let (mut off, compositor, locker) = tokio::task::spawn_blocking(|| {
+            let c = compositor_locked();
+            // Looking through /proc is only for where the compositor can't say.
+            (displays_off(), c, c.is_none() && locker_running())
+        })
+        .await
+        .unwrap_or_default();
         if gnome {
             if session.is_none() {
                 session = Connection::session().await.ok();
@@ -425,6 +456,7 @@ async fn poll(sh: Arc<Shared>) {
         sh.update(|r| {
             r.display_off = off;
             r.locker = locker;
+            r.compositor = compositor;
             r.idle_hint = hint;
             if let Some(s) = short {
                 r.short_idle = s;
@@ -434,7 +466,7 @@ async fn poll(sh: Arc<Shared>) {
         let busy = raw.worth_polling() || !sh.idle_events.load(Ordering::Relaxed);
         // Input again while a locker or dark displays remain: the user is
         // back, and they're about to go; look again soon.
-        let every = if !raw.short_idle && (raw.locker || raw.display_off) { POLL_BACK } else { POLL };
+        let every = if !raw.short_idle && (raw.locker || raw.compositor == Some(true) || raw.display_off) { POLL_BACK } else { POLL };
         tokio::select! {
             _ = tokio::time::sleep(every), if busy => {}
             _ = sh.kick.notified() => {}
@@ -647,6 +679,23 @@ mod tests {
         assert!(r.signals().locked);
         r = Raw { idle_hint: true, ..Default::default() };
         assert!(r.signals().idle && !r.signals().locked);
+    }
+
+    #[test]
+    fn the_compositors_answer_beats_the_rest() {
+        // Seen on a real PC: LockedHint stuck on after a suspend, unlocked.
+        let stale = Raw { lock_hint: true, compositor: Some(false), ..Default::default() };
+        assert!(!stale.signals().locked);
+        assert!(!stale.worth_polling());
+        // A desktop shell's own lock screen: nothing else notices it.
+        let shell = Raw { compositor: Some(true), ..Default::default() };
+        assert!(shell.signals().locked && shell.worth_polling());
+        // No answer: the others count.
+        assert!(Raw { lock_hint: true, ..Default::default() }.signals().locked);
+        assert_eq!(hypr_locked("{\n    \"locked\": false\n}\n"), Some(false));
+        assert_eq!(hypr_locked(r#"{"locked": true}"#), Some(true));
+        assert_eq!(hypr_locked("unknown request"), None);
+        assert_eq!(hypr_locked("[]"), None);
     }
 
     #[test]
