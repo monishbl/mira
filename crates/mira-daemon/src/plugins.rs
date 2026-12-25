@@ -672,7 +672,7 @@ mod tests {
 
         let jelly = h.get("jellyfin").unwrap();
         let c = jelly.widget("playing", &set).unwrap();
-        assert_eq!((c.items.len(), c.items[0].title.as_str(), c.items[0].trailing.as_str()), (1, "Show: Pilot", "30 min left"));
+        assert_eq!((c.items.len(), c.items[0].title.as_str(), c.items[0].trailing.as_str()), (4, "Show: Pilot", "30 min left"), "then back, forward, stop");
         jelly.action("pause", &c.items[0].args, &set).unwrap();
         let last = seen.lock().unwrap().last().unwrap().clone();
         assert!(last.starts_with("POST /Sessions/ab12/Playing/PlayPause") && last.contains("k3y"), "{last}");
@@ -707,6 +707,81 @@ mod tests {
         let set = BTreeMap::from([("address".to_string(), addr), ("key".to_string(), String::new())]);
         let host = PluginHost::load(&dir, &BTreeMap::from([(id.to_string(), vec!["127.0.0.1".to_string()])]), &BTreeMap::from([(id.to_string(), set.clone())]), watch::Sender::new(HashMap::new()));
         (host, set, dir)
+    }
+
+    #[test]
+    #[ignore = "needs the built plugins"]
+    fn shipped_jellyfin_plays_what_is_next() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        let (h, mut set, dir) = with_device("jellyfin", move |m, p, _| {
+            log.lock().unwrap().push(format!("{m} {p}"));
+            let body = match p.split('?').next().unwrap_or_default() {
+                "/Users" => r#"[{"Id":"dead","Name":"Old","Policy":{"IsDisabled":true}},{"Id":"a1","Name":"Me","Policy":{}},{"Id":"b2","Name":"Kid","Policy":{}},{"Id":"c3","Name":"Guest","Policy":{}}]"#,
+                "/UserItems/Resume" => r#"{"Items":[{"Id":"f1","Name":"Film","RunTimeTicks":72000000000,"UserData":{"PlaybackPositionTicks":36000000000}},{"Id":"../x","Name":"Odd"}]}"#,
+                "/Shows/NextUp" => r#"{"Items":[{"Id":"e2","Name":"Two","SeriesName":"Show","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":27000000000,"UserData":{"PlaybackPositionTicks":0}}]}"#,
+                "/Items/Latest" => r#"[{"Id":"n1","Name":"New","ProductionYear":2026,"RunTimeTicks":54000000000,"UserData":{}}]"#,
+                "/Sessions" => r#"[{"Id":"s1","UserId":"b2","DeviceName":"Tablet","SupportsRemoteControl":true,"PlayableMediaTypes":["Video"],"LastActivityDate":"2026-12-25T12:00:00Z"},{"Id":"s2","UserId":"a1","DeviceName":"TV","SupportsRemoteControl":true,"PlayableMediaTypes":["Video"],"LastActivityDate":"2026-12-25T11:00:00Z","PlayState":{"PositionTicks":50000000}},{"Id":"s3","UserId":"a1","DeviceName":"Speaker","SupportsRemoteControl":true,"PlayableMediaTypes":["Audio"],"LastActivityDate":"2026-12-25T13:00:00Z"}]"#,
+                _ => "",
+            };
+            (200, body.to_string())
+        });
+        set.insert("key".into(), "k".into());
+        let j = h.get("jellyfin").unwrap();
+        let c = j.widget("continue", &set).unwrap();
+        assert_eq!(c.items.len(), 1, "a strange id is left out");
+        assert_eq!((c.items[0].title.as_str(), c.items[0].sub.as_str()), ("Film", "1 h 0 min left"));
+        let r = j.action("play", &c.items[0].args, &set).unwrap();
+        assert_eq!(r.message.as_deref(), Some("Playing on TV"), "not the kid's, and not a speaker");
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "POST /Sessions/s2/Playing?playCommand=PlayNow&itemIds=f1&startPositionTicks=36000000000");
+        let n = j.widget("next", &set).unwrap();
+        assert_eq!((n.items[0].title.as_str(), n.items[0].trailing.as_str()), ("Show S1·E2: Two", "45 min"));
+        assert_eq!(j.widget("latest", &set).unwrap().items[0].sub, "2026");
+        j.action("back", &serde_json::json!({"session": "s2"}), &set).unwrap();
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "POST /Sessions/s2/Playing/Seek?seekPositionTicks=0", "never before the start");
+        let before = seen.lock().unwrap().len();
+        assert!(j.action("stop", &serde_json::json!({"session": "../x"}), &set).unwrap().message.is_some());
+        assert_eq!(seen.lock().unwrap().len(), before);
+        set.insert("user".into(), "kid".into());
+        j.widget("next", &set).unwrap();
+        assert!(seen.lock().unwrap().last().unwrap().contains("userId=b2"));
+        set.insert("user".into(), "Guest".into());
+        let r = j.action("play", &c.items[0].args, &set).unwrap();
+        assert!(r.message.unwrap().starts_with("Open Jellyfin") && !seen.lock().unwrap().last().unwrap().starts_with("POST"), "never on somebody else's");
+        set.insert("user".into(), "nobody".into());
+        assert_eq!(j.widget("next", &set).unwrap().value, "No user called nobody");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `MIRA_TEST_JELLYFIN=127.0.0.1:8096 MIRA_TEST_JELLYFIN_KEY=…`: a test
+    /// server with a player open. Plays things on it!
+    #[test]
+    #[ignore = "needs a Jellyfin server"]
+    fn a_real_jellyfin() {
+        let (h, mut set, dir) = with_device("jellyfin", |_, _, _| (200, String::new()));
+        set.insert("address".into(), std::env::var("MIRA_TEST_JELLYFIN").unwrap());
+        set.insert("key".into(), std::env::var("MIRA_TEST_JELLYFIN_KEY").unwrap());
+        let j = h.get("jellyfin").unwrap();
+        for w in ["continue", "next", "latest", "playing"] {
+            let c = j.widget(w, &set).unwrap();
+            println!("{w}: {:?} {:?}", c.value, c.items.iter().map(|i| (&i.title, &i.sub, &i.trailing)).collect::<Vec<_>>());
+        }
+        let play = |w: &str| {
+            let i = j.widget(w, &set).unwrap().items.remove(0);
+            println!("play {}: {:?}", i.title, j.action("play", &i.args, &set).unwrap().message);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let c = j.widget("playing", &set).unwrap();
+            println!("  now {:?}", c.items.iter().map(|i| (&i.title, &i.trailing)).collect::<Vec<_>>());
+            c.items
+        };
+        play("continue");
+        let rows = play("next");
+        for a in ["forward", "back", "pause", "next", "previous", "stop"] {
+            println!("{a}: {:?}", j.action(a, &rows[0].args, &set).unwrap().message);
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert_eq!(j.widget("playing", &set).unwrap().value, "nothing playing");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

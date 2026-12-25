@@ -1270,6 +1270,19 @@ fn plugin_widgets(k: &TileKind, out: &mut Vec<(String, String)>) {
     }
 }
 
+fn shows(k: &TileKind, id: &str) -> bool {
+    match k {
+        TileKind::Feed { feed } => feed == id,
+        TileKind::Stack { items } => items.iter().any(|i| shows(i, id)),
+        _ => false,
+    }
+}
+
+/// Is the list `id` on any screen? (Those that cost something only run then.)
+pub fn placed(cfg: &Config, id: &str) -> bool {
+    cfg.tiles().any(|t| shows(&t.kind, id))
+}
+
 /// An action's error that the phones were already told about.
 #[derive(Debug)]
 struct Told(String);

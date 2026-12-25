@@ -1141,7 +1141,14 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
   'dev' => switch (id) {
       'dev:docker' => Icons.inventory_2_rounded,
       'dev:services' => Icons.settings_suggest_rounded,
+      'dev:servers' => Icons.dns_rounded,
       _ => Icons.terminal_rounded,
+    },
+  'projects' => Icons.folder_open_rounded,
+  'pc' => switch (id) {
+      'pc:wifi' => Icons.wifi_rounded,
+      'pc:bluetooth' => Icons.bluetooth_rounded,
+      _ => Icons.speed_rounded,
     },
   _ => Icons.view_list_rounded,
 };

@@ -87,4 +87,31 @@ void main() {
     await tester.tap(find.text('Start'));
     expect(sent.last, 'feed:dev:docker:start:docker:db');
   });
+
+  testWidgets('a dev server somebody else started can only be stopped', (tester) async {
+    final sent = <String>[];
+    final s = _state(sent);
+    feed(List items) => s.applyMessage({
+          'Feed': {
+            'id': 'dev:servers',
+            'feed': {'title': 'Dev servers', 'status': '', 'items': items},
+          },
+        });
+    feed([
+      {'title': 'shop/web', 'sub': 'vite · 40 MB · 2 h', 'trailing': ':5173', 'accent': 'green', 'tap': 'toggle:server:30.1030', 'image': null},
+    ]);
+    await tester.pumpWidget(_host(buildTile(TileDef('t3', 0, 0, 4, 3, 'Dev servers', null, 'Feed', 'dev:servers'), s)));
+    await tester.tap(find.text('shop/web'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Dev server'), findsOneWidget);
+    expect(find.text('Restart'), findsNothing);
+    expect(sent.where((m) => m.startsWith('feed:')), isEmpty);
+    await tester.tap(find.text('Stop'));
+    expect(sent.last, 'feed:dev:servers:stop:server:30.1030');
+    feed([]);
+    await tester.pump();
+    expect(find.text('Stopped'), findsOneWidget);
+    expect(find.text('Start'), findsNothing);
+  });
 }

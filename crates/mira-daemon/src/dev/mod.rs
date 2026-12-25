@@ -8,10 +8,13 @@
 //!
 //! * `task:<id>`: a task found in a project folder
 //! * `docker:<name>`: a container
+//! * `server:<pid>.<start>`: a dev server somebody started (see servers.rs)
 //! * `service:user:<unit>` / `service:system:<unit>`: a systemd unit
 
 pub mod admin;
 pub mod docker;
+pub mod open;
+pub mod servers;
 pub mod systemd;
 pub mod tasks;
 
@@ -35,11 +38,17 @@ pub struct DevCfg {
     pub docker: Option<docker::DockerCfg>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<systemd::ServiceRef>,
+    /// Show the dev servers that run, whoever started them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub servers: bool,
+    /// Open a project from the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<open::OpenCfg>,
 }
 
 impl DevCfg {
     pub fn is_empty(&self) -> bool {
-        self.projects.is_empty() && self.docker.is_none() && self.services.is_empty()
+        self.projects.is_empty() && self.docker.is_none() && self.services.is_empty() && !self.servers && self.open.is_none()
     }
 }
 
@@ -162,6 +171,10 @@ fn phone_may(cfg: &DevCfg, target: &str) -> bool {
             .as_ref()
             .is_some_and(|d| d.only.is_empty() || d.only.iter().any(|o| o == name));
     }
+    if target.starts_with("server:") {
+        // (op and logs only know those in the list)
+        return cfg.servers;
+    }
     systemd::ServiceRef::parse(target).is_some_and(|s| cfg.services.contains(&s))
 }
 
@@ -212,6 +225,13 @@ pub async fn op(hub: &Hub, target: &str, op: &str, from_phone: bool) -> Result<(
         };
         return e.op(name, op).await;
     }
+    if target.starts_with("server:") {
+        let s = servers::find(target).ok_or_else(|| anyhow!("That server has stopped already"))?;
+        if !matches!(op, "stop" | "toggle") {
+            bail!("Mira didn't start {}, so it can only stop it", s.name);
+        }
+        return servers::stop(&s).await;
+    }
     if let Some(s) = systemd::ServiceRef::parse(target) {
         let op = match op {
             "toggle" => {
@@ -244,6 +264,10 @@ pub async fn logs(hub: &Hub, source: &str, from_phone: bool) -> Result<(String, 
             name.to_string(),
             engine()?.logs(name, tasks::LOG_LINES).await?,
         ));
+    }
+    if source.starts_with("server:") {
+        let s = servers::find(source).ok_or_else(|| anyhow!("That server has stopped"))?;
+        return Ok((s.name.clone(), s.about()));
     }
     if let Some(s) = systemd::ServiceRef::parse(source) {
         return Ok((s.unit.clone(), systemd::logs(&s, tasks::LOG_LINES).await?));
@@ -533,6 +557,12 @@ pub fn catalog(hub: &Hub) -> Vec<crate::catalog::Item> {
             4,
         ));
     }
+    if dev.servers {
+        v.push(feed(servers::FEED.into(), "Running dev servers".into(), "Dev servers".into(), 4, 3));
+    }
+    if dev.open.is_some() {
+        v.push(feed(open::FEED.into(), "Open a project".into(), "Projects".into(), 4, 4));
+    }
     if !dev.services.is_empty() {
         v.push(feed(
             "dev:services".into(),
@@ -577,6 +607,27 @@ async fn until_changed<T: PartialEq>(
     }
 }
 
+pub fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(Into::into)
+}
+
+/// Waits until a phone is here and `wanted(config)`. Meanwhile the list
+/// `id` is gone, and `off` runs.
+pub async fn while_watched(hub: &Hub, id: &str, wanted: impl Fn(&Config) -> bool, off: impl Fn()) {
+    let (mut cfg, mut here) = (hub.config.subscribe(), phones());
+    loop {
+        if *here.borrow_and_update() > 0 && wanted(&cfg.borrow_and_update()) {
+            return;
+        }
+        hub.feeds.send_if_modified(|m| m.remove(id).is_some());
+        off();
+        tokio::select! {
+            r = cfg.changed() => if r.is_err() { std::future::pending::<()>().await },
+            r = here.changed() => if r.is_err() { std::future::pending::<()>().await },
+        }
+    }
+}
+
 pub fn spawn(hub: Arc<Hub>) {
     for prefix in ["dev:", "task:"] {
         let h = hub.clone();
@@ -593,6 +644,8 @@ pub fn spawn(hub: Arc<Hub>) {
     }
     spawn_tasks(hub.clone());
     spawn_docker(hub.clone());
+    servers::spawn(hub.clone());
+    open::spawn(hub.clone());
     spawn_services(hub);
 }
 
@@ -861,6 +914,7 @@ mod tests {
                 unit: "a.service".into(),
                 system: false,
             }],
+            ..Default::default()
         };
         let f = task_feeds(&cfg);
         assert_eq!(

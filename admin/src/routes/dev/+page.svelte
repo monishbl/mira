@@ -12,6 +12,8 @@
 		docker: { cfg: { socket?: string; only?: string[] } | null; state: { on: boolean; socket: string; error: string; containers: Container[] } };
 		services: { cfg: ServiceRef[]; state: { error: string; units: Unit[] } };
 		github: { on: boolean; repos: string[] };
+		servers: boolean;
+		open: { cfg: { folder: string; command: string } | null; ideas: string[] };
 		phones: number;
 	};
 
@@ -123,6 +125,19 @@
 	}
 	const svcSource = (u: { unit: string; system?: boolean }) => `service:${u.system ? 'system' : 'user'}:${u.unit}`;
 
+	// ---- projects to open -------------------------------------------------------
+	let openFolder = $state('');
+	let openCommand = $state('');
+	let openRead = false;
+	$effect(() => {
+		if (!ov || openRead) return;
+		openRead = true;
+		openFolder = ov.open.cfg?.folder ?? '~/Projects';
+		openCommand = ov.open.cfg?.command ?? ov.open.ideas[0] ?? '';
+	});
+	const saveOpen = (on: boolean) =>
+		act(() => call('PUT', '/api/dev/open', on ? { folder: openFolder.trim(), command: openCommand.trim() } : null), on ? 'Saved. Add “Open a project” on the phone.' : undefined);
+
 	// ---- GitHub ---------------------------------------------------------------------
 	let repoText = $state('');
 	let myRepos = $state<string[]>([]);
@@ -200,6 +215,36 @@
 		<pre bind:this={logBox}>{logLines.join('\n') || 'No output yet.'}</pre>
 	</section>
 {/if}
+
+<section class="card">
+	<div class="row"><h2>Running dev servers</h2><span class="grow"></span>
+		<span class="badge" class:off={!ov?.servers}>{ov?.servers ? 'on' : 'off'}</span>
+		<button class:primary={!ov?.servers} onclick={() => act(() => call('PUT', '/api/dev/servers', { on: !ov?.servers }))}>{ov?.servers ? 'Turn off' : 'Turn on'}</button>
+	</div>
+	<p class="muted small">
+		Lists servers running from your project folders (Vite, Next, Django, <code>cargo run</code>…) with their port, whoever
+		started them. The phone can stop one; the terminal, editor or AI agent it was started from stays.
+	</p>
+</section>
+
+<section class="card">
+	<div class="row"><h2>Open a project</h2><span class="grow"></span>
+		<span class="badge" class:off={!ov?.open.cfg}>{ov?.open.cfg ? 'on' : 'off'}</span>
+		{#if ov?.open.cfg}<button onclick={() => saveOpen(false)}>Turn off</button>{/if}
+	</div>
+	<p class="muted small">
+		Your projects on the phone, last worked on first. Tapping one runs your command on this PC; <code>{'{dir}'}</code> is the
+		project's folder. The phone can only pick a project, never change the command.
+	</p>
+	<div class="row">
+		<input type="text" aria-label="Folder with your projects" bind:value={openFolder} placeholder="~/Projects" />
+		<input type="text" aria-label="Command to run" bind:value={openCommand} placeholder={'code {dir}'} />
+		<button class="primary" disabled={!openFolder.trim() || !openCommand.trim()} onclick={() => saveOpen(true)}>{ov?.open.cfg ? 'Save' : 'Turn on'}</button>
+	</div>
+	{#if ov?.open.ideas.length}
+		<div class="chips">{#each ov.open.ideas as c (c)}<button class="chip" onclick={() => (openCommand = c)}>{c}</button>{/each}</div>
+	{/if}
+</section>
 
 <section class="card">
 	<div class="row"><h2>Containers (Docker / Podman)</h2><span class="grow"></span>

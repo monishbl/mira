@@ -39,6 +39,7 @@ mod pairing;
 mod perf;
 mod plugins;
 mod presence;
+mod quick;
 mod radio;
 mod radio_native;
 mod rules;
@@ -404,6 +405,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hub.ha.clone().spawn(hub.clone());
     rules::spawn(hub.clone());
     dev::spawn(hub.clone());
+    quick::spawn(hub.clone());
     agents::spawn(hub.clone());
     steer::spawn(hub.clone());
     inbox::spawn(hub.clone());

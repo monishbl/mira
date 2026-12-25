@@ -24,6 +24,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/dev/docker", put(set_docker))
         .route("/api/dev/units", get(units))
         .route("/api/dev/services", put(set_services))
+        .route("/api/dev/servers", put(set_servers))
+        .route("/api/dev/open", put(set_open))
         .route("/api/dev/github", get(gh_repos).put(set_gh_repos))
         .route("/api/dev/targets", get(targets))
         .route("/api/rules/log", get(rules_log))
@@ -65,6 +67,8 @@ async fn overview(State(st): St) -> Json<serde_json::Value> {
         "projects": projects,
         "docker": { "cfg": dev.docker, "state": super::docker_state() },
         "services": { "cfg": dev.services, "state": super::services_state() },
+        "servers": dev.servers,
+        "open": { "cfg": dev.open, "ideas": super::open::ideas() },
         "github": { "on": gh.is_some(), "repos": gh.map(|g| g.repos.clone()).unwrap_or_default() },
         "phones": *super::phones().borrow(),
     }))
@@ -211,6 +215,30 @@ async fn units(Query(q): Query<UnitsQ>) -> Response {
         Ok(l) => Json(json!(l)).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
+}
+
+/// `{ "on": bool }`
+async fn set_servers(State(st): St, Json(v): Json<serde_json::Value>) -> Response {
+    save_dev(&st, |d| {
+        d.servers = v["on"] == true;
+        Ok(())
+    })
+}
+
+/// `{ "folder", "command" }`, or null: off.
+async fn set_open(State(st): St, Json(v): Json<Option<super::open::OpenCfg>>) -> Response {
+    if let Some(c) = &v {
+        if !expand(&c.folder).is_dir() {
+            return err(StatusCode::BAD_REQUEST, format!("{} isn't a folder", c.folder.trim()));
+        }
+        if let Err(e) = super::open::words(&c.command, "x") {
+            return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    }
+    save_dev(&st, |d| {
+        d.open = v;
+        Ok(())
+    })
 }
 
 async fn set_services(State(st): St, Json(mut list): Json<Vec<systemd::ServiceRef>>) -> Response {

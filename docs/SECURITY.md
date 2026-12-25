@@ -124,6 +124,13 @@ unlocked PC.
   type launch) come from the config, i.e. from the PC's user via the admin
   panel. A paired phone can add only catalog entries to the layout.
 
+- Quick settings and dev lists: a phone sends back a row, and mirad checks
+  it against what the list shows now. A paired phone can switch Wi-Fi and
+  Bluetooth once those lists are on a screen (it can put them there itself),
+  but can't give a Wi-Fi password. Stopping dev servers and opening projects
+  are off until switched on in the admin panel; the phone never sends a
+  command, a path or a process number that isn't in the list.
+
 ### AI work from the phone (`steer.rs`)
 
 Off until the PC's user switches it on. Then every paired phone can give a

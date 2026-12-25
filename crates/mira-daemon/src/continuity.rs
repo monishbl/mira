@@ -384,6 +384,13 @@ impl Continuity {
         i.links.values().filter(|l| hex(&l.key) == device).max_by_key(|l| (l.can_ring, l.since)).map(Link::info)
     }
 
+    /// Would a phone lose the PC with the PC's Wi-Fi? Yes too when it isn't
+    /// known how one of the `phones` connected is linked.
+    pub fn on_wifi(&self, phones: usize) -> bool {
+        let i = self.inner.lock().unwrap();
+        i.links.is_empty() || i.links.len() < phones || i.links.values().any(|l| !l.info().wired)
+    }
+
     pub fn ringing(&self) -> bool {
         self.inner.lock().unwrap().links.values().any(|l| l.info().ringing)
     }

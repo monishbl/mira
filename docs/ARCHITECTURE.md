@@ -395,6 +395,20 @@ which sessions can take what, and why not; `AiSteered` answers one request.
 AI turns and what other lists mark as needing attention. A tap is passed on
 only if the list it came from still shows that row.
 
+### Quick settings (`quick.rs`, `mira-platform/src/radios.rs`, `procs.rs`)
+
+The lists `pc:wifi`, `pc:bluetooth` and `pc:busy` (busiest apps) are only
+looked at while one of them is on a screen and a phone is connected.
+
+- **Wi-Fi**: NetworkManager's `nmcli` on Linux, the WLAN API on Windows.
+  Only networks the PC already knows can be joined. Turning Wi-Fi off or
+  changing network is refused while a phone is linked over the network and
+  the PC has no cable connection: it would cut that phone off.
+- **Bluetooth**: BlueZ over D-Bus on Linux (on/off, connect, disconnect,
+  battery). Windows lists paired devices and switches the radio; it has no
+  general way to connect one.
+- **macOS** has the busiest apps only.
+
 ### Dev tools (`crates/mira-daemon/src/dev/`)
 
 Set up on the admin panel's **Dev** page; phones get list feeds
@@ -412,6 +426,16 @@ on them; rules and buttons can target any `task:` / `docker:` /
   SIGINT/SIGTERM it kills every group before exiting; under the systemd
   user unit the cgroup is cleaned up as well. (A SIGKILLed mirad outside
   systemd leaves dev servers running.)
+- **Running dev servers** (`dev:servers`, `servers.rs`; off until switched
+  on): programs of this user that listen on a port from inside a project
+  folder below the home folder, and are a known runtime (node, python…) or
+  the project's own build. Stop ends the server, the runners that started
+  it (`pnpm dev`, `cargo run`…) and everything under them: asked first,
+  killed after 4 s. Shells, editors and AI agents above it are left alone.
+  Each is named by pid and start time, so a reused pid is never hit.
+- **Open a project** (`projects`, `open.rs`; off until switched on): the
+  projects in a folder, last worked on first. A tap runs the command from
+  the admin panel with the project's folder as one word, without a shell.
 - **Containers**: the Docker engine API over its unix socket (reqwest's
   unix-socket transport): `/var/run/docker.sock`, `$DOCKER_HOST`, rootless
   Docker or `podman.socket`. One long-lived `/events` request keeps the

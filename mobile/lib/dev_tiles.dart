@@ -203,11 +203,16 @@ class _DevSheetState extends State<DevSheet> {
                 ]),
                 const SizedBox(height: 4),
                 Text(
-                  switch (kind) { 'task' => 'Task', 'docker' => 'Container', _ => 'Service' },
+                  switch (kind) { 'task' => 'Task', 'docker' => 'Container', 'server' => 'Dev server', _ => 'Service' },
                   style: const TextStyle(color: kMuted, fontSize: 12),
                 ),
                 const SizedBox(height: 12),
-                Row(children: [
+                // Somebody else started it: it can only be stopped.
+                if (kind == 'server')
+                  item == null
+                      ? const Text('Stopped', style: TextStyle(color: kMuted, fontWeight: FontWeight.w700))
+                      : _SheetButton(icon: Icons.stop_rounded, label: 'Stop', color: kRed, onTap: () => _op('stop'))
+                else Row(children: [
                   Expanded(
                     child: _SheetButton(
                       icon: running ? Icons.stop_rounded : Icons.play_arrow_rounded,

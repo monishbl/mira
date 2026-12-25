@@ -18,6 +18,15 @@ app. Everything is in `github.com/monishbl/mira`.
   mixer, mic mute and push‑to‑talk, now playing with player switching, audio
   output switching, lock and display off, do‑not‑disturb (Tessera focus
   mode), and system stats.
+- **Quick settings:** Wi-Fi (join a known network, on/off), Bluetooth
+  (connect, disconnect, on/off) and the busiest apps, as lists on the phone.
+  Switching was only tried against stand-ins for NetworkManager and BlueZ,
+  not on a real adapter; on Windows it is untested (no such hardware there).
+- **Dev servers and projects:** see and stop what runs on which port, and
+  open a project in your editor or terminal from the phone.
+- **Jellyfin:** continue watching, next up and latest, played on the open
+  player, with back, forward, previous, next and stop (tried on 10.8 and
+  12.4).
 - **Phone Continuity (for the desktop):** the phone's notifications
   (calls and texts included, opt-in per app), its clipboard both ways and
   "the paired phone is here" for a lock screen, on mirad's `/v1/` API

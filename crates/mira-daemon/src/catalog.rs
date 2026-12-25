@@ -738,6 +738,11 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
         if hub.feeds.borrow().get("agents").is_some_and(|f| !f.items.is_empty()) {
             feeds.push(("agents", "Coding agents", "AI", 4, 2));
         }
+        if cfg!(any(target_os = "linux", windows)) {
+            feeds.push((crate::quick::WIFI, "Wi-Fi", "System", 4, 4));
+            feeds.push((crate::quick::BLUETOOTH, "Bluetooth", "System", 4, 3));
+        }
+        feeds.push((crate::quick::BUSY, "Busiest apps", "System", 4, 4));
         if i.github.is_some() {
             feeds.push(("github", "GitHub PRs & checks", "Dev", 4, 4));
         }
