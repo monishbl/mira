@@ -445,6 +445,8 @@ class DeckState extends ChangeNotifier {
       case 'AgentInTerminal':
         askInTerminal = {...askInTerminal.where((id) => askPc(id) != pc), for (final id in body as List) _askKey(pc, id)};
       case 'Notification':
+        if (!_wantsPcNotif(body as Map)) break;
+        if (pcNotifs != 'popup') break; // (the widget is the PC on screen's)
         banner = {...Map<String, dynamic>.from(body), 'app': '${body['app']} · ${e.name}'};
         bannerSeq++;
     }
@@ -659,6 +661,63 @@ class DeckState extends ChangeNotifier {
     askSound = on;
     notifyListeners();
     await _prefs?.setBool('ask_sound', on);
+  }
+
+  // ---- which of the PC's notifications show here (Settings → PC notifications) ----
+
+  /// 'popup', 'list' (only in the Notifications widget) or 'off'.
+  String pcNotifs = 'popup';
+
+  /// Music players' "now playing" notes: the music widget says it already.
+  bool pcNotifSongs = false;
+
+  /// Apps seen (newest first), and those switched off.
+  List<String> pcNotifApps = [];
+  Set<String> pcNotifMuted = {};
+
+  void setPcNotifs({String? show, bool? songs}) {
+    if (show != null) pcNotifs = show;
+    if (songs != null) pcNotifSongs = songs;
+    if (pcNotifs == 'off') notifications = [];
+    notifyListeners();
+    _prefs?.setString('pc_notifs', pcNotifs);
+    _prefs?.setBool('pc_notif_songs', pcNotifSongs);
+  }
+
+  void setPcNotifApp(String app, bool on) {
+    pcNotifMuted = {...pcNotifMuted}..remove(app);
+    if (!on) {
+      pcNotifMuted.add(app);
+      notifications = [for (final n in notifications) if (n['app'] != app) n];
+    }
+    notifyListeners();
+    _prefs?.setStringList('pc_notif_muted', [...pcNotifMuted]);
+  }
+
+  static const _players = [
+    'spotify', 'cider', 'applemusic', 'itunes', 'youtubemusic', 'ytmusic', 'tidal', 'deezer', 'amazonmusic', 'rhythmbox', 'strawberry', //
+    'clementine', 'elisa', 'amberol', 'feishin', 'lollypop', 'foobar2000', 'musicbee', 'winamp', 'vlc', 'plexamp', 'audacious',
+  ];
+
+  /// A player saying what plays now: by its name, by being the player that's
+  /// on now, or by naming the song and its artist.
+  bool _isSong(Map n) {
+    String plain(Object? s) => '${s ?? ''}'.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final app = plain(n['app']), np = nowPlaying;
+    // (Windows names it whole, Linux players add a word: "Spotify (snap)".)
+    if (_players.any((p) => app == p || (p.length > 6 && app.startsWith(p)))) return true;
+    if (np == null || np.title.isEmpty) return false;
+    final text = '${n['title']} ${n['body']}'.toLowerCase();
+    return np.artist.isNotEmpty && text.contains(np.title.toLowerCase()) && text.contains(np.artist.toLowerCase());
+  }
+
+  bool _wantsPcNotif(Map n) {
+    final app = '${n['app']}';
+    if (app.isNotEmpty && !pcNotifApps.contains(app)) {
+      pcNotifApps = [app, ...pcNotifApps.take(39)];
+      _prefs?.setStringList('pc_notif_apps', pcNotifApps);
+    }
+    return pcNotifs != 'off' && !pcNotifMuted.contains(app) && (pcNotifSongs || !_isSong(n));
   }
 
   /// Recent PC notifications (newest first) and the latest one as a banner.
@@ -1731,6 +1790,10 @@ class DeckState extends ChangeNotifier {
       tileStyles = Map<String, String>.from(jsonDecode(_prefs!.getString('tile_styles') ?? '{}') as Map);
     } catch (_) {}
     clockFace = _prefs!.getInt('clock_face') ?? 0;
+    pcNotifs = _prefs!.getString('pc_notifs') ?? 'popup';
+    pcNotifSongs = _prefs!.getBool('pc_notif_songs') ?? false;
+    pcNotifApps = _prefs!.getStringList('pc_notif_apps') ?? [];
+    pcNotifMuted = {...?_prefs!.getStringList('pc_notif_muted')};
     askMode = _prefs!.getString('ask_mode') ?? 'popup';
     askSound = _prefs!.getBool('ask_sound') ?? true;
     // The 1.11–1.12 PC offline switch is gone (the PC always has the
@@ -2592,9 +2655,12 @@ class DeckState extends ChangeNotifier {
         notifications = [for (final n in (body as List).reversed) Map<String, dynamic>.from(n)];
       case 'Notification':
         final n = Map<String, dynamic>.from(body);
+        if (!_wantsPcNotif(n)) return false;
         notifications = [n, ...notifications.take(19)];
-        banner = n;
-        bannerSeq++;
+        if (pcNotifs == 'popup') {
+          banner = n;
+          bannerSeq++;
+        }
       case 'Notes':
         notes = {for (final n in body as List) (n as Map)['id'] as String: Map<String, dynamic>.from(n)};
       case 'AiDetail':

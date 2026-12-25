@@ -1180,6 +1180,7 @@ class _SettingsState extends State<_Settings> {
     ('saver', 'Screensaver', Icons.bedtime_rounded, W.orange),
     ('widgets', 'Widgets', Icons.widgets_rounded, W.blue),
     ('connection', 'Connection', Icons.wifi_rounded, W.teal),
+    ('notifs', 'PC notifications', Icons.notifications_rounded, W.red),
     ('continuity', 'Continuity', Icons.devices_rounded, W.purple),
     ('permissions', 'Permissions', Icons.verified_user_rounded, W.indigo),
     ('about', 'About', Icons.info_outline_rounded, W.ink3),
@@ -1345,7 +1346,7 @@ class _SettingsState extends State<_Settings> {
                 icon: Icons.bedtime_rounded,
                 iconColor: W.orange,
                 title: 'Screensaver',
-                sub: 'Cover-flow while music plays, else the clock',
+                sub: 'Meeting, Discord, music or clock; swipe across',
                 value: s.dimAfter,
                 options: const {0: 'Never', 15: '15 s', 30: '30 s', 60: '1 min', 120: '2 min'},
                 onChanged: s.setDimAfter,
@@ -1608,6 +1609,44 @@ class _SettingsState extends State<_Settings> {
               if (s.lanUrls.isNotEmpty) WRow(icon: Icons.delete_sweep_rounded, iconColor: W.red, title: 'Forget saved addresses', sub: s.lanUrls.join('\n'), onTap: s.forgetPcAddresses),
             ],
           ),
+      ],
+      'notifs' => [
+          WGroup(
+            title: 'From the PC',
+            footer: 'For every PC this phone is paired with. Mira’s own messages still show.',
+            children: [
+              WChoiceRow<String>(
+                icon: Icons.notifications_rounded,
+                iconColor: W.red,
+                title: 'Notifications',
+                sub: switch (s.pcNotifs) {
+                  'off' => 'None come to this phone',
+                  'list' => 'Quietly, in the Notifications widget',
+                  _ => 'Drop in at the top, and in the Notifications widget',
+                },
+                value: s.pcNotifs,
+                options: const {'popup': 'Pop up', 'list': 'Widget only', 'off': 'Off'},
+                onChanged: (v) => s.setPcNotifs(show: v),
+              ),
+              if (s.pcNotifs != 'off')
+                WRow(
+                  key: const ValueKey('notif-songs'),
+                  icon: Icons.music_note_rounded,
+                  iconColor: W.purple,
+                  title: 'Song changes',
+                  sub: 'Music apps saying what plays now',
+                  trailing: wSwitch(s.pcNotifSongs, (v) => s.setPcNotifs(songs: v)),
+                ),
+            ],
+          ),
+          if (s.pcNotifs != 'off' && s.pcNotifApps.isNotEmpty)
+            WGroup(
+              title: 'Apps',
+              footer: 'Apps appear here once they’ve sent one.',
+              children: [
+                for (final a in s.pcNotifApps) WRow(key: ValueKey('notif-app-$a'), title: a, trailing: wSwitch(!s.pcNotifMuted.contains(a), (v) => s.setPcNotifApp(a, v))),
+              ],
+            ),
       ],
       'continuity' => [ListenableBuilder(listenable: s.phoneSync, builder: (context, _) => _continuity(s.phoneSync))],
       'permissions' => [

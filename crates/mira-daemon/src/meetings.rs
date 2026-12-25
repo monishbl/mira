@@ -203,8 +203,13 @@ async fn detect_now() -> MeetingState {
 }
 
 /// Does anything use the meeting state? Only then is it tracked: a tile, a
-/// widget (alone or in a Smart Stack), an automation, or ducking.
+/// widget (alone or in a Smart Stack), an automation, ducking, or a phone
+/// that's connected (its standby shows a meeting that's on).
 fn shown(hub: &Hub) -> bool {
+    *crate::dev::phones().borrow() > 0 || asked_for(hub)
+}
+
+fn asked_for(hub: &Hub) -> bool {
     use crate::config::{Check, Trigger};
     let cfg = hub.config.borrow();
     let in_rules = cfg.rules.iter().filter(|r| r.enabled).any(|r| {
@@ -242,12 +247,14 @@ pub fn spawn(hub: Arc<Hub>) {
     });
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
+        let mut phones = crate::dev::phones();
         let mut win_rx = mira_platform::focus::window_changes();
         let mut mic_rx = mira_platform::audio::mic_changes();
         // Windows has no window events here: a window can only be seen by
         // looking. Elsewhere this is a backstop (Linux without Hyprland
         // lists no windows at all; the mic has its events).
-        let poll = Duration::from_secs(if cfg!(windows) { 2 } else { 60 });
+        // For standby alone, now and then is enough.
+        let poll = |asked: bool| Duration::from_secs(if !cfg!(windows) { 60 } else if asked { 2 } else { 6 });
         async fn changed(rx: &mut Option<watch::Receiver<u64>>) {
             // A closed or missing source never fires.
             let ok = match rx {
@@ -265,12 +272,14 @@ pub fn spawn(hub: Arc<Hub>) {
         let (mut need_win, mut need_mic) = (true, true);
         loop {
             cfg_rx.borrow_and_update();
+            phones.borrow_and_update();
             if !shown(&hub) {
                 // Nobody shows it: forget it (buttons then look for the
                 // window themselves) and wait for the layout to change.
                 hub.meeting.send_if_modified(|cur| std::mem::take(cur) != MeetingState::default());
-                if cfg_rx.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    r = cfg_rx.changed() => if r.is_err() { return },
+                    Ok(()) = phones.changed() => {}
                 }
                 (need_win, need_mic) = (true, true);
                 continue;
@@ -293,7 +302,8 @@ pub fn spawn(hub: Arc<Hub>) {
                 _ = changed(&mut win_rx) => need_win = true,
                 _ = changed(&mut mic_rx) => need_mic = true,
                 r = cfg_rx.changed() => if r.is_err() { return },
-                _ = tokio::time::sleep(poll) => (need_win, need_mic) = (true, true),
+                Ok(()) = phones.changed() => {}
+                _ = tokio::time::sleep(poll(asked_for(&hub))) => (need_win, need_mic) = (true, true),
             }
             // A window opening comes with several events (open, title,
             // focus), and some apps retitle all the time (terminals,

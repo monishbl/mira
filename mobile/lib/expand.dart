@@ -22,11 +22,13 @@ import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, VelocityTracker;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+import 'apps_tiles.dart' show MeetingTile;
 import 'deck_state.dart';
 import 'fullscreen.dart';
 import 'glance.dart';
@@ -82,13 +84,27 @@ String? openKind(String tileKind) => switch (tileKind) {
   _ => null,
 };
 
-/// What the screensaver shows: at night only the clock; else the cover-flow
-/// while music plays, else the open view (if any), else the clock.
-String saverKind(DeckState s, {String? open}) => s.nightNow
-    ? 'clock'
-    : (s.nowPlaying?.playing ?? false)
-    ? 'music'
-    : (open ?? 'clock');
+/// What the screensaver opens with: at night only the clock; else the first
+/// of [standbyViews].
+String saverKind(DeckState s, {String? open}) => standbyViews(s, open: open).first;
+
+/// The screensaver's views, what matters most first: a meeting that's on, a
+/// Discord call you're in, what's playing, else the view that was open, and
+/// always the clock. More than one: swipe sideways between them.
+List<String> standbyViews(DeckState s, {String? open}) {
+  if (s.nightNow) return const ['clock'];
+  List<Map> items(String id) => ((s.feeds[id]?['items'] as List?) ?? const []).cast<Map>();
+  return {
+    if (s.path != LinkPath.offline || s.pressSink != null) ...[
+      if (items('meeting').isNotEmpty) 'meeting',
+      // (Not in a call: its list holds the saved channels.)
+      if (items('discord').any((i) => '${i['tap']}'.startsWith('person:'))) 'discord',
+    ],
+    if (s.nowPlaying?.playing ?? false) 'music',
+    ?open,
+    'clock',
+  }.toList();
+}
 
 /// The screensaver is in night mode right now (dimmer, red, clock only).
 final saverNight = ValueNotifier<bool>(false);
@@ -348,6 +364,17 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   late String _kind = widget.kind;
   late bool _saver = widget.saver;
   String? _before; // the view that was open before it became the screensaver
+
+  /// What the screensaver offers now, and what it offered last.
+  List<String> _views = const [];
+
+  /// What was showing has ended (the music paused…): a moment's grace, a
+  /// song change isn't an end.
+  Timer? _leave;
+
+  /// The dots show for a moment after a swipe or a change.
+  final _dots = ValueNotifier<bool>(false);
+  Timer? _dotsOff;
   Timer? _drift;
   int _shift = 0;
   static const _shifts = [
@@ -415,6 +442,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       homeFrozen.value = false;
     });
     _drift?.cancel();
+    _stopViews();
+    _dotsOff?.cancel();
+    _dots.dispose();
     _p.dispose();
     _dim.dispose();
     _musicPages.dispose();
@@ -492,7 +522,57 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     // Once a minute: burn-in care moves it a few pixels, and night mode
     // looks at the clock (or the room's light) again.
     _drift = Timer.periodic(const Duration(minutes: 1), (_) => _minute());
+    _views = standbyViews(widget.state, open: _before);
+    if (_views.length > 1) _showDots();
+    widget.state.addListener(_onActivity);
     _checkNight();
+  }
+
+  void _stopViews() {
+    _leave?.cancel();
+    _leave = null;
+    widget.state.removeListener(_onActivity);
+  }
+
+  void _showDots() {
+    _dots.value = true;
+    _dotsOff?.cancel();
+    _dotsOff = Timer(const Duration(seconds: 3), () {
+      if (mounted) _dots.value = false;
+    });
+  }
+
+  /// Something started or ended while it shows: what's new and matters more
+  /// comes up once (swiping away from it isn't fought).
+  void _onActivity() {
+    if (!mounted || !_saver || _closing) return;
+    final now = standbyViews(widget.state, open: _before);
+    if (listEquals(now, _views)) return;
+    final came = now.where((v) => !_views.contains(v)).firstOrNull;
+    _views = now;
+    if (now.contains(_kind)) {
+      _leave?.cancel();
+      _leave = null;
+    } else {
+      _leave ??= Timer(const Duration(seconds: 15), () {
+        _leave = null;
+        if (mounted && _saver && !_closing && !_views.contains(_kind)) _showView(_views.first);
+      });
+    }
+    if (came != null && came != _kind && (!now.contains(_kind) || now.indexOf(came) < now.indexOf(_kind))) _showView(came);
+  }
+
+  void _showView(String kind) {
+    setState(() => _kind = kind);
+    _showDots();
+  }
+
+  /// Sideways over the screensaver: the next view (or the one before).
+  void _swipe(int by) {
+    if (_views.length < 2) return;
+    final at = _views.indexOf(_kind);
+    Fb.tick();
+    _showView(_views[(math.max(0, at) + by) % _views.length]);
   }
 
   void _minute() {
@@ -512,6 +592,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       _nightTint = night;
       if (night) _kind = 'clock';
     });
+    _onActivity(); // the others go at night, and come back after
   }
 
   void _onSaverRequest() {
@@ -536,6 +617,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   }
 
   void _wake() {
+    _stopViews();
     saverNight.value = false;
     if (_before != null) {
       _drift?.cancel();
@@ -771,10 +853,17 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                 ignoring: !_saver,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onTapDown: (_) => _wake(),
+                  onTap: _wake,
                   onVerticalDragStart: (_) => _wake(),
-                  onHorizontalDragStart: (_) => _wake(),
-                  child: const SizedBox.expand(),
+                  onHorizontalDragStart: (_) {
+                    _slid = 0;
+                    if (_views.length < 2) _wake();
+                  },
+                  onHorizontalDragUpdate: (d) => _slid += d.delta.dx,
+                  onHorizontalDragEnd: (_) {
+                    if (_saver && !_closing && _slid.abs() > 24) _swipe(_slid < 0 ? 1 : -1);
+                  },
+                  child: _saver ? Align(alignment: Alignment.bottomCenter, child: _dotRow()) : const SizedBox.expand(),
                 ),
               ),
             ),
@@ -783,6 +872,31 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       ),
     );
   }
+
+  double _slid = 0;
+
+  Widget _dotRow() => ValueListenableBuilder<bool>(
+    valueListenable: _dots,
+    builder: (context, on, _) => AnimatedOpacity(
+      opacity: on && _views.length > 1 ? 1 : 0,
+      duration: W.medium,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final v in _views)
+              Container(
+                width: 6,
+                height: 6,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(shape: BoxShape.circle, color: v == _kind ? Colors.white70 : Colors.white24),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 
   /// [_Expanded.over]: the whole view fades as one; nothing moves.
   Widget _faded(Widget child) => widget.over
@@ -1201,6 +1315,17 @@ class MorphView extends StatelessWidget {
     'weather' => _WeatherMorph(m: this),
     'clock' => _ClockMorph(m: this),
     'music' => _MusicMorph(m: this),
+    // Standby only: the widgets as they are, in the middle.
+    'meeting' || 'discord' => ColoredBox(
+      color: Colors.black,
+      child: Center(
+        child: SizedBox(
+          width: math.min(area.width * 0.7, 640),
+          height: math.min(area.height * 0.78, 420),
+          child: kind == 'meeting' ? MeetingTile(state: state) : FeedTile(tile: TileDef('standby', 0, 0, 4, 3, '', null, 'Feed', 'discord'), state: state, embedded: true),
+        ),
+      ),
+    ),
     // Every other view opens as a card (the widget itself), not a morph.
     _ => const SizedBox.shrink(),
   };

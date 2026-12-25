@@ -214,6 +214,86 @@ void main() {
     await done(tester);
   });
 
+  // ---- smart standby ----
+
+  Map<String, dynamic> meeting(bool on) => {'Feed': {'id': 'meeting', 'feed': {'title': 'Zoom', 'status': 'In a meeting', 'items': [
+    if (on) {'title': 'Mute', 'sub': '', 'trailing': '', 'accent': '', 'tap': 'mute', 'image': null},
+  ]}}};
+  Map<String, dynamic> discord(bool on) => {'Feed': {'id': 'discord', 'feed': {'title': 'Lounge', 'status': '1 in voice', 'items': [
+    {'title': on ? 'Alex' : 'Saved', 'sub': '', 'trailing': '', 'accent': '', 'tap': on ? 'person:1:100:0' : 'join:1', 'image': null},
+  ]}}};
+  Map<String, dynamic> song(bool on) => {'NowPlaying': {'player': 'spotify', 'title': 'Low Tide', 'artist': 'Arden Vale', 'album': '', 'playing': on, 'position_ms': 0, 'length_ms': 243000, 'can_seek': true, 'art_key': null}};
+  String showing(WidgetTester tester) => tester.widgetList<MorphView>(find.descendant(
+    of: find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Expanded').last,
+    matching: find.byType(MorphView),
+  )).last.kind;
+
+  test('what standby offers, what matters most first', () {
+    final s = DeckState()..pressSink = (_) {};
+    expect(standbyViews(s), ['clock']);
+    s.applyMessage(song(true));
+    s.applyMessage(discord(false));
+    expect(standbyViews(s), ['music', 'clock'], reason: 'saved channels are not a call');
+    s.applyMessage(discord(true));
+    s.applyMessage(meeting(true));
+    expect(standbyViews(s), ['meeting', 'discord', 'music', 'clock']);
+    expect(standbyViews(s, open: 'weather'), ['meeting', 'discord', 'music', 'weather', 'clock']);
+    clockNow = () => DateTime(2026, 11, 27, 23, 30);
+    expect(standbyViews(s), ['clock'], reason: 'night');
+  });
+
+  testWidgets('swiping sideways goes through the views without waking; a tap wakes', (tester) async {
+    final s = await deck(tester);
+    s.applyMessage(song(true));
+    s.applyMessage(discord(true));
+    await tester.tapAt(const Offset(2, 2));
+    await idle(tester);
+    expect(saverOn, isTrue);
+    expect(showing(tester), 'discord');
+    for (final next in ['music', 'clock', 'discord']) {
+      await tester.dragFrom(const Offset(600, 200), const Offset(-200, 0));
+      await frames(tester, 700);
+      expect(saverOn, isTrue);
+      expect(showing(tester), next);
+    }
+    await tester.dragFrom(const Offset(300, 200), const Offset(200, 0));
+    await frames(tester, 700);
+    expect(showing(tester), 'clock');
+    expect(tester.takeException(), isNull);
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    expect(saverOn, isFalse);
+    await done(tester);
+  });
+
+  testWidgets('it follows what starts and ends; a short pause changes nothing', (tester) async {
+    final s = await deck(tester);
+    s.applyMessage(song(true));
+    await tester.tapAt(const Offset(2, 2));
+    await idle(tester);
+    expect(showing(tester), 'music');
+    s.applyMessage(meeting(true));
+    await frames(tester, 700);
+    expect(showing(tester), 'meeting');
+    s.applyMessage(meeting(false));
+    await tester.pump(const Duration(seconds: 16));
+    await frames(tester, 700);
+    expect(showing(tester), 'music');
+    s.applyMessage(song(false));
+    await tester.pump(const Duration(seconds: 5));
+    s.applyMessage(song(true));
+    await tester.pump(const Duration(seconds: 20));
+    expect(showing(tester), 'music');
+    s.applyMessage(song(false));
+    await tester.pump(const Duration(seconds: 16));
+    await frames(tester, 700);
+    expect(showing(tester), 'clock');
+    expect(saverOn, isTrue);
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    await done(tester);
+  });
+
   testWidgets('"Remove animations" keeps the decorative motion still', (tester) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
