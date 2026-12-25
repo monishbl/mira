@@ -24,9 +24,9 @@ app. Everything is in `github.com/monishbl/mira`.
   not on a real adapter; on Windows it is untested (no such hardware there).
 - **Dev servers and projects:** see and stop what runs on which port, and
   open a project in your editor or terminal from the phone.
-- **Jellyfin:** continue watching, next up and latest, played on the open
-  player, with back, forward, previous, next and stop (tried on 10.8 and
-  12.4).
+- **Jellyfin:** continue watching, next up, latest and every show by season,
+  played on the player you choose, with back, forward, previous, next, stop,
+  volume and mute; name and password or an API key (tried on 10.8 and 12.4).
 - **Phone Continuity (for the desktop):** the phone's notifications
   (calls and texts included, opt-in per app), its clipboard both ways and
   "the paired phone is here" for a lock screen, on mirad's `/v1/` API

@@ -80,7 +80,9 @@ A list widget returns rows; `value` is its status line:
 ```
 
 Only `title` is needed per row. `accent` is `red`, `orange`, `green` or
-`blue`. With `action`, tapping the row runs that action with `args`.
+`blue`. With `action`, tapping the row runs that action with `args`;
+afterwards all of the add-on's placed widgets are refreshed at once, and again
+after 1.5 s (from Mira 1.28.1; before, at their next refresh).
 
 A row with `"image": "http://…"` shows that picture (a camera) instead of
 text. The PC fetches it, only from hosts your plugin may reach, without

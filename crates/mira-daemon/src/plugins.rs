@@ -682,6 +682,15 @@ mod tests {
     /// Loads one shipped add-on against a fake device; `answer`: method,
     /// path and body to (status, body).
     fn with_device(id: &str, answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> (PluginHost, BTreeMap<String, String>, PathBuf) {
+        with_request(id, move |req| {
+            let mut it = req.split(' ');
+            let (m, p) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
+            answer(m, p, req.split_once("\r\n\r\n").map_or("", |x| x.1))
+        })
+    }
+
+    /// The same with the whole request.
+    fn with_request(id: &str, answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> (PluginHost, BTreeMap<String, String>, PathBuf) {
         use std::io::{Read, Write};
         let wasm = PathBuf::from(std::env::var("MIRA_WASM_DIR").expect("MIRA_WASM_DIR"));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -694,9 +703,7 @@ mod tests {
                     req.extend_from_slice(&buf[..n]);
                 }
                 let req = String::from_utf8_lossy(&req).into_owned();
-                let mut it = req.split(' ');
-                let (m, p) = (it.next().unwrap_or_default(), it.next().unwrap_or_default());
-                let (s, b) = answer(m, p, req.split_once("\r\n\r\n").map_or("", |x| x.1));
+                let (s, b) = answer(&req);
                 let _ = write!(c, "HTTP/1.1 {s} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
             }
         });
@@ -753,33 +760,106 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// `MIRA_TEST_JELLYFIN=127.0.0.1:8096 MIRA_TEST_JELLYFIN_KEY=…`: a test
-    /// server with a player open. Plays things on it!
+    #[test]
+    #[ignore = "needs the built plugins"]
+    fn shipped_jellyfin_signs_in_and_browses_shows() {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        let (seen, token) = (Arc::new(Mutex::new(Vec::<String>::new())), Arc::new(AtomicU32::new(1)));
+        let (log, tok) = (seen.clone(), token.clone());
+        let (h, mut set, dir) = with_request("jellyfin", move |req| {
+            let (m, p) = (req.split(' ').next().unwrap_or_default(), req.split(' ').nth(1).unwrap_or_default());
+            log.lock().unwrap().push(format!("{m} {p}"));
+            let q = |k: &str| p.contains(k);
+            let body = match p.split('?').next().unwrap_or_default() {
+                "/Users/AuthenticateByName" if req.contains(r#""Pw":"right""#) => format!(r#"{{"AccessToken":"t{}","User":{{"Id":"a1"}}}}"#, tok.load(Relaxed)),
+                "/Users/AuthenticateByName" => return (401, String::new()),
+                _ if !req.contains(&format!("Token=\"t{}\"", tok.load(Relaxed))) => return (401, String::new()),
+                "/Items" if q("startIndex=0&") => format!(r#"{{"TotalRecordCount":41,"Items":[{}]}}"#, (0..40).map(|i| format!(r#"{{"Id":"s{i}","Name":"Show {i}","ProductionYear":2020,"UserData":{{"UnplayedItemCount":{i}}}}}"#)).collect::<Vec<_>>().join(",")),
+                "/Items" => r#"{"TotalRecordCount":41,"Items":[{"Id":"s40","Name":"Show 40","UserData":{}}]}"#.into(),
+                "/Shows/s3/Seasons" => r#"{"TotalRecordCount":1,"Items":[{"Id":"n1","Name":"Season 1","UserData":{"UnplayedItemCount":2}}]}"#.into(),
+                "/Shows/s3/Episodes" => r#"{"TotalRecordCount":2,"Items":[{"Id":"e1","Name":"One","SeriesName":"Show 3","IndexNumber":1,"RunTimeTicks":27000000000,"UserData":{"Played":true,"PlaybackPositionTicks":0}},{"Id":"e2","Name":"Two","SeriesName":"Show 3","IndexNumber":2,"RunTimeTicks":27000000000,"UserData":{"PlaybackPositionTicks":6000000000}}]}"#.into(),
+                "/Sessions" => r#"[{"Id":"p1","UserId":"a1","DeviceName":"TV","SupportsRemoteControl":true,"PlayableMediaTypes":["Video"],"LastActivityDate":"2","SupportedCommands":["VolumeUp","VolumeDown","ToggleMute"],"NowPlayingItem":{"Name":"Film"},"PlayState":{"VolumeLevel":70}},{"Id":"p2","UserId":"a1","DeviceName":"PC","SupportsRemoteControl":true,"PlayableMediaTypes":["Video"],"LastActivityDate":"1","PlayState":{}}]"#.into(),
+                _ => String::new(),
+            };
+            (200, body)
+        });
+        let j = h.get("jellyfin").unwrap();
+        let last = || seen.lock().unwrap().last().unwrap().clone();
+        let titles = |w: &str, set: &BTreeMap<String, String>| j.widget(w, set).unwrap().items.into_iter().map(|r| r.title).collect::<Vec<_>>();
+        set.insert("user".into(), "me".into());
+        set.insert("password".into(), "wrong".into());
+        for _ in 0..3 {
+            assert_eq!(j.widget("shows", &set).unwrap().value, "Jellyfin refused that name or password");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "a wrong password is tried once: more would lock the account");
+        set.insert("password".into(), "right".into());
+        let c = j.widget("shows", &set).unwrap();
+        assert_eq!((c.items.len(), c.items[40].title.as_str(), c.items[3].trailing.as_str()), (41, "More ›", "3 to watch"));
+        j.action("browse", &c.items[40].args, &set).unwrap();
+        assert_eq!(titles("shows", &set), ["‹ Earlier ones", "Show 40"]);
+        j.action("browse", &c.items[3].args, &set).unwrap();
+        let s = j.widget("shows", &set).unwrap();
+        assert_eq!((s.title.as_str(), s.items[0].title.as_str(), s.items[1].title.as_str()), ("Show 3", "‹ All shows", "Season 1"));
+        // Signed out meanwhile: signs in again by itself.
+        token.store(2, Relaxed);
+        j.action("browse", &s.items[1].args, &set).unwrap();
+        let e = j.widget("shows", &set).unwrap();
+        let rows: Vec<_> = e.items.iter().map(|r| (r.title.as_str(), r.sub.as_str(), r.trailing.as_str())).collect();
+        assert_eq!(rows, [("‹ Show 3", "", ""), ("1. One", "", "watched"), ("2. Two", "35 min left", "")]);
+        assert_eq!(j.action("play", &e.items[2].args, &set).unwrap().message.as_deref(), Some("Playing on TV"));
+        // The chosen player is used, not the one used last.
+        let p = j.widget("players", &set).unwrap();
+        assert_eq!((p.items[0].title.as_str(), p.items[0].trailing.as_str(), p.items[1].title.as_str()), ("TV", "in use", "PC"));
+        j.action("choose", &p.items[1].args, &set).unwrap();
+        assert_eq!(titles("players", &set), ["PC", "TV"]);
+        assert_eq!(j.action("play", &e.items[2].args, &set).unwrap().message.as_deref(), Some("Playing on PC"));
+        assert_eq!(last(), "POST /Sessions/p2/Playing?playCommand=PlayNow&itemIds=e2&startPositionTicks=6000000000");
+        let n = j.widget("playing", &set).unwrap();
+        let up = n.items.iter().find(|r| r.title == "Volume up").unwrap();
+        assert_eq!(up.trailing, "70 %");
+        j.action("louder", &up.args, &set).unwrap();
+        assert_eq!(last(), "POST /Sessions/p1/Command/VolumeUp");
+        // Made-up ids go nowhere: back at the first list.
+        j.action("browse", &serde_json::json!({"show": "../Users"}), &set).unwrap();
+        assert_eq!(j.widget("shows", &set).unwrap().title, "Shows");
+        assert!(last().starts_with("GET /Items?"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `MIRA_TEST_JELLYFIN=127.0.0.1:8096` with `…_USER` and `…_PASSWORD`,
+    /// or `…_KEY`: a test server with a player open. Plays things on it!
     #[test]
     #[ignore = "needs a Jellyfin server"]
     fn a_real_jellyfin() {
         let (h, mut set, dir) = with_device("jellyfin", |_, _, _| (200, String::new()));
-        set.insert("address".into(), std::env::var("MIRA_TEST_JELLYFIN").unwrap());
-        set.insert("key".into(), std::env::var("MIRA_TEST_JELLYFIN_KEY").unwrap());
-        let j = h.get("jellyfin").unwrap();
-        for w in ["continue", "next", "latest", "playing"] {
-            let c = j.widget(w, &set).unwrap();
-            println!("{w}: {:?} {:?}", c.value, c.items.iter().map(|i| (&i.title, &i.sub, &i.trailing)).collect::<Vec<_>>());
+        for (k, v) in [("address", ""), ("user", "_USER"), ("password", "_PASSWORD"), ("key", "_KEY")] {
+            set.insert(k.into(), std::env::var(format!("MIRA_TEST_JELLYFIN{v}")).unwrap_or_default());
         }
-        let play = |w: &str| {
-            let i = j.widget(w, &set).unwrap().items.remove(0);
-            println!("play {}: {:?}", i.title, j.action("play", &i.args, &set).unwrap().message);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let c = j.widget("playing", &set).unwrap();
-            println!("  now {:?}", c.items.iter().map(|i| (&i.title, &i.trailing)).collect::<Vec<_>>());
+        let j = h.get("jellyfin").unwrap();
+        let look = |w: &str| {
+            let c = j.widget(w, &set).unwrap();
+            println!("{w}: {} {:?} {:?}", c.title, c.value, c.items.iter().map(|i| (&i.title, &i.sub, &i.trailing)).collect::<Vec<_>>());
             c.items
         };
-        play("continue");
-        let rows = play("next");
-        for a in ["forward", "back", "pause", "next", "previous", "stop"] {
-            println!("{a}: {:?}", j.action(a, &rows[0].args, &set).unwrap().message);
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        let tap = |r: &Row| {
+            println!("tap {}: {:?}", r.title, j.action(r.action.as_deref().unwrap(), &r.args, &set).unwrap().message);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        };
+        for w in ["continue", "next", "latest", "playing"] {
+            look(w);
         }
+        tap(&look("players")[0]);
+        tap(&look("shows")[0]);
+        tap(&look("shows")[1]);
+        tap(&look("shows")[2]);
+        let rows = look("playing");
+        assert!(rows.len() > 5);
+        // (all but the first, pause, and the last, which is Stop or Mute)
+        for r in rows[1..].iter().filter(|r| r.title != "Stop") {
+            tap(r);
+        }
+        tap(&rows[0]);
+        tap(rows.iter().find(|r| r.title == "Stop").unwrap());
         assert_eq!(j.widget("playing", &set).unwrap().value, "nothing playing");
         std::fs::remove_dir_all(&dir).unwrap();
     }

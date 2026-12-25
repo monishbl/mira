@@ -1,18 +1,21 @@
 {
   "id": "jellyfin",
   "name": "Jellyfin",
-  "version": "0.2.0",
-  "description": "What's playing on your Jellyfin server, with controls, and what to watch next: tap one to play it on the player that's open.",
+  "version": "0.3.0",
+  "description": "What's playing on your Jellyfin server, with controls, and what to watch: tap one to play it on the player you choose. Sign in with a user name and password, or an API key.",
   "local_hosts": ["{address}"],
   "settings": [
     { "key": "address", "label": "Server address, e.g. http://192.168.1.20:8096", "default": "" },
-    { "key": "key", "label": "API key (Jellyfin: Dashboard, API Keys)", "default": "", "secret": true },
-    { "key": "user", "label": "Your Jellyfin user name (empty: the first one)", "default": "" }
+    { "key": "user", "label": "Your Jellyfin user name", "default": "" },
+    { "key": "password", "label": "Password", "default": "", "secret": true },
+    { "key": "key", "label": "Or an API key instead of the password (Jellyfin: Dashboard, API Keys)", "default": "", "secret": true }
   ],
   "widgets": [
-    { "id": "playing", "name": "Jellyfin: now playing", "w": 4, "h": 2, "refresh_s": 10, "kind": "list" },
+    { "id": "playing", "name": "Jellyfin: now playing", "w": 4, "h": 4, "refresh_s": 10, "kind": "list" },
     { "id": "continue", "name": "Jellyfin: continue watching", "w": 4, "h": 4, "refresh_s": 60, "kind": "list" },
     { "id": "next", "name": "Jellyfin: next up", "w": 4, "h": 4, "refresh_s": 60, "kind": "list" },
-    { "id": "latest", "name": "Jellyfin: latest", "w": 4, "h": 4, "refresh_s": 300, "kind": "list" }
+    { "id": "latest", "name": "Jellyfin: latest", "w": 4, "h": 4, "refresh_s": 300, "kind": "list" },
+    { "id": "shows", "name": "Jellyfin: shows", "w": 4, "h": 4, "refresh_s": 10, "kind": "list" },
+    { "id": "players", "name": "Jellyfin: play on", "w": 4, "h": 2, "refresh_s": 15, "kind": "list" }
   ]
 }

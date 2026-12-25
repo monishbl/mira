@@ -79,6 +79,8 @@ pub struct Hub {
     pub focus: watch::Receiver<Option<mira_proto::FocusInfo>>,
     plugins: std::sync::RwLock<Arc<crate::plugins::PluginHost>>,
     /// Latest plugin widget cards; survives plugin reloads.
+    /// Add-ons whose widgets are looked at again at once (one was tapped).
+    plugin_nudged: (std::sync::Mutex<std::collections::HashSet<String>>, tokio::sync::Notify),
     pub plugin_cards: watch::Sender<HashMap<(String, String), crate::plugins::Card>>,
     /// Short messages for every phone (plugin results, errors).
     pub toasts: tokio::sync::broadcast::Sender<String>,
@@ -304,6 +306,7 @@ impl Hub {
                 plugin_cards.clone(),
             ))),
             plugin_cards,
+            plugin_nudged: Default::default(),
             toasts: tokio::sync::broadcast::channel(16).0,
             security,
             hooks: watch::Sender::new(HashMap::new()),
@@ -502,7 +505,7 @@ impl Hub {
             let mut busy = true;
             loop {
                 if busy {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), hub.plugin_nudged.1.notified()).await;
                 } else {
                     // No placed widget of a loaded plugin: nothing to tick
                     // for until the layout or the plugins change (a reload
@@ -512,6 +515,7 @@ impl Hub {
                 cfg_rx.borrow_and_update();
                 let cfg = hub.config.borrow().clone();
                 let host = hub.plugins();
+                let nudged = std::mem::take(&mut *hub.plugin_nudged.0.lock().unwrap());
                 let mut used: Vec<(String, String)> = Vec::new();
                 cfg.tiles().for_each(|t| plugin_widgets(&t.kind, &mut used));
                 used.sort();
@@ -523,7 +527,7 @@ impl Hub {
                     else {
                         continue;
                     };
-                    let due = last
+                    let due = nudged.contains(&key.0) || last
                         .get(&key)
                         .is_none_or(|t| t.elapsed() >= Duration::from_secs(def.refresh_s.max(5)));
                     if !due {
@@ -960,6 +964,16 @@ impl Hub {
                     let res =
                         tokio::task::spawn_blocking(move || p.action(&action, &args, &settings))
                             .await??;
+                    // Its lists show the change now, and once more when a
+                    // device had time to act on it.
+                    let (h, id) = (hub.clone(), plugin.clone());
+                    tokio::spawn(async move {
+                        for wait in [0, 1500] {
+                            tokio::time::sleep(Duration::from_millis(wait)).await;
+                            h.plugin_nudged.0.lock().unwrap().insert(id.clone());
+                            h.plugin_nudged.1.notify_one();
+                        }
+                    });
                     if !res.settings.is_empty()
                         && let Some(l) = hub.plugins().get(&plugin)
                     {
