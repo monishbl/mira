@@ -91,7 +91,7 @@ app. Everything is in `github.com/monishbl/mira`.
 
 - `mirad` runs as a release build from `~/.local/bin` as a systemd user
   service: it starts with the desktop and restarts if it crashes.
-- The daemon and the app share one version number, **1.29.1** at the
+- The daemon and the app share one version number, **1.29.2** at the
   time of writing (25 December 2026); `Cargo.toml` has the current one.
 - **Phone updates without adb:** "Update phones" in the admin panel sends the
   app over the link. The phone checks the file's hash and Android asks you to
