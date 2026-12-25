@@ -137,15 +137,17 @@ again. Build from the host with:
 cp -r ~/Projects/Personal/mira/admin/build <checkout>/admin/build   # mirad embeds it
 MIRA_REPO=<checkout> ~/VMs/mira-win11/sync-build.sh --sync-only
 ~/VMs/mira-win11/vssh 'cd C:\src\mira; powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1 -NoAdmin -Adb C:\src\platform-tools'
-scp -i ~/VMs/mira-win11/id_ed25519 -P 2222 -o UserKnownHostsFile=$HOME/VMs/mira-win11/known_hosts \
-    'mira@127.0.0.1:C:/src/mira/dist/{Mira-Setup-*,Mira-*.msi,mira-windows-*-x64.zip,SHA256SUMS-windows.txt}' dist/windows/
+for f in Mira-Setup-<ver>-x64.exe Mira-<ver>-x64.msi mira-windows-<ver>-x64.zip SHA256SUMS-windows.txt; do
+  scp -i ~/VMs/mira-win11/id_ed25519 -P 2222 -o UserKnownHostsFile=$HOME/VMs/mira-win11/known_hosts \
+    "mira@127.0.0.1:C:/src/mira/dist/$f" dist/windows/
+done
 ```
 
 Both installers: per-machine to `%ProgramFiles%\Mira` (admin, one UAC
 prompt), register the camera source in HKLM, add the firewall rules (TCP
 7701 allowed on Private, mirad blocked on Public), Start menu entries (Mira,
 Mira admin panel, Uninstall), an Apps & features entry with the Mira icon
-(`packaging\windows\mira.ico`, made from `mira-icon.svg`, the tray's mark),
+(`packaging\windows\mira.ico`, made from `assets/brand/mira-mark.svg`, the tray's mark),
 upgrade in place (stop mirad, replace, relaunch), and uninstall removes all
 of that but keeps `%APPDATA%\mira`. Never change the Inno `AppId` or the MSI
 `UpgradeCode`: upgrades find the old copy by them. Install only one of the

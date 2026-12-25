@@ -3,6 +3,9 @@
 # and ImageMagick's `magick`). Run after changing the SVGs; commit the output.
 #
 #   scripts/make-icons.sh
+#
+# mira-mark*: no background (desktops, tray, web). mira-icon*: on a plate, for
+# phones: iOS allows no transparency and Android cuts the plate to shape.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 B=assets/brand
@@ -10,9 +13,9 @@ png() { rsvg-convert -w "$2" -h "$2" "$1" -o "$3"; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 # Windows: Setup, shortcuts, uninstall entry.
-for s in 16 20 24 32 40 48 64 128 256; do png $B/mira-icon.svg $s "$T/w$s.png"; done
+for s in 16 20 24 32 40 48 64 128 256; do png $B/mira-mark.svg $s "$T/w$s.png"; done
 magick "$T"/w{16,20,24,32,40,48,64,128,256}.png packaging/windows/mira.ico
-cp $B/mira-icon.svg packaging/windows/mira-icon.svg
+cp $B/mira-mark.svg packaging/windows/mira-icon.svg
 
 # Android: legacy icon, then the adaptive layers (108 dp) and the
 # monochrome layer for themed icons.
@@ -50,16 +53,16 @@ for f in "$I"/Icon-App-*.png; do
 done
 
 # Tray (Linux, Windows, macOS): 32×32 RGBA, embedded in mirad.
-png $B/mira-icon.svg 32 "$T/t.png"
+png $B/mira-mark.svg 32 "$T/t.png"
 magick "$T/t.png" -depth 8 "RGBA:crates/mira-daemon/src/tray-32.rgba"
 
 # Admin panel favicon and the website.
-cp $B/mira-icon.svg admin/static/favicon.svg
+cp $B/mira-mark.svg admin/static/favicon.svg
 mkdir -p site
-cp $B/mira-icon.svg site/icon.svg
-cp $B/mira-icon-dark.svg site/icon-dark.svg
+cp $B/mira-mark.svg site/icon.svg
+cp $B/mira-mark-dark.svg site/icon-dark.svg
 png $B/mira-icon.svg 180 site/apple-touch-icon.png
-png $B/mira-icon.svg 512 site/icon-512.png
+png $B/mira-mark.svg 512 site/icon-512.png
 
 # For the Discord app (Developer Portal → App Icon).
 mkdir -p dist && png $B/mira-icon-square.svg 1024 dist/mira-icon-1024.png

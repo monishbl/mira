@@ -31,7 +31,7 @@ contents:
     dst: /usr/lib/udev/rules.d/60-mira-uinput.rules
   - src: packaging/linux/dev.mira.Mira.desktop
     dst: /usr/share/applications/dev.mira.Mira.desktop
-  - src: assets/brand/mira-icon.svg
+  - src: assets/brand/mira-mark.svg
     dst: /usr/share/icons/hicolor/scalable/apps/dev.mira.Mira.svg
   - src: packaging/linux/README.linux
     dst: /usr/share/doc/mira/README.linux

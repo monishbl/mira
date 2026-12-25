@@ -29,7 +29,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 F=$T/mira-linux-files
 mkdir "$F"
 cp -R packaging/linux/{51-mira-android.rules,60-mira-uinput.rules,mirad.service,dev.mira.Mira.desktop,README.linux,v4l2loopback} LICENSE "$F/"
-cp assets/brand/mira-icon.svg "$F/dev.mira.Mira.svg"
+cp assets/brand/mira-mark.svg "$F/dev.mira.Mira.svg"
 # Same input, same bytes (its checksum goes into the PKGBUILD).
 tar -C "$T" --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
     --mode='u=rwX,go=rX' -cf - mira-linux-files | gzip -9n > "$OUT/mira-linux-files.tar.gz"
