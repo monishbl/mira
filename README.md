@@ -59,8 +59,7 @@ install -Dm755 mirad-linux-x86_64 ~/.local/bin/mirad
 ~/.local/bin/mirad admin                                          # open the panel
 ```
 
-Release 1.27.1 needs glibc 2.43; builds from this tree need 2.36 (Debian 12,
-Ubuntu 24.04, Fedora 37). Two things need root once: USB phones (the rule under
+It needs glibc 2.36 or newer (Debian 12, Ubuntu 24.04, Fedora 37). Two things need root once: USB phones (the rule under
 *Phones without developer mode*) and typing.
 
 **Typing, hotkeys and the touchpad** go through `/dev/uinput`, which most
