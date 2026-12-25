@@ -1453,7 +1453,7 @@ class _SettingsState extends State<_Settings> {
           WGroup(
             title: 'PCs on this network',
             footer: 'Tap a PC to pair: this phone shows a code, you type it on the PC. Paired PCs connect by themselves.',
-            children: [FoundPcList(state: s)],
+            children: [FoundPcList(state: s, onPairing: () => Navigator.of(context).maybePop())],
           ),
           WGroup(
             title: 'Add a PC',

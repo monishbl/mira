@@ -2940,7 +2940,7 @@ Future<void> _showConnectHelp(BuildContext context, DeckState state) async {
             padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
             child: TroubleActions(state: state, onPairing: () => Navigator.pop(context)),
           ),
-          WGroup(title: 'PCs on this network', children: [FoundPcList(state: state)]),
+          WGroup(title: 'PCs on this network', children: [FoundPcList(state: state, onPairing: () => Navigator.of(context).maybePop())]),
           _ConnectActions(state: state),
         ] else if (state.updateNeeded) ...[
           Padding(padding: const EdgeInsets.fromLTRB(22, 4, 22, 10), child: _ConnectHint(state: state)),

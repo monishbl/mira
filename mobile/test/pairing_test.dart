@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mira/deck_state.dart';
 import 'package:mira/pairing.dart';
 import 'package:mira/src/rust/api/client.dart' as link;
+import 'package:mira/wsheets.dart' show showWidgetSettings;
 
 void main() {
   // No native library in tests: a stand-in fingerprint (first 8 bytes, hex).
@@ -95,5 +96,34 @@ void main() {
       await tester.pumpAndSettle();
       expect(s.pairBlocked, isTrue, reason: 'cancelled: still off');
     });
+  });
+
+  // Found on a real phone: the code came up behind Settings, so tapping the
+  // PC seemed to do nothing, and a few more taps got the phone refused.
+  testWidgets('tapping a found PC in Settings closes it, so the code shows', (tester) async {
+    tester.view.physicalSize = const Size(960, 432) * 2;
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final s = DeckState()..pressSink = (_) {};
+    s.found['system1'] = found('system1', deskFp);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (c) => TextButton(onPressed: () => showWidgetSettings(c, s, onPortrait: (_) {}), child: const Text('open'))),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Connection').first);
+    await tester.pump(const Duration(seconds: 1));
+    final row = find.textContaining('tap to pair');
+    await tester.ensureVisible(row);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Settings'), findsNothing);
+    expect(find.text('open'), findsOneWidget);
   });
 }

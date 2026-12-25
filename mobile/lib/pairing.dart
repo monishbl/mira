@@ -189,9 +189,13 @@ Future<bool> askPairOverUsb(BuildContext context, DeckState s) async {
 
 /// "PCs on this network": tap a paired one to connect, a new one to pair.
 class FoundPcList extends StatelessWidget {
-  const FoundPcList({super.key, required this.state, this.dense = false});
+  const FoundPcList({super.key, required this.state, this.dense = false, this.onPairing});
   final DeckState state;
   final bool dense;
+
+  /// Pairing starts: whatever covers the deck closes, since the code to
+  /// type shows there ([PairingPanel]).
+  final VoidCallback? onPairing;
 
   @override
   Widget build(BuildContext context) {
@@ -209,6 +213,12 @@ class FoundPcList extends StatelessWidget {
         for (final f in list) _row(context, f),
       ],
     );
+  }
+
+  Future<void> _pair(FoundPc f) {
+    final started = state.pairWith(f.url);
+    onPairing?.call();
+    return started;
   }
 
   Widget _row(BuildContext context, FoundPc f) {
@@ -241,9 +251,9 @@ class FoundPcList extends StatelessWidget {
                 ],
               ),
             );
-            if (go == true) await state.pairWith(f.url);
+            if (go == true) await _pair(f);
           case FoundStatus.unpaired:
-            await state.pairWith(f.url);
+            await _pair(f);
         }
       },
       child: Padding(

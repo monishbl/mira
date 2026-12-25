@@ -275,6 +275,20 @@ impl DiscordState {
         }
     }
 
+    /// The state while Discord isn't connected (set again on every retry).
+    /// Keeps what mute and deafen are thought to be, so their icons stay as
+    /// pressed; a connection that just ended leaves its last real ones.
+    fn without_rpc(&self, link: Link, vesktop: bool) -> Self {
+        let real = self.connected();
+        Self {
+            link,
+            vesktop,
+            guess_mute: if real { Some(self.mute) } else { self.guess_mute },
+            guess_deaf: if real { Some(self.deaf) } else { self.guess_deaf },
+            ..Default::default()
+        }
+    }
+
     /// The "Discord voice" widget's list.
     pub fn feed(&self) -> mira_proto::Feed {
         let note = |title: &str, sub: &str| mira_proto::Feed {
@@ -972,7 +986,7 @@ impl Discord {
                         }
                     }
                 };
-                self.state.send_replace(DiscordState { link, vesktop, ..Default::default() });
+                self.state.send_modify(|s| *s = s.without_rpc(link, vesktop));
                 // Retry every 5 s (Discord may start any time), sooner on a poke
                 // or new settings.
                 tokio::select! {
@@ -1079,6 +1093,23 @@ mod tests {
         assert_eq!(off.bound("mute"), None);
         assert_eq!(off.feed().items[0].title, "Connect Discord in the admin panel");
         assert_eq!(vesktop_action(DiscordAct::PttDown), "pushToTalk:down");
+    }
+
+    /// The 5 s retry used to clear these: a pressed Mute lit up, then went dark.
+    #[test]
+    fn mute_stays_as_pressed_while_not_connected() {
+        let mut s = DiscordState { link: Link::Declined, ..Default::default() };
+        s.guess(DiscordAct::Mute);
+        for _ in 0..3 {
+            s = s.without_rpc(Link::Declined, false);
+        }
+        assert_eq!((s.bound("mute"), s.bound("deaf")), (Some(true), None));
+        s.guess(DiscordAct::Mute);
+        assert_eq!(s.without_rpc(Link::Declined, false).bound("mute"), Some(false));
+        // A connection that ends: its last real state, nothing else of it.
+        let live = DiscordState { link: Link::Connected, user: "u".into(), deaf: true, guess_mute: Some(true), ..Default::default() };
+        let s = live.without_rpc(Link::NotRunning, false);
+        assert_eq!((s.bound("mute"), s.bound("deaf"), s.user.as_str()), (Some(false), Some(true), ""));
     }
 
     struct MemStore(Mutex<Option<Token>>);
