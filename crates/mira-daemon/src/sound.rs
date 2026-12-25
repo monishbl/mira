@@ -2336,7 +2336,7 @@ mod tests {
         let none = DiscordState::default();
         assert!(!duck_wanted(&d, false, &none));
         assert!(duck_wanted(&d, true, &none));
-        let member = |speaking| Member { id: "1".into(), name: "a".into(), mute: false, deaf: false, speaking };
+        let member = |speaking| Member { id: "1".into(), name: "a".into(), mute: false, deaf: false, speaking, volume: 100, hushed: false };
         let mut call = DiscordState::default();
         call.channel = Some(Channel { id: "c".into(), name: "c".into(), members: vec![member(false)] });
         assert!(!duck_wanted(&d, false, &call));

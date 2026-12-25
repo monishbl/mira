@@ -41,7 +41,7 @@ pub struct YoutubeCfg {
     pub api_key: String,
 }
 
-fn compact(n: u64) -> String {
+pub fn compact(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1000..=999_999 => format!("{:.1}k", n as f64 / 1000.0).replace(".0k", "k"),

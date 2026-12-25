@@ -186,6 +186,9 @@ pub struct Integrations {
     /// lock, displays off and suspend still count).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_sleep_idle_min: Option<u32>,
+    /// Everyday apps and services (see crate::everyday).
+    #[serde(default, skip_serializing_if = "crate::everyday::EverydayCfg::is_empty")]
+    pub everyday: crate::everyday::EverydayCfg,
 }
 
 impl Integrations {
@@ -254,6 +257,15 @@ pub struct DiscordCfg {
     /// e.g. "ctrl+shift+m" (empty: none).
     #[serde(default)]
     pub keys: DiscordKeys,
+    /// Voice channels to join from the phone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<DiscordChannel>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct DiscordChannel {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

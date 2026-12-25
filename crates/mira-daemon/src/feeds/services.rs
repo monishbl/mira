@@ -457,7 +457,10 @@ fn refresh() -> &'static tokio::sync::Notify {
 pub fn spawn(hub: Arc<Hub>) {
     tokio::spawn(async move {
         let mut cfg_rx = hub.config.subscribe();
+        let mut phones = crate::dev::phones();
         loop {
+            // Nobody to show it to (the panel asks by itself): seldom.
+            let every = if *phones.borrow_and_update() > 0 { 5 } else { 120 };
             let list = status(&hub).await;
             hub.music_services.send_if_modified(|old| {
                 let changed = *old != list;
@@ -465,7 +468,8 @@ pub fn spawn(hub: Arc<Hub>) {
                 changed
             });
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(every)) => {}
+                Ok(()) = phones.changed() => {}
                 _ = refresh().notified() => {}
                 r = cfg_rx.changed() => if r.is_err() { warn!("music services: config gone"); return },
             }

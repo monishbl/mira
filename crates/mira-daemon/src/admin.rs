@@ -115,6 +115,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
         .merge(crate::pairing::router())
         .merge(crate::sound::routes())
         .merge(crate::dev::admin::routes())
+        .merge(crate::everyday::admin::routes())
         .merge(crate::files::routes(state.hub.files.clone()))
         .merge(crate::continuity::routes(state.hub.continuity.clone()))
         .fallback(get(static_file));
@@ -162,9 +163,10 @@ pub(crate) fn protect<S: Clone + Send + Sync + 'static>(r: Router<S>, addr: Sock
                 // data in them), webhooks (they check their rule's secret
                 // when unauthenticated) and Spotify's sign-in redirect (a
                 // top-level visit from spotify.com carries no Strict cookie;
-                // its PKCE verifier protects it).
+                // its PKCE verifier protects it) and that of other
+                // accounts (the same, and its `state` must be one Mira gave).
                 // `/v1/` (the desktop's API, crate::continuity) too.
-                let open = !(path.starts_with("/api/") || path.starts_with("/v1/")) || path == "/api/spotify/callback";
+                let open = !(path.starts_with("/api/") || path.starts_with("/v1/")) || path == "/api/spotify/callback" || path == crate::everyday::admin::CALLBACK;
                 if !authed && !open {
                     return (StatusCode::UNAUTHORIZED, LOGIN_HELP).into_response();
                 }
@@ -246,7 +248,7 @@ fn guard(
 }
 
 /// Text into HTML (the Spotify callback page echoes what it was given).
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -2075,6 +2077,7 @@ async fn set_discord(State(st): St, Json(f): Json<DiscordForm>) -> Response {
             r => r.to_string(),
         },
         keys: f.keys,
+        channels: st.hub.config.borrow().integrations.discord.as_ref().map(|d| d.channels.clone()).unwrap_or_default(),
     };
     let r = save_integration(&st, |i| i.discord = Some(cfg)).await;
     st.hub.discord.connect_now();

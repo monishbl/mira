@@ -101,6 +101,10 @@ pub struct Member {
     pub mute: bool,
     pub deaf: bool,
     pub speaking: bool,
+    /// How loud they are for you: 0 to 200 %.
+    pub volume: u16,
+    /// Silenced for you only.
+    pub hushed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,7 +153,8 @@ fn member_of(v: &Value) -> Option<Member> {
         .to_string();
     let vs = &v["voice_state"];
     let flag = |a: &str, b: &str| vs[a].as_bool().unwrap_or(false) || vs[b].as_bool().unwrap_or(false);
-    Some(Member { id, name, mute: flag("mute", "self_mute"), deaf: flag("deaf", "self_deaf"), speaking: false })
+    let volume = v["volume"].as_f64().unwrap_or(100.0).round().clamp(0.0, 200.0) as u16;
+    Some(Member { id, name, mute: flag("mute", "self_mute"), deaf: flag("deaf", "self_deaf"), speaking: false, volume, hushed: v["mute"].as_bool().unwrap_or(false) })
 }
 
 impl DiscordState {
@@ -266,6 +271,25 @@ impl DiscordState {
         })
     }
 
+    /// What a tap in the voice list asks of Discord. Only people in the
+    /// channel now and saved channels: never an id a phone made up.
+    pub fn tapped(&mut self, tap: &str, saved: &[crate::config::DiscordChannel]) -> Option<Out> {
+        let mut p = tap.split(':');
+        let (what, id, v) = (p.next()?, p.next()?, p.next());
+        if what == "join" {
+            let c = saved.iter().find(|c| c.id == id)?;
+            // `force`: also out of another channel; the tap is the user's word.
+            return Some(("SELECT_VOICE_CHANNEL", json!({ "channel_id": c.id, "force": true }), None));
+        }
+        let m = self.channel.as_mut()?.members.iter_mut().find(|m| m.id == id)?;
+        match what {
+            "volume" => m.volume = v?.parse::<u16>().ok()?.min(200),
+            "hush" => m.hushed = v? == "1",
+            _ => return None,
+        }
+        Some(("SET_USER_VOICE_SETTINGS", if what == "volume" { json!({ "user_id": id, "volume": m.volume }) } else { json!({ "user_id": id, "mute": m.hushed }) }, None))
+    }
+
     /// Remembers what a mute / deafen press sent without RPC did.
     pub fn guess(&mut self, act: DiscordAct) {
         match act {
@@ -290,7 +314,7 @@ impl DiscordState {
     }
 
     /// The "Discord voice" widget's list.
-    pub fn feed(&self) -> mira_proto::Feed {
+    pub fn feed(&self, saved: &[crate::config::DiscordChannel]) -> mira_proto::Feed {
         let note = |title: &str, sub: &str| mira_proto::Feed {
             title: "Discord".into(),
             status: String::new(),
@@ -311,8 +335,11 @@ impl DiscordState {
             _ => "",
         };
         let Some(c) = &self.channel else {
-            return mira_proto::Feed { title: "Discord".into(), status: me.into(), items: Vec::new() };
+            let join = |c: &crate::config::DiscordChannel| mira_proto::FeedItem { title: c.name.clone(), sub: "tap to join".into(), accent: "blue".into(), tap: Some(format!("join:{}", c.id)), ..Default::default() };
+            return mira_proto::Feed { title: "Discord".into(), status: me.into(), items: saved.iter().map(join).collect() };
         };
+        let kept = saved.iter().any(|s| s.id == c.id);
+        let keep = mira_proto::FeedItem { title: if kept { "Forget this channel" } else { "Save this channel" }.into(), sub: if kept { "" } else { "to join it from here later" }.into(), tap: Some(if kept { "forget" } else { "save" }.into()), ..Default::default() };
         mira_proto::Feed {
             title: if c.name.is_empty() { "Voice".into() } else { c.name.clone() },
             status: if me.is_empty() { format!("{} in voice", c.members.len()) } else { me.into() },
@@ -322,6 +349,7 @@ impl DiscordState {
                 .map(|m| mira_proto::FeedItem {
                     title: m.name.clone(),
                     sub: match (m.speaking, m.deaf, m.mute) {
+                        _ if m.hushed => "Silenced for you",
                         (true, ..) => "Speaking",
                         (_, true, _) => "Deafened",
                         (_, _, true) => "Muted",
@@ -329,8 +357,12 @@ impl DiscordState {
                     }
                     .into(),
                     accent: if m.speaking { "green" } else if m.mute || m.deaf { "red" } else { "" }.into(),
+                    trailing: if m.volume == 100 { String::new() } else { format!("{} %", m.volume) },
+                    // The phone opens a volume slider for it.
+                    tap: Some(format!("person:{}:{}:{}", m.id, m.volume, u8::from(m.hushed))),
                     ..Default::default()
                 })
+                .chain([keep])
                 .collect(),
         }
     }
@@ -560,7 +592,7 @@ impl std::fmt::Display for Declined {
 }
 impl std::error::Error for Declined {}
 
-pub type CmdReq = (DiscordAct, oneshot::Sender<Result<()>>);
+pub type CmdReq = (Ask, oneshot::Sender<Result<()>>);
 
 struct Conn<W> {
     w: W,
@@ -722,7 +754,10 @@ where
         }
         tokio::select! {
             Some((act, reply)) = cmds.recv() => {
-                let out = state.borrow().command(act, &mut ptt_restore);
+                let out = match act {
+                    Ask::Act(act) => state.borrow().command(act, &mut ptt_restore),
+                    Ask::Out(out) => Some(out),
+                };
                 let Some(out) = out else {
                     let _ = reply.send(Ok(()));
                     continue;
@@ -744,6 +779,13 @@ where
             }
         }
     }
+}
+
+/// What a phone asks of a running session.
+#[derive(Debug)]
+pub enum Ask {
+    Act(DiscordAct),
+    Out(Out),
 }
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -915,14 +957,50 @@ impl Discord {
 
     /// Runs a tile action over RPC. Err when RPC isn't connected.
     pub async fn rpc(&self, act: DiscordAct) -> Result<()> {
+        self.ask(Ask::Act(act)).await
+    }
+
+    async fn ask(&self, act: Ask) -> Result<()> {
         let tx = self.tx.lock().unwrap().clone().ok_or_else(|| anyhow!("Discord isn't connected"))?;
         let (rtx, rrx) = oneshot::channel();
         tx.send((act, rtx)).await.map_err(|_| anyhow!("Discord connection closed"))?;
         tokio::time::timeout(Duration::from_secs(5), rrx).await.context("Discord didn't answer")??
     }
 
+    /// A tap in the voice list on a phone.
+    async fn tap(&self, hub: &Hub, tap: &str) -> Result<()> {
+        // The phone opens this one itself; an older app sends it here.
+        if tap.starts_with("person:") {
+            return Ok(());
+        }
+        let saved = hub.config.borrow().integrations.discord.clone().unwrap_or_default().channels;
+        if tap == "save" || tap == "forget" {
+            let now = self.state.borrow().channel.as_ref().map(|c| crate::config::DiscordChannel { id: c.id.clone(), name: if c.name.is_empty() { "Voice".into() } else { c.name.clone() } });
+            let c = now.context("You're not in a voice channel")?;
+            return hub.update_config(|cfg| {
+                let l = &mut cfg.integrations.discord.get_or_insert_default().channels;
+                l.retain(|o| o.id != c.id);
+                if tap == "save" {
+                    l.push(c);
+                }
+                true
+            });
+        }
+        let mut out = None;
+        self.state.send_modify(|s| out = s.tapped(tap, &saved));
+        self.ask(Ask::Out(out.context("They aren't in the channel any more")?)).await
+    }
+
     pub fn spawn(self: Arc<Self>, hub: Arc<Hub>) {
         self.spawn_feed(hub.clone());
+        let (me, h) = (self.clone(), hub.clone());
+        hub.on_feed_tap(
+            "discord",
+            Arc::new(move |tap: String| {
+                let (me, h) = (me.clone(), h.clone());
+                Box::pin(async move { me.tap(&h, &tap).await })
+            }),
+        );
         tokio::spawn(async move {
             let mut cfg_rx = hub.config.subscribe();
             // A failure after the prompt (e.g. a wrong secret) stays shown,
@@ -1003,11 +1081,13 @@ impl Discord {
         let me = self.clone();
         tokio::spawn(async move {
             let mut rx = me.state.subscribe();
+            let mut cfg_rx = hub.config.subscribe();
             let mut in_voice: Option<bool> = None;
             loop {
+                let saved = cfg_rx.borrow_and_update().integrations.discord.as_ref().map(|d| d.channels.clone()).unwrap_or_default();
                 let (f, now) = {
                     let s = rx.borrow_and_update();
-                    (s.feed(), s.channel.is_some())
+                    (s.feed(&saved), s.channel.is_some())
                 };
                 hub.set_feed("discord", f);
                 // Rules: "Discord voice joined / left" (not for the state at start).
@@ -1015,8 +1095,9 @@ impl Discord {
                     crate::rules::signal(if now { "discord:voice_joined" } else { "discord:voice_left" });
                 }
                 in_voice = Some(now);
-                if rx.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    r = rx.changed() => if r.is_err() { return },
+                    Ok(()) = cfg_rx.changed() => {}
                 }
             }
         });
@@ -1041,6 +1122,22 @@ mod tests {
         assert!(read_frame(&mut &big[..]).await.is_err());
     }
 
+    #[test]
+    fn taps_reach_only_who_is_there() {
+        let saved = [crate::config::DiscordChannel { id: "9".into(), name: "Lounge".into() }];
+        let mut s = DiscordState { link: Link::Connected, ..Default::default() };
+        assert_eq!(s.feed(&saved).items[0].tap.as_deref(), Some("join:9"));
+        assert_eq!(s.tapped("join:9", &saved).unwrap().1, json!({"channel_id": "9", "force": true}));
+        assert!(s.tapped("join:8", &saved).is_none());
+        s.on_message(&json!({"cmd": "GET_SELECTED_VOICE_CHANNEL", "data": {"id": "9", "name": "Lounge", "voice_states": [{"nick": "Ana", "volume": 80, "mute": false, "user": {"id": "1", "username": "ana"}, "voice_state": {}}]}}));
+        let f = s.feed(&saved);
+        assert_eq!((f.items[0].trailing.as_str(), f.items[0].tap.as_deref(), f.items[1].tap.as_deref()), ("80 %", Some("person:1:80:0"), Some("forget")));
+        assert_eq!(s.tapped("volume:1:900", &[]).unwrap().1, json!({"user_id": "1", "volume": 200}));
+        assert_eq!(s.tapped("hush:1:1", &[]).unwrap().1, json!({"user_id": "1", "mute": true}));
+        assert_eq!(s.feed(&[]).items[0].sub, "Silenced for you");
+        assert!(s.tapped("volume:2:50", &[]).is_none() && s.tapped("person:1:80:0", &[]).is_none());
+    }
+
     fn voice_state(id: &str, name: &str, mute: bool) -> Value {
         json!({"nick": name, "user": {"id": id, "username": "u"}, "voice_state": {"self_mute": mute, "deaf": false}})
     }
@@ -1054,7 +1151,7 @@ mod tests {
         assert_eq!(out.len(), 5);
         assert!(out.iter().all(|o| o.0 == "SUBSCRIBE" && o.1 == json!({"channel_id":"c1"})));
         s.on_message(&json!({"cmd":"DISPATCH","evt":"SPEAKING_START","data":{"user_id":"1"}}));
-        let f = s.feed();
+        let f = s.feed(&[]);
         assert_eq!((f.title.as_str(), f.items[0].sub.as_str(), f.items[0].accent.as_str()), ("General", "Speaking", "green"));
         assert_eq!(f.items[1].sub, "Muted");
         assert_eq!(f.status, "muted");
@@ -1091,7 +1188,7 @@ mod tests {
 
         let off = DiscordState::default();
         assert_eq!(off.bound("mute"), None);
-        assert_eq!(off.feed().items[0].title, "Connect Discord in the admin panel");
+        assert_eq!(off.feed(&[]).items[0].title, "Connect Discord in the admin panel");
         assert_eq!(vesktop_action(DiscordAct::PttDown), "pushToTalk:down");
     }
 
@@ -1222,7 +1319,7 @@ mod tests {
                 }
             }
             let (rtx, rrx) = oneshot::channel();
-            tx.send((DiscordAct::Mute, rtx)).await.unwrap();
+            tx.send((Ask::Act(DiscordAct::Mute), rtx)).await.unwrap();
             tokio::select! {
                 r = &mut sess => return r.map(|_| state.borrow().clone()),
                 r = rrx => r.unwrap()?,

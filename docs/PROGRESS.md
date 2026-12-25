@@ -27,6 +27,20 @@ app. Everything is in `github.com/monishbl/mira`.
 - **Jellyfin:** continue watching, next up, latest and every show by season,
   played on the player you choose, with back, forward, previous, next, stop,
   volume and mute; name and password or an API key (tried on 10.8 and 12.4).
+- **Everyday apps** (`crates/mira-daemon/src/everyday/`), each a list that
+  runs only while its card is on a connected phone's screens:
+  - mail (Gmail, Outlook, iCloud, any IMAP), tasks (Todoist, Google, Microsoft;
+    tick off and add), Slack (status, messages to you), what chat apps said last;
+  - news, podcasts, scores, stocks, habits, notes, new downloads, files that
+    OneDrive or Google Drive keep on the PC;
+  - Stremio, Plex, Steam, Audiobookshelf, torrents, mpv and VLC (subtitles,
+    audio track, speed), who's live on Twitch, YouTube subscriptions;
+  - music library, search and "play on" for Spotify and Cider; Kasa and Govee
+    lights and plugs; GitHub failed builds and notifications.
+  Tried for real: mpv, VLC 3.0, Audiobookshelf, qBittorrent, Transmission,
+  news, scores, stocks, files. Only against stand-ins: Kasa, Govee, Plex.
+  Only the refusal of a wrong key: Slack, Todoist, Gmail, Stremio. Not yet
+  with a real account: Microsoft, Google, Twitch, Spotify, Cider, Discord.
 - **Phone Continuity (for the desktop):** the phone's notifications
   (calls and texts included, opt-in per app), its clipboard both ways and
   "the paired phone is here" for a lock screen, on mirad's `/v1/` API

@@ -23,10 +23,12 @@ pub fn spawn(hub: Arc<Hub>) {
     let h = hub.clone();
     tokio::spawn(async move {
         let mut last_key = String::new();
+        let mut fresh = true;
+        let mut phones = crate::dev::phones();
         let mut lookup: Option<tokio::task::JoinHandle<()>> = None;
         loop {
             let np = np_rx.borrow_and_update().clone();
-            refresh_extras(&h).await;
+            refresh_extras(&h, std::mem::take(&mut fresh)).await;
             let key = song_key(np.as_ref());
             // Lite mode: no lookups (LRCLIB, file scans) on a small PC.
             if key != last_key && np.as_ref().is_some_and(|n| !n.title.is_empty()) && !crate::perf::lite() {
@@ -50,7 +52,9 @@ pub fn spawn(hub: Arc<Hub>) {
             }
             tokio::select! {
                 r = np_rx.changed() => if r.is_err() { return },
-                _ = h.extras_refresh.notified() => {}
+                _ = h.extras_refresh.notified() => fresh = true,
+                // A phone came: is this song a favourite?
+                Ok(()) = phones.changed() => {}
             }
         }
     });
@@ -77,11 +81,24 @@ pub fn spawn(hub: Arc<Hub>) {
     });
 }
 
-pub async fn refresh_extras(hub: &Hub) {
+pub async fn refresh_extras(hub: &Hub, fresh: bool) {
     let Some(media) = hub.media.as_ref() else { return };
     let (shuffle, repeat) = media.extras().await;
-    let spotify = media.now_playing().borrow().as_ref().is_some_and(|n| n.player.to_lowercase().contains("spotify"));
-    let liked = if spotify { hub.spotify.liked(hub).await } else { None };
+    let player = media.now_playing().borrow().as_ref().map(|n| n.player.clone()).unwrap_or_default();
+    // Asked once per song (the position alone brings us here every 2 s), and
+    // again after a change or a minute, in case it was changed elsewhere.
+    static LIKED: std::sync::Mutex<Option<(String, std::time::Instant, Option<bool>)>> = std::sync::Mutex::new(None);
+    let song = { let np = media.now_playing(); let k = song_key(np.borrow().as_ref()); format!("{player}\u{1f}{k}") };
+    let known = LIKED.lock().unwrap().as_ref().filter(|(k, at, _)| !fresh && *k == song && at.elapsed() < Duration::from_secs(60)).map(|(_, _, l)| *l);
+    let liked = match known {
+        Some(l) => l,
+        None if player.is_empty() || *crate::dev::phones().borrow() == 0 => None,
+        None => {
+            let l = crate::feeds::music::liked(hub, &player).await;
+            *LIKED.lock().unwrap() = Some((song, std::time::Instant::now(), l));
+            l
+        }
+    };
     hub.extras.send_if_modified(|old| {
         let new = (shuffle, repeat, liked);
         let changed = *old != new;

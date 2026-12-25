@@ -146,7 +146,73 @@ fn tasks_in(dir: &Path, root: &Path) -> Vec<(String, String, String)> {
             break;
         }
     }
+    if let Ok(text) = std::fs::read_to_string(dir.join(".vscode/tasks.json")) {
+        v.extend(vscode_tasks(&text, &dir.display().to_string()).into_iter().map(|(name, cmd)| ("vscode".into(), name, cmd)));
+    }
     v
+}
+
+/// JSON as editors write it: with comments and a comma after the last item.
+fn plain_json(text: &str) -> String {
+    let (mut out, mut it, mut quoted) = (String::with_capacity(text.len()), text.chars().peekable(), false);
+    while let Some(c) = it.next() {
+        match c {
+            '\\' if quoted => {
+                out.push(c);
+                out.extend(it.next());
+            }
+            '"' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            '/' if !quoted && it.peek() == Some(&'/') => {
+                while it.next_if(|c| *c != '\n').is_some() {}
+            }
+            '/' if !quoted && it.peek() == Some(&'*') => {
+                it.next();
+                let mut last = ' ';
+                for c in it.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            ']' | '}' if !quoted => {
+                let end = out.trim_end().len();
+                if out[..end].ends_with(',') {
+                    out.truncate(end - 1);
+                }
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The tasks of `.vscode/tasks.json` that stand on their own: (label,
+/// command). Ones that need the editor (`${file}`, an extension's own
+/// type) are left out.
+pub fn vscode_tasks(text: &str, dir: &str) -> Vec<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(&plain_json(text)).unwrap_or_default();
+    let word = |v: &serde_json::Value| v.as_str().or(v["value"].as_str()).map(|w| w.replace("${workspaceFolder}", dir).replace("${workspaceRoot}", dir));
+    let one = |t: &serde_json::Value| {
+        let kind = t["type"].as_str().unwrap_or("process");
+        if !["shell", "process"].contains(&kind) || t["options"]["cwd"].is_string() {
+            return None;
+        }
+        let mut cmd = word(&t["command"])?;
+        if kind == "process" {
+            cmd = shell_quote(&cmd);
+        }
+        for a in t["args"].as_array().into_iter().flatten() {
+            cmd = format!("{cmd} {}", shell_quote(&word(a)?));
+        }
+        let label = t["label"].as_str().or(t["taskName"].as_str())?;
+        (!cmd.contains("${") && label.len() <= 80).then(|| (label.to_string(), cmd))
+    };
+    v["tasks"].as_array().into_iter().flatten().filter_map(one).take(40).collect()
 }
 
 fn package_manager(dir: &Path, root: &Path) -> &'static str {
@@ -584,6 +650,21 @@ pub fn clean_line(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_of_vscode() {
+        let text = r#"{ // mine
+          "version": "2.0.0", /* two */
+          "tasks": [
+            {"label": "Build", "type": "shell", "command": "make", "args": ["all", {"value": "a b", "quoting": "escape"}], },
+            {"label": "Serve", "type": "process", "command": "${workspaceFolder}/run.sh", "x": "http://a//b, ]"},
+            {"label": "This file", "type": "shell", "command": "cc ${file}"},
+            {"label": "npm", "type": "npm", "script": "x"},
+          ]}"#;
+        assert_eq!(vscode_tasks(text, "/p"), [("Build".into(), "make all 'a b'".into()), ("Serve".into(), "/p/run.sh".into())]);
+        assert_eq!(vscode_tasks(text, "/my p")[1].1, "'/my p/run.sh'");
+        assert!(vscode_tasks("nonsense", "/p").is_empty());
+    }
 
     #[test]
     fn parses_makefile_and_justfile() {

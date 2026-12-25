@@ -113,7 +113,7 @@ const QUERY: &str = r#"query {
   }
 }"#;
 
-async fn token(cfg: &GithubCfg) -> Result<String> {
+pub async fn token(cfg: &GithubCfg) -> Result<String> {
     if !cfg.token.is_empty() {
         return Ok(cfg.token.clone());
     }

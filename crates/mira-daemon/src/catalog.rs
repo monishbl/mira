@@ -729,7 +729,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
         let cfg = hub.config.borrow();
         let i = &cfg.integrations;
         let mut feeds: Vec<(&str, &str, &str, u8, u8)> = Vec::new();
-        if !i.calendars.is_empty() {
+        if !i.calendars.is_empty() || !i.everyday.accounts.is_empty() {
             feeds.push(("calendar", "Calendar", "Info", 4, 4));
             feeds.push(("calendar", "Calendar (wide)", "Info", 8, 2));
         }
@@ -743,6 +743,7 @@ pub fn all(hub: &crate::hub::Hub) -> Vec<Item> {
             feeds.push((crate::quick::BLUETOOTH, "Bluetooth", "System", 4, 3));
         }
         feeds.push((crate::quick::BUSY, "Busiest apps", "System", 4, 4));
+        feeds.extend(crate::everyday::offered(i).map(|(id, name, group, h)| (id, name, group, 4, h)));
         if i.github.is_some() {
             feeds.push(("github", "GitHub PRs & checks", "Dev", 4, 4));
         }

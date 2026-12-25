@@ -49,6 +49,11 @@ pub fn set_admin_addr(a: std::net::SocketAddr) {
     let _ = ADMIN.set(a);
 }
 
+/// The admin panel's port, for sign-ins that come back to it.
+pub fn admin_port() -> u16 {
+    ADMIN.get().map_or(7700, |a| a.port())
+}
+
 /// `http://<admin>/api/spotify/<path>`. A wildcard bind (0.0.0.0, [::]) is
 /// reached on loopback, which is also the only plain-http redirect host
 /// Spotify accepts.
@@ -225,7 +230,7 @@ impl Spotify {
             .append_pair("code_challenge", &challenge)
             .append_pair(
                 "scope",
-                "user-read-playback-state user-read-currently-playing user-library-read user-library-modify",
+                "user-read-playback-state user-read-currently-playing user-library-read user-library-modify user-read-recently-played user-modify-playback-state playlist-read-private",
             );
         u.to_string()
     }
@@ -274,7 +279,7 @@ impl Spotify {
         }
     }
 
-    async fn token(&self, hub: &Hub, cfg: &MusicCfg) -> Result<String> {
+    pub async fn token(&self, hub: &Hub, cfg: &MusicCfg) -> Result<String> {
         if let Some((t, until)) = self.access.lock().unwrap().clone()
             && Instant::now() < until
         {
@@ -443,6 +448,56 @@ fn cider_req(
     } else {
         r.header("apptoken", token)
     }
+}
+
+/// A call to Cider's own API with the saved token.
+pub async fn cider_call(hub: &Hub, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<reqwest::Response> {
+    let token = hub.config.borrow().integrations.music.as_ref().and_then(|m| m.cider.clone()).context("Cider isn't connected")?;
+    // Apple's lists take it a moment.
+    let mut r = hub.http.request(method, format!("http://127.0.0.1:10767{path}")).timeout(Duration::from_secs(10));
+    if !token.is_empty() {
+        r = r.header("apptoken", token);
+    }
+    if let Some(b) = &body {
+        r = r.json(b);
+    }
+    Ok(r.send().await?.error_for_status()?)
+}
+
+/// Whether the song this player plays is a favourite (None: can't tell).
+pub async fn liked(hub: &Hub, player: &str) -> Option<bool> {
+    let cfg = hub.config.borrow().integrations.music.clone()?;
+    match Source::for_player(player)? {
+        Source::Spotify => hub.spotify.liked(hub).await,
+        Source::Cider => {
+            cfg.cider.as_ref()?;
+            let v: Value = cider_call(hub, reqwest::Method::GET, "/api/v1/playback/now-playing", None).await.ok()?.json().await.ok()?;
+            v["info"]["inFavorites"].as_bool()
+        }
+        Source::YtMusic => {
+            let tok = cfg.ytmusic?;
+            let v: Value = ytm_req(&hub.http, reqwest::Method::GET, "/like-state", &tok).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+            Some(v.get("state")?.as_str() == Some("LIKE"))
+        }
+        Source::Mpd => None,
+    }
+}
+
+pub async fn set_liked(hub: &Hub, player: &str, on: bool) -> Result<()> {
+    match Source::for_player(player) {
+        Some(Source::Cider) => {
+            cider_call(hub, reqwest::Method::POST, "/api/v1/playback/set-rating", Some(json!({ "rating": i32::from(on) }))).await?;
+        }
+        Some(Source::YtMusic) => {
+            // Its button toggles: only pressed when that changes something.
+            if liked(hub, player).await.context("YouTube Music isn't answering")? != on {
+                let tok = hub.config.borrow().integrations.music.as_ref().and_then(|m| m.ytmusic.clone()).unwrap_or_default();
+                ytm_req(&hub.http, reqwest::Method::POST, "/like", &tok).send().await?.error_for_status()?;
+            }
+        }
+        _ => hub.spotify.set_liked(hub, on).await?,
+    }
+    Ok(())
 }
 
 pub fn parse_cider(v: &Value, playing: Option<&Value>) -> Queue {

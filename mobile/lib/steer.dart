@@ -25,6 +25,13 @@ bool openRow(BuildContext context, DeckState state, String tap) {
     openAsks(context);
     return true;
   }
+  if (tap.startsWith('person:')) {
+    final p = tap.split(':');
+    if (p.length != 4) return false;
+    final row = ((state.feeds['discord']?['items'] as List?) ?? const []).cast<Map>().where((i) => i['tap'] == tap).firstOrNull;
+    showCard<void>(context, builder: (_) => _PersonCard(state: state, id: p[1], name: '${row?['title'] ?? 'Voice'}', volume: double.tryParse(p[2]) ?? 100, hushed: p[3] == '1'));
+    return true;
+  }
   if (!tap.startsWith('ai:')) return false;
   final id = tap.substring(3);
   final known = ((state.ai?['sessions'] as List?) ?? const []).any((s) => (s as Map)['id'] == id);
@@ -34,6 +41,53 @@ bool openRow(BuildContext context, DeckState state, String tap) {
     showSteerCard(context, state, id);
   }
   return true;
+}
+
+/// How loud one person in the Discord call is, for you only.
+class _PersonCard extends StatefulWidget {
+  const _PersonCard({required this.state, required this.id, required this.name, required this.volume, required this.hushed});
+  final DeckState state;
+  final String id, name;
+  final double volume;
+  final bool hushed;
+  @override
+  State<_PersonCard> createState() => _PersonCardState();
+}
+
+class _PersonCardState extends State<_PersonCard> {
+  late double _v = widget.volume.clamp(0, 200);
+  late bool _hushed = widget.hushed;
+
+  @override
+  Widget build(BuildContext context) => WSheet(
+    title: widget.name,
+    subtitle: 'Only what you hear changes',
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Slider(
+              value: _v,
+              max: 200,
+              divisions: 40,
+              label: '${_v.round()} %',
+              onChanged: (v) => setState(() => _v = v),
+              onChangeEnd: (v) => widget.state.feedTap('discord', 'volume:${widget.id}:${v.round()}'),
+            ),
+          ),
+          SizedBox(width: 56, child: Text('${_v.round()} %', textAlign: TextAlign.right, style: W.body(15, color: W.ink))),
+        ],
+      ),
+      SwitchListTile(
+        title: Text('Silence for me', style: W.body(15, color: W.ink)),
+        value: _hushed,
+        onChanged: (on) {
+          setState(() => _hushed = on);
+          widget.state.feedTap('discord', 'hush:${widget.id}:${on ? 1 : 0}');
+        },
+      ),
+    ],
+  );
 }
 
 /// A session without a detail page of its own (OpenCode).
@@ -124,6 +178,24 @@ class _SteerBarState extends State<SteerBar> {
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
               child: Text(note, style: W.body(12.5, color: _note.isNotEmpty && _bad ? W.orange : W.ink2)),
             ),
+          // One tap puts the words in the box; Send still sends them.
+          // (Not above a keyboard: there's little room there.)
+          if (send && !_busy && MediaQuery.viewInsetsOf(context).bottom == 0 && MediaQuery.sizeOf(context).height >= 340)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final (name, words) in _kAsks)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ActionChip(label: Text(name), onPressed: () => _text.text = words),
+                      ),
+                  ],
+                ),
+              ),
+            ),
           if (send || stop)
             LayoutBuilder(
               builder: (context, box) {
@@ -170,6 +242,13 @@ class _SteerBarState extends State<SteerBar> {
     },
   );
 }
+
+const _kAsks = [
+  ('What changed?', 'Summarise what you changed in this session, file by file, in a few short lines.'),
+  ('Run the tests', 'Run the tests for what you changed and tell me the result.'),
+  ('Commit', 'Commit the changes from this session with a clear message. Do not push.'),
+  ('Open pull request', 'Commit the changes from this session, push the branch and open a pull request with a short description.'),
+];
 
 class _Round extends StatelessWidget {
   const _Round({required this.label, required this.icon, required this.color, this.onTap});

@@ -775,7 +775,8 @@ async fn handle<F, Fut>(
         ClientMsg::Media(MediaCmd::Like(on)) => {
             let hub = hub.clone();
             tokio::spawn(async move {
-                if let Err(e) = hub.spotify.set_liked(&hub, on).await {
+                let player = hub.media.as_ref().and_then(|m| m.now_playing().borrow().as_ref().map(|n| n.player.clone())).unwrap_or_default();
+                if let Err(e) = crate::feeds::music::set_liked(&hub, &player, on).await {
                     let text = crate::net::hide_urls(&e.to_string());
                     warn!("like failed: {text}");
                     hub.toast(text);

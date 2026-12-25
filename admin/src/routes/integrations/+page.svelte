@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Everyday from '#lib/Everyday.svelte';
 	import { api, type MusicService, type MusicState, type PluginEntry, type Status } from '#lib/api.js';
 	import { onMount } from 'svelte';
 
@@ -694,6 +695,7 @@
 </section>
 {/if}
 <h2 class="group" id="everyday">Everyday</h2>
+<Everyday />
 <section class="card plugins">
 	<div class="row"><h2>Calendars</h2><span class="grow"></span><span class="badge" class:off={!ints.calendars?.length}>{fstat('calendar') || 'off'}</span></div>
 	<p class="muted">Paste your calendar's private link. Google Calendar: Settings → your calendar → “Secret address in iCal format”. Outlook: Settings → Calendar → Shared calendars → Publish. iCloud: share the calendar → Public calendar. The phone reminds you 5 minutes before each event.</p>

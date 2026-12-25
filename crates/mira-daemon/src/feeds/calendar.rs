@@ -133,7 +133,7 @@ struct Raw {
 
 /// The first video-call link in `text`. Only known services: a tap must not
 /// open whatever link somebody put in an invitation.
-fn call_link(text: &str) -> Option<String> {
+pub fn call_link(text: &str) -> Option<String> {
     let mut rest = text;
     while let Some(i) = rest.find("https://") {
         let url = &rest[i..];
@@ -416,6 +416,16 @@ async fn fetch_all(hub: &Hub, cals: &[CalendarCfg]) -> (Vec<Event>, Vec<String>)
             }
         }
     }
+    let accounts = crate::everyday::cfg(hub).accounts;
+    for a in &accounts {
+        match crate::everyday::events::between(hub, a, from, to).await {
+            Ok(v) => events.extend(v),
+            Err(e) => {
+                warn!("calendar {}: {}", a.provider, crate::net::explain(&e));
+                errors.push(a.name.clone());
+            }
+        }
+    }
     events.sort_by_key(|e| (e.start, !e.all_day));
     (events, errors)
 }
@@ -467,7 +477,7 @@ pub fn spawn(hub: Arc<Hub>) {
         let mut last = Utc::now();
         loop {
             let cals = hub.config.borrow().integrations.calendars.clone();
-            if cals.is_empty() {
+            if cals.is_empty() && hub.config.borrow().integrations.everyday.accounts.is_empty() {
                 hub.feeds
                     .send_if_modified(|m| m.remove("calendar").is_some());
                 let _ = cfg_rx.changed().await;

@@ -21,6 +21,7 @@ mod extras;
 mod files;
 mod forms;
 mod dev;
+mod everyday;
 mod devport;
 mod feeds;
 mod ha;
@@ -406,6 +407,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     rules::spawn(hub.clone());
     dev::spawn(hub.clone());
     quick::spawn(hub.clone());
+    everyday::spawn(hub.clone());
     agents::spawn(hub.clone());
     steer::spawn(hub.clone());
     inbox::spawn(hub.clone());
@@ -422,7 +424,12 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     {
         let hub = hub.clone();
         tokio::spawn(async move {
+            let mut playing = hub.radio.playing.subscribe();
             loop {
+                // Only while a station plays.
+                if playing.wait_for(Option::is_some).await.is_err() {
+                    return;
+                }
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if let Some(name) = hub.radio.reap() {
                     tracing::warn!(station = %name, "radio stopped: the stream didn't play");

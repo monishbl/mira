@@ -194,9 +194,15 @@ pub fn spawn(hub: Arc<crate::hub::Hub>) {
                         }
                     }
                     hub.notifs.change(|l| l.posted(call, note.clone(), actions, resident));
+                    if crate::everyday::messages::is_chat(&note.app) {
+                        crate::everyday::refresh("day:messages");
+                    }
                     let _ = hub.notify_tx.send(note);
                 }
-                Seen::Shown { call, id } => hub.notifs.change(|l| l.shown(call, id)),
+                Seen::Shown { call, id } => {
+                    hub.notifs.change(|l| l.shown(call, id));
+                    crate::everyday::refresh("day:messages");
+                }
                 Seen::Closed { id, .. } => hub.notifs.change(|l| l.closed(id)),
             }
         }

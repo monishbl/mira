@@ -1145,6 +1145,35 @@ IconData feedIcon(String id) => switch (id.split(':').first) {
       _ => Icons.terminal_rounded,
     },
   'projects' => Icons.folder_open_rounded,
+  'day' => switch (id) {
+      'day:stremio' => Icons.smart_display_rounded,
+      'day:episodes' => Icons.new_releases_rounded,
+      'day:steam' => Icons.sports_esports_rounded,
+      'day:editor' => Icons.code_rounded,
+      'day:news' => Icons.newspaper_rounded,
+      'day:podcasts' => Icons.podcasts_rounded,
+      'day:markets' => Icons.show_chart_rounded,
+      'day:sports' => Icons.sports_soccer_rounded,
+      'day:tasks' => Icons.task_alt_rounded,
+      'day:mail' => Icons.mail_rounded,
+      'day:plex' => Icons.live_tv_rounded,
+      'day:messages' => Icons.chat_bubble_rounded,
+      'day:notes' => Icons.sticky_note_2_rounded,
+      'day:files' => Icons.download_done_rounded,
+      'day:torrents' => Icons.downloading_rounded,
+      'day:habits' => Icons.checklist_rounded,
+      'day:github' => Icons.inbox_rounded,
+      'day:player' => Icons.movie_rounded,
+      'day:books' => Icons.headphones_rounded,
+      'day:slack' => Icons.tag_rounded,
+      'day:cloud' => Icons.cloud_done_rounded,
+      'day:home' => Icons.lightbulb_rounded,
+      'day:twitch' => Icons.live_tv_rounded,
+      'day:youtube' => Icons.subscriptions_rounded,
+      'day:library' => Icons.library_music_rounded,
+      'day:devices' => Icons.speaker_group_rounded,
+      _ => Icons.view_list_rounded,
+    },
   'pc' => switch (id) {
       'pc:wifi' => Icons.wifi_rounded,
       'pc:bluetooth' => Icons.bluetooth_rounded,
@@ -1165,11 +1194,38 @@ Color accentColor(String a) => switch (a) {
   _ => kMuted,
 };
 
+/// Lists that take typed words: (button, title, hint, what the tap starts with).
+const _typed = {
+  'day:library': (Icons.search_rounded, 'Search music', 'Song, artist or album', 'Search', 'find:'),
+  'day:tasks': (Icons.add_rounded, 'New task for today', 'What needs doing?', 'Add', 'add:'),
+};
+
 class FeedTile extends StatelessWidget {
   const FeedTile({super.key, required this.tile, required this.state, this.embedded = false});
   final TileDef tile;
   final DeckState state;
   final bool embedded;
+
+  Widget? _typing(BuildContext context, String id) {
+    final t = _typed[id];
+    if (t == null) return null;
+    Future<void> ask() async {
+      final text = await askText(context, t.$2, '', hint: t.$3, done: t.$4);
+      if (text != null && text.trim().isNotEmpty) state.feedTap(id, '${t.$5}${text.trim()}');
+    }
+
+    return Semantics(
+      label: t.$2,
+      button: true,
+      excludeSemantics: true,
+      onTap: ask,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: ask,
+        child: SizedBox(width: 36, height: 24, child: Icon(t.$1, size: 20, color: W.ink)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1185,7 +1241,7 @@ class FeedTile extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            WHeader(icon: feedIcon(id), title: title, trailing: f?['status'] as String?),
+            WHeader(icon: feedIcon(id), title: title, trailing: f?['status'] as String?, action: f == null || embedded ? null : _typing(context, id)),
             if (!compact) const SizedBox(height: 8),
             Expanded(
               child: f == null
