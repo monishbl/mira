@@ -154,9 +154,10 @@ double _extra(double p) =>
 
 /// Expands [kind] out of [from] (the block's rect on screen). Without
 /// [from] (a screensaver with no widget on Home) it grows from the middle.
-/// [over]: the screensaver over a sheet or another page (black behind it;
-/// Home and any view under it are left as they are, so waking shows the
-/// sheet again with what was typed in it).
+/// [over]: the screensaver over whatever is open (a sheet, another page, a
+/// screen that isn't Home): it fades in at full size and fades out again;
+/// what's under it is left as it is, so waking shows the same screen, with
+/// what was typed in it.
 /// [look] is ignored: every view, the screensaver too, uses the Widget look.
 Future<void> expand(
   BuildContext context,
@@ -327,6 +328,10 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   );
   bool _closing = false;
 
+  /// Home rests while this covers it (unless a view under this one already
+  /// has it resting: then it's that view's to wake).
+  late final bool _rests = !widget.over || !homeFrozen.value;
+
   /// Closed: the block has moved back to Home (this draws nothing more).
   bool _released = false;
 
@@ -362,6 +367,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _rests; // decided now, before this view changes anything
     // The block left Home in this same frame (its Expandable set this before
     // pushing); only blocks opened from elsewhere set it here.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -382,7 +388,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           _p.value >= 0.999 &&
           !_closing &&
           !_card &&
-          !widget.over)
+          _rests)
         homeFrozen.value = true;
     });
     if (_saver) _startSaver();
@@ -397,10 +403,13 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       saverOn = false;
       saverNight.value = false;
     }
-    final src = widget.source, over = widget.over;
+    final src = widget.source, over = widget.over, rests = _rests;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       fullOpen.value--;
-      if (over) return; // what's under it still needs Home as it is
+      if (over) {
+        if (rests) homeFrozen.value = false;
+        return; // what's under it still needs the rest of Home as it is
+      }
       if (expandedSource.value == src) expandedSource.value = null;
       homeOut.value = 0;
       homeFrozen.value = false;
@@ -452,7 +461,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
           curve: W.ease,
         );
     }
-    if (!widget.over) homeFrozen.value =
+    if (_rests) homeFrozen.value =
         false; // Home shows again as this collapses: refresh it now
     Fb.tick();
     _run(0, velocity, 0.44).whenCompleteOrCancel(() {
@@ -471,7 +480,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
   /// A finger takes over (drag or pinch), even mid-collapse.
   void _grab() {
     _closing = false;
-    if (!widget.over) homeFrozen.value = false;
+    if (_rests) homeFrozen.value = false;
     _p.stop();
   }
 
@@ -510,6 +519,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
     if (_saver ||
         _closing ||
         !mounted ||
+        // A card is a tile in the middle: the screensaver fades in over it.
+        (_card && !widget.fullCard) ||
         !(ModalRoute.of(context)?.isCurrent ?? false))
       return;
     setState(() {
@@ -572,7 +583,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
         : Offset.zero & size;
     // Measured each frame (see [_Expanded.fromNow]).
     Rect fromNow() =>
-        _slot() ??
+        (widget.over ? full : _slot()) ??
         Rect.fromCenter(
           center: full.center,
           width: size.width * 0.4,
@@ -585,15 +596,9 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
       },
       child: Material(
         type: MaterialType.transparency,
-        child: Stack(
+        child: _faded(Stack(
           children: [
-            if (widget.over)
-              Positioned.fill(
-                child: AnimatedBuilder(
-                  animation: _p,
-                  builder: (context, _) => ColoredBox(color: Colors.black.withValues(alpha: _out(_p.value).clamp(0.0, 1.0))),
-                ),
-              ),
+            if (widget.over) const Positioned.fill(child: ColoredBox(color: Colors.black)),
             // A look of its own (sky, vinyl…): it zooms open full screen (no reflow), see [_zoomView].
             if (_zoom) _zoomView(size, full, fromNow),
             // Music: one cover-flow from first frame to last (the other covers
@@ -618,7 +623,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                                 child: MusicPages(
                                   state: widget.state,
                                   controller: _musicPages,
-                                  p: p.clamp(0.0, 1.0),
+                                  p: widget.over ? 1 : p.clamp(0.0, 1.0),
                                   settled: settled,
                                   saver: _saver,
                                   onPull: (dy) {
@@ -652,7 +657,8 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                 animation: Listenable.merge([_p, widget.state]),
                 builder: (context, _) {
                   final from = fromNow();
-                  final p = _p.value;
+                  // Fading in or out, it's laid out open from the first frame.
+                  final p = widget.over ? 1.0 : _p.value;
                   final g = _grow(p);
                   // First to the centre at its own size, then out to the view.
                   final c = Offset(
@@ -673,7 +679,7 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
                     _card ? 34 : 0,
                     g,
                   )!;
-                  final settled = p > 0.995 && !_closing;
+                  final settled = _p.value > 0.995 && !_closing;
                   if (_card) {
                     return Positioned.fromRect(
                       rect: r,
@@ -773,10 +779,19 @@ class _ExpandedState extends State<_Expanded> with TickerProviderStateMixin {
               ),
             ),
           ],
-        ),
+        )),
       ),
     );
   }
+
+  /// [_Expanded.over]: the whole view fades as one; nothing moves.
+  Widget _faded(Widget child) => widget.over
+      ? AnimatedBuilder(
+          animation: _p,
+          builder: (context, child) => Opacity(opacity: _p.value.clamp(0.0, 1.0), child: child),
+          child: child,
+        )
+      : child;
 
   /// A card on its way. A widget re-fits itself at each size, and every
   /// size step it has (a line that wraps, a row that appears, a second

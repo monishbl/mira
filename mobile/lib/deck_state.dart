@@ -1546,12 +1546,37 @@ class DeckState extends ChangeNotifier {
     });
   }
 
+  /// Whether version [a] is newer than [b] (1.10.0 is newer than 1.9.2).
+  static bool newerVersion(String a, String b) {
+    List<int> parts(String v) => [for (final p in v.split(RegExp(r'[-+]')).first.split('.')) int.tryParse(p) ?? 0];
+    final x = parts(a), y = parts(b);
+    for (var i = 0; i < 3; i++) {
+      final m = i < x.length ? x[i] : 0, n = i < y.length ? y[i] : 0;
+      if (m != n) return m > n;
+    }
+    return false;
+  }
+
+  /// The offer is gone (another PC, or up to date), and so is a download of it.
+  void _dropOffer() {
+    _apk?.close().ignore();
+    _apk = null;
+    _apkNext = -1;
+    appUpdate = null;
+    updateProgress = null;
+    updateError = null;
+  }
+
   void _offer(Map<String, dynamic> u) {
     final sha = '${u['sha256']}';
-    // Already running this version: nothing to do. (Not "the install
-    // started": a cancelled or failed install must be offered again.)
-    if (u['version'] == appVersion) return;
+    // Already running this version, or a newer one (a PC that's behind;
+    // Android wouldn't go back anyway): nothing to do, and an older offer
+    // no longer stands. (Not "the install started": a cancelled or failed
+    // install must be offered again.)
+    if (!newerVersion('${u['version']}', appVersion)) return _dropOffer();
     final fresh = appUpdate?['sha256'] != sha;
+    // The PC has another file now: half of the old one is no use.
+    if (fresh) _dropOffer();
     appUpdate = u;
     unawaited(checkReopen());
     if (fresh) {
@@ -2316,6 +2341,8 @@ class DeckState extends ChangeNotifier {
         pcSleep.newSession();
         tileStates.clear();
         nowPlaying = null;
+        // The PC offers its update again (a download under way goes on).
+        if (_apk == null && updateProgress == null) _dropOffer();
         phoneMedia.onReset();
       case link.LinkEvent_PcKey(:final key):
         // Whichever paired PC we reached (e.g. the one the USB cable is in)
@@ -2324,6 +2351,7 @@ class DeckState extends ChangeNotifier {
         pcKey = key;
         if (activePc != k64) {
           _clearDeck(); // its own Layout comes after the Welcome
+          _dropOffer(); // the other PC's: this one has its own file
           activePc = k64;
           lanUrls = _pcFor(k64).urls;
           _watchTheOthers();

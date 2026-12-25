@@ -65,6 +65,10 @@ class Updater(private val activity: Activity, messenger: BinaryMessenger) {
                     (activity as? MainActivity)?.setBacklight((call.argument<Number>("level") ?: -1).toFloat())
                     result.success(null)
                 }
+                "orientation" -> {
+                    (activity as? MainActivity)?.applyOrientation(call.argument<Boolean>("portrait") ?: false)
+                    result.success(null)
+                }
                 "lightSensor" -> result.success(Light.available(activity))
                 "lux" -> Light.read(activity) { v -> result.success(v?.toDouble()) }
                 "pcSleep" -> {

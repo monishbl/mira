@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'dart:ui' as ui show DisplayFeatureType;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
@@ -97,7 +99,7 @@ class MiraApp extends StatelessWidget {
           ValueListenableBuilder<double>(
             valueListenable: askRecede,
             builder: (context, v, child) => Transform.scale(scale: 1 - 0.035 * v, child: child),
-            child: _StableInsets(child: child),
+            child: StableInsets(child: child),
           ),
         // AI agents' questions pop up over everything, the screensaver too.
         const Positioned.fill(child: AgentAskLayer()),
@@ -127,17 +129,40 @@ class MiraApp extends StatelessWidget {
 /// Android shows and hides the system bars (and the camera cutout's inset)
 /// by itself in immersive mode; every change used to shift the whole layout
 /// mid-animation. Mira is full-screen (the bars only ever float over it), so
-/// the safe padding is held at the smallest seen for this orientation — just
-/// the cutout — and never moves when the bars come and go.
-class _StableInsets extends StatefulWidget {
-  const _StableInsets({required this.child});
+/// the safe padding is held at the smallest seen for this way up — just the
+/// cutout — and never moves when the bars come and go. Landscape has two ways
+/// up, with the camera at opposite ends: sharing one between them left no
+/// margin at either end once the phone had been turned round.
+@visibleForTesting
+class StableInsets extends StatefulWidget {
+  const StableInsets({required this.child});
   final Widget child;
   @override
-  State<_StableInsets> createState() => _StableInsetsState();
+  State<StableInsets> createState() => StableInsetsState();
 }
 
-class _StableInsetsState extends State<_StableInsets> {
-  final _min = <Orientation, EdgeInsets>{};
+class StableInsetsState extends State<StableInsets> {
+  final _min = <(Orientation, AxisDirection?), EdgeInsets>{};
+
+  /// The edge the camera cutout is at (null: no cutout).
+  static AxisDirection? _cameraEdge(MediaQueryData mq) {
+    for (final f in mq.displayFeatures) {
+      if (f.type != ui.DisplayFeatureType.cutout) continue;
+      final b = f.bounds, s = mq.size;
+      final gaps = {
+        AxisDirection.left: b.left,
+        AxisDirection.up: b.top,
+        AxisDirection.right: s.width - b.right,
+        AxisDirection.down: s.height - b.bottom,
+      };
+      // Phones have it at a short end.
+      final ends = mq.orientation == Orientation.landscape
+          ? const [AxisDirection.left, AxisDirection.right]
+          : const [AxisDirection.up, AxisDirection.down];
+      return gaps[ends[0]]! <= gaps[ends[1]]! ? ends[0] : ends[1];
+    }
+    return null;
+  }
 
   EdgeInsets _least(EdgeInsets? a, EdgeInsets b) => a == null
       ? b
@@ -151,7 +176,8 @@ class _StableInsetsState extends State<_StableInsets> {
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
-    final pad = _min[mq.orientation] = _least(_min[mq.orientation], mq.padding);
+    final way = (mq.orientation, _cameraEdge(mq));
+    final pad = _min[way] = _least(_min[way], mq.padding);
     return ValueListenableBuilder<bool>(
       valueListenable: cutoutArea,
       builder: (context, full, child) => MediaQuery(
@@ -318,15 +344,18 @@ void showToast(
   );
 }
 
-void applyOrientation(bool allowPortrait) =>
-    SystemChrome.setPreferredOrientations(
-      allowPortrait
-          ? []
-          : const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ],
+/// Landscape, whichever way up the phone is held (or any way, with portrait
+/// allowed). Android's side does it: Flutter's own call obeys the phone's
+/// rotation lock, so a locked phone always opened the same way up.
+Future<void> applyOrientation(bool allowPortrait) async {
+  try {
+    await const MethodChannel('mira/native').invokeMethod<void>('orientation', {'portrait': allowPortrait});
+  } catch (_) {
+    await SystemChrome.setPreferredOrientations(
+      allowPortrait ? [] : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
     );
+  }
+}
 
 class DeckScreen extends StatefulWidget {
   /// [state] and [autoStart] exist for tests/previews that render the deck
@@ -592,41 +621,24 @@ class _DeckScreenState extends State<DeckScreen> with TickerProviderStateMixin {
     AudioOverlay.dismiss(); // going idle closes the audio panel
     final onTop = ModalRoute.of(context)?.isCurrent ?? true;
     final touches = _touches;
-    if (!onTop) {
-      // A fullscreen view is open: it becomes the screensaver in place.
-      if (fullOpen.value > 0) saverRequest.value++;
-      if (saverOn) return;
-      // A sheet, a menu or another page: dim over it. It stays open, with
-      // whatever was typed in it.
-      await state.readRoomLight();
-      if (mounted && !saverOn && touches == _touches) expand(context, state, saverKind(state), saver: true, over: true);
-      return;
-    }
+    // A fullscreen view is open: it becomes the screensaver in place.
+    if (!onTop && fullOpen.value > 0) saverRequest.value++;
+    if (saverOn) return;
     // Each edit was sent as it was made: leaving edit mode loses nothing.
-    if (state.editing) state.setEditing(false);
-    if (_menu.value > 0) _closeMenu();
-    if (pager.hasClients && page != 0) {
-      await pager.animateToPage(
-        0,
-        duration: const Duration(milliseconds: 600),
-        curve: Curves.easeInOutCubic,
-      );
-    }
+    if (onTop && state.editing) state.setEditing(false);
     // Night mode by the room's light: one reading before it picks a view.
     await state.readRoomLight();
-    // Touched while it slid back to Home: not idle any more.
-    if (mounted && !saverOn && touches == _touches) _widgetSaver();
-  }
-
-  /// Widget style: the screensaver grows out of its widget on Home (or the
-  /// middle of the screen if Home doesn't have one).
-  void _widgetSaver() {
-    if (!mounted || saverOn) return;
+    // Touched meanwhile: not idle any more.
+    if (!mounted || saverOn || touches != _touches) return;
     final kind = saverKind(state);
-    final anchor = widgetAnchors[kind];
-    // The widget itself becomes the screensaver (else it grows from the middle).
-    if (anchor != null && openSaverFrom(anchor)) return;
-    expand(context, state, kind, saver: true);
+    // On Home the widget itself becomes the screensaver.
+    if (onTop && page == 0 && _menu.value == 0) {
+      final anchor = widgetAnchors[kind];
+      if (anchor != null && openSaverFrom(anchor)) return;
+    }
+    // Anywhere else (another screen, the menu, settings, a sheet) it fades in
+    // over what's there, and a touch brings exactly that back.
+    expand(context, state, kind, saver: true, over: true);
   }
 
   // Touches anywhere, including fullscreen views above the deck.

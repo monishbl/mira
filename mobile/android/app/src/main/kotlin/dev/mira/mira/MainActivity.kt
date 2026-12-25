@@ -2,11 +2,13 @@ package dev.mira.mira
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.Surface
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -29,6 +31,15 @@ class MainActivity : FlutterActivity() {
     private var continuity: Continuity? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Before anything is drawn: no turn once it's open. The way up it was
+        // last: lying flat, the phone can't tell, and Android would pick one
+        // side every time. Then the sensor has its say.
+        applyOrientation()
+        val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
+        if (!prefs.getBoolean("portrait", false) && prefs.getBoolean("reversed", false)) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            window.decorView.postDelayed({ applyOrientation() }, 800)
+        }
         super.onCreate(savedInstanceState)
         // Leftovers from a run that ended without cleaning up (crash, kill,
         // update): the user's screen timeout back, no device admin.
@@ -36,6 +47,27 @@ class MainActivity : FlutterActivity() {
         Perms.dropOldAdmin(this)
         stayAwake()
         applyFrameRate()
+    }
+
+    /**
+     * Landscape follows the phone whichever end is up, with the phone's
+     * rotation lock on too (a desk panel has no portrait to be locked to).
+     * With portrait allowed the lock is obeyed. [portrait] null: as last set.
+     */
+    fun applyOrientation(portrait: Boolean? = null) {
+        val prefs = getSharedPreferences("mira-native", MODE_PRIVATE)
+        if (portrait != null) prefs.edit().putBoolean("portrait", portrait).apply()
+        requestedOrientation = if (portrait ?: prefs.getBoolean("portrait", false)) ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    /** Which landscape it's in, for the next start. */
+    private fun rememberWayUp() {
+        @Suppress("DEPRECATION")
+        val r = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay)?.rotation ?: return
+        // (Phones: 90 and 270 degrees. Portrait says nothing about it.)
+        if (r == Surface.ROTATION_90 || r == Surface.ROTATION_270)
+            getSharedPreferences("mira-native", MODE_PRIVATE).edit().putBoolean("reversed", r == Surface.ROTATION_270).apply()
     }
 
     /**
@@ -233,6 +265,7 @@ class MainActivity : FlutterActivity() {
     // Behind another app or screen off: Wi-Fi low-latency mode no longer
     // applies, and only streaming keeps the CPU awake (see Locks).
     override fun onPause() {
+        rememberWayUp()
         resumed = false
         inFront = false
         pausedByScreenOff = !(getSystemService(POWER_SERVICE) as PowerManager).isInteractive

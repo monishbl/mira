@@ -10,6 +10,18 @@ import 'package:mira/wsheets.dart';
 
 import 'support/sample_deck.dart';
 
+/// The screensaver's fade, 0..1 (null: it isn't fading).
+double? fade(WidgetTester tester) {
+  final o = find.descendant(of: find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Expanded'), matching: find.byType(Opacity));
+  return o.evaluate().isEmpty ? null : (o.evaluate().first.widget as Opacity).opacity;
+}
+
+/// The screensaver's view, as laid out.
+Size saverSize(WidgetTester tester) => tester.getSize(find.descendant(
+  of: find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Expanded').last,
+  matching: find.byWidgetPredicate((w) => w is MorphView),
+).last);
+
 void main() {
   setUpAll(loadTestFonts);
   setUp(() {
@@ -109,6 +121,96 @@ void main() {
     expect(saverOn, isTrue);
     await tester.tapAt(const Offset(457, 200));
     await frames(tester);
+    await done(tester);
+  });
+
+  /// Goes idle and checks it fades in at full size, never as a tile.
+  Future<void> fadesIn(WidgetTester tester) async {
+    final seen = <double>[];
+    await tester.pump(const Duration(seconds: 31));
+    for (var i = 0; i < 90; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final f = fade(tester);
+      if (f == null) continue;
+      seen.add(f);
+      expect(saverSize(tester), const Size(915, 412), reason: 'full size from the first frame');
+    }
+    expect(seen.where((f) => f > 0.05 && f < 0.95), isNotEmpty, reason: 'it fades');
+    expect(seen.last, closeTo(1, 0.01));
+    expect(saverOn, isTrue);
+  }
+
+  testWidgets('on another screen: fades in over it, and wakes to that screen', (tester) async {
+    await deck(tester);
+    final pager = tester.widget<PageView>(find.byType(PageView).first).controller!;
+    pager.jumpToPage(1);
+    await frames(tester);
+    await tester.tapAt(const Offset(2, 2));
+    for (var round = 0; round < 2; round++) {
+      await fadesIn(tester);
+      expect(pager.page, 1, reason: 'it does not go Home');
+      expect(homeOut.value, 0);
+      expect(homeFrozen.value, isTrue, reason: 'nothing redraws under it');
+      await tester.tapAt(const Offset(457, 200));
+      await frames(tester);
+      expect(saverOn, isFalse);
+      expect(pager.page, 1);
+      expect(homeFrozen.value, isFalse);
+    }
+    await done(tester);
+  });
+
+  testWidgets('over settings: fades in at full size, wakes to settings', (tester) async {
+    await deck(tester);
+    Navigator.of(tester.element(find.byType(DeckGrid).first)).push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('settings page'))));
+    await frames(tester);
+    await tester.tapAt(const Offset(400, 300));
+    await fadesIn(tester);
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    expect(find.text('settings page'), findsOneWidget);
+    await done(tester);
+  });
+
+  testWidgets('over an open card: fades in over it, and the card is there after', (tester) async {
+    final s = await deck(tester);
+    expand(tester.element(find.byType(DeckScreen)), s, 'notifs', card: const Text('the card'), content: GlobalKey());
+    await frames(tester);
+    await tester.tapAt(const Offset(457, 200));
+    await tester.pump(const Duration(seconds: 31));
+    await frames(tester);
+    expect(saverOn, isTrue);
+    expect(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Expanded'), findsNWidgets(2), reason: 'over it, not instead of it');
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    expect(saverOn, isFalse);
+    expect(find.text('the card'), findsOneWidget);
+    await done(tester);
+  });
+
+  testWidgets('with the menu open: it stays open under the fade', (tester) async {
+    await deck(tester);
+    await tester.tap(find.byWidgetPredicate((w) => w.runtimeType.toString() == '_Grabber'));
+    await frames(tester);
+    expect(find.text('Settings'), findsWidgets);
+    await fadesIn(tester);
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    expect(saverOn, isFalse);
+    expect(find.text('Settings'), findsWidgets);
+    await done(tester);
+  });
+
+  testWidgets('on Home the widget itself still grows into it', (tester) async {
+    final s = await deck(tester);
+    expect(widgetAnchors[saverKind(s)]?.currentContext, isNotNull);
+    await idle(tester);
+    expect(saverOn, isTrue);
+    expect(homeOut.value, closeTo(1, 0.01), reason: 'the seamless one, not the fade');
+    await tester.tapAt(const Offset(457, 200));
+    await frames(tester);
+    expect(saverOn, isFalse);
+    expect(homeOut.value, 0);
     await done(tester);
   });
 
