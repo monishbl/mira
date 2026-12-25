@@ -17,6 +17,7 @@ import 'package:flutter/services.dart';
 import 'deck_state.dart';
 import 'feedback.dart';
 import 'theme.dart';
+import 'voice.dart';
 
 /// The design's palette for the card (a touch warmer than the widgets').
 abstract final class A {
@@ -121,6 +122,8 @@ String askWho(Map a) => [
   agentName(a),
   if ('${a['profile'] ?? ''}'.isNotEmpty) a['profile'],
   if ('${a['project'] ?? ''}'.isNotEmpty) a['project'],
+  // Another PC than the one on screen.
+  if ('${a['pc'] ?? ''}'.isNotEmpty) 'on ${a['pc']}',
 ].join(' · ');
 
 String _mmss(int s) => '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
@@ -245,40 +248,6 @@ class _GlyphPainter extends CustomPainter {
   bool shouldRepaint(_GlyphPainter old) => old.agent != agent;
 }
 
-/// Dictation with Android's on-device speech recognizer (Speech.kt).
-/// Hidden where the phone has none: a network recognizer would send the
-/// audio online, and the phone never goes online.
-class Dictation {
-  static const _ch = MethodChannel('mira/speech');
-  static Future<bool>? _available;
-  static void Function(String text, bool done)? _onWords;
-  static VoidCallback? _onEnd;
-
-  static Future<bool> get available => _available ??= _ch
-      .invokeMethod<bool>('available')
-      .then((v) => v ?? false)
-      .catchError((_) => false);
-
-  static Future<void> start({required void Function(String text, bool done) onWords, required VoidCallback onEnd}) async {
-    _onWords = onWords;
-    _onEnd = onEnd;
-    _ch.setMethodCallHandler((call) async {
-      switch (call.method) {
-        case 'words':
-          final m = Map<String, dynamic>.from(call.arguments as Map);
-          _onWords?.call('${m['text']}', m['final'] == true);
-        case 'end':
-          _onEnd?.call();
-          _onWords = null;
-          _onEnd = null;
-      }
-    });
-    await _ch.invokeMethod('start').catchError((_) => onEnd());
-  }
-
-  static void stop() => _ch.invokeMethod('stop').catchError((_) => null);
-}
-
 /// A text entry the card shows: what it's for, its field, what Send does.
 class _Entry {
   _Entry({required this.purpose, required this.prompt, required this.hint, required this.onSend, this.lines = 1, this.sendLabel = 'Send'});
@@ -345,7 +314,7 @@ class _AgentAskCardState extends State<AgentAskCard> {
   // Every entry a field was shown for: disposed with the card, since an
   // outgoing step can still hold its field after the entry is dropped.
   final _shown = <_Entry>{};
-  bool _mic = false, _listening = false;
+  bool get _mic => Dictation.ready(widget.state);
 
   // Permission.
   _Entry? _deny;
@@ -387,8 +356,8 @@ class _AgentAskCardState extends State<AgentAskCard> {
     if (kind == 'question') _takeSteps();
     _wasTerm = _inTerminal;
     widget.state.addListener(_stateChanged);
-    Dictation.available.then((v) {
-      if (mounted && v) setState(() => _mic = true);
+    Dictation.available.then((_) {
+      if (mounted) setState(() {});
     });
   }
 
@@ -397,7 +366,6 @@ class _AgentAskCardState extends State<AgentAskCard> {
     widget.state.removeListener(_stateChanged);
     _tick?.cancel();
     _advance?.cancel();
-    if (_listening) Dictation.stop();
     widget.typing?.value = false;
     for (final e in {..._shown, ..._other, _deny, _feedback}.nonNulls) {
       e.controller.dispose();
@@ -581,28 +549,12 @@ class _AgentAskCardState extends State<AgentAskCard> {
     );
   }
 
-  Widget _micButton(_Entry e) => _Round(
+  Widget _micButton(_Entry e) => MicButton(
     key: const ValueKey('ask-mic'),
+    state: widget.state,
+    controller: e.controller,
     size: 44,
-    color: _listening ? Colors.white : A.raised,
-    onTap: () {
-      Fb.tick();
-      if (_listening) return Dictation.stop();
-      final before = e.controller.text.trim();
-      setState(() => _listening = true);
-      Dictation.start(
-        // Words stream in live after what was typed.
-        onWords: (t, _) {
-          if (!mounted) return;
-          e.controller.text = [if (before.isNotEmpty) before, t].join(' ');
-          setState(() {});
-        },
-        onEnd: () {
-          if (mounted) setState(() => _listening = false);
-        },
-      );
-    },
-    child: Icon(Icons.mic_none_rounded, size: 19, color: _listening ? Colors.black : W.ink),
+    onChanged: () => setState(() {}),
   );
 
   /// Scene 6: question + field + Send in one row, docked above the keyboard.
@@ -1624,11 +1576,10 @@ class _BtnState extends State<_Btn> {
 }
 
 class _Round extends StatelessWidget {
-  const _Round({super.key, required this.child, required this.onTap, this.size = 30, this.color = A.raised});
+  const _Round({super.key, required this.child, required this.onTap, this.size = 30});
   final Widget child;
   final VoidCallback onTap;
   final double size;
-  final Color color;
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -1639,7 +1590,7 @@ class _Round extends StatelessWidget {
       width: size,
       height: size,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      decoration: BoxDecoration(color: A.raised, shape: BoxShape.circle),
       child: child,
     ),
   );

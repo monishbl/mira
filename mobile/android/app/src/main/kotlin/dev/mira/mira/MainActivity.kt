@@ -202,6 +202,7 @@ class MainActivity : FlutterActivity() {
         netWatch = NetWatch(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // USB tethering / Wi-Fi / Ethernet for the link
         files = Files(this, flutterEngine.dartExecutor.binaryMessenger) // send to / receive from the PC
         Timers(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // alarms for the phone's timers
+        FindPhone.attach(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // rings when the PC looks for the phone
         pcMedia?.release()
         pcMedia = PcMedia(applicationContext, flutterEngine.dartExecutor.binaryMessenger) // the PC's music on the lock screen
         continuity?.release()

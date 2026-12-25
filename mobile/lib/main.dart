@@ -45,6 +45,7 @@ import 'wweather.dart' show fxClock, fxUsers, fxAwake;
 import 'wtiles.dart'
     show looksOf, AudioOverlay, Wallpaper, WMusic, statStyles, defaultStatStyle;
 import 'feedback.dart';
+import 'find_phone.dart';
 import 'files_sheet.dart' show showFilesSheet;
 import 'morph.dart';
 import 'pc_dark.dart';
@@ -105,6 +106,8 @@ class MiraApp extends StatelessWidget {
         const Positioned.fill(child: SetupLayer()),
         // Sleep with the PC: black over all of it, asks included.
         const Positioned.fill(child: PcDarkLayer()),
+        // Find my phone: over even that.
+        const Positioned.fill(child: FindPhoneLayer()),
         ValueListenableBuilder<bool>(
           valueListenable: layoutBorders,
           builder: (context, on, _) => on

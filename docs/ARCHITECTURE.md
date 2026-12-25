@@ -524,6 +524,37 @@ notification buttons, clipboard, trust, settings):
   `Peer::Device` session heard within 15 s. Threat model:
   [SECURITY.md](SECURITY.md#trust-for-unlocking-get-v1trust).
 
+### PC notifications on the phone (`notifs.rs`, `notify.rs`, `mobile/lib/notif_actions.dart`)
+
+The bus monitor also reads the notification server's answers (their ids)
+and `NotificationClosed`, so Mira knows which notifications still show.
+`ServerMsg::NotifControls` lists what the phone can do with each: only
+buttons this desktop lets another program press
+([DESKTOP-API.md](DESKTOP-API.md#letting-the-phone-press-the-desktops-buttons)).
+`ClientMsg::NotifAct` presses one; the PC checks it against that list. Linux
+only: elsewhere the list is empty and the phone shows no buttons.
+
+### Find my phone (`continuity.rs`, `FindPhone.kt`)
+
+Tray, Admin → Devices, `mirad ring` or `/v1/ring` → `ServerMsg::Ring`, only
+to a phone that said `PhoneCan { ring }`. Needs a link: a phone that is off
+or on another network can't be reached.
+
+### Voice typing (`speech.rs`, `Speech.kt`, `mobile/lib/voice.dart`)
+
+Android's on-device recogniser where there is one. Else the phone sends
+16 kHz sound on `STREAM_DICTATION` and the PC runs `whisper-cli` on it
+(`ServerMsg::Speech` says whether it can). The words go into a text field on
+the phone; the user sends them.
+
+### Several PCs (`client.rs` `watch_start`, `deck_state.dart`)
+
+One PC has the deck. The others get a second, narrow link: Wi-Fi only, no
+Hello (so no layout, page changes or files), and both directions are
+allow-lists: AI questions and notifications in, answers out. A question
+from another PC is known on the phone as `<PC key>/<id>`, so each answer goes
+to the PC that asked. Works with PCs from 1.27.1 on without updating them.
+
 ## Wire format
 
 - Link frames: `serde` + `postcard`, one frame per WebSocket binary message.

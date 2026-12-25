@@ -542,6 +542,149 @@ pub fn send_message(json: String) -> bool {
     }
 }
 
+// ---- watching the other paired PCs -------------------------------------------
+
+/// The links to paired PCs that aren't the one on screen, by key.
+fn watched() -> &'static Mutex<std::collections::HashMap<secure::Key, Watched>> {
+    static W: OnceLock<Mutex<std::collections::HashMap<secure::Key, Watched>>> = OnceLock::new();
+    W.get_or_init(Default::default)
+}
+
+struct Watched {
+    tx: mpsc::UnboundedSender<ClientMsg>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Closes a watched PC's session however its task ends.
+struct WatchedSession(SessionHandle);
+
+impl Drop for WatchedSession {
+    fn drop(&mut self) {
+        let s = self.0.clone();
+        rt().spawn(async move { s.close().await });
+    }
+}
+
+/// How long to wait before looking again for a watched PC that's away.
+const WATCH_RETRY: Duration = Duration::from_secs(20);
+
+/// Follows another PC this phone is paired with, beside the one on screen
+/// ([`start`]): only its AI agents' questions and its notifications come
+/// through ([`LinkEvent::Message`]), and only answers go back
+/// ([`watch_send`]). Over the local network only; never pairs. It says no
+/// Hello, so that PC sends no deck and doesn't take the phone as opened.
+/// [`LinkEvent::Status`] says whether it's there.
+pub fn watch_start(pc_key: Vec<u8>, lan_urls: Vec<String>, device_private: Vec<u8>, device_public: Vec<u8>, sink: StreamSink<LinkEvent>) {
+    let Ok(key) = <secure::Key>::try_from(pc_key) else { return };
+    for u in &lan_urls {
+        allow_tailnet(u);
+    }
+    let lan = lan_urls.into_iter().filter(|u| check_dial(u, tailnet_ok(u)).is_ok()).collect();
+    let dialer = Dialer {
+        identity: identity_of(&device_private, &device_public),
+        pc_key: Arc::new(Mutex::new(Some(key))),
+        lan: Arc::new(Mutex::new(lan)),
+        pair_url: None,
+        seen: Default::default(),
+        pairing_blocked: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        lan_via: Default::default(),
+        tether: Default::default(),
+        refused: Default::default(),
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let task = rt().spawn(watch(dialer, sink, rx));
+    watched().lock().unwrap().insert(key, Watched { tx, task });
+}
+
+/// Stops following every other PC.
+#[flutter_rust_bridge::frb(sync)]
+pub fn watch_stop() {
+    watched().lock().unwrap().clear();
+}
+
+/// An answer for a watched PC: a `ClientMsg` as JSON. False if it isn't
+/// one of those, or that PC isn't watched.
+#[flutter_rust_bridge::frb(sync)]
+pub fn watch_send(pc_key: Vec<u8>, json: String) -> bool {
+    let (Ok(key), Ok(m)) = (<secure::Key>::try_from(pc_key), serde_json::from_str::<ClientMsg>(&json)) else {
+        return false;
+    };
+    is_answer(&m) && watched().lock().unwrap().get(&key).is_some_and(|w| w.tx.send(m).is_ok())
+}
+
+/// All a watched PC is ever sent (besides "no stats, please").
+fn is_answer(m: &ClientMsg) -> bool {
+    matches!(m, ClientMsg::AgentAnswer { .. } | ClientMsg::AgentFocus { .. } | ClientMsg::AgentProgress { .. } | ClientMsg::AgentSeen { .. })
+}
+
+/// All that's taken from one.
+fn is_watched(m: &ServerMsg) -> bool {
+    matches!(
+        m,
+        ServerMsg::AgentAsks(_)
+            | ServerMsg::AgentQueue { .. }
+            | ServerMsg::AgentProfiles { .. }
+            | ServerMsg::AgentSteps(_)
+            | ServerMsg::AgentInTerminal(_)
+            | ServerMsg::Notification(_)
+    )
+}
+
+async fn watch(dialer: Dialer, sink: StreamSink<LinkEvent>, mut rx: mpsc::UnboundedReceiver<ClientMsg>) {
+    let status = |lan: bool| LinkEvent::Status {
+        active: lan.then(|| PathKind::Lan.to_string()),
+        usb: false,
+        lan,
+        host: None,
+        tether: false,
+        lan_via: String::new(),
+    };
+    loop {
+        let notified = net_changed().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if let Ok(path) = dialer.lan().await
+            && let Ok((session, mut events, _keep)) = connect(path, PathKind::Lan, LinkConfig::default()).await
+        {
+            let _guard = WatchedSession(session.clone());
+            while rx.try_recv().is_ok() {} // answers to questions of before
+            // Without a Hello a PC takes a phone as showing its stats.
+            let _ = session.send(encode(&ClientMsg::WatchStats { on: false })).await;
+            let _ = sink.add(status(true));
+            loop {
+                tokio::select! {
+                    ev = events.recv() => match ev {
+                        Some(Event::Message(b)) => {
+                            if let Ok(m) = decode::<ServerMsg>(&b)
+                                && is_watched(&m)
+                                && let Ok(json) = serde_json::to_string(&m)
+                            {
+                                let _ = sink.add(LinkEvent::Message { json });
+                            }
+                        }
+                        // One path only: without it, dial again.
+                        None | Some(Event::Closed(_) | Event::PathDown(_)) => break,
+                        Some(_) => {}
+                    },
+                    Some(m) = rx.recv() => {
+                        let _ = session.send(encode(&m)).await;
+                    }
+                }
+            }
+            let _ = sink.add(status(false));
+        }
+        until_net_changes(notified, WATCH_RETRY).await;
+        // Not at once either: Wi-Fi coming and going reports many changes.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 /// Media datagram to the PC (mic PCM, camera H.264). Best effort.
 #[flutter_rust_bridge::frb(sync)]
 pub fn send_media(stream: u8, data: Vec<u8>) {
@@ -1297,7 +1440,7 @@ const INPUT_TTL: Duration = Duration::from_millis(1500);
 /// a key up) and settings (a volume, a mute, an edit) always go through.
 fn pointless_late(msg: &ClientMsg) -> bool {
     match msg {
-        ClientMsg::Press { .. } | ClientMsg::System { .. } | ClientMsg::FeedTap { .. } | ClientMsg::AiSteer(_) => true,
+        ClientMsg::Press { .. } | ClientMsg::System { .. } | ClientMsg::FeedTap { .. } | ClientMsg::AiSteer(_) | ClientMsg::NotifAct { .. } => true,
         ClientMsg::Media(cmd) => !matches!(cmd, MediaCmd::Like(_)),
         ClientMsg::Input(i) => !matches!(i, InputMsg::Key { down: false, .. } | InputMsg::Button { down: false, .. }),
         _ => false,
@@ -1375,6 +1518,18 @@ mod tests {
         set_tailscale(false);
         assert!(check_dial(u, tailnet_ok(u)).is_err());
         assert!(check_dial(v6, tailnet_ok(v6)).is_err());
+    }
+
+    /// A watched PC can't touch the deck, nor be told anything but answers.
+    #[test]
+    fn a_watched_pc_only_asks_and_tells() {
+        assert!(is_watched(&ServerMsg::AgentAsks(vec![])));
+        assert!(!is_watched(&ServerMsg::ShowPage { page: "x".into() }));
+        assert!(!is_watched(&ServerMsg::Ring { on: true }));
+        assert!(!is_watched(&ServerMsg::Clipboard { text: "x".into() }));
+        assert!(is_answer(&ClientMsg::AgentSeen { id: "a".into() }));
+        assert!(!is_answer(&ClientMsg::Press { tile: "a".into() }));
+        assert!(!watch_send(vec![7; 32], r#"{"AgentSeen":{"id":"a"}}"#.into()), "not watched");
     }
 
     /// Pairing with an internet address fails at once, without dialling.

@@ -147,6 +147,36 @@ extension on _SideMenuState {
                     ),
                   ],
                 ),
+                // The other paired PCs, one tap away.
+                if (s.pcs.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final pc in s.pcs.where((p) => p.key != s.activePc))
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ActionChip(
+                                avatar: Icon(Icons.computer_rounded, size: 16, color: s.othersUp.contains(pc.key) ? W.green : W.ink3),
+                                label: Text([pc.name, if (s.asksOn(pc.key) > 0) '${s.asksOn(pc.key)} waiting'].join(' · ')),
+                                labelStyle: W.body(13, color: W.ink),
+                                backgroundColor: W.control,
+                                side: BorderSide.none,
+                                shape: const StadiumBorder(),
+                                tooltip: 'Switch to ${pc.name}',
+                                onPressed: () {
+                                  Fb.click();
+                                  widget.onClose();
+                                  s.switchPc(pc.key);
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 16),
                 Text('SCREENS', style: W.eyebrow(11)),
                 const SizedBox(height: 8),
@@ -197,7 +227,7 @@ extension on _SideMenuState {
                   children: [
                     action(Icons.mouse_rounded, 'Touchpad', () {
                       widget.onClose();
-                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => TouchpadScreen(state: s)));
                     }),
                     const SizedBox(width: 8),
                     action(Icons.apps_rounded, 'Edit', widget.onEdit),

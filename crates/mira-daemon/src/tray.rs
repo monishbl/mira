@@ -16,6 +16,8 @@ pub struct TrayInfo {
     pub phones: Arc<AtomicUsize>,
     /// "Send a file to phone…".
     pub files: Arc<crate::files::Files>,
+    /// "Find my phone".
+    pub continuity: Arc<crate::continuity::Continuity>,
     /// The daemon's runtime (the Windows and macOS menus run on threads of their own).
     pub rt: tokio::runtime::Handle,
 }
@@ -38,6 +40,16 @@ impl TrayInfo {
     /// "Send a file to phone…": a file chooser, then off to the connected phone.
     fn send_files(&self) {
         self.rt.spawn(crate::files::send_from_tray(self.files.clone(), self.url("/files")));
+    }
+
+    /// "Find my phone": the connected phone rings, or stops if it is.
+    fn ring(&self) {
+        let c = self.continuity.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = c.ring(None, !c.ringing()).await {
+                mira_platform::notify::send("Mira", e).await;
+            }
+        });
     }
 
     /// Admin → Devices, where a waiting phone's code is typed.
@@ -137,6 +149,12 @@ mod imp {
                 }
                 .into(),
                 StandardItem {
+                    label: if self.0.continuity.ringing() { "Stop the phone ringing" } else { "Find my phone" }.into(),
+                    activate: Box::new(|t: &mut Self| t.0.ring()),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
                     label: "Pair a phone…".into(),
                     activate: Box::new(|t: &mut Self| {
                         let _ = open::that_detached(t.0.pair_url());
@@ -229,6 +247,7 @@ mod imp {
         let open = MenuItem::new("Open admin panel", true, None);
         let pair = MenuItem::new("Pair a phone…", true, None);
         let send = MenuItem::new("Send a file to phone…", true, None);
+        let find = MenuItem::new("Find my phone (ring / stop)", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
@@ -237,6 +256,7 @@ mod imp {
             &battery,
             &PredefinedMenuItem::separator(),
             &send,
+            &find,
             &pair,
             &open,
             &login,
@@ -267,6 +287,8 @@ mod imp {
                     let _ = open::that_detached(info.url("/"));
                 } else if ev.id == *send.id() {
                     info.send_files();
+                } else if ev.id == *find.id() {
+                    info.ring();
                 } else if ev.id == *pair.id() {
                     let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {
@@ -354,10 +376,11 @@ mod imp {
         let open = MenuItem::new("Open admin panel", true, None);
         let pair = MenuItem::new("Pair a phone…", true, None);
         let send = MenuItem::new("Send a file to phone…", true, None);
+        let find = MenuItem::new("Find my phone (ring / stop)", true, None);
         let login = CheckMenuItem::new("Start at login", true, crate::autostart::enabled(), None);
         let quit = MenuItem::new("Quit Mira", true, None);
         let menu = Menu::new();
-        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &send, &pair, &open, &login, &PredefinedMenuItem::separator(), &quit])?;
+        menu.append_items(&[&status, &battery, &PredefinedMenuItem::separator(), &send, &find, &pair, &open, &login, &PredefinedMenuItem::separator(), &quit])?;
         let tray = TrayIconBuilder::new()
             .with_icon(Icon::from_rgba(icon_rgba(), 32, 32)?)
             .with_tooltip(info.tooltip())
@@ -379,6 +402,8 @@ mod imp {
                     let _ = open::that_detached(info.url("/"));
                 } else if ev.id == *send.id() {
                     info.send_files();
+                } else if ev.id == *find.id() {
+                    info.ring();
                 } else if ev.id == *pair.id() {
                     let _ = open::that_detached(info.pair_url());
                 } else if ev.id == *login.id() {

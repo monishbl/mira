@@ -49,7 +49,9 @@ added, never removed or renamed.
   "link": "usb",              // "usb" | "tether" | "lan" | "remote" | null
   "wired": true,              // link is "usb" or "tether"
   "encrypted": true,          // always true (see Trust)
-  "since": 1765280000         // linked since, Unix seconds
+  "since": 1765280000,        // linked since, Unix seconds
+  "can_ring": true,           // it takes /v1/ring
+  "ringing": false            // asked to ring, and not stopped yet
 }
 ```
 
@@ -185,6 +187,18 @@ every linked phone's clipboard now; never queued for later.
 The phone may refuse it (Settings → Continuity → "Take the PC's
 clipboard"); the answer can't tell.
 
+### `POST /v1/ring`
+
+Find my phone. Body `{"on": true}` (or `false` to stop), optionally
+`"device": "<Phone id>"`; without it every linked phone. The phone rings
+like an alarm, on silent too, for at most a minute.
+
+- `200 {"ok": true, "phones": 1}`
+- `409 {"error": "…"}`: no phone is linked, or it can't (words to show).
+
+`link` events carry the change (`ringing`), also when it's stopped on the
+phone.
+
 ### `GET /v1/events` (Server-Sent Events)
 
 `text/event-stream`. Each event's `event:` name is its `type`, and `data:`
@@ -295,3 +309,24 @@ curl -si -H "Authorization: Bearer $T" -H "X-Mira-Nonce: $N" http://127.0.0.1:77
   *reading* the clipboard in the background, but *writing* it is allowed
   from the app's process (Mira's link keeps running as a foreground
   service); Android 13+ shows its own "copied" notice.
+
+## Letting the phone press the desktop's buttons
+
+The other way round: Mira shows the PC's notifications on the phone. It
+dismisses them with the standard `CloseNotification`. The standard has no
+way to press another app's button or to send a typed reply. This is the
+interface Mira looks for on `/org/freedesktop/Notifications` (listed by
+`Introspect`), proposed for Tessera, which doesn't serve it yet:
+
+```
+org.tessera.Notifications1
+  Invoke(u id, s action_key) -> b   what a click on that button does
+  Reply(u id, s text) -> b          what a typed inline reply does
+```
+
+Both answer false when that notification is gone. Mira looks for the
+interface by itself; on mako it uses `makoctl invoke` (not tried on a real
+mako yet). Elsewhere the phone only offers Dismiss.
+
+A notification whose app name ends in " on <phone's name>", or that matches
+one the phone sent, is taken as the phone's own and isn't sent back to it.

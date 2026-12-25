@@ -113,6 +113,8 @@
         </receiver>
         <!-- A timer set on the phone ran out while Mira isn't in front -->
         <receiver android:name=".TimerAlarm" android:exported="false"/>
+        <!-- "Found it" on the find-my-phone notification. -->
+        <receiver android:name=".RingStop" android:exported="false"/>
         <!-- The PC's music on the lock screen: its buttons -->
         <receiver android:name=".PcMediaAction" android:exported="false"/>
         <!-- Quick Settings tile: mute the PC's microphone (only the system

@@ -127,6 +127,9 @@ pub struct PhoneInfo {
     pub encrypted: bool,
     /// Linked since, Unix seconds.
     pub since: u64,
+    /// It can ring when asked, and is ringing now (`/v1/ring`).
+    pub can_ring: bool,
+    pub ringing: bool,
 }
 
 /// What `/v1/events` streams (each SSE event's name is its `type`).
@@ -164,7 +167,13 @@ struct Link {
     session: SessionHandle,
     active: Option<PathKind>,
     since: u64,
+    can_ring: bool,
+    /// Asked to ring at (it stops by itself after [`RING_FOR`]).
+    ringing: Option<Instant>,
 }
+
+/// The phone rings at most this long, plus a little for the way.
+const RING_FOR: Duration = Duration::from_secs(65);
 
 impl Link {
     fn info(&self) -> PhoneInfo {
@@ -175,6 +184,8 @@ impl Link {
             wired: matches!(self.active, Some(PathKind::Usb | PathKind::Tether)),
             encrypted: true,
             since: self.since,
+            can_ring: self.can_ring,
+            ringing: self.ringing.is_some_and(|t| t.elapsed() < RING_FOR),
         }
     }
 }
@@ -269,7 +280,7 @@ impl Continuity {
     /// A trusted device's session is up (call only for `Peer::Device`).
     pub fn link_up(self: &Arc<Self>, key: Key, session: SessionHandle) -> LinkGuard {
         let id = session.id();
-        let link = Link { key, name: self.device_name(&key), session, active: None, since: crate::unix_now() };
+        let link = Link { key, name: self.device_name(&key), session, active: None, since: crate::unix_now(), can_ring: false, ringing: None };
         let info = link.info();
         let n = {
             let mut i = self.inner.lock().unwrap();
@@ -319,6 +330,7 @@ impl Continuity {
             let mut info = l.info();
             info.link = None;
             info.wired = false;
+            info.ringing = false;
             // Its notifications go with its last session (a resumed path
             // keeps the same session, so a Wi-Fi blip doesn't clear them).
             let still = i.links.values().any(|o| o.key == l.key);
@@ -331,6 +343,74 @@ impl Continuity {
             self.emit(DeskEvent::NotificationRemoved { id: g.id, device: g.device, reason: "unlinked" });
         }
         self.emit(DeskEvent::Link { up: false, phone: info });
+    }
+
+    /// Is this desktop notification one of a phone's own, shown here by a
+    /// client of this API ("Chat on Alex's phone")? It isn't sent back.
+    pub fn is_phones(&self, n: &mira_proto::PcNotification) -> bool {
+        let i = self.inner.lock().unwrap();
+        i.links.values().any(|l| {
+            let of = |app: &str| app.strip_suffix(l.name.trim()).and_then(|a| a.strip_suffix(" on ")).is_some_and(|a| !a.is_empty());
+            !l.name.trim().is_empty() && of(&n.app)
+        }) || i.notifs.values().flatten().any(|p| p.app == n.app && p.title == n.title && !p.title.is_empty() && p.text == n.body)
+    }
+
+    fn change_link(&self, id: SessionId, f: impl FnOnce(&mut Link)) {
+        let info = {
+            let mut i = self.inner.lock().unwrap();
+            let Some(l) = i.links.get_mut(&id) else { return };
+            let before = l.info();
+            f(l);
+            let after = l.info();
+            if before == after {
+                return;
+            }
+            after
+        };
+        self.emit(DeskEvent::Link { up: true, phone: info });
+    }
+
+    pub fn set_caps(&self, id: SessionId, caps: mira_proto::PhoneCaps) {
+        self.change_link(id, |l| l.can_ring = caps.ring);
+    }
+
+    pub fn ring_ended(&self, id: SessionId) {
+        self.change_link(id, |l| l.ringing = None);
+    }
+
+    /// The linked phone with this device id.
+    pub fn phone(&self, device: &str) -> Option<PhoneInfo> {
+        let i = self.inner.lock().unwrap();
+        i.links.values().filter(|l| hex(&l.key) == device).max_by_key(|l| (l.can_ring, l.since)).map(Link::info)
+    }
+
+    pub fn ringing(&self) -> bool {
+        self.inner.lock().unwrap().links.values().any(|l| l.info().ringing)
+    }
+
+    /// Find my phone: rings (or quiets) the phone with this device id, or
+    /// every linked one. Ok: how many were asked.
+    pub async fn ring(&self, device: Option<&str>, on: bool) -> Result<usize, &'static str> {
+        let to: Vec<(SessionId, SessionHandle)> = {
+            let i = self.inner.lock().unwrap();
+            let linked: Vec<&Link> =
+                i.links.values().filter(|l| l.active.is_some() && device.is_none_or(|d| d == hex(&l.key)) && self.security.is_trusted(&l.key)).collect();
+            if linked.is_empty() {
+                return Err("No phone is connected. Mira can only ring one that is, over Wi-Fi or USB.");
+            }
+            linked.iter().filter(|l| l.can_ring).map(|l| (l.session.id(), l.session.clone())).collect()
+        };
+        if to.is_empty() {
+            return Err("The connected phone can't ring yet: open this PC in Mira on the phone, or update Mira there.");
+        }
+        let mut n = 0;
+        for (id, s) in to {
+            if s.send(encode(&ServerMsg::Ring { on })).await.is_ok() {
+                n += 1;
+                self.change_link(id, |l| l.ringing = on.then(Instant::now));
+            }
+        }
+        if n == 0 { Err("The phone's link just ended.") } else { Ok(n) }
     }
 
     /// A notification message from a trusted device's session.
@@ -765,6 +845,7 @@ pub fn routes<S: Clone + Send + Sync + 'static>(c: Arc<Continuity>) -> Router<S>
         .route("/v1/notifications/{id}/action", post(action))
         .route("/v1/settings", get(settings).put(put_settings))
         .route("/v1/clipboard", post(clipboard))
+        .route("/v1/ring", post(ring))
         .route("/v1/trust", get(trust))
         .with_state(c)
 }
@@ -783,6 +864,31 @@ async fn state(State(c): St) -> Response {
 
 async fn notifications(State(c): St) -> Response {
     no_store(json!({ "notifications": c.notifications() }))
+}
+
+#[derive(Deserialize)]
+struct RingBody {
+    on: bool,
+    /// A phone's id; every linked phone without it.
+    #[serde(default)]
+    device: Option<String>,
+}
+
+async fn ring(State(c): St, Json(b): Json<RingBody>) -> Response {
+    match c.ring(b.device.as_deref(), b.on).await {
+        Ok(n) => no_store(json!({ "ok": true, "phones": n })),
+        Err(e) => err(StatusCode::CONFLICT, e),
+    }
+}
+
+/// `mirad ring [stop]`
+pub fn cli_ring(admin: std::net::SocketAddr, on: bool) -> anyhow::Result<()> {
+    let (status, v) = crate::pairing::http(admin, "POST", "/v1/ring", Some(&json!({ "on": on }).to_string()))?;
+    if status != 200 {
+        anyhow::bail!("{}", v["error"].as_str().unwrap_or("Mira didn't do that"));
+    }
+    println!("{}", if on { "Ringing. Stop it on the phone, or with: mirad ring stop" } else { "Stopped." });
+    Ok(())
 }
 
 async fn dismiss(State(c): St, UrlPath(id): UrlPath<String>) -> Response {
@@ -943,6 +1049,44 @@ mod tests {
         let (phone, phone_ev, _) = connect(a, PathKind::Usb, lc).await.unwrap();
         let acc = incoming.recv().await.unwrap();
         Rig { c, dir, config_path, pc: acc.session, _phone: phone, phone_ev, cut, _keep: acc.events }
+    }
+
+    #[tokio::test]
+    async fn find_my_phone() {
+        let mut r = rig("ring").await;
+        let id = r.pc.id();
+        assert!(r.c.ring(None, true).await.is_err(), "nothing linked");
+        let _g = r.c.link_up(PHONE, r.pc.clone());
+        assert!(r.c.ring(None, true).await.is_err(), "between paths");
+        r.c.set_path(id, Some(PathKind::Lan));
+        assert!(r.c.ring(None, true).await.unwrap_err().contains("update Mira"), "an older app is never asked");
+        r.c.set_caps(id, mira_proto::PhoneCaps { ring: true });
+        assert!(r.c.ring(Some("another"), true).await.is_err());
+        assert_eq!(r.c.ring(Some(&hex(&PHONE)), true).await, Ok(1));
+        assert!(r.c.ringing());
+        let got = loop {
+            if let Some(mira_link::Event::Message(b)) = r.phone_ev.recv().await {
+                break decode::<ServerMsg>(&b).unwrap();
+            }
+        };
+        assert_eq!(got, ServerMsg::Ring { on: true });
+        r.c.ring_ended(id);
+        assert!(!r.c.ringing());
+    }
+
+    #[tokio::test]
+    async fn a_phones_own_notifications_arent_sent_back_to_it() {
+        let r = rig("echo").await;
+        let _g = r.c.link_up(PHONE, r.pc.clone());
+        let pc = |app: &str, title: &str, body: &str| mira_proto::PcNotification { app: app.into(), title: title.into(), body: body.into(), time: 1 };
+        assert!(r.c.is_phones(&pc("Chat on Pixel", "Alex", "hi")));
+        assert!(!r.c.is_phones(&pc("Chat", "Alex", "hi")));
+        assert!(!r.c.is_phones(&pc("Pixel", "Alex", "hi")));
+        let n = note("k", "msg");
+        let same = pc(&n.app, &n.title, &n.text);
+        assert!(!r.c.is_phones(&same));
+        r.c.on_phone(PHONE, PhoneNotif::Posted(n));
+        assert!(r.c.is_phones(&same), "a client that keeps the app's own name");
     }
 
     fn note(key: &str, cat: &str) -> PhoneNotification {

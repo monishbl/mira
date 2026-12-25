@@ -6,7 +6,7 @@
 //!
 //! Commands: unplug <usb|lan>, plug <usb|lan>, hang <usb|lan>, unhang <usb|lan>, stats, quit,
 //! `send <ClientMsg as JSON>`, `wait <ms>` (for scripts piped into stdin),
-//! `mic on|off`, `camera <file.h264> [w h fps]` / `camera off`,
+//! `mic on|off`, `speak <16 kHz mono wav>` (the PC writes it down), `camera <file.h264> [w h fps]` / `camera off`,
 //! and for AI asks: `answer <id> <question>=<answer> || <question>=<answer>…` (the
 //! phone's answers to a question card), `skip <id>`.
 //!
@@ -39,6 +39,10 @@ struct Args {
     /// URL for the "Wi-Fi" path.
     #[arg(long)]
     lan: Option<String>,
+    /// Only follow this PC, as the app does with the PCs that aren't on
+    /// screen: no Hello.
+    #[arg(long)]
+    follow: bool,
     /// Echo messages per second.
     #[arg(long, default_value_t = 200)]
     rate: u64,
@@ -297,7 +301,11 @@ async fn main() -> anyhow::Result<()> {
         screen: (1080, 2400),
         form: "phone".into(),
     };
-    session.send(encode(&hello)).await?;
+    if args.follow {
+        session.send(encode(&ClientMsg::WatchStats { on: false })).await?;
+    } else {
+        session.send(encode(&hello)).await?;
+    }
 
     // Echo producer, once the PC has welcomed us (an unpaired session gets
     // nothing until the code is typed on the PC).
@@ -481,6 +489,21 @@ async fn main() -> anyhow::Result<()> {
                         .await;
                     println!(">> PC audio {on}");
                 }
+                // Dictation: a 16 kHz mono 16-bit wav, written down by the PC.
+                ["speak", file] => match std::fs::read(file) {
+                    Ok(wav) if wav.len() > 44 => {
+                        let say = |op: &str| encode(&ClientMsg::Dictate { id: 1, op: op.into(), rate: 16000 });
+                        let _ = cmd_session.send(say("start")).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        for b in wav[44..].chunks(640) {
+                            cmd_session.send_datagram(mira_proto::STREAM_DICTATION, b.to_vec());
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        let _ = cmd_session.send(say("stop")).await;
+                    }
+                    _ => println!("can't read {file}"),
+                },
                 ["stats"] => match cmd_session.stats().await {
                     Ok(s) => println!("{s:#?}"),
                     Err(e) => println!("{e}"),

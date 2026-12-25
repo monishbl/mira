@@ -8,6 +8,7 @@ import 'ai_screen.dart' show openAiSession;
 import 'ask_layer.dart' show openAsks;
 import 'deck_state.dart';
 import 'theme.dart';
+import 'voice.dart';
 import 'wsheets.dart' show WGroup, WSheet, showCard;
 
 String aiToolName(String tool) => switch (tool) {
@@ -143,6 +144,7 @@ class _SteerBarState extends State<SteerBar> {
                   ),
                 );
                 final buttons = [
+                  if (send && !_busy) ...[MicButton(state: widget.state, controller: _text), const SizedBox(width: 8)],
                   if (stop) _Round(label: 'Stop', icon: Icons.stop_rounded, color: W.red, onTap: _busy ? null : () => _do('stop')),
                   if (stop && send) const SizedBox(width: 8),
                   if (send)
@@ -273,15 +275,23 @@ class _NewTaskState extends State<_NewTask> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                child: TextField(
-                  key: const ValueKey('task-text'),
-                  controller: _text,
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 6,
-                  textCapitalization: TextCapitalization.sentences,
-                  style: W.body(15.5, color: W.ink),
-                  decoration: InputDecoration(border: InputBorder.none, hintText: 'What should it do?', hintStyle: W.body(15.5, color: W.ink3)),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('task-text'),
+                        controller: _text,
+                        autofocus: true,
+                        minLines: 2,
+                        maxLines: 6,
+                        textCapitalization: TextCapitalization.sentences,
+                        style: W.body(15.5, color: W.ink),
+                        decoration: InputDecoration(border: InputBorder.none, hintText: 'What should it do?', hintStyle: W.body(15.5, color: W.ink3)),
+                      ),
+                    ),
+                    MicButton(state: widget.state, controller: _text),
+                  ],
                 ),
               ),
             ],

@@ -1492,12 +1492,20 @@ class _SettingsState extends State<_Settings> {
                     : 'Off: only USB and your Wi‑Fi',
                 trailing: wSwitch(s.tailscale, s.setTailscale),
               ),
+              if (s.pcs.length > 1)
+                WRow(
+                  icon: Icons.devices_other_rounded,
+                  iconColor: W.purple,
+                  title: 'Follow my other PCs too',
+                  sub: 'AI questions and notifications from all of them, over your Wi‑Fi. Tap a PC below to switch to it.',
+                  trailing: wSwitch(s.watchOthers, s.setWatchOthers),
+                ),
               for (final pc in s.pcs)
                 WRow(
                   icon: Icons.computer_rounded,
                   iconColor: pc.key == s.activePc ? W.blue : W.raised,
                   title: pc.name,
-                  sub: '${pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', '')} · key ${spacedFingerprint(pc.fingerprint)}',
+                  sub: '${s.asksOn(pc.key) > 0 ? '${s.asksOn(pc.key)} waiting for you · ' : s.othersUp.contains(pc.key) ? 'Followed · ' : ''}${pc.urls.isEmpty ? 'USB only' : pc.urls.first.replaceAll('ws://', '').replaceAll(':7701/link', '')} · key ${spacedFingerprint(pc.fingerprint)}',
                   trailing: _Mini(
                     icon: Icons.close_rounded,
                     onTap: () async {

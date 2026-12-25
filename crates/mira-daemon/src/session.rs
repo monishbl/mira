@@ -26,21 +26,13 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     }
     let id = session.id();
     info!(session = %id, %kind, "phone connected");
-    // Files to and from this device go through this session now.
     let files_key = peer.key();
-    if let Some(k) = files_key {
-        hub.files.attach(k, &session);
-    }
     let _files = FilesGuard { files: hub.files.clone(), key: files_key, session: id };
     // The desktop API (notifications, clipboard, trust): trusted devices
     // only (`admit` gave `Peer::Device`: Noise IK with a paired key).
-    let _continuity = files_key.map(|k| hub.continuity.link_up(k, session.clone()));
-    // Its path now (a pairing may have taken the first ActivePath event).
-    if _continuity.is_some()
-        && let Ok(Ok(st)) = tokio::time::timeout(std::time::Duration::from_millis(200), session.stats()).await
-    {
-        hub.continuity.set_path(id, st.active);
-    }
+    // Both from its Hello on: a phone that only follows this PC (its deck is
+    // another PC's) says none, takes neither, and isn't "the phone here".
+    let mut continuity = None;
 
     let mut cfg_rx = hub.config.subscribe();
     let mut toggles_rx = hub.toggles.subscribe();
@@ -63,6 +55,8 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
     let mut feeds_rx = hub.feeds.subscribe();
     let mut sent_feeds: HashMap<String, mira_proto::Feed> = HashMap::new();
     let mut notify_rx = hub.notify_tx.subscribe();
+    let mut controls_rx = hub.notifs.controls.subscribe();
+    let mut speech_rx = hub.speech.state.subscribe();
     let mut ai_rx = hub.ai.overview.subscribe();
     let mut asks_rx = hub.asks.list.subscribe();
     let mut steer_rx = hub.steer.info.subscribe();
@@ -113,6 +107,7 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
         quota: None,
         sinks: Default::default(),
         pc_audio: None,
+        take: None,
         session: session.clone(),
         logs: None,
         phone: None,
@@ -167,11 +162,44 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                                 hub.continuity.on_phone(k, n);
                             }
                         }
+                        Ok(ClientMsg::PhoneCan(caps)) => hub.continuity.set_caps(id, caps),
+                        Ok(ClientMsg::RingEnded) => hub.continuity.ring_ended(id),
+                        // Off the loop: the desktop may take its time.
+                        Ok(ClientMsg::NotifAct { id, act, text }) => {
+                            let (hub, session) = (hub.clone(), session.clone());
+                            tokio::spawn(async move {
+                                if let Err(text) = hub.notifs.act(id, &act, &text).await {
+                                    let _ = session.send(encode(&ServerMsg::Toast { text })).await;
+                                }
+                            });
+                        }
+                        Ok(ClientMsg::Dictate { id, op, rate }) => match op.as_str() {
+                            "start" => media.take = crate::speech::Take::new(id, rate),
+                            "stop" => {
+                                if let Some(take) = media.take.take_if(|t| t.id == id) {
+                                    let (hub, session) = (hub.clone(), session.clone());
+                                    tokio::spawn(async move {
+                                        let m = hub.speech.write_down(take).await;
+                                        let _ = session.send(encode(&m)).await;
+                                    });
+                                }
+                            }
+                            _ => media.take = None,
+                        },
                         Ok(msg) => {
                             let had_form = form.is_some();
                             if let ClientMsg::Hello { device_name: n, .. } = &msg {
                                 device_name = n.clone();
                                 if let Some(k) = files_key {
+                                    if continuity.is_none() {
+                                        // Files to and from this device go through this session now.
+                                        hub.files.attach(k, &session);
+                                        continuity = Some(hub.continuity.link_up(k, session.clone()));
+                                        // Its path now: the ActivePath event has been.
+                                        if let Ok(Ok(st)) = tokio::time::timeout(std::time::Duration::from_millis(200), session.stats()).await {
+                                            hub.continuity.set_path(id, st.active);
+                                        }
+                                    }
                                     hub.files.set_name(k, n);
                                     hub.continuity.set_name(id, n);
                                 }
@@ -194,6 +222,10 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                                 send(ServerMsg::Focus(info.clone())).await;
                                 let steering = hub.steer.info.borrow().clone();
                                 send(ServerMsg::AiSteering(steering)).await;
+                                let controls = controls_rx.borrow_and_update().clone();
+                                send(ServerMsg::NotifControls(controls)).await;
+                                let speech = speech_rx.borrow_and_update().msg();
+                                send(speech).await;
                                 if let Some(page) = info.and_then(|i| page_for(&hub, form_of(&form), &i)) {
                                     send(ServerMsg::ShowPage { page: page.clone() }).await;
                                     shown_for = Some(page);
@@ -210,6 +242,11 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
                             held.release(&hub).await;
                         }
                         hub.continuity.set_path(id, k);
+                    }
+                    Event::Datagram { stream: mira_proto::STREAM_DICTATION, payload } => {
+                        if let Some(t) = &mut media.take {
+                            t.push(&payload);
+                        }
                     }
                     Event::Datagram { stream, payload } => {
                         if let Some(sink) = media.sinks.get(&stream)
@@ -323,6 +360,14 @@ pub async fn run(hub: Arc<Hub>, acc: Accepted) {
             }
             Ok(n) = notify_rx.recv() => {
                 send(ServerMsg::Notification(n)).await;
+            }
+            Ok(()) = controls_rx.changed(), if form.is_some() => {
+                let controls = controls_rx.borrow_and_update().clone();
+                send(ServerMsg::NotifControls(controls)).await;
+            }
+            Ok(()) = speech_rx.changed(), if form.is_some() => {
+                let speech = speech_rx.borrow_and_update().msg();
+                send(speech).await;
             }
             Ok(()) = feeds_rx.changed() => {
                 let feeds = feeds_rx.borrow_and_update().clone();
@@ -538,6 +583,8 @@ struct Media {
     quota: Option<StatsWatch>,
     sinks: std::collections::HashMap<u8, crate::media::Sink>,
     pc_audio: Option<crate::media::PcAudio>,
+    /// What its user is saying ([`ClientMsg::Dictate`]).
+    take: Option<crate::speech::Take>,
     session: mira_link::SessionHandle,
     /// Logs this phone follows (dev task / container / service sheet).
     logs: Option<crate::dev::Follow>,
@@ -861,7 +908,13 @@ async fn handle<F, Fut>(
                 hub.security.revoke(&crate::security::hex(&k)).await;
             }
         }
-        ClientMsg::File(_) | ClientMsg::PhoneNotif(_) => {} // taken by the session loop
+        // Taken by the session loop.
+        ClientMsg::File(_)
+        | ClientMsg::PhoneNotif(_)
+        | ClientMsg::PhoneCan(_)
+        | ClientMsg::RingEnded
+        | ClientMsg::NotifAct { .. }
+        | ClientMsg::Dictate { .. } => {}
         ClientMsg::MediaOpen { stream, kind } => {
             media.sinks.remove(&stream); // replace any previous stream
             let res = match kind {

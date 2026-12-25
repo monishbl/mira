@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1146469106;
+  int get rustContentHash => 346999162;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -174,6 +174,20 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiClientUnpair();
 
   Future<int> crateApiClientWakePc({required List<String> macs});
+
+  bool crateApiClientWatchSend({
+    required List<int> pcKey,
+    required String json,
+  });
+
+  Stream<LinkEvent> crateApiClientWatchStart({
+    required List<int> pcKey,
+    required List<String> lanUrls,
+    required List<int> devicePrivate,
+    required List<int> devicePublic,
+  });
+
+  void crateApiClientWatchStop();
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -1099,6 +1113,98 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiClientWakePcConstMeta =>
       const TaskConstMeta(debugName: "wake_pc", argNames: ["macs"]);
+
+  @override
+  bool crateApiClientWatchSend({
+    required List<int> pcKey,
+    required String json,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_prim_u_8_loose(pcKey, serializer);
+          sse_encode_String(json, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 37)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientWatchSendConstMeta,
+        argValues: [pcKey, json],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientWatchSendConstMeta =>
+      const TaskConstMeta(debugName: "watch_send", argNames: ["pcKey", "json"]);
+
+  @override
+  Stream<LinkEvent> crateApiClientWatchStart({
+    required List<int> pcKey,
+    required List<String> lanUrls,
+    required List<int> devicePrivate,
+    required List<int> devicePublic,
+  }) {
+    final sink = RustStreamSink<LinkEvent>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_list_prim_u_8_loose(pcKey, serializer);
+            sse_encode_list_String(lanUrls, serializer);
+            sse_encode_list_prim_u_8_loose(devicePrivate, serializer);
+            sse_encode_list_prim_u_8_loose(devicePublic, serializer);
+            sse_encode_StreamSink_link_event_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 38,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: null,
+          ),
+          constMeta: kCrateApiClientWatchStartConstMeta,
+          argValues: [pcKey, lanUrls, devicePrivate, devicePublic, sink],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiClientWatchStartConstMeta => const TaskConstMeta(
+    debugName: "watch_start",
+    argNames: ["pcKey", "lanUrls", "devicePrivate", "devicePublic", "sink"],
+  );
+
+  @override
+  void crateApiClientWatchStop() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 39)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiClientWatchStopConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClientWatchStopConstMeta =>
+      const TaskConstMeta(debugName: "watch_stop", argNames: []);
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {

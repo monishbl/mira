@@ -168,6 +168,20 @@
 		saveInt('ai_questions', Object.keys(next).length ? next : null);
 	}
 
+	// "Voice typing": whisper.cpp on this PC, for phones that can't dictate by themselves.
+	type Speech = { tool: boolean; ready: boolean; model: string | null; models: { id: string; name: string; mb: number }[]; downloading: number | null; error: string };
+	let speech = $state<Speech | null>(null);
+	const speechCall = async (method: string, body?: unknown) => {
+		const r = await fetch('/api/speech', { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }).catch(() => null);
+		if (r?.ok && method !== 'POST') speech = await r.json();
+	};
+	const getModel = (id: string) => speechCall('POST', { model: id }).then(() => speechCall('GET'));
+	onMount(() => {
+		speechCall('GET');
+		const t = setInterval(() => speech?.downloading != null && speechCall('GET'), 1000);
+		return () => clearInterval(t);
+	});
+
 	// "Work with AI from the phone": config.integrations.ai_steer = { on, quiet, projects }.
 	type SteerProject = { id: string; name: string; dir: string; tool: string; profile?: string };
 	type Steer = { on: boolean; quiet: boolean; projects: SteerProject[] };
@@ -816,6 +830,29 @@
 			</table>
 		{/if}
 	{/if}
+</section>
+<section class="card plugins" id="voice-typing">
+	<div class="row"><h2>Voice typing</h2><span class="grow"></span>{#if speech}<span class="badge" class:off={!speech.ready}>{speech.ready ? 'ready' : 'not set up'}</span>{/if}</div>
+	<p class="muted">
+		Talk to the phone instead of typing: to an AI session, or into any window on this PC. You see the words before anything is sent.
+		Phones that can turn speech into text by themselves need nothing here. For the others, this PC does it, and nothing leaves the PC.
+	</p>
+	{#if speech && !speech.tool}
+		<p class="small">Install <b>whisper.cpp</b> first (the program <code>whisper-cli</code> has to be on the PATH), then open this page again.</p>
+	{:else if speech?.downloading != null}
+		<p class="small">Downloading… {speech.downloading}%</p>
+	{:else if speech}
+		<div class="row">
+			{#each speech.models as m (m.id)}
+				<button class:primary={!speech.model && m.id === 'small'} disabled={speech.model === m.id} onclick={() => getModel(m.id)}>
+					{speech.model === m.id ? `${m.name} · in use` : `Download “${m.name}” (${m.mb} MB)`}
+				</button>
+			{/each}
+			{#if speech.model}<button onclick={() => speechCall('DELETE')}>Remove</button>{/if}
+		</div>
+		<p class="muted small">Whisper speech models from the whisper.cpp project, downloaded once from huggingface.co and checked. If both are here, the more accurate one is used.</p>
+	{/if}
+	{#if speech?.error}<p class="error small">{speech.error}</p>{/if}
 </section>
 <section class="card plugins" id="ai-steer">
 	<div class="row"><h2>Work with AI from the phone</h2><span class="grow"></span><span class="badge" class:off={!steer().on}>{steer().on ? 'on' : 'off'}</span></div>

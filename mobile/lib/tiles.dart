@@ -15,6 +15,7 @@ import 'phone_media.dart' show PhoneMediaTile;
 import 'controls.dart' show ControlsGroup;
 import 'away.dart' show AwayTile;
 import 'steer.dart';
+import 'notif_actions.dart';
 import 'theme.dart';
 import 'timers.dart';
 import 'touchpad.dart';
@@ -341,7 +342,7 @@ class _PressTileState extends State<PressTile> {
 
   void _act() {
     if (widget.opensTouchpad) {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TouchpadScreen()));
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => TouchpadScreen(state: widget.state)));
       return;
     }
     final m = widget.state.phoneMedia;
@@ -950,7 +951,12 @@ class NotificationsTile extends StatelessWidget {
               separatorBuilder: (_, _) => const Divider(height: 10, color: kLine),
               itemBuilder: (context, i) {
                 final n = list[i];
-                return Row(
+                return InkWell(
+                  onTap: () {
+                    Fb.tick();
+                    showNotification(context, state, n);
+                  },
+                  child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Icon(Icons.notifications_rounded, size: 18, color: kMuted),
@@ -970,6 +976,7 @@ class NotificationsTile extends StatelessWidget {
                     Text('${n['app']} · ${_ago((n['time'] as num).toInt())}',
                         style: const TextStyle(color: kMuted, fontSize: 11)),
                   ],
+                  ),
                 );
               },
             );

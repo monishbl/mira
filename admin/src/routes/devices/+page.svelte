@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 
-	type Device = { key: string; name: string; added: number; last_seen: number; connected: boolean; via?: string | null; paths?: string[] };
+	type Device = { key: string; name: string; added: number; last_seen: number; connected: boolean; via?: string | null; paths?: string[]; can_ring?: boolean; ringing?: boolean };
 	// The link's path kinds as people call them ("lan" is Wi-Fi or Ethernet:
 	// the PC can't tell which the phone uses).
 	const pathName: Record<string, string> = { usb: 'USB', tether: 'USB tethering', lan: 'Wi-Fi / Ethernet', remote: 'Remote' };
@@ -133,6 +133,9 @@
 						<div class="muted small">Last seen {ago(d.last_seen)}</div>
 					</div>
 					<span class="badge" class:off={!d.connected} title="How it is connected now">{viaText(d)}</span>
+					{#if d.connected && d.can_ring}
+						<button title="Find my phone: it rings out loud, even on silent" onclick={() => act(call('POST', '/v1/ring', { on: !d.ringing, device: d.key }))}>{d.ringing ? 'Stop ringing' : 'Ring'}</button>
+					{/if}
 					<button onclick={() => confirm(`Remove ${d.name}? It disconnects now and has to pair again with a code to come back.`) && act(call('DELETE', `/api/devices/${d.key}`))}>Remove</button>
 				</div>
 			{/each}

@@ -99,6 +99,7 @@ pub fn router(state: Arc<AppState>, addr: SocketAddr) -> Router {
             get(ha_status).post(set_ha).delete(clear_ha),
         )
         .route("/api/devices", get(devices))
+        .route("/api/speech", get(speech).post(get_speech).delete(remove_speech))
         .route(
             "/api/devices/{key}",
             axum::routing::put(rename_device).delete(revoke_device),
@@ -602,6 +603,26 @@ async fn agent_listen(State(st): St, Json(v): Json<serde_json::Value>) -> Respon
     Json(st.hub.steer.listen(&st.hub, pid, v["dir"].as_str().unwrap_or_default()).await).into_response()
 }
 
+async fn speech(State(st): St) -> Json<serde_json::Value> {
+    Json(st.hub.speech.status())
+}
+
+/// `{ "model": "base" | "small" }`: downloads it (follow with GET).
+async fn get_speech(State(st): St, Json(v): Json<serde_json::Value>) -> Response {
+    let id = v["model"].as_str().unwrap_or_default().to_string();
+    if !crate::speech::MODELS.iter().any(|m| m.id == id) {
+        return err(StatusCode::BAD_REQUEST, "no such model");
+    }
+    let hub = st.hub.clone();
+    tokio::spawn(async move { hub.speech.get(&hub.http, &id).await });
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn remove_speech(State(st): St) -> Json<serde_json::Value> {
+    st.hub.speech.remove();
+    Json(st.hub.speech.status())
+}
+
 async fn devices(State(st): St) -> Json<serde_json::Value> {
     let sec = &st.hub.security;
     let mut list = Vec::new();
@@ -623,7 +644,7 @@ async fn devices(State(st): St) -> Json<serde_json::Value> {
                 }
             }
         }
-        list.push(json!({ "key": d.key, "name": d.name, "added": d.added, "last_seen": d.last_seen, "connected": sec.is_connected(&d.key), "via": via, "paths": paths }));
+        list.push(json!({ "key": d.key, "name": d.name, "added": d.added, "last_seen": d.last_seen, "connected": sec.is_connected(&d.key), "via": via, "paths": paths, "can_ring": st.hub.continuity.phone(&d.key).is_some_and(|p| p.can_ring), "ringing": st.hub.continuity.phone(&d.key).is_some_and(|p| p.ringing) }));
     }
     Json(json!({
         "devices": list,

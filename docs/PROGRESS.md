@@ -58,6 +58,12 @@ app. Everything is in `github.com/monishbl/mira`.
 - **Calls:** a call pauses the mic, camera and PC audio and resumes them
   afterwards. The camera reopens on its own if another app took it.
 
+- **Phone and PC together:** the phone's notifications on the PC, with
+  replies; a shared clipboard; buttons on PC notifications (dismiss
+  everywhere on Linux, press and reply where the desktop allows it); find my
+  phone; voice typing into AI messages and any PC window; AI questions and
+  notifications from all paired PCs at once.
+
 ## Updates and running permanently
 
 - `mirad` runs as a release build from `~/.local/bin` as a systemd user

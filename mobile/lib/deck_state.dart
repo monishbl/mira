@@ -19,7 +19,9 @@ import 'screen_timeout.dart';
 import 'debug_borders.dart';
 import 'feedback.dart';
 import 'files.dart';
+import 'find_phone.dart' show PhoneRing;
 import 'phone_sync.dart';
+import 'voice.dart' show Dictation;
 import 'theme.dart';
 import 'timers.dart';
 import 'src/rust/api/client.dart' as link;
@@ -323,7 +325,7 @@ class DeckState extends ChangeNotifier {
   /// {'AlwaysAllowAt': index}, {'KeepPlanningWith': text} or
   /// {'Answers': [[question, answer], …]}.
   void answerAsk(String id, Object answer) {
-    _sendMsg({'AgentAnswer': {'id': id, 'answer': answer}});
+    _toAsker(id, 'AgentAnswer', {'answer': answer});
     answeredHere.add(id);
     // Gone here at once; the PC's next list agrees.
     agentAsks = [for (final a in agentAsks) if (a['id'] != id) a];
@@ -332,7 +334,145 @@ class DeckState extends ChangeNotifier {
 
   /// "Open on PC": the PC brings that terminal to the front; the ask keeps
   /// waiting until [answerAsk] 'OpenOnPc' hands it over.
-  void focusAsk(String id) => _sendMsg({'AgentFocus': {'id': id}});
+  void focusAsk(String id) => _toAsker(id, 'AgentFocus', const {});
+
+  // ---- the other paired PCs ----
+  // While one PC's deck is on screen, the others are followed on a narrow
+  // link of their own (client.rs, watch_start): their AI agents' questions
+  // join [agentAsks] and their notifications drop in, both with the PC's
+  // name. Nothing else of theirs is taken. An ask of theirs is known here
+  // as "<PC's key>/<its id>".
+
+  /// Settings → Connection: follow the other paired PCs too.
+  bool watchOthers = true;
+  final Map<String, StreamSubscription<link.LinkEvent>> _watchSubs = {};
+
+  /// Which of them answer now.
+  final Set<String> othersUp = {};
+
+  /// Tests: what would go to another PC.
+  @visibleForTesting
+  void Function(String pc, String json)? otherSink;
+
+  static String _askKey(String pc, Object? id) => pc.isEmpty ? '$id' : '$pc/$id';
+
+  /// The other PC an ask is from ('' = the one on screen).
+  String askPc(String id) => pcs.map((p) => p.key).where((k) => k != activePc && id.startsWith('$k/')).firstOrNull ?? '';
+
+  /// Questions waiting on [pc].
+  int asksOn(String pc) => agentAsks.where((a) => askPc('${a['id']}') == pc).length;
+
+  void _toAsker(String id, String type, Map<String, Object?> body) {
+    final pc = askPc(id);
+    if (pc.isEmpty) return _sendMsg({type: {'id': id, ...body}});
+    final json = jsonEncode({type: {'id': id.substring(pc.length + 1), ...body}});
+    if (otherSink != null) return otherSink!(pc, json);
+    link.watchSend(pcKey: base64Decode(pc), json: json);
+  }
+
+  Future<void> setWatchOthers(bool on) async {
+    watchOthers = on;
+    _watchTheOthers();
+    notifyListeners();
+    await _prefs?.setBool('watch_others', on);
+  }
+
+  void _stopWatching() {
+    for (final s in _watchSubs.values) {
+      unawaited(s.cancel());
+    }
+    if (_watchSubs.isNotEmpty) link.watchStop();
+    _watchSubs.clear();
+    for (final pc in othersUp.toList()) {
+      _otherGone(pc);
+    }
+  }
+
+  void _watchTheOthers() {
+    _stopWatching();
+    if (!watchOthers || pressSink != null || activePc == null || _pairUrl != null || _devPriv == null) return;
+    for (final p in pcs) {
+      if (p.key == activePc || p.urls.isEmpty) continue;
+      _watchSubs[p.key] = link
+          .watchStart(pcKey: base64Decode(p.key), lanUrls: p.urls, devicePrivate: _devPriv!, devicePublic: _devPub!)
+          .listen((ev) {
+            switch (ev) {
+              case link.LinkEvent_Status(:final lan):
+                lan ? othersUp.add(p.key) : _otherGone(p.key);
+              case link.LinkEvent_Message(:final json):
+                onOtherPc(p.key, jsonDecode(json) as Map<String, dynamic>);
+              default:
+                return;
+            }
+            notifyListeners();
+          });
+    }
+  }
+
+  void _otherGone(String pc) {
+    othersUp.remove(pc);
+    _richOthers.remove(pc);
+    _stepPcs.remove(pc);
+    _takeAsks(const [], pc);
+    _takeSteps(const [], pc, false);
+    askInTerminal.removeWhere((id) => askPc(id) == pc);
+  }
+
+  final Set<String> _richOthers = {};
+
+  /// A message of a PC that isn't on screen.
+  @visibleForTesting
+  void onOtherPc(String pc, Map<String, dynamic> m) {
+    final e = pcs.where((p) => p.key == pc).firstOrNull;
+    if (e == null || pc == activePc) return;
+    othersUp.add(pc);
+    final body = m.values.first;
+    Map<String, dynamic> own(Map a) => {...Map<String, dynamic>.from(a), 'id': _askKey(pc, a['id']), 'pc': e.name};
+    switch (m.keys.first) {
+      case 'AgentAsks' when !_richOthers.contains(pc):
+        _takeAsks([for (final a in body as List) own(a as Map)], pc);
+      case 'AgentQueue':
+        _richOthers.add(pc);
+        for (final x in body['ended'] as List? ?? const []) {
+          askEnds[_askKey(pc, x['id'])] = Map<String, dynamic>.from(x);
+        }
+        _takeAsks([for (final x in body['asks'] as List) own({...x['ask'] as Map, ...Map.of(x as Map)..remove('ask')})], pc);
+      case 'AgentProfiles':
+        // By session, which are unique wherever they run.
+        agentProfiles = {...agentProfiles, for (final x in (body['sessions'] as Map).entries) x.key as String: '${x.value}'};
+      case 'AgentSteps':
+        _takeSteps([for (final x in body as List) {...x as Map, 'id': _askKey(pc, x['id'])}], pc);
+      case 'AgentInTerminal':
+        askInTerminal = {...askInTerminal.where((id) => askPc(id) != pc), for (final id in body as List) _askKey(pc, id)};
+      case 'Notification':
+        banner = {...Map<String, dynamic>.from(body), 'app': '${body['app']} · ${e.name}'};
+        bannerSeq++;
+    }
+  }
+
+  // ---- what the phone does for the PC, and the PC for the phone ----
+
+  /// The PC can write down what the phone hears.
+  bool pcHears = false;
+
+  void sendDictation(int id, String op, int rate) => _sendMsg({'Dictate': {'id': id, 'op': op, 'rate': rate}});
+  void sendMedia(int stream, Uint8List data) {
+    if (pressSink == null) link.sendMedia(stream: stream, data: data);
+  }
+
+  /// A line at the bottom.
+  void say(String text) => _toast(text);
+
+  /// What can be done with the PC's notifications (NotifControls).
+  List<Map<String, dynamic>> notifControls = [];
+
+  /// [n]'s, while it's still showing on the PC.
+  Map<String, dynamic>? controlOf(Map n) =>
+      notifControls.where((c) => c['app'] == n['app'] && c['title'] == n['title'] && c['time'] == n['time']).firstOrNull;
+
+  void actOnNotification(Map control, String act, [String text = '']) =>
+      _sendMsg({'NotifAct': {'id': control['id'], 'act': act, 'text': text}});
+
 
   /// Asks this phone answered (their end needs no telling), and how others
   /// ended, by id: {how: answered|terminal|timeout|handoff|gone, result}.
@@ -349,7 +489,8 @@ class DeckState extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> askSteps = {};
   final Map<String, int> stepGot = {};
   final Map<String, int> askMoved = {};
-  bool _stepsPc = false;
+  /// PCs that send steps ('' = the one on screen).
+  final Set<String> _stepPcs = {};
   // This phone's recent moves per ask: the PC echoes each one to every
   // phone, and an echo can land after the next move here, so it mustn't
   // read as a move from elsewhere (the card would jump back).
@@ -363,7 +504,7 @@ class DeckState extends ChangeNotifier {
   void askProgress(String id, int step, List<List<String>> answers) {
     final cur = askSteps[id];
     // An older PC neither counts per question nor knows the message.
-    if (!_stepsPc || cur == null) return;
+    if (!_stepPcs.contains(askPc(id)) || cur == null) return;
     final key = _stepKey(step, answers);
     if (_stepKey(cur['step'], cur['answers']) == key) return;
     if (cur['step'] != step) stepGot[id] = askNow();
@@ -371,11 +512,11 @@ class DeckState extends ChangeNotifier {
     final sent = _sentSteps.putIfAbsent(id, () => []);
     sent.add(key);
     if (sent.length > 8) sent.removeAt(0);
-    _sendMsg({'AgentProgress': {'id': id, 'step': step, 'answers': answers}});
+    _toAsker(id, 'AgentProgress', {'step': step, 'answers': answers});
   }
 
-  void _takeSteps(List list) {
-    _stepsPc = true;
+  void _takeSteps(List list, [String pc = '', bool knows = true]) {
+    if (knows) _stepPcs.add(pc);
     final now = askNow();
     final ids = <String>{};
     for (final raw in list) {
@@ -409,10 +550,11 @@ class DeckState extends ChangeNotifier {
       }
       askSteps[id] = e;
     }
-    askSteps.removeWhere((id, _) => !ids.contains(id));
-    stepGot.removeWhere((id, _) => !ids.contains(id));
-    askMoved.removeWhere((id, _) => !ids.contains(id));
-    _sentSteps.removeWhere((id, _) => !ids.contains(id));
+    bool over(String id) => !ids.contains(id) && askPc(id) == pc;
+    askSteps.removeWhere((id, _) => over(id));
+    stepGot.removeWhere((id, _) => over(id));
+    askMoved.removeWhere((id, _) => over(id));
+    _sentSteps.removeWhere((id, _) => over(id));
   }
 
   /// Session id → Claude Code profile ("default", "sol"…) of waiting asks.
@@ -427,7 +569,8 @@ class DeckState extends ChangeNotifier {
     return profileLabel('${s?['profile'] ?? ''}');
   }
 
-  void _takeAsks(List<Map<String, dynamic>> list) {
+  /// All the asks of [pc] now ('' = the PC on screen).
+  void _takeAsks(List<Map<String, dynamic>> list, [String pc = '']) {
     for (final a in list) {
       final p = _profileOf(a);
       if (p.isNotEmpty) a['profile'] = p;
@@ -437,14 +580,14 @@ class DeckState extends ChangeNotifier {
     for (final a in fresh) {
       askGot[a['id'] as String] = now;
     }
-    final ids = {for (final a in list) a['id']};
+    agentAsks = [for (final a in agentAsks) if (askPc('${a['id']}') != pc) a, ...list];
+    final ids = {for (final a in agentAsks) a['id']};
     askGot.removeWhere((id, _) => !ids.contains(id));
     asksHidden.removeWhere((id) => !ids.contains(id));
     _asksSeen.removeWhere((id) => !ids.contains(id));
     // Kept a little: a card that was showing says how its ask ended.
     if (askEnds.length > 32) askEnds.remove(askEnds.keys.first);
     if (answeredHere.length > 32) answeredHere.remove(answeredHere.first);
-    agentAsks = list;
     if (fresh.isNotEmpty) askSeq++;
   }
 
@@ -457,7 +600,7 @@ class DeckState extends ChangeNotifier {
 
   /// A finger on ask [id]'s card (a tap, a scroll, typing): once per ask.
   void touchAsk(String id) {
-    if (agentAsks.any((a) => a['id'] == id) && _asksSeen.add(id)) _sendMsg({'AgentSeen': {'id': id}});
+    if (agentAsks.any((a) => a['id'] == id) && _asksSeen.add(id)) _toAsker(id, 'AgentSeen', const {});
   }
 
   /// Settings → Widgets → AI questions, from PCs since 1.14 (else null):
@@ -1591,6 +1734,7 @@ class DeckState extends ChangeNotifier {
     _loadPcs();
     deviceName = _prefs!.getString('device_name') ?? deviceName;
     stayConnected = _prefs!.getBool('stay_connected') ?? true;
+    watchOthers = _prefs!.getBool('watch_others') ?? true;
     stackAutoRotate = _prefs!.getBool('stack_auto_rotate') ?? true;
     tailscale = _prefs!.getBool('tailscale') ?? false;
     link.setTailscale(enabled: tailscale);
@@ -1641,6 +1785,7 @@ class DeckState extends ChangeNotifier {
           ),
         )
         .listen(_onEvent);
+    _watchTheOthers();
   }
 
   // ---- pairing ----
@@ -1919,9 +2064,14 @@ class DeckState extends ChangeNotifier {
     for (final h in [cpuHistory, netHistory, memHistory, cpuTempHistory, gpuHistory]) {
       h.clear();
     }
+    _stopWatching();
+    notifControls = [];
+    pcHears = false;
+    Dictation.pcGone();
     agentAsks = [];
     _richAsks = false;
-    _stepsPc = false;
+    _stepPcs.clear();
+    _richOthers.clear();
     for (final m in <Map>[askGot, askEnds, askSteps, stepGot, askMoved, _sentSteps]) {
       m.clear();
     }
@@ -2024,12 +2174,13 @@ class DeckState extends ChangeNotifier {
   Future<void> forgetPc(String key) async {
     final current = activePc == key || (pcKey != null && base64Encode(pcKey!) == key);
     if (current && path != LinkPath.offline && pressSink == null) await link.unpair().catchError((_) {});
+    _stopWatching(); // its questions go while it's still known whose they are
     pcs.removeWhere((p) => p.key == key);
     if (activePc == key) activePc = pcs.firstOrNull?.key;
     if (activePc == null) await _prefs?.remove('active_pc');
     _savePcs();
     await _prefs?.remove(_layoutKey(key));
-    if (current) _leavePc();
+    current ? _leavePc() : _watchTheOthers();
     notifyListeners();
     if (current) {
       pcKey = null;
@@ -2159,6 +2310,8 @@ class DeckState extends ChangeNotifier {
         art.put(key, bytes);
       case link.LinkEvent_Reset():
         phoneSync.onReset();
+        Dictation.pcGone();
+        notifControls = [];
         _artAsked.clear(); // a new session: the PC forgot what it sent
         pcSleep.newSession();
         tileStates.clear();
@@ -2173,6 +2326,7 @@ class DeckState extends ChangeNotifier {
           _clearDeck(); // its own Layout comes after the Welcome
           activePc = k64;
           lanUrls = _pcFor(k64).urls;
+          _watchTheOthers();
         }
         final e = _pcFor(k64);
         if (_pairUrl != null && !e.urls.contains(_pairUrl)) {
@@ -2329,6 +2483,21 @@ class DeckState extends ChangeNotifier {
         _evalSleep();
       case 'Continuity':
         phoneSync.onCaps(body as Map);
+        _sendMsg({'PhoneCan': {'ring': true}});
+        return false;
+      case 'Ring':
+        if (body['on'] == true) {
+          PhoneRing.start(host ?? 'Your PC', () => _sendMsg('RingEnded'));
+        } else {
+          PhoneRing.stop();
+        }
+        return false;
+      case 'NotifControls':
+        notifControls = [for (final c in body as List) Map<String, dynamic>.from(c as Map)];
+      case 'Speech':
+        pcHears = body['ready'] == true;
+      case 'Dictated':
+        Dictation.fromPc((body['id'] as num).toInt(), body['ok'] == true, '${body['text']}');
         return false;
       case 'PhoneNotifDismiss':
         phoneSync.onDismiss('${body['key']}');
@@ -2435,7 +2604,11 @@ class DeckState extends ChangeNotifier {
         if (!_richAsks) _takeAsks([for (final a in body as List) Map<String, dynamic>.from(a)]);
       case 'AgentProfiles':
         // Comes just before AgentQueue: session id → Claude Code profile.
-        agentProfiles = {for (final e in (body['sessions'] as Map).entries) e.key as String: '${e.value}'};
+        final theirs = {for (final a in agentAsks) if (askPc('${a['id']}').isNotEmpty) '${a['session']}'};
+        agentProfiles = {
+          for (final e in agentProfiles.entries) if (theirs.contains(e.key)) e.key: e.value,
+          for (final e in (body['sessions'] as Map).entries) e.key as String: '${e.value}',
+        };
       case 'AgentQueue':
         _richAsks = true;
         for (final e in body['ended'] as List? ?? const []) {
@@ -2452,7 +2625,7 @@ class DeckState extends ChangeNotifier {
         _takeNotices(body as List);
       case 'AgentInTerminal':
         // Comes just before AgentQueue: those cards are read-only now.
-        askInTerminal = {for (final id in body as List) '$id'};
+        askInTerminal = {...askInTerminal.where((id) => askPc(id).isNotEmpty), for (final id in body as List) '$id'};
       case 'AiSteering':
         steering = Map<String, dynamic>.from(body);
       case 'AiSteered':

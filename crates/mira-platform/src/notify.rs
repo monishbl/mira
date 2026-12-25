@@ -92,8 +92,69 @@ mod win {
     }
 }
 
-/// Notifications as they're posted. Ends if monitoring isn't possible.
-pub fn watch() -> mpsc::Receiver<PcNotification> {
+/// What happens to the desktop's notifications.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    /// `call`: names this Notify call until [`Seen::Shown`] tells its id.
+    /// `actions`: (key, label) as the app gave them.
+    Posted { call: u64, note: PcNotification, actions: Vec<(String, String)> },
+    /// The server's id for that call.
+    Shown { call: u64, id: u32 },
+    /// Gone from the desktop. `by_user`: dismissed, not timed out.
+    Closed { id: u32, by_user: bool },
+}
+
+/// What this desktop lets another program do with an app's notification.
+/// Closing is in the standard; pressing its buttons isn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Reach {
+    pub close: bool,
+    pub press: bool,
+    pub reply: bool,
+}
+
+pub async fn reach() -> Reach {
+    #[cfg(target_os = "linux")]
+    return linux::reach().await;
+    #[cfg(not(target_os = "linux"))]
+    Reach::default()
+}
+
+/// Dismisses a notification.
+pub async fn close(id: u32) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return linux::close(id).await.map_err(|e| e.to_string());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("not on this system".into())
+    }
+}
+
+/// Presses the button `key` ("default": the notification itself).
+pub async fn press(id: u32, key: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return linux::press(id, key).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, key);
+        Err("not on this system".into())
+    }
+}
+
+/// Sends `text` as its typed reply.
+pub async fn reply(id: u32, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return linux::reply(id, text).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, text);
+        Err("not on this system".into())
+    }
+}
+
+/// Notifications as they come and go. Ends if monitoring isn't possible.
+pub fn watch() -> mpsc::Receiver<Seen> {
     let (tx, rx) = mpsc::channel(64);
     #[cfg(target_os = "linux")]
     tokio::spawn(linux::run(tx));
@@ -182,7 +243,84 @@ mod linux {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     }
 
-    pub async fn run(tx: mpsc::Sender<PcNotification>) {
+    const NAME: &str = "org.freedesktop.Notifications";
+    const PATH: &str = "/org/freedesktop/Notifications";
+    /// Proposed for Tessera, on the same object (docs/DESKTOP-API.md):
+    /// `Invoke(u id, s key) -> b` and `Reply(u id, s text) -> b` do what a
+    /// click or a typed reply there does. A server without it: dismiss only.
+    const TESSERA: &str = "org.tessera.Notifications1";
+
+    /// How buttons can be pressed here.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Way {
+        No,
+        Tessera,
+        /// `makoctl invoke`
+        Mako,
+    }
+
+    async fn way(c: &zbus::Connection) -> Option<Way> {
+        let info = c.call_method(Some(NAME), PATH, Some(NAME), "GetServerInformation", &()).await.ok()?;
+        let (server, ..): (String, String, String, String) = info.body().deserialize().ok()?;
+        if server.eq_ignore_ascii_case("mako") && crate::desktop::which("makoctl") {
+            return Some(Way::Mako);
+        }
+        let xml = c.call_method(Some(NAME), PATH, Some("org.freedesktop.DBus.Introspectable"), "Introspect", &()).await.ok();
+        let xml = xml.and_then(|m| m.body().deserialize::<String>().ok()).unwrap_or_default();
+        Some(if xml.contains(&format!("\"{TESSERA}\"")) { Way::Tessera } else { Way::No })
+    }
+
+    pub async fn reach() -> Reach {
+        let Ok(c) = zbus::Connection::session().await else { return Reach::default() };
+        match way(&c).await {
+            None => Reach::default(),
+            Some(w) => Reach { close: true, press: w != Way::No, reply: w == Way::Tessera },
+        }
+    }
+
+    pub async fn close(id: u32) -> zbus::Result<()> {
+        let c = zbus::Connection::session().await?;
+        c.call_method(Some(NAME), PATH, Some(NAME), "CloseNotification", &(id,)).await?;
+        Ok(())
+    }
+
+    async fn tessera(c: &zbus::Connection, method: &str, id: u32, text: &str) -> Result<(), String> {
+        let m = c.call_method(Some(NAME), PATH, Some(TESSERA), method, &(id, text)).await.map_err(|e| e.to_string())?;
+        match m.body().deserialize::<bool>() {
+            Ok(true) => Ok(()),
+            _ => Err("that notification is gone".into()),
+        }
+    }
+
+    pub async fn press(id: u32, key: &str) -> Result<(), String> {
+        let c = zbus::Connection::session().await.map_err(|e| e.to_string())?;
+        match way(&c).await {
+            Some(Way::Tessera) => tessera(&c, "Invoke", id, key).await,
+            Some(Way::Mako) => {
+                let st = tokio::process::Command::new("makoctl")
+                    .args(["invoke", "-n", &id.to_string(), key])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if st.success() { Ok(()) } else { Err("that notification is gone".into()) }
+            }
+            _ => Err("this desktop doesn't let other programs press its buttons".into()),
+        }
+    }
+
+    pub async fn reply(id: u32, text: &str) -> Result<(), String> {
+        let c = zbus::Connection::session().await.map_err(|e| e.to_string())?;
+        match way(&c).await {
+            Some(Way::Tessera) => tessera(&c, "Reply", id, text).await,
+            _ => Err("this desktop doesn't take replies from other programs".into()),
+        }
+    }
+
+    /// Calls whose id hasn't come yet: at most this many are remembered.
+    const PENDING: usize = 64;
+
+    pub async fn run(tx: mpsc::Sender<Seen>) {
         let conn = match zbus::connection::Builder::session() {
             Ok(b) => match b.build().await {
                 Ok(c) => c,
@@ -190,14 +328,19 @@ mod linux {
             },
             Err(e) => return debug!(%e, "notifications: no session bus"),
         };
-        let rule = "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
+        let rules = vec![
+            "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
+            // Its answers (the ids), and what closed.
+            "type='method_return',sender='org.freedesktop.Notifications'",
+            "type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'",
+        ];
         let res = conn
             .call_method(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
                 Some("org.freedesktop.DBus.Monitoring"),
                 "BecomeMonitor",
-                &(vec![rule], 0u32),
+                &(rules, 0u32),
             )
             .await;
         if let Err(e) = res {
@@ -205,8 +348,34 @@ mod linux {
         }
         info!("mirroring desktop notifications to phones");
         let mut stream = zbus::MessageStream::from(&conn);
+        // Who asked with which serial, and the number we gave that call.
+        let mut pending: std::collections::VecDeque<(String, u32, u64)> = Default::default();
+        let mut next = 0u64;
         while let Some(Ok(msg)) = stream.next().await {
             let h = msg.header();
+            match h.message_type() {
+                zbus::message::Type::MethodReturn => {
+                    let (Some(to), Some(serial)) = (h.destination(), h.reply_serial()) else { continue };
+                    let Some(i) = pending.iter().position(|(who, s, _)| *s == serial.get() && who == to.as_str()) else { continue };
+                    let Some((_, _, call)) = pending.remove(i) else { continue };
+                    if let Ok(id) = msg.body().deserialize::<u32>()
+                        && tx.send(Seen::Shown { call, id }).await.is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                zbus::message::Type::Signal => {
+                    if h.member().map(|m| m.as_str()) == Some("NotificationClosed")
+                        && let Ok((id, reason)) = msg.body().deserialize::<(u32, u32)>()
+                        && tx.send(Seen::Closed { id, by_user: reason == 2 }).await.is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             if h.member().map(|m| m.as_str()) != Some("Notify") {
                 continue;
             }
@@ -220,10 +389,10 @@ mod linux {
                 HashMap<String, OwnedValue>,
                 i32,
             );
-            let Ok((app, _, _, title, body, _, _, _)) = msg.body().deserialize::<Body>() else {
+            let Ok((app, _, _, title, body, actions, _, _)) = msg.body().deserialize::<Body>() else {
                 continue;
             };
-            let n = PcNotification {
+            let note = PcNotification {
                 app,
                 title,
                 body: strip_markup(&body),
@@ -232,7 +401,15 @@ mod linux {
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
             };
-            if tx.send(n).await.is_err() {
+            next += 1;
+            if let Some(who) = h.sender() {
+                pending.push_back((who.to_string(), msg.primary_header().serial_num().get(), next));
+                if pending.len() > PENDING {
+                    pending.pop_front();
+                }
+            }
+            let actions = actions.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect();
+            if tx.send(Seen::Posted { call: next, note, actions }).await.is_err() {
                 return;
             }
         }
@@ -254,5 +431,78 @@ mod linux {
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A stand-in server: numbers from 41, one app's buttons.
+        struct Server(mpsc::UnboundedSender<String>);
+        #[zbus::interface(name = "org.freedesktop.Notifications")]
+        impl Server {
+            #[allow(clippy::too_many_arguments)]
+            fn notify(&self, _a: &str, _r: u32, _i: &str, _s: &str, _b: &str, _x: Vec<String>, _h: HashMap<String, OwnedValue>, _t: i32) -> u32 {
+                41
+            }
+            async fn close_notification(&self, id: u32, #[zbus(signal_emitter)] e: zbus::object_server::SignalEmitter<'_>) {
+                let _ = self.0.send(format!("close {id}"));
+                let _ = Self::notification_closed(&e, id, 2).await;
+            }
+            #[zbus(out_args("name", "vendor", "version", "spec_version"))]
+            fn get_server_information(&self) -> (String, String, String, String) {
+                ("stand-in".into(), "x".into(), "1".into(), "1.2".into())
+            }
+            #[zbus(signal)]
+            async fn notification_closed(e: &zbus::object_server::SignalEmitter<'_>, id: u32, reason: u32) -> zbus::Result<()>;
+        }
+        struct Buttons(mpsc::UnboundedSender<String>);
+        #[zbus::interface(name = "org.tessera.Notifications1")]
+        impl Buttons {
+            fn invoke(&self, id: u32, key: &str) -> bool {
+                let _ = self.0.send(format!("invoke {id} {key}"));
+                id == 41
+            }
+            fn reply(&self, id: u32, text: &str) -> bool {
+                let _ = self.0.send(format!("reply {id} {text}"));
+                id == 41
+            }
+        }
+
+        /// Needs a bus of its own, never the desktop's:
+        /// `MIRA_TEST_BUS=1 dbus-run-session -- cargo test -p mira-platform notifications_on_a_bus -- --ignored`
+        #[tokio::test(flavor = "multi_thread")]
+        #[ignore]
+        async fn notifications_on_a_bus() {
+            assert!(std::env::var_os("MIRA_TEST_BUS").is_some(), "only on a throwaway bus");
+            let (tx, mut did) = mpsc::unbounded_channel();
+            let server = zbus::connection::Builder::session().unwrap().serve_at(PATH, Server(tx.clone())).unwrap().name(NAME).unwrap().build().await.unwrap();
+            assert_eq!(reach().await, Reach { close: true, press: false, reply: false });
+            assert!(press(41, "default").await.is_err());
+            server.object_server().at(PATH, Buttons(tx)).await.unwrap();
+            assert_eq!(reach().await, Reach { close: true, press: true, reply: true });
+
+            let (tx, mut rx) = mpsc::channel(16);
+            tokio::spawn(run(tx));
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let app = zbus::Connection::session().await.unwrap();
+            let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+            app.call_method(Some(NAME), PATH, Some(NAME), "Notify", &("Chat", 0u32, "", "Alex", "<b>hi</b>", vec!["default", "Open", "inline-reply", "Reply"], hints, -1i32))
+                .await
+                .unwrap();
+            let Some(Seen::Posted { call, note, actions }) = rx.recv().await else { panic!() };
+            assert_eq!((note.app.as_str(), note.title.as_str(), note.body.as_str()), ("Chat", "Alex", "hi"));
+            assert_eq!(actions, [("default".into(), "Open".into()), ("inline-reply".to_string(), "Reply".to_string())]);
+            assert_eq!(rx.recv().await, Some(Seen::Shown { call, id: 41 }));
+
+            press(41, "default").await.unwrap();
+            reply(41, "on my way").await.unwrap();
+            assert!(press(9, "default").await.is_err(), "one that's gone");
+            close(41).await.unwrap();
+            assert_eq!(rx.recv().await, Some(Seen::Closed { id: 41, by_user: true }));
+            for want in ["invoke 41 default", "reply 41 on my way", "invoke 9 default", "close 41"] {
+                assert_eq!(did.recv().await.as_deref(), Some(want));
+            }
+        }
     }
 }

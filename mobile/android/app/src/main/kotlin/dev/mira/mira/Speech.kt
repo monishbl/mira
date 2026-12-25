@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -21,29 +23,47 @@ import io.flutter.plugin.common.MethodChannel
  *
  * Channel "mira/speech": available() → bool, start(), stop().
  * Calls back "words" {text, final} as it hears them, and "end" when it stops.
+ *
+ * Without one, the PC can write it down (its own whisper.cpp, over Mira's
+ * encrypted link): record(), recordStop(); calls back "pcm" (16 kHz mono,
+ * 16-bit), and "end" if the mic can't be had.
  */
 class Speech(private val activity: Activity, messenger: BinaryMessenger) {
     private val ch = MethodChannel(messenger, "mira/speech")
     private var rec: SpeechRecognizer? = null
-    private var waitingForMic = false
+    private var waitingForMic: (() -> Unit)? = null
+    private var mic: MicCapture? = null
+    private val main = Handler(Looper.getMainLooper())
 
     init {
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "available" -> result.success(onDevice())
                 "start" -> { start(); result.success(null) }
+                "record" -> { record(); result.success(null) }
+                "recordStop" -> { waitingForMic = null; mic?.stop(); mic = null; result.success(null) }
                 "stop" -> { rec?.stopListening(); result.success(null) }
                 else -> result.notImplemented()
             }
         }
     }
 
+    /** Asks for the mic if need be, then goes on with [then]. */
+    private fun mayListen(then: () -> Unit): Boolean {
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return true
+        waitingForMic = then
+        activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), PERM_REQUEST)
+        return false
+    }
+
+    private fun record() {
+        if (!mayListen(::record)) return
+        mic?.stop()
+        mic = MicCapture(16000) { b -> main.post { ch.invokeMethod("pcm", b) } }.also { it.start() }
+    }
+
     private fun start() {
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            waitingForMic = true
-            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), PERM_REQUEST)
-            return
-        }
+        if (!mayListen(::start)) return
         rec?.destroy()
         // Never the network one, even if Dart asks anyway.
         if (!onDevice()) {
@@ -81,9 +101,10 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
     }
 
     fun onPermissionResult(code: Int, grants: IntArray) {
-        if (code != PERM_REQUEST || !waitingForMic) return
-        waitingForMic = false
-        if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) start()
+        if (code != PERM_REQUEST) return
+        val then = waitingForMic ?: return
+        waitingForMic = null
+        if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) then()
         else ch.invokeMethod("end", null)
     }
 
@@ -95,6 +116,8 @@ class Speech(private val activity: Activity, messenger: BinaryMessenger) {
     fun release() {
         rec?.destroy()
         rec = null
+        mic?.stop()
+        mic = null
     }
 
     companion object {

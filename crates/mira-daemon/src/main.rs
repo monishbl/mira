@@ -34,6 +34,7 @@ mod mcp;
 mod media;
 mod meetings;
 mod net;
+mod notifs;
 mod pairing;
 mod perf;
 mod plugins;
@@ -46,6 +47,7 @@ mod session;
 mod setup;
 mod wol;
 mod sound;
+mod speech;
 mod statusline;
 mod steer;
 mod system;
@@ -173,6 +175,12 @@ enum Cmd {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Find my phone: makes the connected phone ring, even on silent
+    /// (`mirad ring stop` ends it).
+    Ring {
+        #[arg(value_parser = ["start", "stop"], default_value = "start")]
+        state: String,
+    },
     /// Windows 11 phone camera: `status`, or `register` / `unregister` the
     /// camera source (`mira_vcam.dll` next to mirad; administrator prompt).
     Vcam {
@@ -234,6 +242,9 @@ fn main() -> anyhow::Result<()> {
             anyhow::bail!("mirad send <file>… [--to <device>]");
         }
         return files::cli_send(args.admin, files, to.as_deref(), !no_wait);
+    }
+    if let Some(Cmd::Ring { state }) = &args.cmd {
+        return continuity::cli_ring(args.admin, state == "start");
     }
     if let Some(Cmd::Pair { code, id }) = &args.cmd {
         return pairing::cli_pair(args.admin, code.as_deref(), *id);
@@ -379,7 +390,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
     hardware::spawn(hub.clone());
     weather::spawn(hub.clone());
     extras::spawn(hub.clone());
-    hub.spawn_notifications();
+    notifs::spawn(hub.clone());
     hub.ai.clone().spawn();
     ai::spawn_quota(hub.clone());
     hub.obs.clone().spawn(hub.clone());
@@ -466,6 +477,7 @@ async fn daemon(args: Args) -> anyhow::Result<()> {
             admin_url: format!("http://{}", args.admin),
             phones,
             files: state.hub.files.clone(),
+            continuity: state.hub.continuity.clone(),
             rt: tokio::runtime::Handle::current(),
         });
     }

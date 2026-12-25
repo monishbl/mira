@@ -205,6 +205,54 @@ pub enum ClientMsg {
     /// [`PhoneNotif`]). Sent only to a PC that said
     /// [`ServerMsg::Continuity`] in this session.
     PhoneNotif(PhoneNotif),
+    /// What this phone can do for the PC, said once the PC said
+    /// [`ServerMsg::Continuity`].
+    PhoneCan(PhoneCaps),
+    /// The ringing [`ServerMsg::Ring`] asked for ended on the phone.
+    RingEnded,
+    /// A button of a PC notification ([`NotifControl`]): `act` is "dismiss",
+    /// "reply" (with `text`), or a [`NotifButton::key`].
+    NotifAct {
+        id: u64,
+        act: String,
+        text: String,
+    },
+    /// Speech for the PC to write down ([`ServerMsg::Speech`]): "start",
+    /// then s16le mono sound at `rate` on [`STREAM_DICTATION`], then "stop"
+    /// (answered with [`ServerMsg::Dictated`]) or "cancel".
+    Dictate {
+        id: u32,
+        op: String,
+        rate: u32,
+    },
+}
+
+/// See [`ClientMsg::PhoneCan`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct PhoneCaps {
+    /// It rings when asked ([`ServerMsg::Ring`]).
+    pub ring: bool,
+}
+
+/// What can be done from the phone with a notification on the PC now.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct NotifControl {
+    /// The PC's own number for it ([`ClientMsg::NotifAct`]).
+    pub id: u64,
+    /// Which [`PcNotification`] it is: the one with this app, title and time.
+    pub app: String,
+    pub title: String,
+    pub time: u64,
+    /// Its buttons, only where the PC can really press them.
+    pub buttons: Vec<NotifButton>,
+    /// It takes a typed reply.
+    pub reply: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct NotifButton {
+    pub key: String,
+    pub label: String,
 }
 
 /// See [`ClientMsg::AiSteer`].
@@ -392,6 +440,7 @@ pub enum AgentAnswer {
 pub const STREAM_MIC: u8 = 1;
 pub const STREAM_CAMERA: u8 = 2;
 pub const STREAM_PC_AUDIO: u8 = 3;
+pub const STREAM_DICTATION: u8 = 4;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum MediaKind {
@@ -839,6 +888,17 @@ pub enum ServerMsg {
     /// still showing and its button `index` still has this `title`, with
     /// `text` as the typed answer for an `input` one.
     PhoneNotifAction { key: String, index: u8, title: String, text: Option<String> },
+    /// "Find my phone": ring out loud, or stop. Only to a phone that said
+    /// it can ([`PhoneCaps::ring`]).
+    Ring { on: bool },
+    /// The notifications still showing on the PC and what the phone can do
+    /// with each (the whole list, on connect and on change).
+    NotifControls(Vec<NotifControl>),
+    /// Whether this PC can write down speech ([`ClientMsg::Dictate`]); if
+    /// not, `why` in words for the user.
+    Speech { ready: bool, why: String },
+    /// What was said (`ok`), or what went wrong.
+    Dictated { id: u32, ok: bool, text: String },
 }
 
 /// See [`ServerMsg::Hardware`].
@@ -1575,6 +1635,7 @@ mod wire_order {
                 "AiDetail", "FeedTap", "SetWorldCities", "ApkChunk", "WatchStats", "Vitals", "WatchLevels",
                 "WatchQuota", "AgentAnswer", "AgentSeen", "AgentFocus", "SetOffline", "MusicConnect", "WantArt",
                 "AgentProgress", "SetAskRoute", "Logs", "PairCancel", "File", "Unpair", "AiSteer", "PhoneNotif",
+                "PhoneCan", "RingEnded", "NotifAct", "Dictate",
             ]
         );
     }
@@ -1592,6 +1653,7 @@ mod wire_order {
                 "AskRoutes", "AgentNotices", "AgentInTerminal", "Logs", "Presence", "Hardware",
                 "PairPending", "PairResult", "File", "Wake", "AiSteering", "AiSteered",
                 "Continuity", "PhoneNotifDismiss", "Clipboard", "PhoneNotifAction",
+                "Ring", "NotifControls", "Speech", "Dictated",
             ]
         );
     }

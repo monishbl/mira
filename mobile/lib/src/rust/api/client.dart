@@ -9,9 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'client.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `blocked_at_start`, `check_dial`, `dial`, `file_event`, `file_of`, `files_sink`, `files`, `identity_of`, `is_view`, `lan_route`, `lan`, `link_trouble`, `link_url`, `magic_packet`, `may_pair`, `net_changed`, `net`, `note`, `pairing_shown`, `pointless_late`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `trouble`, `until_net_changes`, `url_ipv4`, `usb`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `PhoneHost`, `Running`, `SessionGuard`, `TetherScan`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `changed`, `clone`, `clone`, `discard`, `drop`, `offer`, `received`, `text`
+// These functions are ignored because they are not marked as `pub`: `allow_tailnet`, `blocked_at_start`, `check_dial`, `dial`, `file_event`, `file_of`, `files_sink`, `files`, `identity_of`, `is_answer`, `is_view`, `is_watched`, `lan_route`, `lan`, `link_trouble`, `link_url`, `magic_packet`, `may_pair`, `net_changed`, `net`, `note`, `pairing_shown`, `pointless_late`, `refused`, `route_of`, `rt`, `run`, `running`, `secure`, `send`, `tailnet_allowed`, `tailnet_ok`, `tailscale_on`, `tether_links`, `tether_once`, `tether`, `trouble`, `until_net_changes`, `url_ipv4`, `usb`, `watch`, `watched`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Dialer`, `Net`, `PhoneHost`, `Running`, `SessionGuard`, `TetherScan`, `WatchedSession`, `Watched`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `changed`, `clone`, `clone`, `discard`, `drop`, `drop`, `drop`, `offer`, `received`, `text`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 /// The phone's interfaces changed (network callback, tethering on/off).
@@ -115,6 +115,32 @@ bool edit({required String json}) =>
 /// Any `ClientMsg` as JSON (media control etc.). False if it doesn't parse.
 bool sendMessage({required String json}) =>
     RustLib.instance.api.crateApiClientSendMessage(json: json);
+
+/// Follows another PC this phone is paired with, beside the one on screen
+/// ([`start`]): only its AI agents' questions and its notifications come
+/// through ([`LinkEvent::Message`]), and only answers go back
+/// ([`watch_send`]). Over the local network only; never pairs. It says no
+/// Hello, so that PC sends no deck and doesn't take the phone as opened.
+/// [`LinkEvent::Status`] says whether it's there.
+Stream<LinkEvent> watchStart({
+  required List<int> pcKey,
+  required List<String> lanUrls,
+  required List<int> devicePrivate,
+  required List<int> devicePublic,
+}) => RustLib.instance.api.crateApiClientWatchStart(
+  pcKey: pcKey,
+  lanUrls: lanUrls,
+  devicePrivate: devicePrivate,
+  devicePublic: devicePublic,
+);
+
+/// Stops following every other PC.
+void watchStop() => RustLib.instance.api.crateApiClientWatchStop();
+
+/// An answer for a watched PC: a `ClientMsg` as JSON. False if it isn't
+/// one of those, or that PC isn't watched.
+bool watchSend({required List<int> pcKey, required String json}) =>
+    RustLib.instance.api.crateApiClientWatchSend(pcKey: pcKey, json: json);
 
 /// Media datagram to the PC (mic PCM, camera H.264). Best effort.
 void sendMedia({required int stream, required List<int> data}) =>

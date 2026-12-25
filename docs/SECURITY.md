@@ -280,6 +280,23 @@ here" for a desktop on the PC (`continuity.rs`, `docs/DESKTOP-API.md`).
   the phone isn't sent back; nothing queues for a phone that isn't linked.
   The phone may refuse it.
 
+- **PC notifications from the phone** (`notifs.rs`): a paired phone can
+  dismiss a notification the PC showed it, press one of its buttons or
+  answer it, where the desktop allows that. Only a notification still
+  showing, and only a button it has; replies ≤ 2000 characters. Turning
+  off "PC notifications" turns this off too.
+- **Voice typing** (`speech.rs`): the sound goes over Mira's encrypted
+  link to the PC, at most 2 minutes, into a `0600` file that is deleted
+  when `whisper-cli` ends. It never leaves the PC. The speech model is
+  downloaded from huggingface.co only when the user clicks, and kept only
+  if its SHA-256 is the one built into Mira (checked at the download).
+- **Following other PCs**: the phone takes only AI questions and
+  notifications from a PC that isn't on screen, and sends it only answers
+  (`client.rs`: `is_watched`, `is_answer`). It never pairs there. Without a
+  Hello the PC doesn't count it as the phone in `/v1/state` and `/v1/trust`,
+  and sends it no files. PCs up to 1.27.1 do offer it files, which wait
+  until that PC is opened on the phone.
+
 ### Trust for unlocking (`GET /v1/trust`)
 
 `trusted: true` means: a session of a device in `devices.json`,

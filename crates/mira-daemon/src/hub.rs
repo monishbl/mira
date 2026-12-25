@@ -115,6 +115,10 @@ pub struct Hub {
     /// Recent PC notifications (newest last) and a live feed.
     pub notifications: std::sync::Mutex<std::collections::VecDeque<mira_proto::PcNotification>>,
     pub notify_tx: tokio::sync::broadcast::Sender<mira_proto::PcNotification>,
+    /// What phones can do with them.
+    pub notifs: crate::notifs::Notifs,
+    /// Speech to text for phones.
+    pub speech: Arc<crate::speech::Speech>,
     pub ai: Arc<crate::ai::Ai>,
     /// AI agents waiting for the user's answer.
     pub asks: Arc<crate::asks::Asks>,
@@ -321,6 +325,8 @@ impl Hub {
             history: Default::default(),
             notifications: Default::default(),
             notify_tx: tokio::sync::broadcast::channel(32).0,
+            notifs: Default::default(),
+            speech: Arc::new(crate::speech::Speech::new(crate::speech::Speech::default_dir())),
             ai: Arc::new(crate::ai::Ai::new()),
             asks: Default::default(),
             steer: Default::default(),
@@ -395,28 +401,6 @@ impl Hub {
         let host = crate::plugins::PluginHost::load(&self.plugins().dir, &cfg.plugin_hosts, &cfg.plugin_settings, self.plugin_cards.clone());
         *self.plugins.write().unwrap() = Arc::new(host);
         self.config.send_modify(|_| {}); // nudge sessions to resend layout + catalog
-    }
-
-    /// Forwards PC notifications to phones (unless turned off).
-    pub fn spawn_notifications(self: &Arc<Self>) {
-        let hub = self.clone();
-        tokio::spawn(async move {
-            let mut rx = mira_platform::notify::watch();
-            while let Some(n) = rx.recv().await {
-                // Mira's own (phone battery) aren't news to the phone.
-                if hub.config.borrow().integrations.notifications == Some(false) || n.app == mira_platform::notify::APP_NAME {
-                    continue;
-                }
-                {
-                    let mut q = hub.notifications.lock().unwrap();
-                    q.push_back(n.clone());
-                    while q.len() > 20 {
-                        q.pop_front();
-                    }
-                }
-                let _ = hub.notify_tx.send(n);
-            }
-        });
     }
 
     /// The release manifest: Admin's, or the latest GitHub release.

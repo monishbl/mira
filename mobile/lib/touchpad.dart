@@ -7,14 +7,19 @@ import 'package:flutter/services.dart';
 import 'src/rust/api/client.dart' as link;
 import 'keyboard.dart';
 import 'tiles.dart';
+import 'deck_state.dart';
 import 'feedback.dart';
+import 'voice.dart';
 
 /// Full-screen trackpad + keyboard (A7).
 ///
 /// * 1 finger: move · tap: left click · long-press then move: drag
 /// * 2 fingers: scroll · 2-finger tap: right click
 class TouchpadScreen extends StatefulWidget {
-  const TouchpadScreen({super.key});
+  const TouchpadScreen({super.key, this.state});
+
+  /// For voice typing.
+  final DeckState? state;
   @override
   State<TouchpadScreen> createState() => _TouchpadScreenState();
 }
@@ -157,6 +162,17 @@ class _TouchpadScreenState extends State<TouchpadScreen> {
                       onChanged: (v) => setState(() => sensitivity = v),
                     ),
                   ),
+                  if (widget.state case final s?)
+                    ListenableBuilder(
+                      listenable: s,
+                      builder: (context, _) => Dictation.ready(s)
+                          ? IconButton(
+                              tooltip: 'Voice typing',
+                              onPressed: () => showVoiceTyping(context, s, type: (t) => link.typeText(text: t), enter: () => link.keyCombo(combo: 'enter')),
+                              icon: const Icon(Icons.mic_none_rounded, color: kText),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
                   IconButton(
                     onPressed: () => setState(() => _keyboard = !_keyboard),
                     icon: Icon(Icons.keyboard_rounded, color: _keyboard ? kAccent : kText),
